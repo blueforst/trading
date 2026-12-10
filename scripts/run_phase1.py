@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 """一键运行阶段一滚动基线：面板 → 18 因子 → 裁判层 → Purged Walk-Forward → 多空组合 → 扣费账本 → 报告。
 
-每次运行的配置快照、样本外 RankIC、分层收益、扣费净值、成本压力测试与逐折信息
-都写入 ``outputs/<run_id>/``（不入库）。模型超参只来自配置文件，本脚本不提供任何调参入口。
+产物分两处：
+* `outputs/<run_id>/`（不入库）：全部明细——配置快照、样本外预测、逐期账本、四档成本净值、持仓、分层、压力测试、逐折信息等；
+* `reports/<run_id>/`（随代码入库）：运行汇总 `summary.md` / `summary.json` / `config_snapshot.yaml`。
+模型超参只来自配置文件，本脚本不提供任何调参入口。
 
 用法：
     uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offset-hours 0 4   # 两个调仓相位
@@ -21,21 +23,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from rich.console import Console  # noqa: E402
-
 from src.config import load_config  # noqa: E402
-from src.pipeline import run_phase1  # noqa: E402
-
-
-def make_console() -> Console:
-    """输出被重定向（写日志文件）时按宽屏排版，避免汇总表被逐列截断；并容忍终端编码不了的字符。"""
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
-    console = Console()
-    if not console.is_terminal:
-        console.width = 220
-    return console
+from src.pipeline import make_console, run_phase1  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

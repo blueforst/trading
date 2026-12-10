@@ -15,6 +15,8 @@ uv run --extra ingest python scripts/build_panel.py --ingest             # 拉�
 uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offset-hours 0 4   # 滚动基线
 ```
 
+- 产物位置：全部明细在 `outputs/<run_id>/`（不入库）；**运行汇总**在 `reports/<run_id>/`（`summary.md` / `summary.json` / `config_snapshot.yaml`，随代码入库）；面板体检汇总在 `reports/panel_health/`（规则见 `AGENTS.md` 第 4、5 节）。
+
 ## 1. 里程碑状态
 
 | 里程碑 | 内容 | 状态 |
@@ -30,9 +32,22 @@ uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offs
 
 （按时间倒序追加）
 
+### 2026-12-10 — 规则变更：运行汇总随代码入库
+
+- 按项目负责人要求更新 `AGENTS.md`：第 4 节新增“运行汇总随代码入库”；第 5 节同步更新——检查项增加“`reports/` 下只能有汇总文件”，提交步骤增加“确认本轮运行的汇总已在 `reports/<run_id>/` 并一并推送”。
+- 实现：
+  - `src/pipeline.py`：正式运行把运行汇总（`summary.md`、`summary.json`、`config_snapshot.yaml`）另写入 `reports/<run_id>/`，与 `outputs/` 里的副本逐字节相同；明细（账本、预测、持仓等）仍只写入不入库的 `outputs/<run_id>/`。冒烟模式（合成面板）的汇总没有实际意义，不写入 `reports/`。
+  - `scripts/build_panel.py`：面板体检汇总（`panel_health.json` / `panel_health.md`）另存到 `reports/panel_health/`；按合约、按月的明细 CSV 仍只在 `outputs/panel_health/`。
+  - `configs/phase1_baseline.yaml` 新增 `run.reports_dir`（缺省 `reports`）。`.gitignore` 规则不变：`reports/` 不被忽略，全局的 `*.csv` / `*.parquet` 等规则继续挡住明细。
+- 测试：`uv run pytest -q` → 175 passed（新增：正式运行只把三个汇总文件写进入库目录、与 `outputs/` 副本逐字节相同，冒烟模式不写）。测试里两个目录都指向临时目录，不会写进仓库的 `reports/`。
+- 已入库的汇总：`reports/phase1_baseline_v1/`（阶段一基线）、`reports/panel_health/`（面板体检，共 5 个文件、约 26 KB，不含本机用户名或密钥）。
+- 需要负责人确认的两点（工程侧的判断，可以改回）：
+  1. 我把“面板体检汇总”也归入“汇总”一并入库（只有 json 与 md 两个小文件）。如果只要实验运行的汇总，删掉 `AGENTS.md` 第 4 节里对应的半句和 `reports/panel_health/` 即可。
+  2. 每个相位的小表（`folds.csv`、`feature_importance.csv`、`single_factor_ic.csv`、`yearly.csv`、`stress_test.csv`，合计约 20 KB）没有入库，只在本地 `outputs/`。其中分层、分年度、压力测试、单因子 IC 已完整体现在 `summary.md` 里；**逐折信息和特征增益占比目前没有任何入库文件记录**。需要的话可以把这两张表并入 `summary.md`。
+
 ### 2026-12-10 — 真实数据滚动基线（`phase1_baseline_v1`）与阶段一验收判定
 
-- 运行：`uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offset-hours 0 4 --run-id phase1_baseline_v1`，用时 69 秒；全部参数取自配置文件的缺省值，**没有做任何调参**。产物在 `outputs/phase1_baseline_v1/`（不入库）。
+- 运行：`uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offset-hours 0 4 --run-id phase1_baseline_v1`，用时 69 秒；全部参数取自配置文件的缺省值，**没有做任何调参**。全部产物在 `outputs/phase1_baseline_v1/`（不入库），运行汇总已入库：`reports/phase1_baseline_v1/`。
 - 数据与样本：面板 13,917,317 行（2022-11-01 ~ 2026-11-30 23:00 UTC，671 个合约）；评估区间 2022-12-01 ~ 2026-11-30；每个相位样本 248,835 / 248,779 行，可交易币池中位数 57 个；36 折（每折训练 5.9 ~ 6.3 万行、300 棵树），样本外 2023-12 ~ 2026-11，每个相位 3,287 个调仓截面。
 - 样本外结果（基准：单边成本 0.08% + 真实资金费率）：
 

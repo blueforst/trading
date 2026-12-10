@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -85,7 +86,8 @@ class Phase1Params:
     run_name: str
     run_id: str
     seed: int
-    output_dir: Path
+    output_dir: Path  # 全部产物（明细 + 汇总），不入库
+    reports_dir: Path  # 只存运行汇总，随代码入库
     btc_symbol: str = BTC_SYMBOL
 
 
@@ -182,6 +184,7 @@ def load_phase1_params(
         run_id=run_id or f"{str(run.get('name', 'phase1_baseline'))}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}",
         seed=seed,
         output_dir=resolve_path(run.get("output_dir", "outputs")),
+        reports_dir=resolve_path(run.get("reports_dir", "reports")),
     )
     if not 1 <= params.freq_hours <= 24:
         raise ValueError("judge.freq_hours 必须在 1..24 之间")
@@ -661,23 +664,46 @@ def importance_table(result: OffsetResult) -> pl.DataFrame:
     )
 
 
-def save_outputs(
-    params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
-) -> Path:
-    """把配置快照、汇总与各相位的明细写入 ``<output_dir>/<run_id>/``，返回该目录。"""
-    out_dir = params.output_dir / params.run_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
+
+
+def _write_summary_files(
+    folder: Path, params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
+) -> None:
+    """写运行汇总的三个文件（入库的 ``reports/<run_id>/`` 与本地产物目录共用）。"""
+    folder.mkdir(parents=True, exist_ok=True)
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数；offsets 为命令行覆盖后的调仓相位",
         "config": _yamlable(cfg),
         "resolved": _yamlable(asdict(params)),
         "acceptance": summary["acceptance"],
     }
-    (out_dir / "config_snapshot.yaml").write_text(
+    (folder / "config_snapshot.yaml").write_text(
         yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
-    (out_dir / "summary.json").write_text(json.dumps(_jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
-    (out_dir / "summary.md").write_text(summary_markdown(params, results, summary), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(_jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
+    (folder / "summary.md").write_text(summary_markdown(params, results, summary), encoding="utf-8")
+
+
+def save_report(
+    params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
+) -> Path:
+    """把运行汇总（``REPORT_FILES``）写入 ``<reports_dir>/<run_id>/``，返回该目录。
+
+    该目录随代码一起提交、推送（AGENTS.md 第 4、5 节），所以这里**只写汇总文件**；
+    账本、预测、持仓等明细一律留在不入库的 ``outputs/<run_id>/``。
+    """
+    folder = params.reports_dir / params.run_id
+    _write_summary_files(folder, params, results, summary, cfg)
+    return folder
+
+
+def save_outputs(
+    params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
+) -> Path:
+    """把汇总与各相位的明细写入 ``<output_dir>/<run_id>/``（不入库），返回该目录。"""
+    out_dir = params.output_dir / params.run_id
+    _write_summary_files(out_dir, params, results, summary, cfg)
     for r in results:
         folder = out_dir / f"offset_{r.offset_hours}"
         folder.mkdir(exist_ok=True)
@@ -971,6 +997,21 @@ def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summ
 # --------------------------------------------------------------------------------------
 # 入口
 # --------------------------------------------------------------------------------------
+def make_console() -> Console:
+    """终端汇总用的输出对象。
+
+    输出被重定向（写日志文件）时按 220 列排版，避免宽表被逐列截断；终端编码不了的字符用 ``?`` 代替而不是抛异常
+    （Windows 上 GBK 代码页的管道输出）。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    console = Console()
+    if not console.is_terminal:
+        console.width = 220
+    return console
+
+
 def run_phase1(
     cfg: dict[str, Any],
     *,
@@ -981,7 +1022,7 @@ def run_phase1(
     save: bool = True,
     console: Console | None = None,
 ) -> dict[str, Any]:
-    """跑完整流程并（默认）落盘报告，返回汇总字典（见 :func:`build_summary`）。
+    """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
 
     Args:
         cfg: ``configs/*.yaml`` 读出的配置。
@@ -989,12 +1030,14 @@ def run_phase1(
         run_id: 输出子目录名；缺省为 ``<run_name>_<UTC 时间>``。
         panel: 直接给入面板（测试用）；缺省从 ``data.panel_dir`` 读取。
         smoke: 冒烟模式——用合成面板跑通全流程，评估区间取面板的时间范围。
-        save: 是否写入 ``outputs/<run_id>/``。
+        save: 是否落盘。明细与汇总写入 ``outputs/<run_id>/``（不入库）；正式运行的汇总另写入
+            ``reports/<run_id>/``（随代码入库），冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
         console: rich 输出对象；缺省新建。
     """
-    con = console or Console()
+    con = console or make_console()
     started = time.perf_counter()
     params = load_phase1_params(cfg, offsets=offsets, run_id=run_id)
+    panel_passed = panel is not None
     if smoke:
         if panel is None:
             panel = make_synthetic_panel(n_symbols=SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=params.seed)
@@ -1005,8 +1048,12 @@ def run_phase1(
     params = fit_eval_window(panel, params)
     if params.eval_end < params.eval_start:
         raise RuntimeError("面板时间范围不足以覆盖评估区间（data.start ~ data.end）")
+    if smoke:
+        source = "synthetic"
+    else:
+        source = f"调用方传入的内存面板（{panel.height:,} 行）" if panel_passed else str(params.panel_dir)
     data_info = {
-        "source": "synthetic" if smoke else str(params.panel_dir),
+        "source": source,
         "n_rows": int(panel.height),
         "n_symbols": int(panel["symbol"].n_unique()),
         "start": panel["timestamp"].min(),
@@ -1031,7 +1078,13 @@ def run_phase1(
         con.print(item)
     if save:
         out_dir = save_outputs(params, results, summary, cfg)
-        con.print(f"报告已写入 {out_dir}")
+        report_dir = None if smoke else save_report(params, results, summary, cfg)
+        con.print(f"全部产物已写入 {out_dir}（不入库）")
+        if report_dir is not None:
+            con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
+        # 两处都写完之后再记录路径，保证入库的 summary.json 与 outputs/ 里的逐字节相同
         summary["output_dir"] = str(out_dir)
+        if report_dir is not None:
+            summary["report_dir"] = str(report_dir)
     return summary
 

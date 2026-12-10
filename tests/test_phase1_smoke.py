@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -74,12 +75,13 @@ def world():
 
 @pytest.fixture(scope="module")
 def report(world, tmp_path_factory):
-    """完整入口（含落盘）的运行结果。"""
+    """完整入口（含落盘）的冒烟运行：汇总目录同样指到临时目录，测试绝不写进仓库的 reports/。"""
     out_dir = tmp_path_factory.mktemp("phase1_smoke")
     cfg = copy.deepcopy(world.cfg)
-    cfg["run"]["output_dir"] = str(out_dir)
+    cfg["run"]["output_dir"] = str(out_dir / "outputs")
+    cfg["run"]["reports_dir"] = str(out_dir / "reports")
     summary = run_phase1(cfg, offsets=OFFSETS, run_id="smoke", panel=world.panel, smoke=True)
-    return summary, out_dir / "smoke", cfg
+    return summary, out_dir / "outputs" / "smoke", cfg
 
 
 # --------------------------------------------------------------------------------------
@@ -254,10 +256,30 @@ class TestReport:
     }
 
     def test_report_files_are_written(self, report):
-        _, folder, _ = report
+        summary, folder, cfg = report
         assert {p.name for p in folder.iterdir()} == {"config_snapshot.yaml", "summary.json", "summary.md", "offset_0", "offset_4"}
         for offset in OFFSETS:
             assert {p.name for p in (folder / f"offset_{offset}").iterdir()} == self.FILES
+        # 冒烟结果的指标没有实际意义：只留在不入库的 outputs/，不写进入库的汇总目录
+        assert summary["output_dir"] == str(folder) and "report_dir" not in summary
+        assert not (Path(cfg["run"]["reports_dir"])).exists()
+
+    def test_real_run_writes_only_summary_files_into_the_tracked_reports_dir(self, world, tmp_path):
+        cfg = copy.deepcopy(world.cfg)
+        cfg["run"]["output_dir"] = str(tmp_path / "outputs")
+        cfg["run"]["reports_dir"] = str(tmp_path / "reports")
+        summary = run_phase1(cfg, offsets=[0], run_id="unit", panel=world.panel)  # 非 smoke：按正式运行的落盘规则
+        tracked = tmp_path / "reports" / "unit"
+        assert summary["report_dir"] == str(tracked) and summary["smoke"] is False
+        assert {p.name for p in tracked.iterdir()} == {"summary.md", "summary.json", "config_snapshot.yaml"}
+        assert "调用方传入的内存面板" in summary["data"]["source"]
+        # 入库的汇总与 outputs/ 里的汇总内容一致；明细只在不入库的 outputs/ 里
+        for name in ("summary.md", "summary.json", "config_snapshot.yaml"):
+            assert (tracked / name).read_bytes() == (tmp_path / "outputs" / "unit" / name).read_bytes()
+        assert (tmp_path / "outputs" / "unit" / "offset_0" / "ledger.csv").exists()
+        assert not list(tracked.glob("*.csv")) and not list(tracked.rglob("*.parquet"))
+        snapshot = yaml.safe_load((tracked / "config_snapshot.yaml").read_text(encoding="utf-8"))
+        assert snapshot["config"]["run"]["reports_dir"] == cfg["run"]["reports_dir"]
 
     def test_summary_numbers_match_the_written_ledger_and_predictions(self, report):
         summary, folder, _ = report
@@ -438,6 +460,7 @@ class TestParams:
         assert params.eval_end == previous_month_end(dt.datetime.now(UTC))
         assert params.eval_end.hour == 23 and (params.eval_end + dt.timedelta(hours=1)).day == 1
         assert params.model.lgbm.objective == "huber" and params.cost.fee_one_way == 0.0008
+        assert params.reports_dir == REPO_ROOT / "reports" and params.output_dir == REPO_ROOT / "outputs"
 
     def test_eval_start_defaults_to_data_start_and_offsets_can_be_overridden(self):
         cfg = _smoke_config()

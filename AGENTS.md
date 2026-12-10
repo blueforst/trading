@@ -47,6 +47,7 @@
 
 - 所有核心逻辑写在 `src/` 下的 `.py` 模块中，脚本入口放在 `scripts/`，超参和路径统一通过 `configs/*.yaml` 驱动，禁止在代码中硬编码绝对路径或密钥。
 - 每次实验运行后，将配置快照、样本外 RankIC、分层收益、扣费净值曲线与压力测试结果输出到 `outputs/<run_id>/`（该目录不入库）。
+- **运行汇总随代码入库**：每次实验运行的汇总（`summary.md`、`summary.json`、`config_snapshot.yaml`）同时写入 `reports/<run_id>/`，与代码一起提交、推送；数据面板有变动时，面板体检汇总（`reports/panel_health/panel_health.md`、`panel_health.json`）同样入库。`reports/` 下**只放汇总文件**——逐期账本、样本外预测、持仓明细等大体积产物一律留在 `outputs/`。
 - 底层历史数据依赖外部已打补丁的 `kline_data` 库（通过 `BinanceVisionDownloader` 拉取），本仓库只读取本地 Parquet，不重复造下载轮子。
 
 ---
@@ -57,10 +58,12 @@
 
 1. **检查 `.gitignore` 防误传大文件与敏感信息**
    - 确认 `data/`、`outputs/`、`logs/`、`*.parquet`、`*.csv`、`*.pkl`、`*.pt`、`*.h5`、`.env`、`.venv/`、`__pycache__/` 等均已被忽略；**严禁将任何原始行情数据、模型大文件或 API 密钥提交到 Git**。
+   - 确认 `reports/` 下只有汇总文件（`summary.md` / `summary.json` / `config_snapshot.yaml` / `panel_health.md` / `panel_health.json`），没有明细或大文件。
 2. **运行全量测试并确认通过**
    - 执行 `pytest -q`（必须包含 `tests/test_anti_leakage.py`），确保所有测试通过；若存在未解决的失败项，不得直接宣称完成，需先修复或在 `PROGRESS.md` 中明确标注阻塞原因。
-3. **更新进度日志**
+3. **更新进度日志与运行汇总**
    - 在根目录 `PROGRESS.md` 追加本次收工记录（完成模块、测试结果、关键样本外指标及下一步待办）。
+   - 本轮若有实验运行，确认其汇总已在 `reports/<run_id>/` 下，并随本次提交一并推送（规则见第 4 节）。
 4. **规范提交并推送至 GitHub**
    - 检查 `git status` 和 `git diff --stat`，确认无临时垃圾文件。
    - 使用清晰的 Conventional Commits 格式提交（如 `feat(judge): implement purged walk-forward and funding-aware backtester`、`feat(factors): add 18 phase-1 orthogonal seed factors`）。

@@ -5,11 +5,15 @@
     uv run --extra ingest python scripts/build_panel.py --ingest            # 下载（断点续传）并构建面板
     uv run python scripts/build_panel.py                                   # 只用本地已有数据重建面板
     uv run --extra ingest python scripts/build_panel.py --ingest --force   # 忽略断点状态全量重拉
+
+产物：面板写入 data/panel（不入库）；体检报告（含按合约、按月明细）写入 outputs/panel_health（不入库），
+其中的体检汇总（panel_health.json / panel_health.md）另存一份到 reports/panel_health，随代码入库。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -82,6 +86,12 @@ def main(argv: list[str] | None = None) -> int:
     for item in render_health_tables(health):
         console.print(item)
     console.print(f"体检报告已写入 {report_dir}")
+    if args.report_dir is None:  # 默认位置时，体检汇总另存到入库目录（AGENTS.md 第 4、5 节）；自定义位置时不越界写文件
+        tracked = resolve_path(get_section(cfg, "run", "reports_dir", default="reports")) / "panel_health"
+        tracked.mkdir(parents=True, exist_ok=True)
+        for name in ("panel_health.json", "panel_health.md"):
+            shutil.copyfile(report_dir / name, tracked / name)
+        console.print(f"体检汇总已另存到 {tracked}（随代码入库）")
     return 0
 
 

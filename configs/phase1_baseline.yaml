@@ -7,7 +7,8 @@
 run:
   name: phase1_baseline
   seed: 42
-  output_dir: outputs            # 每次运行输出到 outputs/<run_id>/（不入库）
+  output_dir: outputs            # 全部产物（明细 + 汇总）输出到 outputs/<run_id>/（不入库）
+  reports_dir: reports           # 运行汇总（summary.md / summary.json / config_snapshot.yaml）另存到 reports/<run_id>/，随代码入库
 
 data:
   panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）

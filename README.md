@@ -28,4 +28,6 @@ src/pipeline.py  【实验层】端到端编排（因子 → 裁判层 → 滚�
 scripts/       脚本入口（build_panel.py / run_phase1.py）
 configs/       YAML 配置
 tests/         防泄露、账务、端到端冒烟测试
+reports/       运行汇总（随代码入库）：reports/<run_id>/ 下的 summary.md / summary.json / config_snapshot.yaml
+data/ outputs/ 本地数据与实验明细（不入库）
 ```
