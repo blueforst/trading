@@ -27,6 +27,7 @@ from src.judge.metrics import periods_per_year, performance_metrics
 from src.pipeline import (
     backtest_predictions,
     build_samples,
+    factor_ic_table,
     fit_eval_window,
     load_phase1_params,
     prepare_panel,
@@ -68,7 +69,7 @@ def world():
         wf = walk_forward(samples, params)
         targets, backtest = backtest_predictions(wf.oos, params, offset)
         runs[offset] = SimpleNamespace(samples=samples, wf=wf, targets=targets, backtest=backtest)
-    return SimpleNamespace(cfg=cfg, panel=panel, params=params, runs=runs)
+    return SimpleNamespace(cfg=cfg, panel=panel, params=params, history=history, factors=factors, runs=runs)
 
 
 @pytest.fixture(scope="module")
@@ -249,6 +250,7 @@ class TestReport:
     FILES = {
         "oos_predictions.parquet", "ledger.csv", "nav.csv", "portfolio_weights.csv", "portfolio_log.csv",
         "folds.csv", "feature_importance.csv", "quantile_returns.csv", "quantile_summary.csv", "stress_test.csv",
+        "single_factor_ic.csv", "yearly.csv",
     }
 
     def test_report_files_are_written(self, report):
@@ -263,8 +265,9 @@ class TestReport:
         assert "synthetic" in summary["data"]["source"]
         fee, ppy = 0.0008, periods_per_year(8)
         for offset in OFFSETS:
-            metrics = summary["results"][f"offset_{offset}"]["metrics"]
-            ledger = pl.read_csv(folder / f"offset_{offset}" / "ledger.csv")
+            entry = summary["results"][f"offset_{offset}"]
+            metrics = entry["metrics"]
+            ledger = pl.read_csv(folder / f"offset_{offset}" / "ledger.csv", try_parse_dates=True)
             net = ledger["gross_ret"] - ledger["funding_ret"] - fee * ledger["turnover"]
             perf = performance_metrics(net, ppy)
             assert metrics["sharpe"] == pytest.approx(perf["sharpe"], rel=1e-9)
@@ -280,6 +283,20 @@ class TestReport:
             nav = pl.read_csv(folder / f"offset_{offset}" / "nav.csv")
             assert set(nav.columns) == {"timestamp", "nav_0.0005", "nav_0.0008", "nav_0.0010", "nav_0.0015"}
             np.testing.assert_allclose(nav["nav_0.0008"].to_numpy(), np.cumprod(1.0 + net.to_numpy()), rtol=1e-10)
+            # 收益拆解：两腿按目标权重的加总 = 账本的三项简单加总；盈亏平衡成本；未调仓截面只数真正没调仓的
+            legs = metrics["legs"]
+            assert legs["long"]["sum_price_pnl"] + legs["short"]["sum_price_pnl"] == pytest.approx(float(ledger["gross_ret"].sum()), rel=1e-9)
+            assert legs["long"]["sum_funding_paid"] + legs["short"]["sum_funding_paid"] == pytest.approx(
+                float(ledger["funding_ret"].sum()), rel=1e-9
+            )
+            assert metrics["n_no_rebalance"] == 0 and metrics["no_rebalance_timestamps"] == []  # 账本末行是最后一期入账，不算未调仓
+            assert metrics["n_cross_sections_total"] == ledger.height - 1
+            assert metrics["break_even_cost_one_way"] == pytest.approx(
+                float((ledger["gross_ret"] - ledger["funding_ret"]).sum() / ledger["turnover"].sum())
+            )
+            yearly = entry["yearly"]
+            assert sum(row["n_periods"] for row in yearly) == ledger.height
+            assert float(np.prod([row["net_nav"] for row in yearly])) == pytest.approx(metrics["total_return"], rel=1e-9)
         acceptance = summary["acceptance"]
         assert set(acceptance) == {
             "rank_ic_ge_0.025_all_offsets", "quantile_monotonic_all_offsets", "sharpe_ge_1.5_all_offsets",
@@ -304,6 +321,36 @@ class TestReport:
         assert table.height == 18 and table["importance"].sum() == pytest.approx(1.0)
         assert set(table["group"].to_list()) == {"A", "B", "C", "D"}
         assert (table["importance"].diff().drop_nulls() <= 0).all()  # 降序
+
+    def test_markdown_and_terminal_share_the_same_sections(self, report):
+        summary, folder, _ = report
+        markdown = (folder / "summary.md").read_text(encoding="utf-8")
+        assert markdown.count("\n## ") == 8  # 八张表：表现、收益拆解、两腿、分年度、分层、压力测试、单因子 IC、验收
+        for title in (
+            "样本外表现", "收益拆解", "多空两腿拆解", "分年度净值倍数", "组分层年化收益", "成本压力测试",
+            "单因子逐截面 RankIC", "阶段一验收门槛",
+        ):
+            assert title in markdown, title
+        assert "合成面板" in markdown and "多空价差（高-低）" in markdown
+
+    def test_single_factor_ic_table_is_descriptive_only(self, world):
+        p = world.params
+        samples = build_samples(world.history, world.factors, p, 0, keep_raw=True)
+        assert {c for c in samples.columns if c.endswith("__raw")} == {f"{n}__raw" for n in p.factor_names}
+        table = factor_ic_table(samples, p.factor_names)
+        assert table.height == 18 and set(table.columns) == {
+            "name", "group", "mean_rank_ic", "ic_t_stat", "mean_rank_ic_vs_funding", "n_periods",
+        }
+        assert table["name"].to_list() == table.sort("mean_rank_ic", descending=True)["name"].to_list()
+        assert (table["n_periods"] > 0).all()
+        assert table.select("mean_rank_ic", "ic_t_stat", "mean_rank_ic_vs_funding").null_count().to_numpy().sum() == 0
+        assert np.array_equal(np.sign(table["ic_t_stat"].to_numpy()), np.sign(table["mean_rank_ic"].to_numpy()))
+        assert table.filter(pl.col("name") == "ret_168h")["mean_rank_ic"][0] < 0  # 合成价格均值回复
+        assert set(table["group"].to_list()) == {"A", "B", "C", "D"}
+        # 不保留原始因子值时无法计算，明确报错；训练用的样本不含原始列
+        with pytest.raises(ValueError, match="keep_raw"):
+            factor_ic_table(build_samples(world.history, world.factors, p, 0), p.factor_names)
+        assert not [c for c in world.runs[0].samples.columns if c.endswith("__raw")]
 
 
 # --------------------------------------------------------------------------------------

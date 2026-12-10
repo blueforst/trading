@@ -214,9 +214,12 @@ def prepare_panel(panel: pl.DataFrame, params: Phase1Params) -> tuple[pl.DataFra
 
 
 def build_samples(
-    history: pl.DataFrame, factors: pl.DataFrame, params: Phase1Params, offset_hours: int
+    history: pl.DataFrame, factors: pl.DataFrame, params: Phase1Params, offset_hours: int, *, keep_raw: bool = False
 ) -> pl.DataFrame:
-    """某个调仓相位下的样本：调仓截面 ∩ 可交易币池，带执行收益、资金费率、标签与截面标准化后的因子。"""
+    """某个调仓相位下的样本：调仓截面 ∩ 可交易币池，带执行收益、资金费率、标签与截面标准化后的因子。
+
+    ``keep_raw=True`` 时额外保留标准化之前的原始因子值（列名后缀 ``__raw``），只供单因子诊断使用。
+    """
     names = list(params.factor_names)
     grid = history.filter(
         lb.rebalance_mask(params.freq_hours, offset_hours)
@@ -230,8 +233,68 @@ def build_samples(
         exec_ok=(pl.col("fwd_ret").is_not_null() & pl.col("fwd_ret").is_finite()).fill_null(False)
     )
     grid = lb.add_rank_labels(grid, params.label)
+    if keep_raw:
+        grid = grid.with_columns(pl.col(name).alias(f"{name}{RAW_SUFFIX}") for name in names)
     # 截面标准化只在 U_t 内部做（grid 已筛选到可交易样本）
     return cross_sectional_transform(grid, names, params.preprocess).sort(["timestamp", "symbol"])
+
+
+RAW_SUFFIX = "__raw"
+FACTOR_IC_SCHEMA: dict[str, pl.DataType] = {
+    "name": pl.String,
+    "group": pl.String,
+    "mean_rank_ic": pl.Float64,
+    "ic_t_stat": pl.Float64,
+    "mean_rank_ic_vs_funding": pl.Float64,
+    "n_periods": pl.Int64,
+}
+
+
+def factor_ic_table(samples: pl.DataFrame, factor_names: Sequence[str], *, raw_suffix: str = RAW_SUFFIX) -> pl.DataFrame:
+    """单因子逐截面 RankIC：对 8H 执行收益率、以及对持仓期累计资金费率。
+
+    这是**全样本（含训练期）的描述统计**，只用于理解样本外结果的来源，不参与训练与选币。
+    """
+    cols = [f"{name}{raw_suffix}" for name in factor_names]
+    missing = [c for c in cols if c not in samples.columns]
+    if missing:
+        raise ValueError(f"样本缺少原始因子列: {missing}（build_samples 需要 keep_raw=True）")
+    frame = samples.filter(
+        pl.col("fwd_ret").is_finite()
+        & pl.col("funding_hold").is_finite()
+        & pl.all_horizontal([pl.col(c).is_finite() for c in cols])
+    )
+    ret_rank = pl.col("fwd_ret").rank(method="average")
+    funding_rank = pl.col("funding_hold").rank(method="average")
+    grouped = frame.group_by("timestamp").agg(
+        [pl.corr(pl.col(c).rank(method="average"), ret_rank).alias(c) for c in cols]
+        + [pl.corr(pl.col(c).rank(method="average"), funding_rank).alias(f"{c}{raw_suffix}") for c in cols]
+    )
+    rows: list[dict[str, Any]] = []
+    for name, col in zip(factor_names, cols):
+        ic = grouped[col].drop_nulls()
+        ic_funding = grouped[f"{col}{raw_suffix}"].drop_nulls()
+        mean, std = float(ic.mean()) if ic.len() else None, float(ic.std()) if ic.len() > 1 else None
+        rows.append(
+            {
+                "name": name,
+                "mean_rank_ic": mean,
+                "ic_t_stat": mean / std * math.sqrt(ic.len()) if mean is not None and std else None,
+                "mean_rank_ic_vs_funding": float(ic_funding.mean()) if ic_funding.len() else None,
+                "n_periods": int(ic.len()),
+            }
+        )
+    table = pl.DataFrame(
+        rows,
+        schema={"name": pl.String, "mean_rank_ic": pl.Float64, "ic_t_stat": pl.Float64,
+                "mean_rank_ic_vs_funding": pl.Float64, "n_periods": pl.Int64},
+        orient="row",
+    )
+    return (
+        table.join(REGISTRY.describe().select("name", "group"), on="name", how="left")
+        .select(list(FACTOR_IC_SCHEMA))
+        .sort("mean_rank_ic", descending=True)
+    )
 
 
 def make_model(params: Phase1Params) -> LGBMModel:
@@ -320,8 +383,55 @@ def backtest_predictions(
     return targets, backtest
 
 
+def leg_breakdown(oos: pl.DataFrame, weights: pl.DataFrame) -> dict[str, dict[str, float]]:
+    """多空两腿的标的收益与资金费率（按目标权重、逐期简单加总；``sum_funding_paid > 0`` 表示付息）。"""
+    joined = weights.join(oos, on=["timestamp", "symbol"], how="left")
+    out: dict[str, dict[str, float]] = {}
+    for name, side in (("long", 1), ("short", -1)):
+        leg = joined.filter(pl.col("side") == side)
+        out[name] = {
+            "n_positions": int(leg.height),
+            "sum_price_pnl": float((leg["weight"] * leg["fwd_ret"].fill_null(0.0)).sum()),
+            "sum_funding_paid": float((leg["weight"] * leg["funding_hold"].fill_null(0.0)).sum()),
+            "avg_period_return": float(leg["fwd_ret"].mean()) if leg.height else float("nan"),
+            "avg_period_funding": float(leg["funding_hold"].mean()) if leg.height else float("nan"),
+        }
+    return out
+
+
+YEARLY_SCHEMA: dict[str, pl.DataType] = {
+    "year": pl.Int32,
+    "n_periods": pl.Int64,
+    "price_only_nav": pl.Float64,
+    "after_funding_nav": pl.Float64,
+    "net_nav": pl.Float64,
+    "sum_price_pnl": pl.Float64,
+    "sum_funding_paid": pl.Float64,
+    "sum_cost": pl.Float64,
+}
+
+
+def yearly_table(ledger: pl.DataFrame, fee: float) -> pl.DataFrame:
+    """按 UTC 自然年的净值倍数（标的收益 / 扣资金费率后 / 再扣基准成本后）与三项的逐期简单加总。"""
+    net = pl.col("gross_ret") - pl.col("funding_ret") - fee * pl.col("turnover")
+    return (
+        ledger.group_by(pl.col("timestamp").dt.year().alias("year"))
+        .agg(
+            pl.len().alias("n_periods"),
+            (1.0 + pl.col("gross_ret")).product().alias("price_only_nav"),
+            (1.0 + pl.col("gross_ret") - pl.col("funding_ret")).product().alias("after_funding_nav"),
+            (1.0 + net).product().alias("net_nav"),
+            pl.col("gross_ret").sum().alias("sum_price_pnl"),
+            pl.col("funding_ret").sum().alias("sum_funding_paid"),
+            (-fee * pl.col("turnover")).sum().alias("sum_cost"),
+        )
+        .select(list(YEARLY_SCHEMA))
+        .sort("year")
+    )
+
+
 def evaluate(
-    oos: pl.DataFrame, backtest: bt.BacktestResult, params: Phase1Params
+    oos: pl.DataFrame, targets: pf.PortfolioTargets, backtest: bt.BacktestResult, params: Phase1Params
 ) -> tuple[dict[str, Any], pl.DataFrame, pl.DataFrame]:
     """样本外指标与验收门槛的逐项判定。返回 ``(指标字典, 分层明细, 成本压力测试表)``。"""
     ppy = mt.periods_per_year(params.freq_hours)
@@ -338,6 +448,9 @@ def evaluate(
     ledger = backtest.ledger
     gross = ledger["gross_ret"]
     funding = ledger["funding_ret"]
+    # 账本末行是最后一期的入账，不是调仓截面；未调仓的截面（没有任何样本，如全市场停摆）只出现在时间轴上
+    sections = ledger.head(max(ledger.height - 1, 0))
+    skipped = sections.filter(~pl.col("rebalanced"))
     price_only = mt.performance_metrics(gross, ppy)
     after_funding = mt.performance_metrics(gross - funding, ppy)
     metrics: dict[str, Any] = {
@@ -360,12 +473,18 @@ def evaluate(
         "long_short_spread_ann_return": spread["ann_return"],
         "long_short_spread_sharpe": spread["sharpe"],
         "n_ledger_periods": int(ledger.height),
-        "n_no_rebalance": int((~ledger["rebalanced"]).sum()),
+        "n_cross_sections_total": int(sections.height),
+        "n_no_rebalance": int(skipped.height),
+        "no_rebalance_timestamps": skipped["timestamp"].to_list(),
         "avg_turnover": base["avg_turnover"],
         "daily_turnover": base["avg_turnover"] * 24.0 / params.freq_hours,
         "sum_gross_ret": float(gross.sum()),
         "sum_funding_ret": float(funding.sum()),
         "sum_cost_ret": float(-(params.cost.fee_one_way * ledger["turnover"]).sum()),
+        "break_even_cost_one_way": float((gross - funding).sum() / ledger["turnover"].sum())
+        if ledger["turnover"].sum() > 0
+        else None,
+        "legs": leg_breakdown(oos, targets.weights),
         "price_only": {k: price_only[k] for k in ("ann_return", "sharpe", "max_drawdown")},
         "after_funding": {k: after_funding[k] for k in ("ann_return", "sharpe", "max_drawdown")},
         "total_return": base["total_return"],
@@ -397,6 +516,8 @@ class OffsetResult:
     metrics: dict[str, Any]
     quantiles: pl.DataFrame
     stress: pl.DataFrame
+    factor_ic: pl.DataFrame  # 单因子逐截面 RankIC（全样本，描述性）
+    yearly: pl.DataFrame  # 分年度净值倍数与三项拆解
     elapsed_sec: float
 
 
@@ -406,16 +527,17 @@ def run_offset(
     """单个调仓相位的完整流程：样本 → 滚动训练 → 组合 → 账本 → 指标。"""
     con = console or Console(quiet=True)
     started = time.perf_counter()
-    samples = build_samples(history, factors, params, offset_hours)
+    samples = build_samples(history, factors, params, offset_hours, keep_raw=True)
     con.print(
         f"  [offset={offset_hours}] 样本 {samples.height:,} 行，"
         f"可交易合约中位数 {samples.group_by('timestamp').len()['len'].median():.0f}，"
         f"样本区间 {samples['timestamp'].min():%Y-%m-%d} ~ {samples['timestamp'].max():%Y-%m-%d}"
     )
+    factor_ic = factor_ic_table(samples, params.factor_names)
     wf = walk_forward(samples, params)
     con.print(f"  [offset={offset_hours}] {wf.folds.height} 折滚动训练完成，样本外预测 {wf.oos.height:,} 行")
     targets, backtest = backtest_predictions(wf.oos, params, offset_hours)
-    metrics, quantiles, stress = evaluate(wf.oos, backtest, params)
+    metrics, quantiles, stress = evaluate(wf.oos, targets, backtest, params)
     return OffsetResult(
         offset_hours=offset_hours,
         n_samples=int(samples.height),
@@ -425,6 +547,8 @@ def run_offset(
         metrics=metrics,
         quantiles=quantiles,
         stress=stress,
+        factor_ic=factor_ic,
+        yearly=yearly_table(backtest.ledger, params.cost.fee_one_way),
         elapsed_sec=time.perf_counter() - started,
     )
 
@@ -475,7 +599,15 @@ def build_summary(params: Phase1Params, results: Sequence[OffsetResult], data_in
         "data": data_info,
         "oos_offsets_hours": [r.offset_hours for r in results],
         "trend_daily_return_correlation": correlation,
-        "results": {f"offset_{r.offset_hours}": {"metrics": r.metrics, "n_samples": r.n_samples, "elapsed_sec": r.elapsed_sec} for r in results},
+        "results": {
+            f"offset_{r.offset_hours}": {
+                "metrics": r.metrics,
+                "yearly": r.yearly.to_dicts(),
+                "n_samples": r.n_samples,
+                "elapsed_sec": r.elapsed_sec,
+            }
+            for r in results
+        },
         "acceptance": acceptance,
     }
 
@@ -559,7 +691,21 @@ def save_outputs(
         r.quantiles.write_csv(folder / "quantile_returns.csv")
         mt.quantile_summary(r.quantiles, mt.periods_per_year(params.freq_hours)).write_csv(folder / "quantile_summary.csv")
         r.stress.write_csv(folder / "stress_test.csv")
+        r.factor_ic.write_csv(folder / "single_factor_ic.csv")
+        r.yearly.write_csv(folder / "yearly.csv")
     return out_dir
+
+
+# --------------------------------------------------------------------------------------
+# 终端汇总与 Markdown 报告（同一份数据，两种渲染）
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Section:
+    title: str
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    left: tuple[str, ...] = ()  # 左对齐的列，其余右对齐
+    note: str = ""
 
 
 def _fmt(value: Any, digits: int = 4, *, pct: bool = False) -> str:
@@ -572,78 +718,175 @@ def _pass(flag: bool) -> str:
     return "通过" if flag else "未通过"
 
 
-def _headline_table(results: Sequence[OffsetResult], fee: float) -> Table:
-    table = Table(title=f"样本外表现（单边成本 {fee:.2%} + 真实资金费率）", box=None, title_style="bold")
-    for col in ("offset", "样本外区间", "截面数", "RankIC", "IC t", "IC>0", "分层单调", "年化收益", "年化波动", "夏普", "最大回撤", "日均换手"):
-        table.add_column(col, justify="right" if col not in ("offset", "样本外区间", "分层单调") else "left")
+def _headline_section(params: Phase1Params, results: Sequence[OffsetResult]) -> Section:
+    rows = []
     for r in results:
         m = r.metrics
-        table.add_row(
-            str(r.offset_hours),
-            f"{m['oos_start']:%Y-%m-%d} ~ {m['oos_end']:%Y-%m-%d}",
-            f"{m['n_cross_sections']:,}",
-            _fmt(m["mean_rank_ic"]),
-            _fmt(m["ic_t_stat"], 2),
-            _fmt(m["ic_positive_rate"], 1, pct=True),
-            "是" if m["quantile_monotonic"] else "否",
-            _fmt(m["ann_return"], 2, pct=True),
-            _fmt(m["ann_vol"], 1, pct=True),
-            _fmt(m["sharpe"], 2),
-            _fmt(m["max_drawdown"], 2, pct=True),
-            _fmt(m["daily_turnover"], 2, pct=True),
+        rows.append(
+            (
+                str(r.offset_hours),
+                f"{m['oos_start']:%Y-%m-%d} ~ {m['oos_end']:%Y-%m-%d}",
+                f"{m['n_cross_sections']:,}",
+                _fmt(m["mean_rank_ic"]),
+                _fmt(m["ic_t_stat"], 2),
+                _fmt(m["ic_positive_rate"], 1, pct=True),
+                "是" if m["quantile_monotonic"] else "否",
+                _fmt(m["ann_return"], 2, pct=True),
+                _fmt(m["ann_vol"], 1, pct=True),
+                _fmt(m["sharpe"], 2),
+                _fmt(m["max_drawdown"], 2, pct=True),
+                _fmt(m["daily_turnover"], 2, pct=True),
+            )
         )
-    return table
+    return Section(
+        title=f"样本外表现（单边成本 {params.cost.fee_one_way:.2%} + 真实资金费率）",
+        header=("offset", "样本外区间", "截面数", "RankIC", "IC t", "IC>0", "分层单调", "年化收益", "年化波动", "夏普", "最大回撤", "日均换手"),
+        rows=tuple(rows),
+        left=("offset", "样本外区间", "分层单调"),
+        note="IC = 逐截面 Spearman 秩相关；日均换手 = 每期双边权重变动之和 × 每天期数。",
+    )
 
 
-def _cost_table(results: Sequence[OffsetResult]) -> Table:
-    """标的收益 → 扣资金费率 → 再扣摩擦成本 的逐项年化（基准成本档）。"""
-    table = Table(title="收益拆解（年化，基准成本档）", box=None, title_style="bold")
-    for col in ("offset", "标的收益（不含费）", "夏普", "扣资金费率后", "夏普", "再扣摩擦成本后", "夏普", "累计资金费率净收支", "累计摩擦成本"):
-        table.add_column(col, justify="left" if col == "offset" else "right")
+def _cost_section(results: Sequence[OffsetResult]) -> Section:
+    """标的收益 → 扣资金费率 → 再扣摩擦成本 的逐项列示（AGENTS.md 铁律 5）。"""
+    rows = []
     for r in results:
         m = r.metrics
-        table.add_row(
-            str(r.offset_hours),
-            _fmt(m["price_only"]["ann_return"], 2, pct=True),
-            _fmt(m["price_only"]["sharpe"], 2),
-            _fmt(m["after_funding"]["ann_return"], 2, pct=True),
-            _fmt(m["after_funding"]["sharpe"], 2),
-            _fmt(m["ann_return"], 2, pct=True),
-            _fmt(m["sharpe"], 2),
-            _fmt(m["sum_funding_ret"], 2, pct=True),
-            _fmt(m["sum_cost_ret"], 2, pct=True),
+        rows.append(
+            (
+                str(r.offset_hours),
+                _fmt(m["price_only"]["ann_return"], 2, pct=True),
+                _fmt(m["price_only"]["sharpe"], 2),
+                _fmt(m["after_funding"]["ann_return"], 2, pct=True),
+                _fmt(m["after_funding"]["sharpe"], 2),
+                _fmt(m["ann_return"], 2, pct=True),
+                _fmt(m["sharpe"], 2),
+                _fmt(m["sum_funding_ret"], 2, pct=True),
+                _fmt(m["sum_cost_ret"], 2, pct=True),
+                _fmt(m["break_even_cost_one_way"], 3, pct=True),
+                str(m["n_no_rebalance"]),
+            )
         )
-    return table
+    return Section(
+        title="收益拆解（基准成本档）",
+        header=("offset", "标的收益", "夏普", "扣资金费率后", "夏普", "再扣摩擦成本后", "夏普",
+                "累计资金费率付息", "累计摩擦成本", "盈亏平衡单边成本", "未调仓截面"),
+        rows=tuple(rows),
+        left=("offset",),
+        note="年化列为复利年化；累计列为逐期简单加总（付息 / 支出为负贡献）；盈亏平衡 = 扣资金费率后的累计收益 / 累计换手，"
+             "即令净收益为零的单边成本。",
+    )
 
 
-def _quantile_table(results: Sequence[OffsetResult]) -> Table:
-    table = Table(title=f"{N_GROUPS} 组分层年化收益（按分数升序，第 {N_GROUPS} 组分数最高）", box=None, title_style="bold")
-    table.add_column("offset")
-    for i in range(1, N_GROUPS + 1):
-        table.add_column(f"G{i}", justify="right")
-    table.add_column("多空价差（高-低）", justify="right")
+def _leg_section(results: Sequence[OffsetResult]) -> Section:
+    rows = []
     for r in results:
-        values = r.metrics["quantile_ann_return"]
-        table.add_row(str(r.offset_hours), *[_fmt(v, 1, pct=True) for v in values], _fmt(r.metrics["long_short_spread_ann_return"], 1, pct=True))
-    return table
+        for name, label in (("long", "多头"), ("short", "空头")):
+            leg = r.metrics["legs"][name]
+            rows.append(
+                (
+                    str(r.offset_hours),
+                    label,
+                    f"{leg['n_positions']:,}",
+                    _fmt(leg["avg_period_return"], 4, pct=True),
+                    _fmt(leg["avg_period_funding"], 4, pct=True),
+                    _fmt(leg["sum_price_pnl"], 2, pct=True),
+                    _fmt(leg["sum_funding_paid"], 2, pct=True),
+                )
+            )
+    return Section(
+        title="多空两腿拆解",
+        header=("offset", "腿", "持仓次数", "平均每期标的收益", "平均每期资金费率", "累计标的收益", "累计资金费率付息"),
+        rows=tuple(rows),
+        left=("offset", "腿"),
+        note="按目标权重逐期简单加总；累计资金费率付息 > 0 表示该腿净付息（空头腿做空负费率合约时付息）。",
+    )
 
 
-def _stress_table(results: Sequence[OffsetResult]) -> Table:
-    table = Table(title="成本压力测试（夏普 / 最大回撤）", box=None, title_style="bold")
-    table.add_column("offset")
+def _yearly_section(results: Sequence[OffsetResult]) -> Section:
+    rows = [
+        (
+            str(r.offset_hours),
+            str(row["year"]),
+            f"{row['n_periods']:,}",
+            f"{row['price_only_nav']:.3f}x",
+            f"{row['after_funding_nav']:.3f}x",
+            f"{row['net_nav']:.3f}x",
+            _fmt(row["sum_funding_paid"], 2, pct=True),
+            _fmt(row["sum_cost"], 2, pct=True),
+        )
+        for r in results
+        for row in r.yearly.iter_rows(named=True)
+    ]
+    return Section(
+        title="分年度净值倍数（基准成本档）",
+        header=("offset", "年份", "期数", "标的收益", "扣资金费率后", "净值", "Σ资金费率付息", "Σ摩擦成本"),
+        rows=tuple(rows),
+        left=("offset", "年份"),
+        note="倍数为该 UTC 自然年内的复利净值（期初 = 1）；Σ 为逐期简单加总。",
+    )
+
+
+def _quantile_section(results: Sequence[OffsetResult]) -> Section:
+    rows = [
+        (
+            str(r.offset_hours),
+            *[_fmt(v, 1, pct=True) for v in r.metrics["quantile_ann_return"]],
+            _fmt(r.metrics["long_short_spread_ann_return"], 1, pct=True),
+        )
+        for r in results
+    ]
+    return Section(
+        title=f"{N_GROUPS} 组分层年化收益（第 {N_GROUPS} 组分数最高）",
+        header=("offset", *[f"G{i}" for i in range(1, N_GROUPS + 1)], "多空价差（高-低）"),
+        rows=tuple(rows),
+        left=("offset",),
+        note="按样本外分数在币池内升序分组；收益为标的收益率（未扣资金费率与成本）的均值 × 每年期数。",
+    )
+
+
+def _stress_section(results: Sequence[OffsetResult]) -> Section:
     levels = sorted({float(c) for r in results for c in r.stress["cost_one_way"].to_list()})
-    for c in levels:
-        table.add_column(f"{c:.2%}", justify="right")
+    rows = []
     for r in results:
         cells = []
         for c in levels:
             row = r.stress.filter(pl.col("cost_one_way") == c).row(0, named=True)
             cells.append(f"{_fmt(row['sharpe'], 2)} / {_fmt(row['max_drawdown'], 1, pct=True)}")
-        table.add_row(str(r.offset_hours), *cells)
-    return table
+        rows.append((str(r.offset_hours), *cells))
+    return Section(
+        title="成本压力测试（夏普 / 最大回撤）",
+        header=("offset", *[f"{c:.2%}" for c in levels]),
+        rows=tuple(rows),
+        left=("offset",),
+        note="各档单边成本均已扣除真实资金费率。",
+    )
 
 
-def _acceptance_table(summary: dict[str, Any]) -> Table:
+def _factor_ic_section(results: Sequence[OffsetResult]) -> Section:
+    """单因子逐截面 RankIC：按第一个相位的 IC 降序排列各因子。"""
+    first = results[0].factor_ic.sort("mean_rank_ic", descending=True)
+    header: tuple[str, ...] = ("因子", "组")
+    for r in results:
+        header += (f"IC (offset {r.offset_hours})", "IC t", "对资金费率 IC")
+    tables = {r.offset_hours: {row["name"]: row for row in r.factor_ic.iter_rows(named=True)} for r in results}
+    rows = []
+    for name in first["name"]:
+        cells = [name, tables[results[0].offset_hours][name]["group"]]
+        for r in results:
+            row = tables[r.offset_hours][name]
+            cells += [_fmt(row["mean_rank_ic"]), _fmt(row["ic_t_stat"], 1), _fmt(row["mean_rank_ic_vs_funding"])]
+        rows.append(tuple(cells))
+    return Section(
+        title="单因子逐截面 RankIC（全样本，含训练期，仅作描述）",
+        header=header,
+        rows=tuple(rows),
+        left=("因子", "组"),
+        note="对象为 8H 执行收益率（IC）与持仓期累计资金费率（对资金费率 IC）；不参与训练与选币。",
+    )
+
+
+def _acceptance_section(summary: dict[str, Any]) -> Section:
     labels = {
         "rank_ic_ge_0.025_all_offsets": "全历史滚动样本外平均 RankIC ≥ 0.025（各相位）",
         "quantile_monotonic_all_offsets": "五组分层收益单调递增（各相位）",
@@ -652,29 +895,47 @@ def _acceptance_table(summary: dict[str, Any]) -> Table:
         "positive_sharpe_all_offsets": "offset=0 与 offset=4 均为正夏普",
         "trend_consistent": "两个相位趋势一致（日收益相关系数 > 0）",
     }
-    table = Table(title="阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）", box=None, title_style="bold")
-    table.add_column("门槛")
-    table.add_column("结果", justify="right")
+    rows = []
     for key, label in labels.items():
-        value = summary["acceptance"][key]
-        note = _pass(bool(value))
-        if key == "trend_consistent":
-            corr = summary["trend_daily_return_correlation"]
-            note = f"{_pass(bool(value))}（日收益相关系数 {_fmt(corr, 3)}）"
-        table.add_row(label, note)
-    table.add_row("总体（未含防泄露单测，见 pytest）", _pass(bool(summary["acceptance"]["passed"])))
+        flag = bool(summary["acceptance"][key])
+        note = _fmt(summary["trend_daily_return_correlation"], 3) if key == "trend_consistent" else ""
+        rows.append((label, _pass(flag), note))
+    rows.append(("总体（第 2、3 条）", _pass(bool(summary["acceptance"]["passed"])), ""))
+    return Section(
+        title="阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）",
+        header=("门槛", "结果", "备注"),
+        rows=tuple(rows),
+        left=("门槛",),
+        note="第 1 条（防泄露与账务单元测试全绿）由 pytest 判定，不在此表内。",
+    )
+
+
+def report_sections(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> list[Section]:
+    """终端汇总与 Markdown 报告共用的各张表。"""
+    return [
+        _headline_section(params, results),
+        _cost_section(results),
+        _leg_section(results),
+        _yearly_section(results),
+        _quantile_section(results),
+        _stress_section(results),
+        _factor_ic_section(results),
+        _acceptance_section(summary),
+    ]
+
+
+def _rich_table(section: Section) -> Table:
+    table = Table(title=section.title, box=None, title_style="bold")
+    for col in section.header:
+        table.add_column(col, justify="left" if col in section.left else "right", overflow="fold")
+    for row in section.rows:
+        table.add_row(*row)
     return table
 
 
 def render_summary(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> list[Table]:
-    fee = params.cost.fee_one_way
-    return [
-        _headline_table(results, fee),
-        _cost_table(results),
-        _quantile_table(results),
-        _stress_table(results),
-        _acceptance_table(summary),
-    ]
+    """终端汇总用的 rich 表格。"""
+    return [_rich_table(section) for section in report_sections(params, results, summary)]
 
 
 def _md_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -685,54 +946,6 @@ def _md_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> str:
     """与终端汇总同内容的 Markdown 报告。"""
-    fee = params.cost.fee_one_way
-    head = [
-        (
-            str(r.offset_hours), f"{r.metrics['oos_start']:%Y-%m-%d} ~ {r.metrics['oos_end']:%Y-%m-%d}",
-            f"{r.metrics['n_cross_sections']:,}", _fmt(r.metrics["mean_rank_ic"]), _fmt(r.metrics["icir_annualized"], 2),
-            _fmt(r.metrics["ic_t_stat"], 2), "是" if r.metrics["quantile_monotonic"] else "否",
-            _fmt(r.metrics["ann_return"], 2, pct=True), _fmt(r.metrics["ann_vol"], 1, pct=True),
-            _fmt(r.metrics["sharpe"], 2), _fmt(r.metrics["max_drawdown"], 2, pct=True),
-            _fmt(r.metrics["daily_turnover"], 2, pct=True),
-        )
-        for r in results
-    ]
-    cost = [
-        (
-            str(r.offset_hours), _fmt(r.metrics["price_only"]["ann_return"], 2, pct=True), _fmt(r.metrics["price_only"]["sharpe"], 2),
-            _fmt(r.metrics["after_funding"]["ann_return"], 2, pct=True), _fmt(r.metrics["after_funding"]["sharpe"], 2),
-            _fmt(r.metrics["ann_return"], 2, pct=True), _fmt(r.metrics["sharpe"], 2),
-            _fmt(r.metrics["sum_funding_ret"], 2, pct=True), _fmt(r.metrics["sum_cost_ret"], 2, pct=True),
-        )
-        for r in results
-    ]
-    quant = [
-        (str(r.offset_hours), *[_fmt(v, 1, pct=True) for v in r.metrics["quantile_ann_return"]],
-         _fmt(r.metrics["long_short_spread_ann_return"], 1, pct=True))
-        for r in results
-    ]
-    levels = sorted({float(c) for r in results for c in r.stress["cost_one_way"].to_list()})
-    stress_rows = []
-    for r in results:
-        cells = []
-        for c in levels:
-            row = r.stress.filter(pl.col("cost_one_way") == c).row(0, named=True)
-            cells.append(f"{_fmt(row['sharpe'], 2)} / {_fmt(row['max_drawdown'], 1, pct=True)}")
-        stress_rows.append((str(r.offset_hours), *cells))
-    flags = {
-        "rank_ic_ge_0.025_all_offsets": "平均 RankIC ≥ 0.025（各相位）",
-        "quantile_monotonic_all_offsets": "五组分层收益单调递增（各相位）",
-        "sharpe_ge_1.5_all_offsets": "夏普 ≥ 1.5（各相位）",
-        "max_drawdown_within_20pct_all_offsets": "最大回撤 ≤ 20%（各相位）",
-        "positive_sharpe_all_offsets": "两个相位均为正夏普",
-        "trend_consistent": "两个相位趋势一致（日收益相关系数 > 0）",
-    }
-    accept = [
-        (label, _pass(bool(summary["acceptance"][key])),
-         _fmt(summary["trend_daily_return_correlation"], 3) if key == "trend_consistent" else "")
-        for key, label in flags.items()
-    ]
-    accept.append(("总体（未含防泄露单测，见 pytest）", _pass(bool(summary["acceptance"]["passed"])), ""))
     if summary.get("smoke"):
         data_line = "**合成面板（冒烟测试，指标无实际意义）**"
     else:
@@ -745,34 +958,13 @@ def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summ
         f"- 调仓周期 {params.freq_hours}H，相位 {list(params.offsets)}；评估区间 {params.eval_start:%Y-%m-%d} ~ {params.eval_end:%Y-%m-%d}（UTC）",
         f"- 模型：{params.model.name} / {params.model.lgbm.objective}，{params.model.lgbm.n_estimators} 轮，"
         f"训练窗 {params.splitter.train_months} 月 + 隔离 {params.splitter.embargo_hours}h + 测试 {params.splitter.test_months} 月",
-        "",
-        f"## 样本外表现（单边成本 {fee:.2%} + 真实资金费率）",
-        "",
-        _md_table(
-            ("offset", "样本外区间", "截面数", "RankIC", "ICIR(年化)", "IC t", "分层单调", "年化收益", "年化波动", "夏普", "最大回撤", "日均换手"),
-            head,
-        ),
-        "",
-        "## 收益拆解（年化；累计列为逐期简单加总）",
-        "",
-        _md_table(
-            ("offset", "标的收益", "夏普", "扣资金费率后", "夏普", "再扣摩擦成本后", "夏普", "累计资金费率净收支", "累计摩擦成本"),
-            cost,
-        ),
-        "",
-        f"## {N_GROUPS} 组分层年化收益（第 {N_GROUPS} 组分数最高）",
-        "",
-        _md_table(("offset", *[f"G{i}" for i in range(1, N_GROUPS + 1)], "多空价差（高-低）"), quant),
-        "",
-        "## 成本压力测试（夏普 / 最大回撤）",
-        "",
-        _md_table(("offset", *[f"{c:.2%}" for c in levels]), stress_rows),
-        "",
-        "## 阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）",
-        "",
-        _md_table(("门槛", "结果", "备注"), accept),
-        "",
     ]
+    for section in report_sections(params, results, summary):
+        parts += ["", f"## {section.title}", ""]
+        if section.note:
+            parts += [section.note, ""]
+        parts.append(_md_table(section.header, section.rows))
+    parts.append("")
     return "\n".join(parts)
 
 
@@ -842,3 +1034,4 @@ def run_phase1(
         con.print(f"报告已写入 {out_dir}")
         summary["output_dir"] = str(out_dir)
     return summary
+
