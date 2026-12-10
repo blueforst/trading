@@ -35,6 +35,21 @@ uv run python scripts/compare_runs.py --gate1 passed --gate1-note "uv run pytest
 
 （按时间倒序追加）
 
+### 2026-12-11 — 阶段三 Crypto-STF 受控实验（留档：Run 1 已完成，Run 2 与横向对比进行中）
+
+- 依据：`docs/PHASE3_STF_SPEC.md` 与 `docs/TASK_BRIEF_PHASE3.md`（任务包原样归位）。本条是 Run 1 完成时的留档记录；Run 2 与横向对比报告完成后，在本条位置补全为完整的收工记录。
+- 已完成的工程内容：裁判层两项获批修复（`cap_weights` 全部触顶时取上限、`turnover` 固定求和顺序）；运行汇总新增 realized BTC beta 与五组分层中位数；宏观日线（QQQ / DXY / VIX，交易日 D 22:00 UTC 才可见）与体检汇总 `reports/macro_health/`；`src/dl/`（序列数据集、Crypto-STF 模型、损失、Stage 1 预训练、训练循环）与 `src/phase3.py`；强制防泄露闸门 `tests/test_phase3_anti_leakage.py`。**没有缩减模型，没有调整任何超参，没有改动标签与回测口径。**
+- Run 1（`p3_stf_s2_only`，纯 Stage 2）：12 折，样本外 2023-12 ~ 2026-11，相位 0 / 12，各 1,095 个截面；用时 44 分钟，显存峰值 964 MiB。
+
+| 相位 | 净 RankIC | 价格 RankIC | 标的年化 | 扣资金费率后夏普 | 净年化 | 净夏普 | 最大回撤 | 日均换手 | Σ资金费率付息 | Σ摩擦成本 | realized BTC beta | Gate 2 | Gate 3 |
+| :--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | :--- |
+| 0 | 0.0937 | 0.1020 | 8.3% | -0.23 | -22.3% | -0.36 | -60.3% | 19.7% | 82.4% | -17.2% | -0.113 | 未通过 | 未通过 |
+| 12 | 0.0952 | 0.1031 | 15.3% | -0.12 | -18.1% | -0.26 | -64.3% | 19.6% | 85.3% | -17.2% | -0.084 | 未通过 | 未通过 |
+
+- 汇总已入库 `reports/p3_stf_s2_only/`，明细与检查点在本地 `outputs/p3_stf_s2_only/`（不入库）。
+- 测试：`uv run pytest -q` → 411 passed，另有 1 条暂不运行（它核对入库的阶段三横向对比报告，报告要等 Run 2 完成后生成）。
+- 待办：Run 2（`p3_stf_pretrain_s1s2`，每折 Stage 1 + Stage 2）→ `reports/phase3_stf_ablation/` 横向对比 → 补全收工记录。
+
 ### 2026-12-10 — 阶段一 v2 受控消融实验（Exp A~E）与验收判定
 
 - 依据：`docs/PHASE1_V2_SPEC.md` 与 `docs/TASK_BRIEF_V2.md`（任务包原样归位）。按规格书的停机规则，跑完 5 组实验并生成横向对比报告即收工：**没有追加第 6 组实验，没有调整任何 LightGBM 超参，没有新增因子，没有下调基准成本，没有重跑基线**。
