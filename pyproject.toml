@@ -35,7 +35,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "tests"]
 addopts = "-ra"
 filterwarnings = [
     "ignore::DeprecationWarning",

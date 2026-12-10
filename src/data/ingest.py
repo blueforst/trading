@@ -474,36 +474,47 @@ class IngestSummary:
         )
 
 
-def plan_job(
+def plan_jobs(
     cfg: IngestConfig,
     symbol: str,
     months: list[tuple[int, int]] | None,
     prev: dict[str, Any] | None,
-) -> tuple[IngestJob | None, str]:
-    """规划单个合约的下载任务，返回 ``(任务, 跳过原因)``。
+) -> tuple[list[IngestJob], str]:
+    """规划单个合约的下载任务，返回 ``(任务列表, 跳过原因)``。
 
     * ``months`` 为归档桶里实际存在的月度归档（None 表示列举失败或关闭裁剪，退化为不裁剪）；
     * 起点裁剪到第一个有归档的月份；
     * 若最后一个归档早于上个月，视为已下架，截止到最后一个归档月份的末尾；
-    * 断点续传：上次数据已覆盖到 ``end - fresh_hours`` 则跳过；否则从上次结束所在月份的月初起增量拉取。
+    * 断点续传（上次已覆盖 ``[prev.start, prev.end]``）：
+      - 配置起点更早时补拉更早的历史段（回补历史）；
+      - 上次终点距下载终点超过 ``fresh_hours`` 时，从上次终点所在月份的月初起补拉增量；
+      - 两者都不需要则跳过（``up_to_date``）。
     """
     start, end = cfg.start, cfg.end
     if months is not None:
         in_range = [m for m in months if month_of(start) <= m <= month_of(end)]
         if not in_range:
-            return None, "no_archive_in_range"
+            return [], "no_archive_in_range"
         start = max(start, month_start(*in_range[0]))
         if in_range[-1] < previous_month(*month_of(end)):
             end = min(end, month_end_hour(*in_range[-1]))
-    if prev and prev.get("ok") and prev.get("end") and not cfg.force:
-        prev_end = parse_utc(prev["end"])
-        if prev_end is not None:
-            if prev_end >= end - timedelta(hours=cfg.fresh_hours):
-                return None, "up_to_date"
-            start = max(start, month_start(prev_end.year, prev_end.month))
     if start > end:
-        return None, "empty_window"
-    return IngestJob(symbol=symbol, start=start, end=end), ""
+        return [], "empty_window"
+    prev_start = prev_end = None
+    if prev and prev.get("ok") and not cfg.force:
+        prev_start, prev_end = parse_utc(prev.get("start")), parse_utc(prev.get("end"))
+    if prev_start is None or prev_end is None:
+        return [IngestJob(symbol=symbol, start=start, end=end)], ""
+    jobs: list[IngestJob] = []
+    if start < prev_start:  # 回补历史：配置起点早于已覆盖起点
+        jobs.append(IngestJob(symbol=symbol, start=start, end=min(end, prev_start - timedelta(hours=1))))
+    if prev_end < end - timedelta(hours=cfg.fresh_hours):  # 补增量：月度归档可能晚发布，从上次终点所在月份月初重拉
+        tail_start = max(start, month_start(prev_end.year, prev_end.month))
+        if tail_start <= end:
+            jobs.append(IngestJob(symbol=symbol, start=tail_start, end=end))
+    if not jobs:
+        return [], "up_to_date"
+    return jobs, ""
 
 
 class Ingestor:
@@ -580,11 +591,20 @@ class Ingestor:
         """返回 ``(kind, 状态记录)``，kind ∈ ok / skipped / failed。"""
         now = datetime.now(UTC).isoformat()
         months = self._month_lister(meta.vision_symbol)
-        job, reason = plan_job(self.cfg, meta.symbol, months, prev)
-        if job is None:
+        jobs, reason = plan_jobs(self.cfg, meta.symbol, months, prev)
+        if not jobs:
             return "skipped", {**(prev or {}), "ok": True, "status": reason, "updated_at": now}
+        rows = 0
+        resume = bool(prev and prev.get("ok") and not self.cfg.force)
+        covered: list[datetime] = []
+        job_ends: list[datetime] = []
         try:
-            rows, end_ts = self._download(job)
+            for job in jobs:
+                job_rows, job_end = self._download(job)
+                rows += job_rows
+                covered.append(job.start)
+                if job_end is not None:
+                    job_ends.append(job_end)
         except Exception as e:
             return "failed", {
                 **(prev or {}),
@@ -593,13 +613,16 @@ class Ingestor:
                 "detail": f"{type(e).__name__}: {e}"[:500],
                 "updated_at": now,
             }
+        if resume:  # 续传：已覆盖区间 = 原有区间 ∪ 本次下载区间
+            covered += [ts for ts in (parse_utc(prev.get("start")), parse_utc(prev.get("end"))) if ts is not None]
+            job_ends += [ts for ts in (parse_utc(prev.get("end")),) if ts is not None]
         record = {
             **(prev or {}),
             "ok": True,
             "status": "ok" if rows > 0 else "empty",
             "rows": rows,
-            "start": job.start.isoformat(),
-            "end": end_ts.isoformat() if end_ts is not None else None,
+            "start": min(covered).isoformat(),
+            "end": max(job_ends).isoformat() if job_ends else None,
             "updated_at": now,
         }
         return ("ok" if rows > 0 else "skipped"), record

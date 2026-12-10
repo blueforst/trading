@@ -44,66 +44,77 @@ class TestSymbolHelpers:
         assert ig.symbol_id_to_symbol("BTCUSDT_") is None
 
 
-class TestPlanJob:
+class TestPlanJobs:
     MONTHS = [(y, m) for y in range(2022, 2027) for m in range(1, 13) if (2022, 12) <= (y, m) <= (2026, 11)]
+
+    @staticmethod
+    def _one(cfg, months, prev=None):
+        jobs, reason = ig.plan_jobs(cfg, "X", months, prev)
+        assert reason == "" and len(jobs) == 1
+        return jobs[0]
 
     def test_start_trimmed_to_first_archive_month(self):
         cfg = _cfg(Path("x"))
-        months = [(2024, 3)] + [m for m in self.MONTHS if m > (2024, 3)]
-        job, reason = ig.plan_job(cfg, "X", months, None)
-        assert reason == "" and job is not None
+        job = self._one(cfg, [(2024, 3)] + [m for m in self.MONTHS if m > (2024, 3)])
+        assert job.symbol == "X"
         assert job.start == dt.datetime(2024, 3, 1, tzinfo=UTC)
         assert job.end == cfg.end
 
     def test_delisted_symbol_ends_at_last_archive_month(self):
-        cfg = _cfg(Path("x"))
-        job, _ = ig.plan_job(cfg, "X", [(2023, 5), (2023, 6), (2024, 9)], None)
-        assert job is not None
+        job = self._one(_cfg(Path("x")), [(2023, 5), (2023, 6), (2024, 9)])
         assert job.start == dt.datetime(2023, 5, 1, tzinfo=UTC)
         assert job.end == dt.datetime(2024, 9, 30, 23, tzinfo=UTC)
 
     def test_recently_delisted_keeps_current_range(self):
-        cfg = _cfg(Path("x"))
-        job, _ = ig.plan_job(cfg, "X", [(2026, 11)], None)
-        assert job is not None and job.end == cfg.end
+        job = self._one(_cfg(Path("x")), [(2026, 11)])
+        assert job.end == _cfg(Path("x")).end
 
     def test_no_archive_in_range(self):
         cfg = _cfg(Path("x"))
-        assert ig.plan_job(cfg, "X", [(2021, 5)], None) == (None, "no_archive_in_range")
-        assert ig.plan_job(cfg, "X", [], None) == (None, "no_archive_in_range")
+        assert ig.plan_jobs(cfg, "X", [(2021, 5)], None) == ([], "no_archive_in_range")
+        assert ig.plan_jobs(cfg, "X", [], None) == ([], "no_archive_in_range")
 
     def test_listing_unavailable_disables_trimming(self):
-        cfg = _cfg(Path("x"))
-        job, _ = ig.plan_job(cfg, "X", None, None)
-        assert job is not None and job.start == cfg.start and job.end == cfg.end
+        job = self._one(_cfg(Path("x")), None)
+        assert job.start == _cfg(Path("x")).start and job.end == _cfg(Path("x")).end
 
     def test_resume_from_month_start_of_previous_end(self):
-        cfg = _cfg(Path("x"))
-        prev = {"ok": True, "end": "2026-11-05T10:00:00+00:00"}
-        job, reason = ig.plan_job(cfg, "X", self.MONTHS, prev)
-        assert job is not None
+        prev = {"ok": True, "start": "2022-12-01T00:00:00+00:00", "end": "2026-11-05T10:00:00+00:00"}
+        job = self._one(_cfg(Path("x")), self.MONTHS, prev)
         assert job.start == dt.datetime(2026, 11, 1, tzinfo=UTC)
 
     def test_fresh_data_is_up_to_date(self):
-        cfg = _cfg(Path("x"), fresh_hours=24)
-        prev = {"ok": True, "end": "2026-12-09T23:00:00+00:00"}
-        assert ig.plan_job(cfg, "X", self.MONTHS, prev) == (None, "up_to_date")
+        prev = {"ok": True, "start": "2022-12-01T00:00:00+00:00", "end": "2026-12-09T23:00:00+00:00"}
+        assert ig.plan_jobs(_cfg(Path("x")), "X", self.MONTHS, prev) == ([], "up_to_date")
+
+    def test_backfills_earlier_history_when_config_start_moves_back(self):
+        prev = {"ok": True, "start": "2024-03-01T00:00:00+00:00", "end": "2026-12-09T23:00:00+00:00"}
+        jobs, reason = ig.plan_jobs(_cfg(Path("x")), "X", self.MONTHS, prev)
+        assert reason == "" and len(jobs) == 1  # 数据已最新，只回补更早的历史
+        assert jobs[0].start == dt.datetime(2022, 12, 1, tzinfo=UTC)
+        assert jobs[0].end == dt.datetime(2024, 2, 29, 23, tzinfo=UTC)
+
+    def test_backfill_and_incremental_together(self):
+        prev = {"ok": True, "start": "2024-03-01T00:00:00+00:00", "end": "2026-11-05T10:00:00+00:00"}
+        jobs, _ = ig.plan_jobs(_cfg(Path("x")), "X", self.MONTHS, prev)
+        assert [(j.start, j.end) for j in jobs] == [
+            (dt.datetime(2022, 12, 1, tzinfo=UTC), dt.datetime(2024, 2, 29, 23, tzinfo=UTC)),
+            (dt.datetime(2026, 11, 1, tzinfo=UTC), _cfg(Path("x")).end),
+        ]
 
     def test_delisted_symbol_already_complete_is_up_to_date(self):
-        cfg = _cfg(Path("x"))
-        prev = {"ok": True, "end": "2024-09-30T23:00:00+00:00"}
-        assert ig.plan_job(cfg, "X", [(2023, 5), (2024, 9)], prev) == (None, "up_to_date")
+        prev = {"ok": True, "start": "2023-05-01T00:00:00+00:00", "end": "2024-09-30T23:00:00+00:00"}
+        assert ig.plan_jobs(_cfg(Path("x")), "X", [(2023, 5), (2024, 9)], prev) == ([], "up_to_date")
 
     def test_force_ignores_previous_status(self):
         cfg = _cfg(Path("x"), force=True)
-        prev = {"ok": True, "end": "2026-12-09T23:00:00+00:00"}
-        job, _ = ig.plan_job(cfg, "X", self.MONTHS, prev)
-        assert job is not None and job.start == cfg.start
+        prev = {"ok": True, "start": "2024-03-01T00:00:00+00:00", "end": "2026-12-09T23:00:00+00:00"}
+        job = self._one(cfg, self.MONTHS, prev)
+        assert job.start == cfg.start and job.end == cfg.end
 
     def test_failed_previous_run_is_retried(self):
-        cfg = _cfg(Path("x"))
-        job, _ = ig.plan_job(cfg, "X", [(2026, 11)], {"ok": False, "end": "2026-11-30T23:00:00+00:00"})
-        assert job is not None and job.start == dt.datetime(2026, 11, 1, tzinfo=UTC)
+        job = self._one(_cfg(Path("x")), [(2026, 11)], {"ok": False, "start": None, "end": None})
+        assert job.start == dt.datetime(2026, 11, 1, tzinfo=UTC)
 
 
 class TestDiscoverSymbols:
@@ -204,7 +215,12 @@ class TestIngestorOffline:
                 {
                     "version": 1,
                     "symbols": {
-                        "AAA/USDT:USDT": {"ok": True, "status": "ok", "end": "2026-10-20T10:00:00+00:00"}
+                        "AAA/USDT:USDT": {
+                            "ok": True,
+                            "status": "ok",
+                            "start": "2024-03-01T00:00:00+00:00",
+                            "end": "2026-10-20T10:00:00+00:00",
+                        }
                     },
                 }
             ),
@@ -213,6 +229,33 @@ class TestIngestorOffline:
         summary = ingestor.run()
         assert summary.n_downloaded == 1
         assert calls[0][1] == dt.datetime(2026, 10, 1, tzinfo=UTC)  # 从上次结束所在月份的月初增量拉取
+
+    def test_backfill_downloads_only_missing_head(self, tmp_path):
+        archives = {"AAA/USDT:USDT": [(2024, 3), (2026, 11)]}
+        ingestor, calls = self._make(tmp_path, archives)
+        ingestor.status_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "symbols": {
+                        "AAA/USDT:USDT": {
+                            "ok": True,
+                            "status": "ok",
+                            "start": "2024-06-01T00:00:00+00:00",
+                            "end": "2026-12-09T23:00:00+00:00",  # 已是最新
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        summary = ingestor.run()
+        assert summary.n_downloaded == 1 and len(calls) == 1
+        assert calls[0][1] == dt.datetime(2024, 3, 1, tzinfo=UTC)  # 只回补 2024-03 ~ 2024-05
+        assert calls[0][2] == dt.datetime(2024, 5, 31, 23, tzinfo=UTC)
+        record = json.loads((tmp_path / "ingest_status.json").read_text(encoding="utf-8"))["symbols"]["AAA/USDT:USDT"]
+        assert record["start"] == "2024-03-01T00:00:00+00:00"
+        assert record["end"] == "2026-12-09T23:00:00+00:00"  # 原有终点保持不变
 
     def test_download_failure_is_recorded(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ig.time, "sleep", lambda seconds: None)  # 重试退避不真正等待
