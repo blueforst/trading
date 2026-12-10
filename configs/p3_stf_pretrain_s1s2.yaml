@@ -1,0 +1,117 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段三 P3-Run2：每折 Stage 1 全市场 Masked Patch 预训练 + Stage 2 多任务微调，12 折（docs/PHASE3_STF_SPEC.md 第 4~5 节）
+# 与 P3-Run1（p3_stf_s2_only.yaml）之间只有两个键不同：run.name 与 phase3.pretrain.enabled，用来量化千万级无标注预训练的纯增量。
+# 本文件不做任何搜参；除 run.name 与 pretrain.enabled 外请勿单独改动本文件的任何键。
+# 运行：uv run python scripts/run_phase3.py --config configs/p3_stf_pretrain_s1s2.yaml --run-id p3_stf_pretrain_s1s2
+#       （中断后加 --resume：已完成的折直接读检查点与样本外预测，不重训）
+#       uv run python scripts/run_phase3.py --smoke-test --config configs/p3_stf_pretrain_s1s2.yaml   # 合成面板 20 币、T=64、2 轮、2 折
+# ==============================================================================
+
+run:
+  name: p3_stf_pretrain_s1s2
+  seed: 42
+  output_dir: outputs            # 全部产物（明细 + 汇总 + 检查点）输出到 outputs/<run_id>/（不入库）
+  reports_dir: reports           # 运行汇总（summary.md / summary.json / config_snapshot.yaml）另存到 reports/<run_id>/，随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  # 面板起点比评估起点早一个月作预热（上市时长、30 日成交额、168 小时窗口都需要历史）。
+  start: "2022-11-01"
+  # 评估（训练 + 样本外回测）起点；首个样本外测试窗 = eval_start + phase3.splitter.train_months（2022-12 + 12 月 = 2023-12）。
+  eval_start: "2022-12-01"
+  # 样本外终点按规格书锁定为 2026-11-30 的最后一小时（12 折 × 3 个月，与阶段一基线相同）。
+  # 阶段一的各份配置写的是 end: null（= 上一个完整自然月），它们在 2026-12 运行时解析到的正是这一时刻；
+  # 这里写实是为了让受控实验矩阵不随运行日期漂移（否则以后重跑会多出新的折，无法与阶段一同窗口对比）。
+  end: "2026-11-30 23:00"
+
+# 宏观状态（docs/PHASE3_STF_SPEC.md 第 1 节）。数据由 scripts/build_macro.py 拉取并落盘，训练时只读本地文件。
+macro:
+  file: data/macro/macro_daily.parquet   # QQQ / DXY / VIX 日线（原始行情 + 清洗后的状态），不入库
+  start: "2022-08-01"                    # 2022-08-01 ~ 面板终点，预留 60 个交易日预热
+  end: null                              # null = 与 data.end 相同（面板终点）
+  tickers: {QQQ: QQQ, DXY: DX-Y.NYB, VIX: "^VIX"}
+  available_hour_utc: 22                 # 交易日 D 的日线仅在 D 22:00:00 UTC 及之后的 1H K 线上可见
+  z_window_days: 60                      # 滚动 Z-Score 的交易日窗口（含当日，ddof=1）
+  z_clip: 5.0                            # Z-Score 裁剪到 ±5
+  proxy: null                            # 拉取用的代理，如 "http://127.0.0.1:7897"；null = 不设置（可用 --proxy 覆盖）
+
+judge:                           # 与阶段一 v2 的 Exp E（p1v2_expE_net_24h_ema.yaml）逐项相同的裁判层口径
+  freq_hours: 24                 # 调仓周期 24H：模型在 offset=0 与 offset=12 的 24H 截面上取分
+  hold_hours: 24                 # 主头持有期 = 调仓周期
+  exec_price: open               # t+1 开盘建仓、t+1+24h 开盘平仓
+  universe:
+    min_list_bars: 720
+    adv_window_bars: 720
+    min_adv_usd: 20000000
+    top_n: 60                    # N_max = 60
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  label:
+    vol_window_bars: 168
+    eps: 1.0e-8
+    target_mode: net_funding     # 主头 / 辅头都预测资金费率后净收益的截面 RankNorm 标签（裁判层 labels.add_rank_labels）
+  cost:
+    fee_one_way: 0.0008          # 基准单边成本；压力测试 0.05% / 0.10% / 0.15%
+    stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  portfolio:
+    k: 10
+    enter_k: 10
+    exit_k: 20
+    weighting: inv_vol
+    max_abs_weight: 0.10
+    long_gross: 0.5
+    short_gross: 0.5
+    score_ema_alpha: 0.5         # 信号 EMA 平滑，与 Exp E 相同
+
+phase3:                          # 时空多任务模型（实验层 src/dl/）
+  offsets: [0, 12]               # 评估相位：同一批 12 折模型在这两个 24H 截面序列上分别取分、分别回测
+  seq_len: 168                   # T = 168 小时
+  n_symbols_max: 60              # N_max
+  aux_horizons: [8, 72]          # 辅助收益头的持有期（主头 24H）
+  splitter:                      # 季度滚动 + 带上限的扩展窗（docs/PHASE3_STF_SPEC.md 2.2）
+    train_months: 12             # 首折训练窗 12 个月，之后每折扩展 3 个月
+    max_train_months: 36         # 最多 36 个月
+    test_months: 3
+    step_months: 3
+    embargo_hours: 72            # 辅助头覆盖未来 72H：训练样本的时间戳 <= test_start − 72h，且标签右端 < test_start
+  sample:
+    train_stride_hours: 2        # 全小时滑动采样的步长（每 2 小时一个截面；1 = 逐小时）
+    valid_fraction: 0.1          # 训练窗时间尾部 10% 的截面作验证集
+    valid_gap_hours: 72          # 训练段与验证段之间的隔离
+    decay_half_life_days: 180    # 指数时间衰减 w(t) = exp(−ln2 · (train_end − t) / 180 天)
+  model:                         # docs/PHASE3_STF_SPEC.md 第 3 节（逐项照录；按这些维度实际约 74 万参数）
+    patch_len: 8
+    stride: 4                    # P = (168 − 8) / 4 + 1 = 41 个 Patch
+    d_model: 128
+    n_heads: 4
+    dim_ff: 256
+    dropout: 0.15
+    n_temporal_layers: 3
+    n_xs_layers: 2
+    film_hidden: 64
+  loss:
+    huber_delta: 1.0
+    net_huber_weight: 0.5        # 收益类头：NegPearsonIC + 0.5 × Huber
+    head_weights: [1.0, 0.25, 0.25, 0.20, 0.20]   # 依次为 net_24h / net_8h / net_72h / vol_24h / fund_24h
+  train:                         # Stage 2。规格书给定：micro_batch_size、grad_accum_steps、amp_dtype、encoder_lr_mult；
+    max_epochs: 8                # 其余为工程侧先验定值（每 epoch 跨 12 折约 8.5 分钟 → 最坏约 70 分钟）
+    patience: 3                  # 验证集 24H 净 RankIC 连续 3 轮没有提升即早停
+    micro_batch_size: 8
+    grad_accum_steps: 4          # 等效 B = 32 个截面
+    lr: 1.0e-3
+    weight_decay: 0.01
+    warmup_ratio: 0.1            # 线性预热（占总步数 10%）+ 余弦退火
+    grad_clip: 1.0
+    amp_dtype: fp16              # fp16（RTX 3060）| bf16（L4 / A100）| fp32
+    encoder_lr_mult: 0.3         # 仅当载入了 Stage 1 预训练的编码器时生效
+  pretrain:                      # Stage 1：全市场 Masked Patch 预训练（本实验关闭）
+    enabled: true
+    stride_hours: 4
+    epochs: 3                    # 每折每轮把采样池（训练范围内全部合约、步长 4h）完整过一遍
+    mask_ratio: 0.35
+    lr: 1.0e-3
+    weight_decay: 0.01
+    warmup_ratio: 0.1
+    grad_clip: 1.0
+    huber_delta: 1.0

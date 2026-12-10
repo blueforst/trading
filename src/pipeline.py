@@ -13,6 +13,7 @@ import json
 import math
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -64,6 +65,14 @@ FOLD_SCHEMA: dict[str, pl.DataType] = {
 FOLD_DETAIL_COLS: tuple[str, ...] = (
     "fold", "test_start", "test_end", "n_train", "n_test", "n_trees", "test_rank_ic", "test_net_rank_ic"
 )
+FOLD_HIDDEN_COLS: tuple[str, ...] = (
+    "train_start", "train_end", "n_test_valid", "best_iteration", "elapsed_sec",
+)  # 逐折明细里不写进运行汇总的过程列（FOLD_SCHEMA 去掉它们即 FOLD_DETAIL_COLS）
+
+
+def fold_details(folds: pl.DataFrame) -> pl.DataFrame:
+    """写进运行汇总的逐折明细：去掉过程列，其余列全部保留（阶段三的折表有它自己的列，同样适用）。"""
+    return folds.drop([col for col in FOLD_HIDDEN_COLS if col in folds.columns])
 
 
 # --------------------------------------------------------------------------------------
@@ -470,13 +479,89 @@ def yearly_table(ledger: pl.DataFrame, fee: float) -> pl.DataFrame:
     )
 
 
+def btc_exposure(ledger: pl.DataFrame, btc_open: pl.DataFrame, freq_hours: int) -> dict[str, Any]:
+    """样本外组合日收益对 BTC 日收益的 OLS 回归斜率与相关系数（docs/PHASE3_STF_SPEC.md 0.3）。
+
+    * 组合日收益：基准成本档净值按 UTC 自然日分组的日收益，与 :func:`trend_correlation` 用的是同一列；
+    * BTC 日收益取与当日入账损益**完全相同的时钟窗口**。账本在 ``ts`` 入账的是 ``(ts − H + 1h, ts + 1h]`` 的持仓损益
+      （上一截面 ``ts − H`` 的信号在 ``ts − H + 1h`` 开盘建仓、``ts + 1h`` 开盘平仓），所以某日的窗口是
+      ``(当日首个有效入账时刻 − H + 1h, 当日末个有效入账时刻 + 1h]``，两端取 BTC 永续在该时刻那根 K 线的开盘价；
+    * “有效”指入账的是真实持仓损益（上一行调仓后的敞口 > 0）：建仓之前与空仓期间入账的 0 与市场无关，不参与回归；
+      窗口任一端没有 BTC K 线的日子也不参与。
+
+    返回 ``realized_btc_beta``（= cov / var(BTC)）、``btc_daily_return_correlation`` 与参与回归的交易日数 ``n_btc_days``。
+    """
+    none = {"realized_btc_beta": None, "btc_daily_return_correlation": None, "n_btc_days": 0}
+    if ledger.height == 0 or btc_open.height == 0:
+        return none
+    step, hour = timedelta(hours=freq_hours), timedelta(hours=1)
+    us = pl.Datetime("us", "UTC")
+    # 本行入账的损益来自上一行调仓后的持仓（gross_exposure 是调仓后的敞口，其损益记在下一行）
+    active = ledger.with_columns(_active=(pl.col("gross_exposure").shift(1).fill_null(0.0) > 0)).filter(pl.col("_active"))
+    windows = active.group_by(pl.col("timestamp").dt.date().alias("date")).agg(
+        pl.col("timestamp").min().alias("_first"), pl.col("timestamp").max().alias("_last")
+    )
+    btc = btc_open.select(pl.col("timestamp").cast(us).alias("_ts"), pl.col("open").cast(pl.Float64).alias("_px"))
+    pairs = (
+        daily_returns(ledger)
+        .join(windows, on="date", how="inner")
+        .select(
+            "date",
+            pl.col("daily_ret").alias("portfolio_ret"),
+            (pl.col("_first").cast(us) - step + hour).alias("_in"),
+            (pl.col("_last").cast(us) + hour).alias("_out"),
+        )
+        .join(btc.rename({"_ts": "_in", "_px": "_px_in"}), on="_in", how="left")
+        .join(btc.rename({"_ts": "_out", "_px": "_px_out"}), on="_out", how="left")
+        .filter((pl.col("_px_in") > 0) & (pl.col("_px_out") > 0))
+        .with_columns(btc_ret=pl.col("_px_out") / pl.col("_px_in") - 1.0)
+        .sort("date")
+    )
+    x = pairs["btc_ret"].to_numpy().astype(float)
+    y = pairs["portfolio_ret"].to_numpy().astype(float)
+    n = int(x.size)
+    if n < 2:
+        return dict(none, n_btc_days=n)
+    xc, yc = x - x.mean(), y - y.mean()
+    sxx, syy, sxy = float(xc @ xc), float(yc @ yc), float(xc @ yc)
+    return {
+        "realized_btc_beta": sxy / sxx if sxx > 0 else None,
+        "btc_daily_return_correlation": sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else None,
+        "n_btc_days": n,
+    }
+
+
+def quantile_median_summary(quantiles: pl.DataFrame, ppy: float) -> dict[str, Any]:
+    """各分组逐期收益的中位数 × 每年期数，以及逐期多空价差（最高组 − 最低组）的中位数 × 每年期数。
+
+    与均值表互补：均值受少数极端合约影响大，中位数不受；分组方式与 :func:`src.judge.metrics.quantile_returns` 相同。
+    """
+    if quantiles.height == 0:
+        return {"median_ann_return": [], "spread_median_ann_return": None}
+    medians = quantiles.group_by("group").agg(pl.col("ret").median()).sort("group")["ret"].to_numpy() * ppy
+    spread = mt.long_short_spread(quantiles)
+    return {
+        "median_ann_return": medians.tolist(),
+        "spread_median_ann_return": float(np.median(spread) * ppy) if spread.size else None,
+    }
+
+
 def evaluate(
-    oos: pl.DataFrame, targets: pf.PortfolioTargets, backtest: bt.BacktestResult, params: Phase1Params
+    oos: pl.DataFrame,
+    targets: pf.PortfolioTargets,
+    backtest: bt.BacktestResult,
+    params: Phase1Params,
+    *,
+    btc_open: pl.DataFrame | None = None,
 ) -> tuple[dict[str, Any], pl.DataFrame, pl.DataFrame]:
     """样本外指标与验收门槛的逐项判定。返回 ``(指标字典, 分层明细, 成本压力测试表)``。
 
     RankIC 与五组分层按两种口径并列汇报：标的收益 ``fwd_ret``（与 v1 可比）和资金费率后净收益 ``net_fwd_ret``。
     验收门槛（Gate 2）按训练目标的口径判定：``target_mode="price"`` 看 ``fwd_ret``，``"net_funding"`` 看 ``net_fwd_ret``。
+    除五组分层均值外，另给出各分组逐期收益的中位数年化与 G5−G1 多空价差（docs/PHASE3_STF_SPEC.md 0.3）。
+
+    Args:
+        btc_open: BTC 永续的 ``(timestamp, open)``，用于计算 ``realized_btc_beta``（见 :func:`btc_exposure`）；缺省不给时该项为 None。
     """
     ppy = mt.periods_per_year(params.freq_hours)
     valid = oos.filter(pl.col("fwd_ret").is_not_null() & pl.col("fwd_ret").is_finite())
@@ -494,6 +579,8 @@ def evaluate(
     monotonic = mt.quantile_monotonic(quantile_summary)
     net_monotonic = mt.quantile_monotonic(net_quantile_summary)
     gate_ic, gate_monotonic = (net_ic, net_monotonic) if params.label.target_mode == "net_funding" else (ic, monotonic)
+    median = quantile_median_summary(quantiles, ppy)
+    net_median = quantile_median_summary(net_quantiles, ppy)
 
     # 诚实扣费：标的收益、资金费率净收支、摩擦成本三项分别列示
     ledger = backtest.ledger
@@ -504,6 +591,9 @@ def evaluate(
     skipped = sections.filter(~pl.col("rebalanced"))
     price_only = mt.performance_metrics(gross, ppy)
     after_funding = mt.performance_metrics(gross - funding, ppy)
+    exposure = btc_exposure(ledger, btc_open, params.freq_hours) if btc_open is not None else {
+        "realized_btc_beta": None, "btc_daily_return_correlation": None, "n_btc_days": 0
+    }
     metrics: dict[str, Any] = {
         "oos_start": oos["timestamp"].min(),
         "oos_end": oos["timestamp"].max(),
@@ -523,14 +613,22 @@ def evaluate(
         "quantile_mean_excess": quantile_summary["mean_excess"].to_list(),
         "quantile_excess_t_stat": quantile_summary["excess_t_stat"].to_list(),
         "quantile_monotonic": monotonic,
+        "quantile_median_ann_return": median["median_ann_return"],
+        "long_short_spread_median_ann_return": median["spread_median_ann_return"],
         "long_short_spread_ann_return": spread["ann_return"],
         "long_short_spread_sharpe": spread["sharpe"],
         "net_quantile_ann_return": net_quantile_summary["ann_ret"].to_list(),
         "net_quantile_mean_excess": net_quantile_summary["mean_excess"].to_list(),
         "net_quantile_excess_t_stat": net_quantile_summary["excess_t_stat"].to_list(),
         "net_quantile_monotonic": net_monotonic,
+        "net_quantile_median_ann_return": net_median["median_ann_return"],
+        "net_long_short_spread_median_ann_return": net_median["spread_median_ann_return"],
         "net_long_short_spread_ann_return": net_spread["ann_return"],
         "net_long_short_spread_sharpe": net_spread["sharpe"],
+        # 市场暴露：样本外组合日收益对 BTC 日收益（未给 BTC 价格时为 None）
+        "realized_btc_beta": exposure["realized_btc_beta"],
+        "btc_daily_return_correlation": exposure["btc_daily_return_correlation"],
+        "n_btc_days": exposure["n_btc_days"],
         "n_ledger_periods": int(ledger.height),
         "n_cross_sections_total": int(sections.height),
         "n_no_rebalance": int(skipped.height),
@@ -596,7 +694,8 @@ def run_offset(
     wf = walk_forward(samples, params)
     con.print(f"  [offset={offset_hours}] {wf.folds.height} 折滚动训练完成，样本外预测 {wf.oos.height:,} 行")
     targets, backtest = backtest_predictions(wf.oos, params, offset_hours)
-    metrics, quantiles, stress = evaluate(wf.oos, targets, backtest, params)
+    btc_open = history.filter(pl.col("symbol") == params.btc_symbol).select("timestamp", "open")
+    metrics, quantiles, stress = evaluate(wf.oos, targets, backtest, params, btc_open=btc_open)
     return OffsetResult(
         offset_hours=offset_hours,
         n_samples=int(samples.height),
@@ -680,10 +779,13 @@ def build_summary(params: Phase1Params, results: Sequence[OffsetResult], data_in
                 "metrics": r.metrics,
                 "yearly": r.yearly.to_dicts(),
                 "stress": r.stress.to_dicts(),
-                "folds": r.wf.folds.select(FOLD_DETAIL_COLS).to_dicts(),
+                "folds": fold_details(r.wf.folds).to_dicts(),
                 "fold_rank_ic": fold_ic_summary(r.wf.folds, "test_rank_ic"),
                 "fold_net_rank_ic": fold_ic_summary(r.wf.folds, "test_net_rank_ic"),
-                "feature_importance": importance_table(r).select("name", "group", "importance").to_dicts(),
+                # 不提供特征重要性的模型（如阶段三的深度模型）留空列表
+                "feature_importance": importance_table(r).select("name", "group", "importance").to_dicts()
+                if r.wf.feature_importance.width
+                else [],
                 "n_samples": r.n_samples,
                 "elapsed_sec": r.elapsed_sec,
             }
@@ -756,9 +858,18 @@ REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.
 
 
 def _write_summary_files(
-    folder: Path, params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
+    folder: Path,
+    params: Phase1Params,
+    results: Sequence[OffsetResult],
+    summary: dict[str, Any],
+    cfg: dict[str, Any],
+    *,
+    render: Callable[[Any, Sequence[OffsetResult], dict[str, Any]], str] | None = None,
 ) -> None:
-    """写运行汇总的三个文件（入库的 ``reports/<run_id>/`` 与本地产物目录共用）。"""
+    """写运行汇总的三个文件（入库的 ``reports/<run_id>/`` 与本地产物目录共用）。
+
+    ``render`` 生成 ``summary.md``，缺省是阶段一的 :func:`summary_markdown`；其他模型可以传入自己的排版函数。
+    """
     folder.mkdir(parents=True, exist_ok=True)
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数；offsets 为命令行覆盖后的调仓相位",
@@ -770,19 +881,28 @@ def _write_summary_files(
         yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
     (folder / "summary.json").write_text(json.dumps(_jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
-    (folder / "summary.md").write_text(summary_markdown(params, results, summary), encoding="utf-8")
+    (folder / "summary.md").write_text((render or summary_markdown)(params, results, summary), encoding="utf-8")
 
 
 def save_report(
-    params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any], cfg: dict[str, Any]
+    params: Phase1Params,
+    results: Sequence[OffsetResult],
+    summary: dict[str, Any],
+    cfg: dict[str, Any],
+    *,
+    render: Callable[[Any, Sequence[OffsetResult], dict[str, Any]], str] | None = None,
+    folder: Path | None = None,
 ) -> Path:
     """把运行汇总（``REPORT_FILES``）写入 ``<reports_dir>/<run_id>/``，返回该目录。
 
     该目录随代码一起提交、推送（AGENTS.md 第 4、5 节），所以这里**只写汇总文件**；
     账本、预测、持仓等明细一律留在不入库的 ``outputs/<run_id>/``。
+
+    ``folder`` 指定写入目录（缺省 ``<reports_dir>/<run_id>/``）。阶段三把同一份汇总另写一份到 ``outputs/<run_id>/`` 时用它，
+    而不是改写 ``params.reports_dir``——否则两份 ``config_snapshot.yaml`` 里的 ``run.reports_dir`` 会不一样。
     """
-    folder = params.reports_dir / params.run_id
-    _write_summary_files(folder, params, results, summary, cfg)
+    folder = params.reports_dir / params.run_id if folder is None else folder
+    _write_summary_files(folder, params, results, summary, cfg, render=render)
     return folder
 
 
@@ -835,7 +955,7 @@ def _pass(flag: bool) -> str:
     return "通过" if flag else "未通过"
 
 
-def _headline_section(params: Phase1Params, results: Sequence[OffsetResult]) -> Section:
+def _headline_section(params: Phase1Params, results: Sequence[OffsetResult], *, per: str = "月") -> Section:
     rows = []
     for r in results:
         m = r.metrics
@@ -866,7 +986,31 @@ def _headline_section(params: Phase1Params, results: Sequence[OffsetResult]) -> 
         note="IC = 逐截面 Spearman 秩相关；日均换手 = 每期双边权重变动之和 × 每天期数。"
         "RankIC / IC t / IC>0 / 分层单调按标的收益 fwd_ret 计（与 v1 可比）；"
         "“净”按资金费率后净收益 net_fwd_ret = fwd_ret − funding_hold 计。",
-        subtables=_fold_sections(results),
+        subtables=(*_fold_sections(results, per=per), _btc_exposure_section(results)),
+    )
+
+
+def _btc_exposure_section(results: Sequence[OffsetResult]) -> Section:
+    """样本外组合对 BTC 的市场暴露（docs/PHASE3_STF_SPEC.md 0.3）：检验策略是否真正脱离“做空高波山寨 Beta”。"""
+    rows = [
+        (
+            str(r.offset_hours),
+            _fmt(m["realized_btc_beta"], 3),
+            _fmt(m["btc_daily_return_correlation"], 3),
+            str(m["n_btc_days"]),
+        )
+        for r in results
+        for m in (r.metrics,)
+    ]
+    return Section(
+        title="市场暴露：样本外组合日收益对 BTC 日收益（基准成本档）",
+        header=("offset", "realized_btc_beta", "与 BTC 日收益相关系数", "参与回归的交易日数"),
+        rows=tuple(rows),
+        left=("offset",),
+        note="realized_btc_beta = 组合日收益对 BTC 日收益的 OLS 回归斜率 cov(r_p, r_BTC) / var(r_BTC)；"
+        "相关系数为两者的皮尔逊相关。组合日收益 = 基准成本档净值按 UTC 自然日的日收益；BTC 日收益取与当日入账损益"
+        "相同的时钟窗口（首个有效入账区间的建仓时刻 → 末个有效入账区间的平仓时刻）上 BTC 永续开盘价的变化；"
+        "空仓期与缺 BTC K 线的日子不参与。",
     )
 
 
@@ -878,8 +1022,8 @@ def _test_window(row: dict[str, Any]) -> str:
     return f"{start:%Y-%m}" if single else f"{start:%Y-%m} ~ {last[0]:04d}-{last[1]:02d}"
 
 
-def _fold_sections(results: Sequence[OffsetResult]) -> tuple[Section, Section]:
-    """逐折样本外 RankIC：汇总统计与紧凑明细（标的收益 / 净收益两种口径并列）。"""
+def _fold_sections(results: Sequence[OffsetResult], *, per: str = "月") -> tuple[Section, Section]:
+    """逐折样本外 RankIC：汇总统计与紧凑明细（标的收益 / 净收益两种口径并列）。``per`` 是一折覆盖的时间单位。"""
     stats = {
         r.offset_hours: (fold_ic_summary(r.wf.folds, "test_rank_ic"), fold_ic_summary(r.wf.folds, "test_net_rank_ic"))
         for r in results
@@ -900,11 +1044,11 @@ def _fold_sections(results: Sequence[OffsetResult]) -> tuple[Section, Section]:
                 )
             )
     summary = Section(
-        title="逐折样本外 RankIC 汇总（每个测试月一折）",
+        title=f"逐折样本外 RankIC 汇总（每个测试{per}一折）",
         header=("offset", "口径", "折数", "均值", "中位数", "最小", "最大", "正折占比"),
         rows=tuple(rows),
         left=("offset", "口径"),
-        note="每折取该测试月内各截面 RankIC 的均值，再在折之间统计。",
+        note=f"每折取该测试{per}内各截面 RankIC 的均值，再在折之间统计。",
     )
     header: tuple[str, ...] = ("折", "测试窗")
     for r in results:
@@ -1022,7 +1166,31 @@ def _quantile_section(results: Sequence[OffsetResult]) -> Section:
         rows=tuple(rows),
         left=("offset",),
         note="按样本外分数在币池内升序分组；收益为标的收益率（未扣资金费率与成本）的均值 × 每年期数。",
-        subtables=(_net_quantile_section(results),),
+        subtables=(_net_quantile_section(results), _quantile_median_section(results)),
+    )
+
+
+def _quantile_median_section(results: Sequence[OffsetResult]) -> Section:
+    """各分组逐期收益的中位数年化与 G5−G1 多空价差（与均值表同一分组；均值受极端合约影响大，中位数不受）。"""
+    rows = []
+    for r in results:
+        for label, prefix in (("标的收益 fwd_ret", ""), ("净收益 net_fwd_ret", "net_")):
+            m = r.metrics
+            rows.append(
+                (
+                    str(r.offset_hours),
+                    label,
+                    *[_fmt(v, 1, pct=True) for v in m[f"{prefix}quantile_median_ann_return"]],
+                    _fmt(m[f"{prefix}long_short_spread_median_ann_return"], 1, pct=True),
+                )
+            )
+    return Section(
+        title=f"{N_GROUPS} 组分层中位数年化收益与 G{N_GROUPS}−G1 多空价差（未扣成本）",
+        header=("offset", "口径", *[f"G{i}" for i in range(1, N_GROUPS + 1)], f"多空价差 G{N_GROUPS}−G1"),
+        rows=tuple(rows),
+        left=("offset", "口径"),
+        note="分组方式与上表相同；各组的值为该组逐截面收益的中位数 × 每年期数，"
+        f"多空价差为逐截面“第 {N_GROUPS} 组收益 − 第 1 组收益”的中位数 × 每年期数（不等于两个中位数之差）。",
     )
 
 
@@ -1108,7 +1276,7 @@ def _importance_sections(results: Sequence[OffsetResult]) -> tuple[Section, ...]
     )
 
 
-def _acceptance_section(params: Phase1Params, summary: dict[str, Any]) -> Section:
+def _acceptance_section(params: Phase1Params, summary: dict[str, Any], *, title: str = "阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）") -> Section:
     offsets = summary["oos_offsets_hours"]
     basis = "净收益 net_fwd_ret" if params.label.target_mode == "net_funding" else "标的收益 fwd_ret"
     pair = " 与 ".join(f"offset={o}" for o in offsets)
@@ -1129,7 +1297,7 @@ def _acceptance_section(params: Phase1Params, summary: dict[str, Any]) -> Sectio
     rows.append(("Gate 3：策略净值（夏普、回撤、正夏普、趋势一致四项）", _pass(bool(summary["gates"]["gate_3"])), ""))
     rows.append(("总体（第 2、3 条）", _pass(bool(summary["acceptance"]["passed"])), ""))
     return Section(
-        title="阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）",
+        title=title,
         header=("门槛", "结果", "备注"),
         rows=tuple(rows),
         left=("门槛",),
@@ -1137,15 +1305,26 @@ def _acceptance_section(params: Phase1Params, summary: dict[str, Any]) -> Sectio
     )
 
 
-def report_sections(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> list[Section]:
-    """终端汇总与 Markdown 报告共用的各张表。"""
+def evaluation_sections(params: Phase1Params, results: Sequence[OffsetResult], *, per: str = "月") -> list[Section]:
+    """与模型无关的评估小节：样本外表现、收益拆解、多空两腿、分年度、五组分层、成本压力测试。
+
+    只要 ``results`` 带有各相位的指标与逐折 RankIC（阶段一的 LightGBM、阶段三的深度模型都一样），就能复用，
+    保证不同模型的样本外评估与报告是同一套口径、同一套排版。
+    """
     return [
-        _headline_section(params, results),
+        _headline_section(params, results, per=per),
         _cost_section(results),
         _leg_section(results),
         _yearly_section(results),
         _quantile_section(results),
         _stress_section(results),
+    ]
+
+
+def report_sections(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> list[Section]:
+    """终端汇总与 Markdown 报告共用的各张表。"""
+    return [
+        *evaluation_sections(params, results),
         _factor_ic_section(results, params.label.hold_hours),
         _acceptance_section(params, summary),
     ]
@@ -1206,7 +1385,13 @@ def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summ
         f"训练窗 {params.splitter.train_months} 月 + 隔离 {params.splitter.embargo_hours}h + 测试 {params.splitter.test_months} 月",
         f"- 训练目标：{target}；持有期 {params.label.hold_hours}h；组合：{_portfolio_label(params.portfolio)}",
     ]
-    for section in report_sections(params, results, summary):
+    return markdown_report(parts, report_sections(params, results, summary))
+
+
+def markdown_report(header: Sequence[str], sections: Sequence[Section]) -> str:
+    """把标题行与各小节排成 Markdown：每个小节一个二级标题 + 表格，附加表以三级标题挂在所属小节下。"""
+    parts = list(header)
+    for section in sections:
         parts += ["", f"## {section.title}", ""]
         if section.note:
             parts += [section.note, ""]

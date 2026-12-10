@@ -23,6 +23,14 @@ dependencies = [
 ingest = [
     "kline-data @ git+https://github.com/blueforst/kline_data@main",
 ]
+# 阶段三深度学习与宏观数据依赖按需安装：uv sync --extra ingest --extra dl
+# torch 在 Windows / Linux 上固定取 PyTorch 官方的 CUDA 12.8 构建（见下方 [[tool.uv.index]] 与 [tool.uv.sources]），
+# 本地 RTX 3060 与 Colab GPU 都能用；macOS 回落到 PyPI 的 CPU 构建。
+# 涉及 PyTorch 的脚本（scripts/run_phase3.py）必须支持 --smoke-test。yfinance 只在 src/data/macro.py 中惰性导入。
+dl = [
+    "torch>=2.9",
+    "yfinance>=1.8",
+]
 
 [dependency-groups]
 dev = [
@@ -32,6 +40,19 @@ dev = [
 [tool.uv]
 # 仅作为工作区（src/ 通过仓库根目录导入），不构建/安装为 Python 包
 package = false
+
+# PyTorch 官方轮子索引（显式索引：只有 tool.uv.sources 里指向它的包才从这里取）。
+# CUDA 12.8 构建对驱动的要求最低（>= 525），本地 3060（驱动 581.15）与 Colab 的驱动都满足；
+# PyPI 上的 torch 在 Windows 上只有 CPU 构建，所以不能直接从 PyPI 装。
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
