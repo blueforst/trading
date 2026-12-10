@@ -1,0 +1,43 @@
+# ===== 行情数据与实验产物（严禁入库）=====
+# 注意：必须锚定到仓库根（前导 /），否则会误忽略 src/data/
+/data/
+/outputs/
+/logs/
+*.parquet
+*.csv
+*.pkl
+*.pickle
+*.pt
+*.pth
+*.h5
+*.feather
+*.arrow
+*.npy
+*.npz
+*.joblib
+*.log
+
+# ===== 密钥与本地环境 =====
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+*.egg-info/
+
+# ===== Python 工具缓存 =====
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ===== 编辑器 / 操作系统 =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
