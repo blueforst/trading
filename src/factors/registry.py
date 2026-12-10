@@ -32,14 +32,15 @@ class FactorRegistry:
     def names(self) -> tuple[str, ...]:
         return tuple(self._specs)
 
-    def resolve(self, names: Sequence[str] | None = None) -> list[str]:
-        """``None`` / ``["all"]`` / ``("all",)`` 表示全部已注册因子；其余校验名称是否存在。"""
-        if not names or list(names) == ["all"]:
+    def resolve(self, names: Sequence[str] | str | None = None) -> list[str]:
+        """``None`` / ``"all"`` / ``["all"]`` 表示全部已注册因子；单个字符串视为一个因子名；其余校验名称是否存在。"""
+        wanted = [names] if isinstance(names, str) else list(names or [])
+        if not wanted or wanted == ["all"]:
             return list(self._specs)
-        unknown = [n for n in names if n not in self._specs]
+        unknown = [n for n in wanted if n not in self._specs]
         if unknown:
             raise ValueError(f"未注册的因子: {unknown}；可用因子: {list(self._specs)}")
-        return list(dict.fromkeys(names))  # 去重且保持顺序
+        return list(dict.fromkeys(wanted))  # 去重且保持顺序
 
     def describe(self) -> pl.DataFrame:
         return pl.DataFrame(

@@ -186,6 +186,16 @@ class TestRegistry:
         assert table.height >= 18 and set(table.columns) == {"name", "group", "description"}
         assert REGISTRY.resolve(None) == list(REGISTRY.names())
         assert REGISTRY.resolve(["ret_24h", "ret_24h"]) == ["ret_24h"]
+
+    def test_config_style_names(self):
+        """配置里的 ``names: all`` / 单个因子名是字符串，不能被当成字符序列拆开。"""
+        all_names = list(REGISTRY.names())
+        assert REGISTRY.resolve("all") == all_names
+        assert REGISTRY.resolve(["all"]) == all_names
+        assert REGISTRY.resolve("ret_24h") == ["ret_24h"]
+        assert REGISTRY.resolve(["ret_4h", "ret_12h"]) == ["ret_4h", "ret_12h"]
+        with pytest.raises(ValueError):
+            REGISTRY.resolve("nope")
         with pytest.raises(ValueError):
             REGISTRY.resolve(["nope"])
 

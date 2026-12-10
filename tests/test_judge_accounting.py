@@ -246,6 +246,30 @@ class TestLedger:
         ledger = run_backtest(targets, outcomes, CostParams(), freq_hours=8).ledger
         assert ledger["turnover"].to_list() == pytest.approx([1.0 * 0.5, 0.5, 0.0])  # 首次 0.5；时间轴断裂后重新建仓 0.5；期末 0
 
+    def test_explicit_timeline_carries_positions_through_empty_cross_section(self):
+        # 显式时间轴上 t1 没有任何样本（如全市场停摆）：不调仓、换手 0、该期损益按 0 计，
+        # 持仓按漂移权重延续到 t2；t2 的换手相对漂移后的权重计算，而不是推倒重来
+        t0, t1, t2 = T0, T0 + H8, T0 + 2 * H8
+        targets = pl.DataFrame(
+            {"timestamp": [t0, t2], "symbol": ["A", "A"], "weight": [0.5, 0.5]},
+            schema={"timestamp": pl.Datetime("ms", "UTC"), "symbol": pl.String, "weight": pl.Float64},
+        )
+        outcomes = outcomes_frame([(t0, "A", 0.10, 0.001), (t2, "A", 0.0, 0.0)])
+        ledger = run_backtest(targets, outcomes, CostParams(), freq_hours=8, timeline=[t0, t1, t2]).ledger
+        rows = ledger.rows(named=True)
+        assert [r["rebalanced"] for r in rows] == [True, False, True, False]
+        assert [r["timestamp"] for r in rows] == [t0, t1, t2, t2 + H8]
+        assert rows[1]["gross_ret"] == pytest.approx(0.5 * 0.10)  # t0 建仓的持仓在 (t0, t1] 的损益
+        assert rows[1]["funding_ret"] == pytest.approx(0.5 * 0.001)
+        assert rows[1]["turnover"] == pytest.approx(0.0)
+        assert rows[2]["gross_ret"] == pytest.approx(0.0)  # 延续持仓期间没有行情：损益按 0 计
+        drifted = 0.5 * 1.10 / (1.0 + 0.5 * 0.10)  # w_drift = w (1 + r) / (1 + Σ w r)
+        assert rows[2]["turnover"] == pytest.approx(abs(0.5 - drifted))
+        assert rows[2]["n_long"] == 1 and rows[2]["gross_exposure"] == pytest.approx(0.5)
+        # 不给时间轴时，t0 → t2 相隔 16h 视为时间轴断裂（清仓后重建）
+        gap = run_backtest(targets, outcomes, CostParams(), freq_hours=8).ledger
+        assert gap.height == 3 and gap["turnover"].to_list() == pytest.approx([0.5, 0.5, 0.0])
+
 
 class TestPortfolioWeights:
     def _scores(self, timestamps, scores: dict[str, list[float | None]], **extra):

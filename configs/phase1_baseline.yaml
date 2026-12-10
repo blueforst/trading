@@ -15,9 +15,13 @@ data:
   interval: 1h
   exchange: binance
   symbols: discover              # discover = 自动发现（交易所目录 ∪ 归档桶，含已下架）；或直接给出合约列表
-  # 面板起点。比首个训练窗（2022-12）早一个月作预热：上市时长与 30 日成交额窗口都需要 30 天历史，
+  # 面板起点。比评估起点早一个月作预热：上市时长与 30 日成交额窗口都需要 30 天历史，
   # 否则面板首月的可交易币池为空。
   start: "2022-11-01"
+  # 评估（训练 + 样本外回测）起点：只有该时点之后的调仓截面进入样本，之前的数据只作指标预热。
+  # 首个样本外测试月 = eval_start + judge.splitter.train_months（2022-12 + 12 月 = 2023-12）。
+  # 缺省（null / 删除该键）= 与 start 相同。
+  eval_start: "2022-12-01"
   end: null                      # 训练 / 回测的数据终点；null = 上一个完整自然月的最后一小时
   ingest:
     market: um                   # Binance U 本位合约

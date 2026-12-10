@@ -23,11 +23,35 @@ uv run python scripts/run_phase1.py --config configs/phase1_baseline.yaml --offs
 | M1 | 数据接入与全市场面板构建（`src/data/`） | 已完成 |
 | M2 | 锁定裁判层与防泄露测试套件（`src/judge/`） | 已完成 |
 | M3 | 18 个一期种子因子与防泄露闸门（`src/factors/`） | 已完成 |
-| M4 | LightGBM 滚动基线与端到端脚本（`src/models/`、`scripts/run_phase1.py`） | 待开始 |
+| M4 | LightGBM 滚动基线与端到端脚本（`src/models/`、`src/pipeline.py`、`scripts/run_phase1.py`） | 已完成（代码与冒烟测试）；真实基线结果见 2026-12-10 的“真实数据滚动基线”记录 |
 
 ## 2. 收工记录
 
 （按时间倒序追加）
+
+### 2026-12-10 — M4 LightGBM 滚动基线与端到端脚本
+
+- 完成模块（实验层）：
+  - `src/models/base.py`：统一接口 `fit(X, y, group=, timestamps=)` / `predict(X)` / `feature_importance()`。
+  - `src/models/lgbm_ranker.py`：LightGBM 包装，`huber`（默认，规格书 5.1 的保守正则化）/ `regression` / `lambdarank` 三种目标。固定 300 轮；或按**训练窗尾部 10% 的截面**早停（`early_stopping_rounds > 0`，必须传 `timestamps`），接口上没有任何测试窗入口。LightGBM 的行采样需要 `subsample_freq > 0` 才生效，固定为 1；LambdaRank 的相关度由标签按组内平均秩映射到 0..30 级。
+  - `src/pipeline.py`：端到端编排——面板 → 逐合约历史 + 18 因子 → 每个调仓相位的样本（币池 ∩ 调仓截面，`U_t` 内截面标准化）→ Purged Walk-Forward → 样本外预测 → Top-K 多空组合 → 裁判层账本 → 指标、验收判定与报告。
+  - `scripts/run_phase1.py`：`--config`、`--offset-hours 0 4`、`--smoke-test`（合成面板，不需要本地数据）、`--run-id`、`--no-save`。终端输出“样本外表现 / 收益拆解 / 五组分层 / 成本压力测试 / 验收门槛”五张表；输出重定向时按 220 列排版，终端编码不了的字符用 `?` 代替而不是崩溃。
+  - `configs/phase1_baseline.yaml`：新增 `data.eval_start: "2022-12-01"`（评估起点；`data.start: "2022-11-01"` 是含 30 天预热的数据起点），缺省等于 `start`。
+- 每次运行的产物（`outputs/<run_id>/`，不入库）：`config_snapshot.yaml`（原始配置 + 解析后的全部参数 + 验收判定）、`summary.json` / `summary.md`，以及每个相位目录 `offset_<h>/` 下的 `oos_predictions.parquet`、`ledger.csv`、`nav.csv`（四档成本净值）、`portfolio_weights.csv`、`portfolio_log.csv`、`folds.csv`、`feature_importance.csv`、`quantile_returns.csv`、`quantile_summary.csv`、`stress_test.csv`。
+- 收益拆解（AGENTS.md 铁律 5）：报告把“标的收益（不含费）→ 扣资金费率后 → 再扣摩擦成本后”三项分别列出年化收益与夏普，并给出逐期简单加总的资金费率净收支与摩擦成本。
+- **裁判层在验收前的增量**（均为新增的可选参数 / 函数，不改变既有口径与既有测试的期望值）：
+  - `labels.rebalance_timeline(start, end, freq_hours, offset_hours)`、`labels.exec_price_expr(mode)`；
+  - `backtester.run_backtest(..., timeline=None)`：显式给出调仓时间轴时，时间轴上没有任何样本的截面（如 2024-10-28 20:00 UTC 的停摆小时）按“不调仓、延续持仓、换手 0、该期持仓损益按 0 计”处理；缺省行为与此前完全一致。
+- 测试（`uv run pytest -q` → 172 passed，18s；`ruff check --select F,E9,B` 无告警）：
+  - `tests/test_models.py`（29 项）：三种目标学到植入信号；同种子确定性；行采样确实生效；非有限标签被丢弃；早停只切训练窗尾部、按“截面”而非行数切分、缺 `timestamps` 报错；相关度标签的单调性、并列取平均秩、乱序报错；错误路径与非法参数。
+  - `tests/test_phase1_smoke.py`（32 项，合成面板 40 合约 × 200 天，不联网、不读本地面板）：样本只落在调仓截面的可交易币池上；因子在每个截面内均值为 0；折的隔离期与相邻性；样本外预测恰好覆盖每个测试截面一次；账本逐期严格等于“标的收益 − 资金费率 − 成本 × 换手”；组合美元中性、只持有可执行合约、首期持有分数最高 / 最低的各 10 个；成本越高夏普越低；落盘文件齐全且 `summary.json` 的 RankIC / 夏普 / 回撤能从落盘的预测与账本独立复算；**整条链路的防泄露扰动**（随机篡改 6 月 1 日之后的全部价格、成交量、成交笔数与资金费率：此前的样本逐列、此前测试月的样本外预测与训练轮数逐元素不变，之后的确实改变）；非法配置逐项报错；真实命令行入口 `--smoke-test`。
+  - `tests/test_judge_accounting.py` 新增显式时间轴的账本算例；`tests/test_factors.py` 新增配置里 `names: all` / 单个因子名为字符串的回归（此前被当作字符序列拆成 `['a','l','l']`，端到端首跑时暴露）。
+- **口径确认点（规格书未写明、由工程侧实现，请研发团队确认）**：
+  1. **评估区间**：样本只取 `data.eval_start`（2022-12-01）之后的调仓截面，之前的数据只作币池 / 波动率指标的预热；首个样本外测试月 = 2023-12。评估终点为上一个完整自然月（2026-11-30 23:00 UTC），再往前让出一个标签区间（`t+1+H`），保证末尾截面有完整的平仓价与持仓期资金费率。
+  2. **“趋势一致”的操作化定义**：`offset=0` 与 `offset=4` 的样本外日收益（按 UTC 自然日、各取基准成本档净值）相关系数 > 0。规格书只说“趋势一致”，这个阈值是工程侧的暂定口径，请研发团队确认或替换。
+  3. **空截面的持仓损益**：可交易池为空的截面上，延续的持仓在那一期按 0 收益计（缺少行情），下一截面按漂移权重计算换手。真实数据里只出现一次（2024-10-28 20:00 UTC，offset=4）。
+  4. **早停的验证切片**（默认未启用，`early_stopping_rounds: 0`）：取训练窗时间上最后 10% 的截面，这部分样本不参与训练。
+  5. **Huber 的 `alpha`**：规格书未给，默认 1.0（标签已 RankNorm 到 `(-1, 1)`，残差超过 1 才转线性段），配置键 `model.params.huber_delta`。这是按规格书字面取的缺省值，未在任何数据上调整。
 
 ### 2026-12-10 — M3 18 个一期种子因子与防泄露闸门
 

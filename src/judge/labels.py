@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 import polars as pl
 
@@ -50,6 +51,14 @@ def rebalance_mask(freq_hours: int, offset_hours: int) -> pl.Expr:
     if freq_hours < 1 or not 0 <= offset_hours < freq_hours:
         raise ValueError(f"需要 freq_hours >= 1 且 0 <= offset_hours < freq_hours，得到 {freq_hours}, {offset_hours}")
     return (pl.col("timestamp").dt.hour() % freq_hours) == offset_hours
+
+
+def rebalance_timeline(
+    start: datetime, end: datetime, freq_hours: int, offset_hours: int, *, time_unit: str = "ms"
+) -> pl.Series:
+    """``[start, end]`` 内全部调仓截面的信号 K 线时间戳（逐小时网格上满足调仓相位者，含没有任何数据的时点）。"""
+    hours = pl.datetime_range(start, end, interval="1h", closed="both", time_unit=time_unit, eager=True)
+    return hours.to_frame("timestamp").filter(rebalance_mask(freq_hours, offset_hours))["timestamp"]
 
 
 def exec_price_expr(mode: str) -> pl.Expr:

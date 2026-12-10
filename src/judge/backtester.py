@@ -106,21 +106,24 @@ def run_backtest(
     cost: CostParams,
     *,
     freq_hours: int,
+    timeline: Iterable[datetime] | None = None,
 ) -> BacktestResult:
     """精确账本。
 
     Args:
         targets: 目标权重 ``(timestamp, symbol, weight)``，只含发生调仓的截面
             （:func:`src.judge.portfolio.build_target_weights` 的输出）。
-        outcomes: 每个调仓截面、每个合约的 ``(timestamp, symbol, fwd_ret, funding_hold)``；
-            其出现的时间戳构成调仓时间轴。
+        outcomes: 每个调仓截面、每个合约的 ``(timestamp, symbol, fwd_ret, funding_hold)``。
         cost: 成本参数（基准 + 压力档）。
         freq_hours: 调仓周期；上一截面与当前截面间隔不等于该周期时，视为期间已清仓。
+        timeline: 调仓时间轴；缺省取 ``outcomes`` 出现的时间戳。显式给出时，时间轴上没有任何样本的时点
+            （如全市场停摆导致可交易池为空）同样按“不调仓、延续持仓”处理，该期持仓损益按 0 计。
     """
     if freq_hours < 1:
         raise ValueError("freq_hours 必须 >= 1")
     target_by_ts = _group_weights(targets)
     outcome_by_ts = _group_outcomes(outcomes)
+    stamps = sorted(outcome_by_ts) if timeline is None else sorted(set(timeline) | set(outcome_by_ts))
     levels = cost.all_levels
     rows: list[tuple] = []
     held_symbols = np.array([], dtype=object)
@@ -142,7 +145,7 @@ def run_backtest(
             )
         )
 
-    for ts in sorted(outcome_by_ts):
+    for ts in stamps:
         # 1) 上一期持仓在 (prev_ts, ts] 的损益入账
         gross_ret, funding_ret = pending if pending is not None else (0.0, 0.0)
         pending = None
@@ -159,7 +162,7 @@ def run_backtest(
         book(ts, gross_ret, funding_ret, turn, rebalanced)
         # 3) 本期持仓到期末的漂移权重与已实现损益
         if held_symbols.size:
-            returns, funding = _realized(outcome_by_ts[ts], held_symbols)
+            returns, funding = _realized(outcome_by_ts.get(ts, {}), held_symbols)
             pending = period_pnl(held_weights, returns, funding)
             held_weights = drift_weights(held_weights, returns)
         prev_ts = ts
