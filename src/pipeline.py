@@ -4,6 +4,8 @@
 → Top-K 多空组合 → 回测账本（资金费率 + 漂移权重 + 四档成本压力测试）→ 指标与报告。
 
 所有口径都来自锁定的裁判层（``src/judge/``）；本模块只负责把各步串起来并落盘报告，不做任何调参。
+训练目标口径（标的收益 / 资金费率后净收益）以及可选的信号平滑、空头负费率保护都由裁判层参数决定
+（docs/PHASE1_V2_SPEC.md 第 1 节），这里只负责接线与汇报。
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ from .judge import universe as un
 from .models.lgbm_ranker import LGBMModel, LGBMParams
 
 BTC_SYMBOL = "BTC/USDT:USDT"
+NET_RETURN_COL = "net_fwd_ret"  # 资金费率后净收益 r − F（训练目标口径之一，也是并列汇报的指标口径）
 N_GROUPS = 5
 RANK_IC_FLOOR = 0.025  # 验收门槛（docs/PHASE1_SPEC.md 5.2）
 SHARPE_FLOOR = 1.5
@@ -55,8 +58,12 @@ FOLD_SCHEMA: dict[str, pl.DataType] = {
     "best_iteration": pl.Int64,
     "n_trees": pl.Int64,
     "test_rank_ic": pl.Float64,
+    "test_net_rank_ic": pl.Float64,
     "elapsed_sec": pl.Float64,
 }
+FOLD_DETAIL_COLS: tuple[str, ...] = (
+    "fold", "test_start", "test_end", "n_train", "n_test", "n_trees", "test_rank_ic", "test_net_rank_ic"
+)
 
 
 # --------------------------------------------------------------------------------------
@@ -112,6 +119,8 @@ def _section(cls: type, mapping: Any) -> dict[str, Any]:
         if kind == "int":
             out[key] = int(value)
         elif kind == "float":
+            out[key] = float(value)
+        elif kind == "float | None" and value is not None:
             out[key] = float(value)
     return out
 
@@ -221,7 +230,9 @@ def build_samples(
 ) -> pl.DataFrame:
     """某个调仓相位下的样本：调仓截面 ∩ 可交易币池，带执行收益、资金费率、标签与截面标准化后的因子。
 
-    ``keep_raw=True`` 时额外保留标准化之前的原始因子值（列名后缀 ``__raw``），只供单因子诊断使用。
+    ``keep_raw=True`` 时额外保留标准化之前的原始因子值（列名后缀 ``__raw``），供单因子诊断使用；
+    启用空头负费率保护时，组合层需要的原始 ``funding_last`` 也取自这里。
+    ``judge.label.target_mode="net_funding"`` 时样本另含 ``net_fwd_ret``，且 ``label`` 由它计算。
     """
     names = list(params.factor_names)
     grid = history.filter(
@@ -254,7 +265,7 @@ FACTOR_IC_SCHEMA: dict[str, pl.DataType] = {
 
 
 def factor_ic_table(samples: pl.DataFrame, factor_names: Sequence[str], *, raw_suffix: str = RAW_SUFFIX) -> pl.DataFrame:
-    """单因子逐截面 RankIC：对 8H 执行收益率、以及对持仓期累计资金费率。
+    """单因子逐截面 RankIC：对执行收益率、以及对持仓期累计资金费率。
 
     这是**全样本（含训练期）的描述统计**，只用于理解样本外结果的来源，不参与训练与选币。
     """
@@ -314,6 +325,16 @@ class WalkForwardResult:
 def walk_forward(samples: pl.DataFrame, params: Phase1Params) -> WalkForwardResult:
     """Purged Walk-Forward 滚动训练：每折只用训练窗内的样本拟合，在测试窗上打分。"""
     names = list(params.factor_names)
+    # 空头负费率保护要把严格截至 t 的原始 funding_last 带进样本外预测（绝不能换成未来的 funding_hold）
+    carry: dict[str, str] = {}
+    if params.portfolio.short_min_funding is not None:
+        raw = f"funding_last{RAW_SUFFIX}"
+        if raw not in samples.columns:
+            raise ValueError(
+                f"short_min_funding 需要样本里的原始 {raw} 列：factors.names 须包含 funding_last，"
+                "且 build_samples 须 keep_raw=True"
+            )
+        carry = {raw: "funding_last"}
     X = samples.select(names).to_numpy()
     y = samples["label"].to_numpy()
     exec_ok = np.isfinite(samples["fwd_ret"].to_numpy())
@@ -341,6 +362,7 @@ def walk_forward(samples: pl.DataFrame, params: Phase1Params) -> WalkForwardResu
             "best_iteration": None,
             "n_trees": 0,
             "test_rank_ic": None,
+            "test_net_rank_ic": None,
             "elapsed_sec": None,
         }
         if row["n_train"] == 0 or row["n_test"] == 0:
@@ -348,14 +370,21 @@ def walk_forward(samples: pl.DataFrame, params: Phase1Params) -> WalkForwardResu
         model = make_model(params).fit(X[train_idx], y[train_idx], timestamps=stamps[train_idx])
         scores = model.predict(X[test_idx])
         test_frame = samples.filter(pl.Series(test_idx))
-        part = test_frame.select("timestamp", "symbol", "fwd_ret", "funding_hold", "sigma_vol", "exec_ok", "label")
+        part = test_frame.select("timestamp", "symbol", "fwd_ret", "funding_hold", "sigma_vol", "exec_ok", "label", *carry)
+        if carry:
+            part = part.rename(carry)
         part = part.with_columns(pl.Series("score", scores))
         oos_parts.append(part)
+        # 测试窗 RankIC：标的收益口径，以及资金费率后净收益口径（逐截面秩相关的测试窗均值）
         ic = mt.rank_ic_table(part)["rank_ic"]
+        net_ic = mt.rank_ic_table(part.with_columns(lb.net_return_expr().alias(NET_RETURN_COL)), target_col=NET_RETURN_COL)[
+            "rank_ic"
+        ]
         row.update(
             best_iteration=model.best_iteration,
             n_trees=model.n_trees_used,
             test_rank_ic=float(ic.mean()) if ic.len() else None,
+            test_net_rank_ic=float(net_ic.mean()) if net_ic.len() else None,
             elapsed_sec=time.perf_counter() - started,
         )
         fold_rows.append(row)
@@ -365,16 +394,24 @@ def walk_forward(samples: pl.DataFrame, params: Phase1Params) -> WalkForwardResu
     return WalkForwardResult(oos=oos, folds=pl.from_dicts(fold_rows, schema=FOLD_SCHEMA), feature_importance=importance)
 
 
+def portfolio_scores(oos: pl.DataFrame, params: Phase1Params) -> pl.DataFrame:
+    """组合层的输入：样本外分数与可执行标记（样本外预测都已通过币池筛选，一律 ``tradable``）。
+
+    启用空头负费率保护时带上 :func:`walk_forward` 带出的原始 ``funding_last``：严格截至 t，不含未来资金费率。
+    """
+    cols = ["timestamp", "symbol", "score", "exec_ok", "sigma_vol"]
+    if params.portfolio.short_min_funding is not None:
+        cols.append("funding_last")
+    return oos.select(cols).with_columns(pl.lit(True, dtype=pl.Boolean).alias("tradable"))
+
+
 def backtest_predictions(
     oos: pl.DataFrame, params: Phase1Params, offset_hours: int
 ) -> tuple[pf.PortfolioTargets, bt.BacktestResult]:
     """用样本外分数构建组合并走裁判层账本（时间轴包含没有任何样本的调仓时点）。"""
     if oos.height == 0:
         raise RuntimeError("没有样本外预测，无法回测")
-    scores = oos.select("timestamp", "symbol", "score", "exec_ok", "sigma_vol").with_columns(
-        pl.lit(True, dtype=pl.Boolean).alias("tradable")
-    )
-    targets = pf.build_target_weights(scores, params.portfolio)
+    targets = pf.build_target_weights(portfolio_scores(oos, params), params.portfolio)
     timeline = lb.rebalance_timeline(oos["timestamp"].min(), oos["timestamp"].max(), params.freq_hours, offset_hours)
     backtest = bt.run_backtest(
         targets.weights,
@@ -436,16 +473,27 @@ def yearly_table(ledger: pl.DataFrame, fee: float) -> pl.DataFrame:
 def evaluate(
     oos: pl.DataFrame, targets: pf.PortfolioTargets, backtest: bt.BacktestResult, params: Phase1Params
 ) -> tuple[dict[str, Any], pl.DataFrame, pl.DataFrame]:
-    """样本外指标与验收门槛的逐项判定。返回 ``(指标字典, 分层明细, 成本压力测试表)``。"""
+    """样本外指标与验收门槛的逐项判定。返回 ``(指标字典, 分层明细, 成本压力测试表)``。
+
+    RankIC 与五组分层按两种口径并列汇报：标的收益 ``fwd_ret``（与 v1 可比）和资金费率后净收益 ``net_fwd_ret``。
+    验收门槛（Gate 2）按训练目标的口径判定：``target_mode="price"`` 看 ``fwd_ret``，``"net_funding"`` 看 ``net_fwd_ret``。
+    """
     ppy = mt.periods_per_year(params.freq_hours)
     valid = oos.filter(pl.col("fwd_ret").is_not_null() & pl.col("fwd_ret").is_finite())
+    valid_net = valid.with_columns(lb.net_return_expr().alias(NET_RETURN_COL))
     ic = mt.ic_summary(mt.rank_ic_table(valid)["rank_ic"], ppy)
+    net_ic = mt.ic_summary(mt.rank_ic_table(valid_net, target_col=NET_RETURN_COL)["rank_ic"], ppy)
     quantiles = mt.quantile_returns(valid, n_groups=N_GROUPS)
     quantile_summary = mt.quantile_summary(quantiles, ppy)
     spread = mt.performance_metrics(mt.long_short_spread(quantiles), ppy)
+    net_quantiles = mt.quantile_returns(valid_net, n_groups=N_GROUPS, target_col=NET_RETURN_COL)
+    net_quantile_summary = mt.quantile_summary(net_quantiles, ppy)
+    net_spread = mt.performance_metrics(mt.long_short_spread(net_quantiles), ppy)
     stress = mt.stress_table(backtest)
     base = stress.filter(pl.col("cost_one_way") == params.cost.fee_one_way).row(0, named=True)
     monotonic = mt.quantile_monotonic(quantile_summary)
+    net_monotonic = mt.quantile_monotonic(net_quantile_summary)
+    gate_ic, gate_monotonic = (net_ic, net_monotonic) if params.label.target_mode == "net_funding" else (ic, monotonic)
 
     # 诚实扣费：标的收益、资金费率净收支、摩擦成本三项分别列示
     ledger = backtest.ledger
@@ -469,12 +517,20 @@ def evaluate(
         "icir_annualized": ic["icir_annualized"],
         "ic_t_stat": ic["ic_t_stat"],
         "ic_positive_rate": ic["ic_positive_rate"],
+        "net_rank_ic": net_ic["mean_rank_ic"],
+        "net_ic": net_ic,  # 净收益口径的完整 RankIC 汇总（键同上：std / icir / t / 正占比）
         "quantile_ann_return": quantile_summary["ann_ret"].to_list(),
         "quantile_mean_excess": quantile_summary["mean_excess"].to_list(),
         "quantile_excess_t_stat": quantile_summary["excess_t_stat"].to_list(),
         "quantile_monotonic": monotonic,
         "long_short_spread_ann_return": spread["ann_return"],
         "long_short_spread_sharpe": spread["sharpe"],
+        "net_quantile_ann_return": net_quantile_summary["ann_ret"].to_list(),
+        "net_quantile_mean_excess": net_quantile_summary["mean_excess"].to_list(),
+        "net_quantile_excess_t_stat": net_quantile_summary["excess_t_stat"].to_list(),
+        "net_quantile_monotonic": net_monotonic,
+        "net_long_short_spread_ann_return": net_spread["ann_return"],
+        "net_long_short_spread_sharpe": net_spread["sharpe"],
         "n_ledger_periods": int(ledger.height),
         "n_cross_sections_total": int(sections.height),
         "n_no_rebalance": int(skipped.height),
@@ -500,8 +556,8 @@ def evaluate(
         "win_rate": base["win_rate"],
     }
     metrics["acceptance"] = {
-        "rank_ic_ge_0.025": bool(ic["mean_rank_ic"] >= RANK_IC_FLOOR),
-        "quantile_monotonic": bool(monotonic),
+        "rank_ic_ge_0.025": bool(gate_ic["mean_rank_ic"] >= RANK_IC_FLOOR),
+        "quantile_monotonic": bool(gate_monotonic),
         "sharpe_ge_1.5": bool(base["sharpe"] >= SHARPE_FLOOR),
         "max_drawdown_within_20pct": bool(base["max_drawdown"] >= MAX_DRAWDOWN_FLOOR),
         "positive_sharpe": bool(base["sharpe"] > 0),
@@ -581,6 +637,21 @@ def trend_correlation(results: Sequence[OffsetResult]) -> float | None:
     return float(np.corrcoef([merged[c].to_numpy() for c in cols])[0, 1])
 
 
+def fold_ic_summary(folds: pl.DataFrame, col: str) -> dict[str, Any]:
+    """逐折样本外 RankIC 的汇总：折数、均值、中位数、最小、最大与正折占比（缺失的折不计）。"""
+    values = folds[col].drop_nulls().to_numpy()
+    if values.size == 0:
+        return {"n_folds": 0, "mean": None, "median": None, "min": None, "max": None, "positive_rate": None}
+    return {
+        "n_folds": int(values.size),
+        "mean": float(values.mean()),
+        "median": float(np.median(values)),
+        "min": float(values.min()),
+        "max": float(values.max()),
+        "positive_rate": float((values > 0).mean()),
+    }
+
+
 def build_summary(params: Phase1Params, results: Sequence[OffsetResult], data_info: dict[str, Any]) -> dict[str, Any]:
     """一次运行的汇总：逐相位指标、跨相位验收判定与数据概况。"""
     all_of = lambda key: all(r.metrics["acceptance"][key] for r in results)  # noqa: E731
@@ -600,18 +671,35 @@ def build_summary(params: Phase1Params, results: Sequence[OffsetResult], data_in
         "created_at": datetime.now(UTC),
         "smoke": data_info.get("source") == "synthetic",
         "data": data_info,
+        "freq_hours": params.freq_hours,
+        "target_mode": params.label.target_mode,  # Gate 2（RankIC 与分层单调）按它判定的收益口径
         "oos_offsets_hours": [r.offset_hours for r in results],
         "trend_daily_return_correlation": correlation,
         "results": {
             f"offset_{r.offset_hours}": {
                 "metrics": r.metrics,
                 "yearly": r.yearly.to_dicts(),
+                "stress": r.stress.to_dicts(),
+                "folds": r.wf.folds.select(FOLD_DETAIL_COLS).to_dicts(),
+                "fold_rank_ic": fold_ic_summary(r.wf.folds, "test_rank_ic"),
+                "fold_net_rank_ic": fold_ic_summary(r.wf.folds, "test_net_rank_ic"),
+                "feature_importance": importance_table(r).select("name", "group", "importance").to_dicts(),
                 "n_samples": r.n_samples,
                 "elapsed_sec": r.elapsed_sec,
             }
             for r in results
         },
         "acceptance": acceptance,
+        # Gate 1（防泄露与账务单元测试全绿）由 pytest 判定，不在这里
+        "gates": {
+            "gate_2": acceptance["rank_ic_ge_0.025_all_offsets"] and acceptance["quantile_monotonic_all_offsets"],
+            "gate_3": (
+                acceptance["sharpe_ge_1.5_all_offsets"]
+                and acceptance["max_drawdown_within_20pct_all_offsets"]
+                and acceptance["positive_sharpe_all_offsets"]
+                and acceptance["trend_consistent"]
+            ),
+        },
     }
 
 
@@ -712,6 +800,8 @@ def save_outputs(
         nav_frame(r.backtest).write_csv(folder / "nav.csv")
         r.targets.weights.write_csv(folder / "portfolio_weights.csv")
         r.targets.log.write_csv(folder / "portfolio_log.csv")
+        if r.targets.rank_scores is not None:  # 仅启用信号平滑 / 空头保护时有
+            r.targets.rank_scores.write_csv(folder / "rank_scores.csv")
         r.wf.folds.write_csv(folder / "folds.csv")
         importance_table(r).write_csv(folder / "feature_importance.csv")
         r.quantiles.write_csv(folder / "quantile_returns.csv")
@@ -732,6 +822,7 @@ class Section:
     rows: tuple[tuple[str, ...], ...]
     left: tuple[str, ...] = ()  # 左对齐的列，其余右对齐
     note: str = ""
+    subtables: tuple[Section, ...] = ()  # 同一小节内的附加表（Markdown 里是三级标题，不新增小节）
 
 
 def _fmt(value: Any, digits: int = 4, *, pct: bool = False) -> str:
@@ -754,9 +845,11 @@ def _headline_section(params: Phase1Params, results: Sequence[OffsetResult]) -> 
                 f"{m['oos_start']:%Y-%m-%d} ~ {m['oos_end']:%Y-%m-%d}",
                 f"{m['n_cross_sections']:,}",
                 _fmt(m["mean_rank_ic"]),
+                _fmt(m["net_rank_ic"]),
                 _fmt(m["ic_t_stat"], 2),
                 _fmt(m["ic_positive_rate"], 1, pct=True),
                 "是" if m["quantile_monotonic"] else "否",
+                "是" if m["net_quantile_monotonic"] else "否",
                 _fmt(m["ann_return"], 2, pct=True),
                 _fmt(m["ann_vol"], 1, pct=True),
                 _fmt(m["sharpe"], 2),
@@ -766,11 +859,72 @@ def _headline_section(params: Phase1Params, results: Sequence[OffsetResult]) -> 
         )
     return Section(
         title=f"样本外表现（单边成本 {params.cost.fee_one_way:.2%} + 真实资金费率）",
-        header=("offset", "样本外区间", "截面数", "RankIC", "IC t", "IC>0", "分层单调", "年化收益", "年化波动", "夏普", "最大回撤", "日均换手"),
+        header=("offset", "样本外区间", "截面数", "RankIC", "净 RankIC", "IC t", "IC>0", "分层单调", "净分层单调",
+                "年化收益", "年化波动", "夏普", "最大回撤", "日均换手"),
         rows=tuple(rows),
-        left=("offset", "样本外区间", "分层单调"),
-        note="IC = 逐截面 Spearman 秩相关；日均换手 = 每期双边权重变动之和 × 每天期数。",
+        left=("offset", "样本外区间", "分层单调", "净分层单调"),
+        note="IC = 逐截面 Spearman 秩相关；日均换手 = 每期双边权重变动之和 × 每天期数。"
+        "RankIC / IC t / IC>0 / 分层单调按标的收益 fwd_ret 计（与 v1 可比）；"
+        "“净”按资金费率后净收益 net_fwd_ret = fwd_ret − funding_hold 计。",
+        subtables=_fold_sections(results),
     )
+
+
+def _test_window(row: dict[str, Any]) -> str:
+    """折的测试窗（``test_end`` 不含）：单月显示 ``YYYY-MM``，多月显示 ``YYYY-MM ~ YYYY-MM``。"""
+    start, end = row["test_start"], row["test_end"]
+    last = sp.add_months(end.year, end.month, -1)
+    single = (last[0], last[1]) == (start.year, start.month)
+    return f"{start:%Y-%m}" if single else f"{start:%Y-%m} ~ {last[0]:04d}-{last[1]:02d}"
+
+
+def _fold_sections(results: Sequence[OffsetResult]) -> tuple[Section, Section]:
+    """逐折样本外 RankIC：汇总统计与紧凑明细（标的收益 / 净收益两种口径并列）。"""
+    stats = {
+        r.offset_hours: (fold_ic_summary(r.wf.folds, "test_rank_ic"), fold_ic_summary(r.wf.folds, "test_net_rank_ic"))
+        for r in results
+    }
+    rows = []
+    for r in results:
+        for label, s in zip(("标的收益 fwd_ret", "净收益 net_fwd_ret"), stats[r.offset_hours], strict=True):
+            rows.append(
+                (
+                    str(r.offset_hours),
+                    label,
+                    str(s["n_folds"]),
+                    _fmt(s["mean"]),
+                    _fmt(s["median"]),
+                    _fmt(s["min"]),
+                    _fmt(s["max"]),
+                    _fmt(s["positive_rate"], 1, pct=True),
+                )
+            )
+    summary = Section(
+        title="逐折样本外 RankIC 汇总（每个测试月一折）",
+        header=("offset", "口径", "折数", "均值", "中位数", "最小", "最大", "正折占比"),
+        rows=tuple(rows),
+        left=("offset", "口径"),
+        note="每折取该测试月内各截面 RankIC 的均值，再在折之间统计。",
+    )
+    header: tuple[str, ...] = ("折", "测试窗")
+    for r in results:
+        header += (f"RankIC (offset {r.offset_hours})", f"净 RankIC (offset {r.offset_hours})")
+    tables = {r.offset_hours: {row["fold"]: row for row in r.wf.folds.iter_rows(named=True)} for r in results}
+    rows = []
+    for i in range(max(r.wf.folds.height for r in results)):
+        first = next(tables[o][i] for o in tables if i in tables[o])
+        cells = [str(i), _test_window(first)]
+        for r in results:
+            row = tables[r.offset_hours].get(i)
+            cells += ["-" if row is None else _fmt(row["test_rank_ic"]), "-" if row is None else _fmt(row["test_net_rank_ic"])]
+        rows.append(tuple(cells))
+    detail = Section(
+        title="逐折样本外 RankIC 明细",
+        header=header,
+        rows=tuple(rows),
+        left=("折", "测试窗"),
+    )
+    return summary, detail
 
 
 def _cost_section(results: Sequence[OffsetResult]) -> Section:
@@ -868,6 +1022,31 @@ def _quantile_section(results: Sequence[OffsetResult]) -> Section:
         rows=tuple(rows),
         left=("offset",),
         note="按样本外分数在币池内升序分组；收益为标的收益率（未扣资金费率与成本）的均值 × 每年期数。",
+        subtables=(_net_quantile_section(results),),
+    )
+
+
+def _net_quantile_section(results: Sequence[OffsetResult]) -> Section:
+    """同一分组下的资金费率后净收益：五组净年化、净 RankIC 与净分层单调性。"""
+    rows = [
+        (
+            str(r.offset_hours),
+            *[_fmt(v, 1, pct=True) for v in r.metrics["net_quantile_ann_return"]],
+            _fmt(r.metrics["net_long_short_spread_ann_return"], 1, pct=True),
+            _fmt(r.metrics["net_rank_ic"]),
+            _fmt(r.metrics["net_ic"]["ic_t_stat"], 2),
+            _fmt(r.metrics["net_ic"]["ic_positive_rate"], 1, pct=True),
+            "是" if r.metrics["net_quantile_monotonic"] else "否",
+        )
+        for r in results
+    ]
+    return Section(
+        title="资金费率后净收益口径（net_fwd_ret = fwd_ret − funding_hold）",
+        header=("offset", *[f"G{i}" for i in range(1, N_GROUPS + 1)], "多空价差（高-低）",
+                "净 RankIC", "净 IC t", "净 IC>0", "分层单调"),
+        rows=tuple(rows),
+        left=("offset", "分层单调"),
+        note="分组方式与上表相同；收益为扣除持仓期资金费率后的净收益（未扣摩擦成本）的均值 × 每年期数。",
     )
 
 
@@ -889,7 +1068,7 @@ def _stress_section(results: Sequence[OffsetResult]) -> Section:
     )
 
 
-def _factor_ic_section(results: Sequence[OffsetResult]) -> Section:
+def _factor_ic_section(results: Sequence[OffsetResult], hold_hours: int) -> Section:
     """单因子逐截面 RankIC：按第一个相位的 IC 降序排列各因子。"""
     first = results[0].factor_ic.sort("mean_rank_ic", descending=True)
     header: tuple[str, ...] = ("因子", "组")
@@ -908,24 +1087,46 @@ def _factor_ic_section(results: Sequence[OffsetResult]) -> Section:
         header=header,
         rows=tuple(rows),
         left=("因子", "组"),
-        note="对象为 8H 执行收益率（IC）与持仓期累计资金费率（对资金费率 IC）；不参与训练与选币。",
+        note=f"对象为 {hold_hours}H 执行收益率（IC）与持仓期累计资金费率（对资金费率 IC）；不参与训练与选币。",
+        subtables=_importance_sections(results),
     )
 
 
-def _acceptance_section(summary: dict[str, Any]) -> Section:
+def _importance_sections(results: Sequence[OffsetResult]) -> tuple[Section, ...]:
+    """各相位的特征增益占比（跨折平均 gain 占比，全量因子，降序）。"""
+    return tuple(
+        Section(
+            title=f"特征增益占比（offset {r.offset_hours}，跨折平均 gain 占比，和为 1）",
+            header=("因子", "组", "平均增益占比"),
+            rows=tuple(
+                (row["name"], row["group"], _fmt(row["importance"], 2, pct=True))
+                for row in importance_table(r).iter_rows(named=True)
+            ),
+            left=("因子", "组"),
+        )
+        for r in results
+    )
+
+
+def _acceptance_section(params: Phase1Params, summary: dict[str, Any]) -> Section:
+    offsets = summary["oos_offsets_hours"]
+    basis = "净收益 net_fwd_ret" if params.label.target_mode == "net_funding" else "标的收益 fwd_ret"
+    pair = " 与 ".join(f"offset={o}" for o in offsets)
     labels = {
-        "rank_ic_ge_0.025_all_offsets": "全历史滚动样本外平均 RankIC ≥ 0.025（各相位）",
-        "quantile_monotonic_all_offsets": "五组分层收益单调递增（各相位）",
-        "sharpe_ge_1.5_all_offsets": "扣除 0.08% 成本与资金费率后夏普 ≥ 1.5（各相位）",
+        "rank_ic_ge_0.025_all_offsets": f"全历史滚动样本外平均 RankIC ≥ 0.025（各相位；{basis}口径）",
+        "quantile_monotonic_all_offsets": f"五组分层收益单调递增（各相位；{basis}口径）",
+        "sharpe_ge_1.5_all_offsets": f"扣除 {params.cost.fee_one_way:.2%} 成本与资金费率后夏普 ≥ 1.5（各相位）",
         "max_drawdown_within_20pct_all_offsets": "最大回撤 ≤ 20%（各相位）",
-        "positive_sharpe_all_offsets": "offset=0 与 offset=4 均为正夏普",
-        "trend_consistent": "两个相位趋势一致（日收益相关系数 > 0）",
+        "positive_sharpe_all_offsets": f"{pair} 均为正夏普",
+        "trend_consistent": f"{pair} 趋势一致（日收益相关系数 > 0）",
     }
     rows = []
     for key, label in labels.items():
         flag = bool(summary["acceptance"][key])
         note = _fmt(summary["trend_daily_return_correlation"], 3) if key == "trend_consistent" else ""
         rows.append((label, _pass(flag), note))
+    rows.append(("Gate 2：信号质量（RankIC 与分层单调两项）", _pass(bool(summary["gates"]["gate_2"])), ""))
+    rows.append(("Gate 3：策略净值（夏普、回撤、正夏普、趋势一致四项）", _pass(bool(summary["gates"]["gate_3"])), ""))
     rows.append(("总体（第 2、3 条）", _pass(bool(summary["acceptance"]["passed"])), ""))
     return Section(
         title="阶段一验收门槛（docs/PHASE1_SPEC.md 5.2）",
@@ -945,8 +1146,8 @@ def report_sections(params: Phase1Params, results: Sequence[OffsetResult], summa
         _yearly_section(results),
         _quantile_section(results),
         _stress_section(results),
-        _factor_ic_section(results),
-        _acceptance_section(summary),
+        _factor_ic_section(results, params.label.hold_hours),
+        _acceptance_section(params, summary),
     ]
 
 
@@ -960,8 +1161,12 @@ def _rich_table(section: Section) -> Table:
 
 
 def render_summary(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> list[Table]:
-    """终端汇总用的 rich 表格。"""
-    return [_rich_table(section) for section in report_sections(params, results, summary)]
+    """终端汇总用的 rich 表格（各小节及其附加表）。"""
+    tables: list[Table] = []
+    for section in report_sections(params, results, summary):
+        tables.append(_rich_table(section))
+        tables.extend(_rich_table(sub) for sub in section.subtables if sub.rows)
+    return tables
 
 
 def _md_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -970,12 +1175,27 @@ def _md_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     return "\n".join(lines)
 
 
+def _portfolio_label(portfolio: pf.PortfolioParams) -> str:
+    """组合关键参数：加权方式、缓冲带，以及启用时的信号平滑与空头负费率保护。"""
+    text = f"{portfolio.weighting}，enter_k/exit_k = {portfolio.enter_k}/{portfolio.exit_k}"
+    if portfolio.score_ema_alpha < 1.0:
+        text += f"，信号 EMA α = {portfolio.score_ema_alpha:g}"
+    if portfolio.short_min_funding is not None:
+        text += f"，空头新开仓 funding_last 下限 = {portfolio.short_min_funding:g}"
+    return text
+
+
 def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summary: dict[str, Any]) -> str:
     """与终端汇总同内容的 Markdown 报告。"""
     if summary.get("smoke"):
         data_line = "**合成面板（冒烟测试，指标无实际意义）**"
     else:
         data_line = f"`{summary['data']['source']}`，{summary['data']['n_rows']:,} 行"
+    target = (
+        "资金费率后净收益 net_fwd_ret（judge.label.target_mode=net_funding）"
+        if params.label.target_mode == "net_funding"
+        else "标的收益 fwd_ret（judge.label.target_mode=price）"
+    )
     parts = [
         f"# {params.run_name} — 样本外基线报告",
         "",
@@ -984,12 +1204,20 @@ def summary_markdown(params: Phase1Params, results: Sequence[OffsetResult], summ
         f"- 调仓周期 {params.freq_hours}H，相位 {list(params.offsets)}；评估区间 {params.eval_start:%Y-%m-%d} ~ {params.eval_end:%Y-%m-%d}（UTC）",
         f"- 模型：{params.model.name} / {params.model.lgbm.objective}，{params.model.lgbm.n_estimators} 轮，"
         f"训练窗 {params.splitter.train_months} 月 + 隔离 {params.splitter.embargo_hours}h + 测试 {params.splitter.test_months} 月",
+        f"- 训练目标：{target}；持有期 {params.label.hold_hours}h；组合：{_portfolio_label(params.portfolio)}",
     ]
     for section in report_sections(params, results, summary):
         parts += ["", f"## {section.title}", ""]
         if section.note:
             parts += [section.note, ""]
         parts.append(_md_table(section.header, section.rows))
+        for sub in section.subtables:
+            if not sub.rows:
+                continue
+            parts += ["", f"### {sub.title}", ""]
+            if sub.note:
+                parts += [sub.note, ""]
+            parts.append(_md_table(sub.header, sub.rows))
     parts.append("")
     return "\n".join(parts)
 

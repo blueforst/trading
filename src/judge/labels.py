@@ -12,6 +12,10 @@
   其中 ``U_t`` 是 t 时刻的可交易币池，``sigma^{168h}`` 是截至 t 的 7 天 1H 对数收益率标准差。
   ``RankNorm_{[-1,1]}`` 取 ``2 * (rank - 0.5) / n - 1``（平均秩，截面内均值为 0）。
 
+* ``LabelParams.target_mode``（docs/PHASE1_V2_SPEC.md 1.1）决定训练目标用哪种收益：``price``（缺省，上式的
+  ``r``）或 ``net_funding``（``r - F``，即扣除持仓期资金费率后的净收益 ``net_fwd_ret``）。**账本口径不受影响**：
+  回测永远分别用真实的 ``r`` 与 ``F`` 核算标的收益与资金费率收支。
+
 * 调仓相位：信号 K 线开盘时刻满足 ``hour % freq_hours == offset_hours``（默认 8H、offset=0 → 00/08/16 UTC；
   offset=4 → 04/12/20 UTC），建仓发生在其后的下一根 K 线开盘。
 """
@@ -22,6 +26,8 @@ from datetime import datetime
 
 import polars as pl
 
+TARGET_MODES = ("price", "net_funding")
+
 
 @dataclass(frozen=True)
 class LabelParams:
@@ -29,6 +35,7 @@ class LabelParams:
     exec_price: str = "open"  # open | vwap
     vol_window_bars: int = 168
     eps: float = 1e-8
+    target_mode: str = "price"  # price | net_funding：训练目标用标的收益还是资金费率后净收益（不影响账本口径）
 
     def __post_init__(self) -> None:
         if self.hold_hours < 1:
@@ -39,11 +46,18 @@ class LabelParams:
             raise ValueError("vol_window_bars 必须 >= 2")
         if self.eps <= 0:
             raise ValueError("eps 必须 > 0")
+        if self.target_mode not in TARGET_MODES:
+            raise ValueError(f"target_mode 必须是 {TARGET_MODES} 之一，得到 {self.target_mode!r}")
 
     @property
     def horizon_hours(self) -> int:
         """信号 t 的标签用到的最后一个价格时刻距 t 的小时数：1 + H（平仓 K 线的开盘时间）。"""
         return self.hold_hours + 1
+
+    @property
+    def target_return_col(self) -> str:
+        """训练目标所依据的收益列：``price`` → ``fwd_ret``；``net_funding`` → ``net_fwd_ret``。"""
+        return "net_fwd_ret" if self.target_mode == "net_funding" else "fwd_ret"
 
 
 def rebalance_mask(freq_hours: int, offset_hours: int) -> pl.Expr:
@@ -90,7 +104,9 @@ def add_forward_returns(grid: pl.DataFrame, history: pl.DataFrame, params: Label
 
     * ``fwd_ret``：``r = P_exec(t+1+H) / P_exec(t+1) - 1``；
     * ``funding_hold``：持仓周期 ``(t+1, t+1+H]`` 内结算的累计资金费率 ``F``；
-    * ``label_end_ts``：标签用到的最后一个价格时刻（``t + 1 + H``），供 Purged 切分使用。
+    * ``label_end_ts``：标签用到的最后一个价格时刻（``t + 1 + H``），供 Purged 切分使用；
+    * ``net_fwd_ret``（仅 ``params.target_mode == "net_funding"`` 时新增）：``fwd_ret - funding_hold``，
+      即资金费率后净收益 ``r - F``，只用于训练目标；``fwd_ret`` 为 null 时仍为 null。
 
     建仓或平仓那根 K 线缺失（下架、停摆、缺线）时 ``fwd_ret`` 为 null；持仓期内个别 K 线缺失不影响
     ``F``（只累计实际存在的结算记录）。
@@ -109,7 +125,7 @@ def add_forward_returns(grid: pl.DataFrame, history: pl.DataFrame, params: Label
         .join(entry, on=["symbol", "ts_entry"], how="left")
         .join(exit_, on=["symbol", "ts_exit"], how="left")
     )
-    return (
+    out = (
         joined.with_columns(
             fwd_ret=pl.when((pl.col("px_entry") > 0) & (pl.col("px_exit") > 0))
             .then(pl.col("px_exit") / pl.col("px_entry") - 1.0)
@@ -119,6 +135,15 @@ def add_forward_returns(grid: pl.DataFrame, history: pl.DataFrame, params: Label
         )
         .drop("ts_entry", "ts_exit", "px_entry", "px_exit", "fcum_entry", "fcum_exit")
     )
+    if params.target_mode == "net_funding":
+        # 训练目标用的资金费率后净收益 r - F；账本仍然分别用 fwd_ret 与 funding_hold 核算
+        out = out.with_columns(net_return_expr().alias("net_fwd_ret"))
+    return out
+
+
+def net_return_expr(ret_col: str = "fwd_ret", funding_col: str = "funding_hold") -> pl.Expr:
+    """资金费率后净收益 ``r - F``（``F`` 缺失按 0；``r`` 缺失时结果仍为缺失）。只用于训练目标与指标，不进账本。"""
+    return pl.col(ret_col) - pl.col(funding_col).fill_null(0.0)
 
 
 def add_rank_labels(
@@ -126,10 +151,15 @@ def add_rank_labels(
     params: LabelParams,
     *,
     mask_col: str = "tradable",
-    ret_col: str = "fwd_ret",
+    ret_col: str | None = None,
     vol_col: str = "sigma_vol",
 ) -> pl.DataFrame:
-    """训练目标 ``label``：只在 ``tradable`` 且 ``fwd_ret``、``sigma_vol`` 有效的样本上定义，其余为 null。"""
+    """训练目标 ``label``：只在 ``tradable`` 且目标收益、``sigma_vol`` 有效的样本上定义，其余为 null。
+
+    目标收益列由 ``params.target_mode`` 决定（``price`` → ``fwd_ret``，``net_funding`` → ``net_fwd_ret``），
+    除非调用方显式给出 ``ret_col``。
+    """
+    ret_col = ret_col or params.target_return_col
     eligible = (
         pl.col(mask_col)
         & pl.col(ret_col).is_not_null()

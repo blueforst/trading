@@ -8,10 +8,15 @@ Dollar-Neutral（多头合计 ``+long_gross``、空头合计 ``-short_gross``，
 * **权重模式**：``equal`` 等权；``inv_vol`` 按 ``1 / sigma_vol`` 加权并施加单币绝对权重上限 ``max_abs_weight``。
 * **不调仓**：可交易且可执行的合约数不足 ``min_universe`` 时（如全市场停摆小时），该截面不调仓、
   延续持仓；权重行不输出，由回测账本按漂移权重结转。
+* **可选信号时间平滑**（``score_ema_alpha < 1``，docs/PHASE1_V2_SPEC.md 1.2）：排名用的分数换成纯后视的指数
+  平滑分数 ``s_ema_t = α s_t + (1 − α) s_ema_{t−1}``（首次出现或上一期缺失时取 ``s_t``）；缺省 ``1.0`` 即不平滑。
+* **可选空头极端负费率保护**（``short_min_funding``，缺省 ``None`` 即不启用）：``funding_last``（截至 t 最近一次
+  非零结算的资金费率）低于门槛的合约不**新开**空仓；已持有的空头仍按 ``exit_k`` 管理。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Collection
 
 import numpy as np
 import polars as pl
@@ -27,6 +32,8 @@ class PortfolioParams:
     long_gross: float = 0.5
     short_gross: float = 0.5
     min_universe: int = 20  # 可交易且可执行的合约数不足时，本次不调仓
+    score_ema_alpha: float = 1.0  # 信号时间平滑系数 (0, 1]；1.0 = 不平滑
+    short_min_funding: float | None = None  # 空头新开仓的 funding_last 下限；None = 不过滤
 
     def __post_init__(self) -> None:
         if min(self.k, self.enter_k, self.exit_k, self.min_universe) < 1:
@@ -37,12 +44,17 @@ class PortfolioParams:
             raise ValueError("max_abs_weight 必须在 (0, 1] 内")
         if self.long_gross < 0 or self.short_gross < 0:
             raise ValueError("多空总权重必须 >= 0")
+        if not 0.0 < self.score_ema_alpha <= 1.0:
+            raise ValueError(f"score_ema_alpha 必须在 (0, 1] 内，得到 {self.score_ema_alpha}")
 
 
 @dataclass(frozen=True)
 class PortfolioTargets:
     weights: pl.DataFrame  # timestamp, symbol, weight, side（只含发生调仓的截面，权重非零）
     log: pl.DataFrame  # timestamp, n_eligible, n_long, n_short, rebalanced（每个截面一行）
+    # 仅在启用信号平滑或空头保护时有内容：发生调仓的截面上每个可交易合约的原始分数、
+    # 实际用于排名的分数（未平滑时即原始分数）与是否被禁止新开空仓
+    rank_scores: pl.DataFrame | None = None
 
 
 def cap_weights(raw: np.ndarray, gross: float, cap: float) -> np.ndarray:
@@ -70,17 +82,43 @@ def _equal_weights(n: int, gross: float) -> np.ndarray:
     return np.full(n, gross / n) if n else np.array([], dtype=float)
 
 
-def select_side(rank: dict[str, int], held: set[str], k: int, enter_k: int, exit_k: int, blocked: set[str]) -> list[str]:
+def _normalized_weights(raw: list[float], gross: float, cap: float) -> np.ndarray:
+    """单侧权重：把 ``raw`` 归一化到 ``gross`` 并施加单币上限 ``cap``；该侧没有任何合约时返回空数组。"""
+    return cap_weights(np.array(raw, dtype=float), gross, cap) if raw else np.array([], dtype=float)
+
+
+def ema_update(prev: dict[str, float], scores: dict[str, float], alpha: float) -> dict[str, float]:
+    """信号时间平滑的一步递推：``s_ema_t = α s_t + (1 − α) s_ema_{t−1}``。
+
+    ``prev`` 为上一调仓截面的平滑分数；首次出现或上一期缺失的合约直接取本期分数 ``s_t``。
+    """
+    return {s: v if s not in prev else alpha * v + (1.0 - alpha) * prev[s] for s, v in scores.items()}
+
+
+def select_side(
+    rank: dict[str, int],
+    held: set[str],
+    k: int,
+    enter_k: int,
+    exit_k: int,
+    blocked: set[str],
+    no_enter: Collection[str] = frozenset(),
+) -> list[str]:
     """单侧（多头或空头）的 Buffer 选币，``rank`` 为该侧名次（1 = 该侧最优），返回按名次排序的合约。
 
     * 已持有（且仍在候选里）：名次跌出 ``exit_k`` 才平仓；
     * 未持有：名次进入前 ``enter_k`` 才可开仓，补足到 ``k`` 个；
-    * ``blocked`` 为对手侧当前持有的合约（不可同一次调仓里既保留多头又开空头）。
+    * ``blocked`` 为对手侧当前持有的合约（不可同一次调仓里既保留多头又开空头）；
+    * ``no_enter`` 为禁止**新开仓**的合约（如极端负费率合约不开空）；已持有者不受影响，仍按 ``exit_k`` 管理。
     """
     keep = sorted((s for s in held if s in rank and rank[s] <= exit_k), key=rank.__getitem__)
     n_open = max(0, k - len(keep))
     enter = sorted(
-        (s for s, r in rank.items() if s not in held and s not in blocked and r <= enter_k),
+        (
+            s
+            for s, r in rank.items()
+            if s not in held and s not in blocked and s not in no_enter and r <= enter_k
+        ),
         key=rank.__getitem__,
     )
     return keep + enter[:n_open]
@@ -91,22 +129,34 @@ def build_target_weights(scores: pl.DataFrame, params: PortfolioParams) -> Portf
 
     Args:
         scores: 每个调仓截面的预测结果，需含 ``timestamp``、``symbol``、``score``、``tradable``、
-            ``exec_ok``（该合约本期可以建仓和平仓，即执行收益率有效）；``inv_vol`` 模式还需要 ``sigma_vol``。
+            ``exec_ok``（该合约本期可以建仓和平仓，即执行收益率有效）；``inv_vol`` 模式还需要 ``sigma_vol``；
+            启用 ``short_min_funding`` 时还需要 ``funding_last``（严格截至 t 的最近一次非零结算资金费率，
+            绝不能是未来的 ``funding_hold``）。
 
     Returns:
         ``weights``：发生调仓的截面上的非零目标权重 ``(timestamp, symbol, weight, side)``；
-        ``log``：每个截面的可交易合约数、多空数量与是否调仓。
+        ``log``：每个截面的可交易合约数、多空数量与是否调仓；
+        ``rank_scores``：仅在启用信号平滑或空头保护时有内容（否则为 ``None``）——发生调仓的截面上每个
+        可交易合约的 ``(score, rank_score, no_enter_short)``。
     """
     required = {"timestamp", "symbol", "score", "tradable", "exec_ok"}
     if missing := required - set(scores.columns):
         raise ValueError(f"scores 缺少列: {sorted(missing)}")
     if params.weighting == "inv_vol" and "sigma_vol" not in scores.columns:
         raise ValueError("inv_vol 模式需要 sigma_vol 列")
+    guard = params.short_min_funding is not None
+    if guard and "funding_last" not in scores.columns:
+        raise ValueError("short_min_funding 需要 scores 含 funding_last 列（严格截至 t 的最近一次非零结算资金费率）")
+    smoothing = params.score_ema_alpha < 1.0
+    rank_col = "_ema" if smoothing else "score"
+    diagnostics = smoothing or guard  # 这两种情形下另外输出逐截面的排名输入，便于核对与诊断
 
     weight_rows: list[tuple] = []
     log_rows: list[tuple] = []
+    rank_rows: list[tuple] = []
     held_long: set[str] = set()
     held_short: set[str] = set()
+    ema: dict[str, float] = {}  # 上一个调仓截面的平滑分数
     for (ts,), part in scores.sort(["timestamp", "symbol"]).group_by("timestamp", maintain_order=True):
         eligible = part.filter(
             pl.col("tradable") & pl.col("exec_ok") & pl.col("score").is_not_null() & pl.col("score").is_finite()
@@ -117,21 +167,45 @@ def build_target_weights(scores: pl.DataFrame, params: PortfolioParams) -> Portf
         if n < params.min_universe:
             log_rows.append((ts, n, 0, 0, False))
             continue
+        if smoothing:
+            # 纯后视平滑：只用本期分数与上一个调仓截面的平滑分数（未调仓的截面不更新状态）；
+            # 上一个截面没有分数的合约（首次出现 / 当时不可交易）本期重新起算
+            ema = ema_update(
+                ema, dict(zip(eligible["symbol"], eligible["score"], strict=True)), params.score_ema_alpha
+            )
+            eligible = eligible.with_columns(
+                pl.Series(rank_col, [ema[s] for s in eligible["symbol"]], dtype=pl.Float64)
+            )
         # 名次：同分按合约符号排序，保证确定性
-        top = eligible.sort(["score", "symbol"], descending=[True, False])
+        top = eligible.sort([rank_col, "symbol"], descending=[True, False])
         rank_top = {s: i + 1 for i, s in enumerate(top["symbol"])}
-        bottom = eligible.sort(["score", "symbol"], descending=[False, True])
+        bottom = eligible.sort([rank_col, "symbol"], descending=[False, True])
         rank_bottom = {s: i + 1 for i, s in enumerate(bottom["symbol"])}
         k = min(params.k, n // 2)
+        symbols = eligible["symbol"]
+        banned = [False] * n
+        if guard:  # 做空负费率合约要付息：极端负费率的合约不新开空仓（funding_last 缺失时不拦）
+            banned = [f is not None and f < params.short_min_funding for f in eligible["funding_last"]]
+        no_enter_short = {s for s, flag in zip(symbols, banned, strict=True) if flag}
         longs = select_side(rank_top, held_long, k, params.enter_k, params.exit_k, held_short)
-        shorts = select_side(rank_bottom, held_short, k, params.enter_k, params.exit_k, held_long)
+        shorts = select_side(rank_bottom, held_short, k, params.enter_k, params.exit_k, held_long, no_enter_short)
         if params.weighting == "inv_vol":
             inverse_vol = {s: 1.0 / float(v) for s, v in zip(eligible["symbol"], eligible["sigma_vol"])}
-            w_long = cap_weights(np.array([inverse_vol[s] for s in longs]), params.long_gross, params.max_abs_weight)
-            w_short = cap_weights(np.array([inverse_vol[s] for s in shorts]), params.short_gross, params.max_abs_weight)
+            w_long = _normalized_weights([inverse_vol[s] for s in longs], params.long_gross, params.max_abs_weight)
+            w_short = _normalized_weights([inverse_vol[s] for s in shorts], params.short_gross, params.max_abs_weight)
         else:
             w_long = _equal_weights(len(longs), params.long_gross)
             w_short = _equal_weights(len(shorts), params.short_gross)
+        if guard:
+            # 空头可能不足 k 个：仍以 short_gross 为目标（等权 / inv_vol 归一化），且单币权重一律不超过上限——
+            # 合约数 × max_abs_weight 不足以达到 short_gross 时每个都取上限，空头合计随之不足 short_gross。
+            # （cap_weights 在“全部触顶、没有可分摊者”时会原样返回未封顶的权重，这里显式封顶。）
+            w_short = np.minimum(w_short, params.max_abs_weight)
+        if diagnostics:
+            rank_rows.extend(
+                (ts, s, float(raw), float(ranked), flag)
+                for s, raw, ranked, flag in zip(symbols, eligible["score"], eligible[rank_col], banned, strict=True)
+            )
         weight_rows.extend((ts, s, float(w), 1) for s, w in zip(longs, w_long))
         weight_rows.extend((ts, s, float(-w), -1) for s, w in zip(shorts, w_short))
         log_rows.append((ts, n, len(longs), len(shorts), True))
@@ -154,4 +228,17 @@ def build_target_weights(scores: pl.DataFrame, params: PortfolioParams) -> Portf
             "rebalanced": pl.Boolean,
         },
     )
-    return PortfolioTargets(weights=weights, log=log)
+    rank_scores = None
+    if diagnostics:
+        rank_scores = pl.DataFrame(
+            rank_rows,
+            orient="row",
+            schema={
+                "timestamp": scores.schema["timestamp"],
+                "symbol": pl.String,
+                "score": pl.Float64,
+                "rank_score": pl.Float64,
+                "no_enter_short": pl.Boolean,
+            },
+        )
+    return PortfolioTargets(weights=weights, log=log, rank_scores=rank_scores)

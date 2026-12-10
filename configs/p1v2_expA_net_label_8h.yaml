@@ -1,0 +1,97 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段一 v2 受控消融实验 Exp A（docs/PHASE1_V2_SPEC.md 第 2 节）
+# 相对基线 configs/phase1_baseline.yaml 的唯一变量：训练目标改为资金费率后净收益
+# （judge.label.target_mode: net_funding），其余参数逐项相同。本文件不做任何调参、不新增因子、不下调基准成本。
+# 运行：uv run python scripts/run_phase1.py --config configs/p1v2_expA_net_label_8h.yaml --offset-hours 0 4 --run-id p1v2_expA_net_label_8h
+# ==============================================================================
+
+run:
+  name: p1v2_expA_net_label
+  seed: 42
+  output_dir: outputs            # 全部产物（明细 + 汇总）输出到 outputs/<run_id>/（不入库）
+  reports_dir: reports           # 运行汇总（summary.md / summary.json / config_snapshot.yaml）另存到 reports/<run_id>/，随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  raw_root: data/kline           # kline_data 的 storage.root_path（单币按月 Parquet + 元数据）
+  interval: 1h
+  exchange: binance
+  symbols: discover              # discover = 自动发现（交易所目录 ∪ 归档桶，含已下架）；或直接给出合约列表
+  # 面板起点。比评估起点早一个月作预热：上市时长与 30 日成交额窗口都需要 30 天历史，
+  # 否则面板首月的可交易币池为空。
+  start: "2022-11-01"
+  # 评估（训练 + 样本外回测）起点：只有该时点之后的调仓截面进入样本，之前的数据只作指标预热。
+  # 首个样本外测试月 = eval_start + judge.splitter.train_months（2022-12 + 12 月 = 2023-12）。
+  # 缺省（null / 删除该键）= 与 start 相同。
+  eval_start: "2022-12-01"
+  end: null                      # 训练 / 回测的数据终点；null = 上一个完整自然月的最后一小时
+  ingest:
+    market: um                   # Binance U 本位合约
+    end: null                    # 下载终点；null = 当前整点
+    discover_source: union       # exchange（在架合约）| vision（归档桶历史合约）| union
+    contract_types: [PERPETUAL]  # 只纳入标准永续合约（不含交割合约与 TRADIFI_PERPETUAL 等其他类型）
+    quote_asset: USDT
+    exclude_symbols: []
+    include_mark_price: true
+    include_funding_rate: true
+    proxy: null                  # 如 "http://127.0.0.1:7897"；null = 沿用系统 / 环境代理设置
+    timeout_sec: 60
+    max_workers: 16
+    force: false                 # true = 忽略断点状态全量重拉
+    trim_by_archive: true        # 先列举归档月份，只对有数据的区间发起下载
+    fresh_hours: 24              # 已有数据距下载终点不足该小时数视为已最新
+
+judge:
+  freq_hours: 8                  # 调仓周期
+  offset_hours: 0                # 调仓相位：信号 K 线开盘时刻 hour % 8 == offset（0 → 00/08/16 UTC，4 → 04/12/20 UTC）
+  hold_hours: 8                  # 持有期 H
+  exec_price: open               # 建仓 / 平仓价：open | vwap（t+1 K 线的 quote_volume / volume）
+  universe:
+    min_list_bars: 720           # 上市满 30 天（截至 t 累计 K 线数）
+    adv_window_bars: 720         # 30 天滚动成交额窗口
+    min_adv_usd: 20000000        # 日均成交额下限（USDT）
+    top_n: 60                    # 按 adv_30d 排名前 N
+    missing_window_bars: 168     # 缺线检查窗口（7 天）
+    max_missing_ratio: 0.05      # 窗口内缺失 K 线比例上限
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  label:
+    vol_window_bars: 168         # 波动率缩放窗口（7 天 1H 对数收益标准差）
+    eps: 1.0e-8
+    target_mode: net_funding      # 训练目标：price = 标的收益 fwd_ret；net_funding = 资金费率后净收益
+                                 # net_fwd_ret = fwd_ret - funding_hold（只改训练目标，账本口径不变）
+  splitter:
+    train_months: 12
+    embargo_hours: 24            # 必须 >= hold_hours
+    test_months: 1
+    step_months: 1
+  portfolio:
+    k: 10
+    enter_k: 10
+    exit_k: 15
+    weighting: equal             # equal | inv_vol
+    max_abs_weight: 0.10         # 单币绝对权重上限（inv_vol 模式）
+    long_gross: 0.5
+    short_gross: 0.5
+  cost:
+    fee_one_way: 0.0008          # 单边综合摩擦（手续费 + 滑点）
+    stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+
+factors:
+  names: all                     # all 或因子名列表
+  winsor:
+    n_mad: 3.0                   # MAD 去极值倍数
+    mad_scale: 1.0               # MAD 缩放（1.0 = 字面 3 倍 MAD；1.4826 = 与标准差一致）
+
+model:
+  name: lgbm
+  objective: huber               # huber | regression | lambdarank
+  n_estimators: 300
+  early_stopping_rounds: 0       # 0 = 固定轮数；>0 = 用训练窗尾部时间切片早停（绝不用测试窗）
+  params:
+    learning_rate: 0.03
+    num_leaves: 15
+    min_child_samples: 100
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 1.0
+    reg_lambda: 5.0
