@@ -1,0 +1,15 @@
+{
+  "n_rows": 14042693,
+  "n_symbols": 671,
+  "first_ts": "2022-11-01T00:00:00+00:00",
+  "last_ts": "2026-12-08T23:00:00+00:00",
+  "n_duplicate_keys": 0,
+  "n_invalid_price_rows": 0,
+  "n_zero_volume_rows": 1535039,
+  "n_dead_rows": 1385874,
+  "n_dead_symbols": 151,
+  "grid_hours": 14044022,
+  "missing_rate": 9.463101097395565e-05,
+  "n_symbols_missing_gt_5pct": 0,
+  "funding_nonzero_rows": 2526842
+}

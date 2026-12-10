@@ -1,0 +1,301 @@
+{
+  "run_id": "phase1_baseline_v1",
+  "run_name": "phase1_baseline",
+  "created_at": "2026-12-10T07:46:14.182887+00:00",
+  "smoke": false,
+  "data": {
+    "source": "E:\\E_workspace\\trading\\data\\panel",
+    "n_rows": 13917317,
+    "n_symbols": 671,
+    "start": "2022-11-01T00:00:00+00:00",
+    "end": "2026-11-30T23:00:00+00:00"
+  },
+  "oos_offsets_hours": [
+    0,
+    4
+  ],
+  "trend_daily_return_correlation": 0.6686598503145226,
+  "results": {
+    "offset_0": {
+      "metrics": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T08:00:00+00:00",
+        "n_oos_rows": 185699,
+        "n_valid_rows": 185698,
+        "n_cross_sections": 3287,
+        "universe_size_median": 57.0,
+        "mean_rank_ic": 0.0913138093061545,
+        "std_rank_ic": 0.2039587822881554,
+        "icir": 0.44770717044753316,
+        "icir_annualized": 14.814981369033156,
+        "ic_t_stat": 25.668110610548233,
+        "ic_positive_rate": 0.6735625190142988,
+        "quantile_ann_return": [
+          -1.0986699874983372,
+          -0.8009639022927574,
+          -0.2287421178134107,
+          -0.14913987195829045,
+          0.2077111154789388
+        ],
+        "quantile_mean_excess": [
+          -0.0006343724673762383,
+          -0.0003624947639921471,
+          0.00016008220813511017,
+          0.00023277832307129302,
+          0.0005586696357993563
+        ],
+        "quantile_excess_t_stat": [
+          -1.8458102766965656,
+          -1.6006319309032562,
+          0.9074325792281775,
+          1.4809234777298488,
+          3.396830518605874
+        ],
+        "quantile_monotonic": true,
+        "long_short_spread_ann_return": 1.4819072701435942,
+        "long_short_spread_sharpe": 1.5041023110353804,
+        "n_ledger_periods": 3288,
+        "n_cross_sections_total": 3287,
+        "n_no_rebalance": 0,
+        "no_rebalance_timestamps": [],
+        "avg_turnover": 0.6120220745983185,
+        "daily_turnover": 1.8360662237949554,
+        "sum_gross_ret": 2.051944804515146,
+        "sum_funding_ret": 1.6627265441428574,
+        "sum_cost_ret": -1.609862865023417,
+        "break_even_cost_one_way": 0.00019341685249277518,
+        "legs": {
+          "long": {
+            "n_positions": 32805,
+            "sum_price_pnl": 0.1859263291625485,
+            "sum_funding_paid": 0.08241566077777408,
+            "avg_period_return": 0.00010938947646313679,
+            "avg_period_funding": 5.0104270995272866e-05
+          },
+          "short": {
+            "n_positions": 32753,
+            "sum_price_pnl": 1.8660184753525968,
+            "sum_funding_paid": 1.580310883365083,
+            "avg_period_return": -0.0011403297324661084,
+            "avg_period_funding": -0.0009640495838549163
+          }
+        },
+        "price_only": {
+          "ann_return": 0.7674234139239227,
+          "sharpe": 1.4496728177590532,
+          "max_drawdown": -0.4127896524155219
+        },
+        "after_funding": {
+          "ann_return": 0.016523234722877644,
+          "sharpe": 0.2755791966996446,
+          "max_drawdown": -0.5718995848034025
+        },
+        "total_return": 0.21008796839698765,
+        "ann_return": -0.40524266131500564,
+        "ann_vol": 0.4696558556062018,
+        "sharpe": -0.8655492905175394,
+        "sortino": -0.9651574315724227,
+        "max_drawdown": -0.8142199660660152,
+        "calmar": -0.4977066127142225,
+        "win_rate": 0.5152068126520681,
+        "acceptance": {
+          "rank_ic_ge_0.025": true,
+          "quantile_monotonic": true,
+          "sharpe_ge_1.5": false,
+          "max_drawdown_within_20pct": false,
+          "positive_sharpe": false
+        }
+      },
+      "yearly": [
+        {
+          "year": 2023,
+          "n_periods": 93,
+          "price_only_nav": 0.8890919074654862,
+          "after_funding_nav": 0.8838780924778171,
+          "net_nav": 0.8372413672875929,
+          "sum_price_pnl": -0.11118202900945172,
+          "sum_funding_paid": 0.005849052277777803,
+          "sum_cost": -0.05416446727586638
+        },
+        {
+          "year": 2024,
+          "n_periods": 1098,
+          "price_only_nav": 1.5283733678508578,
+          "after_funding_nav": 1.474715692304233,
+          "net_nav": 0.7803495652160635,
+          "sum_price_pnl": 0.4751056515064134,
+          "sum_funding_paid": 0.03582011958730061,
+          "sum_cost": -0.6369102819807405
+        },
+        {
+          "year": 2025,
+          "n_periods": 1095,
+          "price_only_nav": 1.8863796797260974,
+          "after_funding_nav": 1.0222162918012994,
+          "net_nav": 0.6370229781542015,
+          "sum_price_pnl": 0.757954606046104,
+          "sum_funding_paid": 0.6134321990000003,
+          "sum_cost": -0.47285059739161706
+        },
+        {
+          "year": 2026,
+          "n_periods": 1002,
+          "price_only_nav": 2.157218962858614,
+          "after_funding_nav": 0.7883661326101576,
+          "net_nav": 0.504784733981017,
+          "sum_price_pnl": 0.9300665759720799,
+          "sum_funding_paid": 1.0076251732777786,
+          "sum_cost": -0.44593751837519313
+        }
+      ],
+      "n_samples": 248835,
+      "elapsed_sec": 27.700591600005282
+    },
+    "offset_4": {
+      "metrics": {
+        "oos_start": "2023-12-01T04:00:00+00:00",
+        "oos_end": "2026-11-30T12:00:00+00:00",
+        "n_oos_rows": 185644,
+        "n_valid_rows": 185643,
+        "n_cross_sections": 3286,
+        "universe_size_median": 57.0,
+        "mean_rank_ic": 0.09048339063333852,
+        "std_rank_ic": 0.20100571593920077,
+        "icir": 0.4501533213150391,
+        "icir_annualized": 14.895926419548472,
+        "ic_t_stat": 25.804428102604742,
+        "ic_positive_rate": 0.6698113207547169,
+        "quantile_ann_return": [
+          -1.5462269110064844,
+          -0.323297176976174,
+          -0.2335886998684484,
+          -0.21885825619764612,
+          0.07632762775898105
+        ],
+        "quantile_mean_excess": [
+          -0.0010162081148656354,
+          0.00010062269246798112,
+          0.00018254824233805011,
+          0.00019600070231138555,
+          0.0004655768520434651
+        ],
+        "quantile_excess_t_stat": [
+          -3.159486358920007,
+          0.39811057799232624,
+          1.0730167642277308,
+          1.2951194155249837,
+          2.880645652362202
+        ],
+        "quantile_monotonic": true,
+        "long_short_spread_ann_return": 2.64443860917065,
+        "long_short_spread_sharpe": 2.0123010051013854,
+        "n_ledger_periods": 3288,
+        "n_cross_sections_total": 3287,
+        "n_no_rebalance": 1,
+        "no_rebalance_timestamps": [
+          "2024-10-28T20:00:00+00:00"
+        ],
+        "avg_turnover": 0.5027510652082442,
+        "daily_turnover": 1.5082531956247327,
+        "sum_gross_ret": 2.5481928654001607,
+        "sum_funding_ret": 1.653143359430555,
+        "sum_cost_ret": -1.3224364019237655,
+        "break_even_cost_one_way": 0.000541454850860164,
+        "legs": {
+          "long": {
+            "n_positions": 32812,
+            "sum_price_pnl": 0.1823765912226356,
+            "sum_funding_paid": 0.08295839487499641,
+            "avg_period_return": 0.00011143626818921126,
+            "avg_period_funding": 5.0536096550040476e-05
+          },
+          "short": {
+            "n_positions": 32807,
+            "sum_price_pnl": 2.3658162741775244,
+            "sum_funding_paid": 1.5701849645555581,
+            "avg_period_return": -0.0014578446359602812,
+            "avg_period_funding": -0.0009563505587222256
+          }
+        },
+        "price_only": {
+          "ann_return": 1.121084660079887,
+          "sharpe": 1.9384983914841514,
+          "max_drawdown": -0.39094094770453913
+        },
+        "after_funding": {
+          "ann_return": 0.22319800586221428,
+          "sharpe": 0.6808086918890072,
+          "max_drawdown": -0.5040984012819931
+        },
+        "total_return": 0.48822208281164187,
+        "ann_return": -0.21240942724698997,
+        "ann_vol": 0.4373456695229232,
+        "sharpe": -0.3254458080207241,
+        "sortino": -0.39570644636232377,
+        "max_drawdown": -0.693433769573951,
+        "calmar": -0.30631537800285574,
+        "win_rate": 0.5231143552311436,
+        "acceptance": {
+          "rank_ic_ge_0.025": true,
+          "quantile_monotonic": true,
+          "sharpe_ge_1.5": false,
+          "max_drawdown_within_20pct": false,
+          "positive_sharpe": false
+        }
+      },
+      "yearly": [
+        {
+          "year": 2023,
+          "n_periods": 93,
+          "price_only_nav": 0.8247400943370493,
+          "after_funding_nav": 0.8229871147271753,
+          "net_nav": 0.7890609601125058,
+          "sum_price_pnl": -0.18727567894247815,
+          "sum_funding_paid": 0.002048221388888889,
+          "sum_cost": -0.04198608027754493
+        },
+        {
+          "year": 2024,
+          "n_periods": 1098,
+          "price_only_nav": 1.592326335356186,
+          "after_funding_nav": 1.5292064826433378,
+          "net_nav": 0.892130608348716,
+          "sum_price_pnl": 0.5105447789375941,
+          "sum_funding_paid": 0.0403941703888879,
+          "sum_cost": -0.5392896739426507
+        },
+        {
+          "year": 2025,
+          "n_periods": 1095,
+          "price_only_nav": 2.334724613656946,
+          "after_funding_nav": 1.280211865886959,
+          "net_nav": 0.8627456669910313,
+          "sum_price_pnl": 0.9555756651217544,
+          "sum_funding_paid": 0.6002654244166665,
+          "sum_cost": -0.39471211622312014
+        },
+        {
+          "year": 2026,
+          "n_periods": 1002,
+          "price_only_nav": 3.118773539695471,
+          "after_funding_nav": 1.136551176982176,
+          "net_nav": 0.8038881665925983,
+          "sum_price_pnl": 1.2693481002832898,
+          "sum_funding_paid": 1.0104355432361114,
+          "sum_cost": -0.3464485314804496
+        }
+      ],
+      "n_samples": 248779,
+      "elapsed_sec": 25.268046800003503
+    }
+  },
+  "acceptance": {
+    "rank_ic_ge_0.025_all_offsets": true,
+    "quantile_monotonic_all_offsets": true,
+    "sharpe_ge_1.5_all_offsets": false,
+    "max_drawdown_within_20pct_all_offsets": false,
+    "positive_sharpe_all_offsets": false,
+    "trend_consistent": true,
+    "passed": false
+  }
+}
