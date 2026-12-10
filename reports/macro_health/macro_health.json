@@ -1,0 +1,80 @@
+{
+  "available_hour_utc": 22,
+  "z_window_days": 60,
+  "z_clip": 5.0,
+  "panel_end": "2026-11-30",
+  "tickers": {
+    "QQQ": "QQQ",
+    "DXY": "DX-Y.NYB",
+    "VIX": "^VIX"
+  },
+  "per_ticker": [
+    {
+      "name": "QQQ",
+      "ticker": "QQQ",
+      "n_days": 1088,
+      "first_date": "2022-08-01",
+      "last_date": "2026-11-30",
+      "days_behind_end": 0,
+      "max_gap_days": 4,
+      "first_state_date": "2022-11-18",
+      "n_clipped": 0
+    },
+    {
+      "name": "DXY",
+      "ticker": "DX-Y.NYB",
+      "n_days": 1090,
+      "first_date": "2022-08-01",
+      "last_date": "2026-11-30",
+      "days_behind_end": 0,
+      "max_gap_days": 4,
+      "first_state_date": "2022-10-31",
+      "n_clipped": 0
+    },
+    {
+      "name": "VIX",
+      "ticker": "^VIX",
+      "n_days": 1091,
+      "first_date": "2022-08-01",
+      "last_date": "2026-11-30",
+      "days_behind_end": 0,
+      "max_gap_days": 4,
+      "first_state_date": "2022-10-24",
+      "n_clipped": 1
+    }
+  ],
+  "state_stats": [
+    {
+      "feature": "dxy_ret_5d_z",
+      "n_valid": 1026,
+      "mean": 0.0003062464108722566,
+      "std": 1.0277829861287187,
+      "min": -3.55788195406759,
+      "max": 3.00320045412074
+    },
+    {
+      "feature": "qqq_ma20_dist_z",
+      "n_valid": 1010,
+      "mean": -0.1142229288697482,
+      "std": 1.161725069203994,
+      "min": -3.511284957250354,
+      "max": 3.2403075796158807
+    },
+    {
+      "feature": "qqq_ret_5d_z",
+      "n_valid": 1024,
+      "mean": -0.051349310738039916,
+      "std": 1.068709489366982,
+      "min": -3.4925497215170256,
+      "max": 2.7969202057621256
+    },
+    {
+      "feature": "vix_log_z",
+      "n_valid": 1032,
+      "mean": -0.05876714941976541,
+      "std": 1.278321940412682,
+      "min": -2.327066990183709,
+      "max": 5.0
+    }
+  ]
+}
