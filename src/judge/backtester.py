@@ -69,7 +69,7 @@ def turnover(
     old = dict(zip(prev_symbols, np.asarray(prev_drift_weights, dtype=float)))
     new = dict(zip(new_symbols, np.asarray(new_weights, dtype=float)))
     total = 0.0
-    for symbol in set(old) | set(new):
+    for symbol in sorted(set(old) | set(new)):  # 固定求和顺序：结果不随进程的哈希种子变化
         total += abs(new.get(symbol, 0.0) - old.get(symbol, 0.0))
     return total
 

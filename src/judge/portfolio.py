@@ -70,8 +70,10 @@ def cap_weights(raw: np.ndarray, gross: float, cap: float) -> np.ndarray:
     for _ in range(raw.size):
         over = w > cap + 1e-15
         free = ~over
-        if not over.any() or not free.any():
+        if not over.any():
             break
+        if not free.any():
+            return np.minimum(w, cap)  # 全部触顶：合约数 × cap 不足以达到 gross，每个都取 cap
         budget = gross - cap * over.sum()
         w = np.where(over, cap, 0.0)
         w[free] = budget * raw[free] / raw[free].sum()
@@ -199,7 +201,7 @@ def build_target_weights(scores: pl.DataFrame, params: PortfolioParams) -> Portf
         if guard:
             # 空头可能不足 k 个：仍以 short_gross 为目标（等权 / inv_vol 归一化），且单币权重一律不超过上限——
             # 合约数 × max_abs_weight 不足以达到 short_gross 时每个都取上限，空头合计随之不足 short_gross。
-            # （cap_weights 在“全部触顶、没有可分摊者”时会原样返回未封顶的权重，这里显式封顶。）
+            # （inv_vol 下 cap_weights 已施加同一上限；等权下上限只在这里施加。）
             w_short = np.minimum(w_short, params.max_abs_weight)
         if diagnostics:
             rank_rows.extend(
