@@ -52,7 +52,7 @@ class TestUniverse:
         history, _ = _history(**{"DEAD/USDT:USDT": 0.0})
         grid = history.filter(pl.col("timestamp") == T0 + dt.timedelta(hours=LAST_HOUR))
         out = add_universe_mask(grid, history, UniverseParams())
-        tradable = dict(zip(out["symbol"], out["tradable"]))
+        tradable = dict(zip(out["symbol"], out["tradable"], strict=True))
         assert tradable == {
             "GOOD/USDT:USDT": True,
             "GAP8/USDT:USDT": True,  # 缺线 8/168 = 4.76% <= 5%
@@ -73,7 +73,7 @@ class TestUniverse:
         history, _ = _history()
         grid = history.filter(pl.col("timestamp") == T0 + dt.timedelta(hours=LAST_HOUR))
         out = add_universe_mask(grid, history, UniverseParams(top_n=1))
-        ranks = dict(zip(out["symbol"], out["adv_rank"]))
+        ranks = dict(zip(out["symbol"], out["adv_rank"], strict=True))
         assert ranks["GAP8/USDT:USDT"] == 1  # 2640 万最高；GOOD / USDC / DEAD 都是 2400 万（并列，按行序确定名次）
         assert ranks["GOOD/USDT:USDT"] in (2, 3, 4)
         assert out.filter(pl.col("tradable"))["symbol"].to_list() == ["GAP8/USDT:USDT"]
@@ -85,7 +85,7 @@ class TestUniverse:
         }
         history = add_symbol_history(frame_from_bars(bars), UniverseParams())
         grid = history.filter(pl.col("timestamp") == T0 + dt.timedelta(hours=LAST_HOUR))
-        counts = dict(zip(grid["symbol"], bars_in_window(history, grid, 168)))
+        counts = dict(zip(grid["symbol"], bars_in_window(history, grid, 168), strict=True))
         assert counts == {"EDGE_IN/USDT:USDT": 167, "EDGE_OUT/USDT:USDT": 168}
 
     def test_mask_uses_only_past_data(self):
@@ -146,7 +146,7 @@ class TestLabels:
 
     def test_rank_norm_matches_hand_computation(self):
         out = add_rank_labels(self._frame(), LabelParams())
-        label = dict(zip(out["symbol"], out["label"]))
+        label = dict(zip(out["symbol"], out["label"], strict=True))
         # z = (r - median(r)) / sigma，median = 0.005 → z = [4.75, 1.5, -1.5, -2.25]
         # 秩（升序）= [4, 3, 2, 1] → y = 2 (rank - 0.5) / 4 - 1
         assert label == {

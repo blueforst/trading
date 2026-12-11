@@ -1,0 +1,49 @@
+# ==============================================================================
+# crypto_xs_quant — 共享数据底座配置（configs/base.yaml）
+# 两个策略分支（configs/cta/ 纯规则 CTA、configs/meta_ai/ AI Meta-Labeling）必须共用同一份面板与宏观日线，
+# 所以数据配方只在这里声明一次：scripts/build_panel.py 与 scripts/build_macro.py 默认读本文件。
+# 这里只有数据接入、对齐与落盘路径，不含任何策略参数；路径一律相对仓库根目录，时间一律 UTC。
+# 各分支的回测窗口、币池、信号与成本常数在各自的 configs/<branch>/*.yaml 里，由裁判层口径锁定。
+# ==============================================================================
+
+run:
+  output_dir: outputs            # 全部产物（体检明细）输出到 outputs/<name>/（不入库）
+  reports_dir: reports           # 体检汇总另存到 <reports_dir>/health/{panel,macro}_health/，随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet），两个分支共用
+  raw_root: data/kline           # kline_data 的 storage.root_path（单币按月 Parquet + 元数据）
+  interval: 1h
+  exchange: binance
+  symbols: discover              # discover = 自动发现（交易所目录 ∪ 归档桶，含已下架）；或直接给出合约列表
+  # 面板起点。各分支的评估起点都比它晚，留出预热：上市时长与 30 日成交额窗口都需要 30 天历史，
+  # 否则面板开头的可交易币池为空。
+  start: "2022-11-01"
+  end: null                      # 数据终点；null = 上一个完整自然月的最后一小时
+  ingest:
+    market: um                   # Binance U 本位合约
+    end: null                    # 下载终点；null = 当前整点
+    discover_source: union       # exchange（在架合约）| vision（归档桶历史合约）| union
+    contract_types: [PERPETUAL]  # 只纳入标准永续合约（不含交割合约与 TRADIFI_PERPETUAL 等其他类型）
+    quote_asset: USDT
+    exclude_symbols: []
+    include_mark_price: true
+    include_funding_rate: true
+    proxy: null                  # 如 "http://127.0.0.1:7897"；null = 沿用系统 / 环境代理设置
+    timeout_sec: 60
+    max_workers: 16
+    force: false                 # true = 忽略断点状态全量重拉
+    trim_by_archive: true        # 先列举归档月份，只对有数据的区间发起下载
+    fresh_hours: 24              # 已有数据距下载终点不足该小时数视为已最新
+
+# 跨市场宏观日线（QQQ / DXY / VIX）与防前视对齐口径；数据由 scripts/build_macro.py 拉取并落盘，
+# 两个分支都只读本地文件。交易日 D 的日线只在 D 22:00 UTC 之后可见，全年不含夏令时漏洞。
+macro:
+  file: data/macro/macro_daily.parquet   # QQQ / DXY / VIX 日线（原始行情 + 清洗后的状态），不入库
+  start: "2022-08-01"                    # 2022-08-01 ~ 面板终点，预留 60 个交易日预热
+  end: null                              # null = 与 data.end 相同（面板终点）
+  tickers: {QQQ: QQQ, DXY: DX-Y.NYB, VIX: "^VIX"}
+  available_hour_utc: 22                 # 交易日 D 的日线仅在 D 22:00:00 UTC 及之后的 1H K 线上可见
+  z_window_days: 60                      # 滚动 Z-Score 的交易日窗口（含当日，ddof=1）
+  z_clip: 5.0                            # Z-Score 裁剪到 ±5
+  proxy: null                            # 拉取用的代理，如 "http://127.0.0.1:7897"；null = 不设置（可用 --proxy 覆盖）

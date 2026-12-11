@@ -1,27 +1,36 @@
 # AGENTS.md — 量化工程开发规范与铁律
 
-本仓库用于研发 **Binance U 本位永续合约横截面多空量化系统（`crypto_xs_quant`）**。
-**角色边界**：项目研发团队负责金融假说、因子设计、风控标准与验收拍板；**你（Coding Agent）严格承担工程开发、测试编写与代码重构职责**，严禁私自篡改回测口径、修改标签定义或为了“让回测曲线更好看”而在测试集上偷偷调参。
+本仓库用于研发 **Binance U 本位永续合约主流币 CTA 与双分支量化系统（`crypto_xs_quant`）**。两个策略分支共用同一份数据面板与同一套锁定的裁判口径：
+
+- **分支一 · 纯规则 CTA**（`src/cta/`）：月度动态 Top 10 币池 + 严格因果的 4H 趋势信号 + 逐小时事件驱动账本，零机器学习、零搜参；
+- **分支二 · AI Meta-Labeling / 体制识别**（`src/meta_ai/`，预留骨架）：在纯规则分支的信号之上学习“何时信、信多少”。
+
+路线 A（24H 山寨币横截面多空，阶段一 ~ 阶段三 v2）已于 2026-12-11 正式关闭：全部代码、配置、测试与历史报告保存在带注释的 Git Tag `archive/route-a-final`，主干只在 `archive/route_a_xs/` 留下文档与最终对比矩阵。
+
+**角色边界**：项目研发团队负责金融假说、策略与信号设计、风控标准与验收拍板；**你（Coding Agent）严格承担工程开发、测试编写与代码重构职责**，严禁私自篡改回测口径、修改标签定义或为了“让回测曲线更好看”而在测试集上偷偷调参。
 
 ---
 
 ## 1. 硬件与环境约定
 
-- **本地主力环境**：AMD 6800H + 64GB RAM + RTX 3060 6GB（Phase 1 与 Phase 2 全部在本地零成本运行）。
-- **云端算力保留**：Colab Ultra（1,000 算力点/月）仅留给 Phase 3 的重型深度学习与大模型推理；任何未来涉及 PyTorch 的脚本都必须支持 `--smoke-test` 参数，先在本地 3060 6G 上跑通小 Batch 冒烟测试。
+- **本地主力环境**：AMD 6800H + 64GB RAM + RTX 3060 6GB。纯规则 CTA 全部在本地 CPU 上运行（单场约 1 分钟）。
+- **云端算力保留**：Colab Ultra（1,000 算力点/月）只留给 AI 分支的重型深度学习与大模型推理；任何未来涉及 PyTorch 的脚本都必须支持 `--smoke-test` 参数，先在本地 3060 6G 上跑通小 Batch 冒烟测试，再上云端。
 - **包管理与核心栈**：优先使用 `uv` 管理虚拟环境与依赖；数据处理强制优先 **Polars + DuckDB + Parquet**，避免用纯 Pandas 对全市场多年 1H 宽表做低效循环。
 
 ---
 
-## 2. 仓库双层架构边界（裁判层 vs. 实验层）
+## 2. 仓库三层架构边界（共享底座 / 纯规则分支 / AI 分支）
 
-为防止开发迭代污染评估基准，代码严格分为两层：
+| 层 | 位置 | 约定 |
+| :--- | :--- | :--- |
+| **锁定的共享底座** | `src/data/`（数据接入、面板、宏观日线）、`src/judge/`（币池、标签、切分、组合、账本、指标）、`configs/base.yaml`、`tests/test_anti_leakage.py` | 两个分支共用的数据与裁判口径。**一期验收后锁定，任何分支的迭代任务都禁止修改其逻辑**；如发现真实 Bug，必须先向研发团队说明原因并获批后再改 |
+| **分支一 · 纯规则 CTA** | `src/cta/`、`configs/cta/`、`scripts/run_phase4_cta.py`、`scripts/compare_cta.py`、`reports/cta/` | 可按任务书迭代，但规则常数只能来自锁定配置，全部实验必须经共享底座输出统一口径的样本外指标 |
+| **分支二 · AI Meta-Labeling / 体制识别** | `src/meta_ai/`、`configs/meta_ai/`、`reports/meta_ai/`（预留） | 策略设计、标签定义与验收口径由研发团队拍板后再实现 |
+| **归档区（只读）** | `archive/route_a_xs/` | 只留路线 A 的完整日志、旧规格书与任务书、两份最终对比矩阵。不得在此新增或改写文件来“复活”路线 A，回看代码请用 Tag `archive/route-a-final` |
 
-- **锁定的裁判层（`src/judge/` 与 `tests/test_anti_leakage.py`）**
-  - 包含：动态可交易币池过滤、标签生成、Purged Walk-Forward 切分、含资金费率与漂移权重的回测账本、防泄露扰动测试套件。
-  - **铁律**：裁判层一旦完成一期验收，后续任何因子或模型迭代任务中**禁止修改裁判层逻辑**；如发现真实 Bug，必须先向研发团队说明原因并获批后再改。
-- **可高频迭代的实验层（`src/factors/`、`src/models/`、`configs/`、`scripts/`）**
-  - 允许按任务书快速新增因子、模型与实验配置，但所有实验必须通过锁定的裁判层输出统一口径的样本外指标。
+- **双分支对照铁律**：两个分支必须共用同一份数据面板（`configs/base.yaml`）、同一套锁定裁判口径（`src/judge/` 的指标定义、成本压力测试与 Purged 切分）与同一个样本外窗口做对照；**AI 分支必须在同一成本档、同一窗口上显著跑赢纯规则分支，才允许胜出**，否则以纯规则分支为准。禁止给某一个分支单独更换数据口径、成本假设或评估窗口。
+- **分支隔离**：`src/cta/` 与 `src/meta_ai/` 只能依赖共享底座，彼此不得互相导入；任一分支的配置里不得出现 `macro` 段或任何改写数据口径的键。
+- **裁判层与数据层防泄露闸门不随分支降级**：共享底座的任何改动都要过 `tests/test_anti_leakage.py`，各分支另在自己的测试文件里对信号与撮合链路做扰动测试。
 
 ---
 
@@ -34,10 +43,10 @@
    - $t$ 时刻 K 线收盘计算出的特征与预测分数，**绝不允许**用 $t$ 时刻收盘价成交。
    - 建仓价必须严格使用 $t+1$ 时刻的开盘价（或更保守的 $t+1$ 第一根 1H VWAP）。
 3. **动态币池防幸存者偏差**
-   - 严禁写死“当前市值前 60 的币种”列表去回测过去 3–4 年。
-   - 每个调仓截面 $t$ 必须仅基于 $t$ 时刻及之前过去 30 天的成交额、上市天数与缺线情况动态筛选可交易池。
+   - 严禁写死“当前市值前 N 的币种”列表去回测过去 3–4 年。
+   - 每个调仓截面 $t$（或每个月初）必须仅基于 $t$ 时刻及之前过去 30 天的成交额、上市天数与缺线情况动态筛选可交易池。
 4. **防泄露扰动测试先行（Anti-Leakage Gate）**
-   - 每新增或修改任何特征计算逻辑，必须通过 `tests/test_anti_leakage.py`：随机篡改 $t+1$ 及之后的全部价格、成交量与资金费率，断言 $t$ 时刻生成的特征矩阵与未篡改前**逐元素完全一致（误差为 0）**。
+   - 每新增或修改任何特征计算逻辑，必须通过 `tests/test_anti_leakage.py`：随机篡改 $t+1$ 及之后的全部价格、成交量与资金费率，断言 $t$ 时刻生成的结果与未篡改前**逐元素完全一致（误差为 0）**；标签与账本按“标签区间右端早于截断时刻”的行比对。
 5. **诚实扣费与资金费率入账**
    - 任何回测报告必须同时核算：标的收益率、8H 资金费率净收支、以及基于价格漂移权重（$w^{\text{drift}}$）计算的双边手续费与滑点（基准单边 0.08%，压力测试 0.05% / 0.10% / 0.15%）。
 
@@ -45,9 +54,9 @@
 
 ## 4. 代码工程与可复现规范
 
-- 所有核心逻辑写在 `src/` 下的 `.py` 模块中，脚本入口放在 `scripts/`，超参和路径统一通过 `configs/*.yaml` 驱动，禁止在代码中硬编码绝对路径或密钥。
-- 每次实验运行后，将配置快照、样本外 RankIC、分层收益、扣费净值曲线与压力测试结果输出到 `outputs/<run_id>/`（该目录不入库）。
-- **运行汇总随代码入库**：每次实验运行的汇总（`summary.md`、`summary.json`、`config_snapshot.yaml`）同时写入 `reports/<run_id>/`，与代码一起提交、推送；数据面板有变动时，面板体检汇总（`reports/panel_health/panel_health.md`、`panel_health.json`）同样入库。`reports/` 下**只放汇总文件**——逐期账本、样本外预测、持仓明细等大体积产物一律留在 `outputs/`。
+- 所有核心逻辑写在 `src/` 下的 `.py` 模块中，脚本入口放在 `scripts/`，超参和路径统一通过 `configs/` 驱动（共享数据底座 `configs/base.yaml`，各分支 `configs/<branch>/*.yaml`），禁止在代码中硬编码绝对路径或密钥。
+- 每次实验运行后，将逐期账本、样本外预测、持仓明细等全部明细输出到 `outputs/<run_id>/`（不入库）。
+- **运行汇总随代码入库**：每次实验运行的汇总（`summary.md`、`summary.json`、`config_snapshot.yaml`）同时写入 `reports/<branch>/<run_id>/`，与代码一起提交、推送；数据面板有变动时，面板与宏观数据的体检汇总（`reports/health/panel_health/`、`reports/health/macro_health/` 下的 `*.md` / `*.json`）同样入库。`reports/` 下**只放汇总文件**，大体积产物一律留在 `outputs/`。
 - 底层历史数据依赖外部已打补丁的 `kline_data` 库（通过 `BinanceVisionDownloader` 拉取），本仓库只读取本地 Parquet，不重复造下载轮子。
 
 ---
@@ -58,13 +67,14 @@
 
 1. **检查 `.gitignore` 防误传大文件与敏感信息**
    - 确认 `data/`、`outputs/`、`logs/`、`*.parquet`、`*.csv`、`*.pkl`、`*.pt`、`*.h5`、`.env`、`.venv/`、`__pycache__/` 等均已被忽略；**严禁将任何原始行情数据、模型大文件或 API 密钥提交到 Git**。
-   - 确认 `reports/` 下只有汇总文件（`summary.md` / `summary.json` / `config_snapshot.yaml` / `panel_health.md` / `panel_health.json`），没有明细或大文件。
+   - 确认 `reports/` 与 `archive/` 下只有汇总与文档文件（`summary.md` / `summary.json` / `config_snapshot.yaml` / `comparison.md` / `comparison.json` / `panel_health.*` / `macro_health.*` / `*.md`），没有明细或大文件。
 2. **运行全量测试并确认通过**
    - 执行 `pytest -q`（必须包含 `tests/test_anti_leakage.py`），确保所有测试通过；若存在未解决的失败项，不得直接宣称完成，需先修复或在 `PROGRESS.md` 中明确标注阻塞原因。
 3. **更新进度日志与运行汇总**
    - 在根目录 `PROGRESS.md` 追加本次收工记录（完成模块、测试结果、关键样本外指标及下一步待办）。
-   - 本轮若有实验运行，确认其汇总已在 `reports/<run_id>/` 下，并随本次提交一并推送（规则见第 4 节）。
+   - 本轮若有实验运行，确认其汇总已在 `reports/<branch>/<run_id>/` 下，并随本次提交一并推送（规则见第 4 节）。
 4. **规范提交并推送至 GitHub**
    - 检查 `git status` 和 `git diff --stat`，确认无临时垃圾文件。
-   - 使用清晰的 Conventional Commits 格式提交（如 `feat(judge): implement purged walk-forward and funding-aware backtester`、`feat(factors): add 18 phase-1 orthogonal seed factors`）。
+   - 使用清晰的 Conventional Commits 格式提交（如 `feat(cta): add the phase-4 top-10 trend-following CTA rule baseline`、`chore(repo): archive route A and restructure for phase 4 dual-branch`）。
    - 执行 `git push`（若为首次推送空仓库，执行 `git push -u origin main`）；如因网络或远端未绑定导致推送失败，必须在本地完成 `git commit` 并在最终汇报中明确提示用户手动推送。
+   - 归档 Tag `archive/route-a-final` 是路线 A 的永久回溯点，**不得删除、移动或改写**。

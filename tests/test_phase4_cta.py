@@ -1230,6 +1230,27 @@ def test_accounting_identity_and_stop_monotonicity_on_the_synthetic_world(cta_wo
     np.testing.assert_allclose(ledger["equity"].to_numpy(), (ledger["cash"] + ledger["unrealized"]).to_numpy(), rtol=0, atol=1e-15)
 
 
+def test_equity_at_entry_is_the_sizing_equity_at_the_decision_point(cta_world):
+    """``equity_at_entry`` 是定仓用的决策时点权益（逐笔明细列，不参与任何汇总指标）：
+    ``notional == weight * equity_at_entry`` 逐笔成立，且等于决策点前一个小时收盘后的账本权益。"""
+    panel, start, end = cta_world
+    _, _, result = world(panel, start, end, fee=0.001)
+    trades = result.trades
+    assert trades.height >= 20
+    np.testing.assert_allclose(
+        trades["notional"].to_numpy(), (trades["weight"] * trades["equity_at_entry"]).to_numpy(), rtol=1e-15, atol=0.0
+    )
+    # 4H 决策在 signal_time 那个小时的开头做（该小时的开盘成交、止损、资金费都还没发生）→ 权益 = 上一小时收盘后的权益
+    before = result.ledger.select(pl.col("timestamp").alias("decision_hour"), pl.col("equity").alias("expected"))
+    checked = trades.with_columns((pl.col("signal_time") - HOUR).alias("decision_hour")).join(before, on="decision_hour", how="left")
+    assert checked.height == trades.height
+    first = pl.col("expected").is_null()  # 决策点就是窗口的第一个小时：账本还没入账，权益 = 初始权益
+    assert checked.filter(first)["equity_at_entry"].to_list() == [result.initial_equity] * checked.filter(first).height
+    rest = checked.filter(~first)
+    assert rest.height >= 20
+    np.testing.assert_array_equal(rest["equity_at_entry"].to_numpy(), rest["expected"].to_numpy())
+
+
 def test_higher_fee_changes_the_equity_path_not_the_signals(cta_world):
     panel, start, end = cta_world
     cheap, dear = world(panel, start, end, fee=0.0)[2], world(panel, start, end, fee=0.0015)[2]
@@ -1242,9 +1263,9 @@ def test_higher_fee_changes_the_equity_path_not_the_signals(cta_world):
 # 七、配置加载、锁定配置与冒烟全链路
 # ======================================================================================
 def test_load_cta_params_resolves_sections_and_validates_the_window():
-    params = cp.load_cta_params(load_config("configs/p4_cta_long_short.yaml"), run_id="check")
+    params = cp.load_cta_params(load_config("configs/cta/p4_cta_long_short.yaml"), run_id="check")
     assert params.run_id == "check" and params.run_name == "p4_cta_long_short"
-    assert params.panel_dir.name == "panel" and params.output_dir.name == "outputs" and params.reports_dir.name == "reports"
+    assert params.panel_dir.name == "panel" and params.output_dir.name == "outputs" and params.reports_dir.name == "cta"
     assert params.panel_start == dt.datetime(2022, 11, 1, tzinfo=UTC) and params.oos_start == dt.datetime(2023, 12, 1, tzinfo=UTC)
     assert params.oos_end == dt.datetime(2026, 11, 30, 23, tzinfo=UTC) and params.panel_end == params.oos_end
     assert params.n_months == 36 and params.smoke_warmup_days == 62
@@ -1279,7 +1300,7 @@ def test_load_cta_params_resolves_sections_and_validates_the_window():
 
 
 def test_locked_configs_only_differ_in_the_two_switches():
-    loaded = {name: load_config(f"configs/{name}.yaml") for name in CTA_CONFIGS}
+    loaded = {name: load_config(f"configs/cta/{name}.yaml") for name in CTA_CONFIGS}
 
     def flatten(node: dict, prefix: str = "") -> dict:
         out: dict = {}
@@ -1313,7 +1334,7 @@ def test_locked_configs_only_differ_in_the_two_switches():
     assert resolved.cost.fee_one_way == 0.0008 and resolved.cost.stress_levels == (0.0005, 0.0008, 0.0010, 0.0015)
     assert resolved.cost.all_levels == (0.0005, 0.0008, 0.001, 0.0015)
     for name in CTA_CONFIGS:  # 配置文件里没有绝对路径或密钥
-        text = (REPO_ROOT / "configs" / f"{name}.yaml").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "configs" / "cta" / f"{name}.yaml").read_text(encoding="utf-8")
         lowered = text.lower()
         assert "e:" + chr(92) not in lowered and "/users/" not in lowered and "://" not in lowered
         assert "api_key" not in lowered and "secret" not in lowered and "token=" not in lowered
@@ -1321,7 +1342,7 @@ def test_locked_configs_only_differ_in_the_two_switches():
 
 def test_smoke_run_writes_outputs_but_no_report(cta_world, tmp_path: Path):
     panel, _, _ = cta_world
-    cfg = load_config("configs/p4_cta_ls_fguard.yaml")
+    cfg = load_config("configs/cta/p4_cta_ls_fguard.yaml")
     cfg["run"]["output_dir"] = str(tmp_path / "outputs")
     cfg["run"]["reports_dir"] = str(tmp_path / "reports")
     summary = cp.run_phase4_cta(cfg, panel=panel, smoke=True, run_id="smoke", console=cp.make_console())
@@ -1361,7 +1382,7 @@ def test_smoke_run_writes_outputs_but_no_report(cta_world, tmp_path: Path):
 
 def test_real_run_writes_the_same_summary_into_outputs_and_reports(cta_world, tmp_path: Path):
     panel, _, _ = cta_world
-    cfg = load_config("configs/p4_cta_long_only.yaml")
+    cfg = load_config("configs/cta/p4_cta_long_only.yaml")
     cfg["data"] = {"panel_dir": "data/panel", "start": "2024-01-01", "oos_start": "2024-03-03", "oos_end": "2024-07-18 23:00:00"}
     cfg["run"]["output_dir"] = str(tmp_path / "outputs")
     cfg["run"]["reports_dir"] = str(tmp_path / "reports")
@@ -1374,7 +1395,7 @@ def test_real_run_writes_the_same_summary_into_outputs_and_reports(cta_world, tm
 
 
 def test_smoke_cli_runs_end_to_end_without_saving(capsys):
-    assert cta_cli(["--smoke-test", "--no-save", "--config", "configs/p4_cta_long_only.yaml", "--run-id", "cli_smoke"]) == 0
+    assert cta_cli(["--smoke-test", "--no-save", "--config", "configs/cta/p4_cta_long_only.yaml", "--run-id", "cli_smoke"]) == 0
     out = capsys.readouterr().out
     assert "冒烟模式" in out and "全部产物已写入" not in out
     with pytest.raises(FileNotFoundError):
@@ -1383,7 +1404,7 @@ def test_smoke_cli_runs_end_to_end_without_saving(capsys):
 
 def test_real_window_is_rejected_when_the_panel_is_too_short(cta_world, tmp_path: Path):
     panel, _, _ = cta_world
-    cfg = load_config("configs/p4_cta_long_short.yaml")
+    cfg = load_config("configs/cta/p4_cta_long_short.yaml")
     cfg["run"]["output_dir"] = str(tmp_path)
     with pytest.raises(RuntimeError, match="不足以覆盖样本外窗口"):
         cp.run_phase4_cta(cfg, panel=panel, run_id="x", console=cp.make_console())

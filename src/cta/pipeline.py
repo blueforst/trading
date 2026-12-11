@@ -1,12 +1,12 @@
 """【实验层 · 阶段四】端到端编排：面板 → 月度 Top 10 币池 → 4H 趋势信号 → 逐小时账本（四档成本）→ 指标与报告。
 
-脚本入口见 ``scripts/run_phase4_cta.py``。全部口径来自锁定配置 ``configs/p4_cta_*.yaml``（常数即规格书事前锁定的值），
+脚本入口见 ``scripts/run_phase4_cta.py``。全部口径来自锁定配置 ``configs/cta/p4_cta_*.yaml``（常数即规格书事前锁定的值），
 本模块只负责把各步串起来并落盘报告，不提供任何调参入口。
 
 产物分两处：
 * ``outputs/<run_id>/``（不入库）：全部明细——逐小时账本、日净值（四档成本 + BTC 买入持有）、逐笔交易、止损线历史、
   月度币池、币池成员的 4H 信号表；
-* ``reports/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
+* ``reports/cta/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
 
 统计口径
 --------
@@ -150,7 +150,7 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
         run_name=name,
         seed=int(run.get("seed", 42)),
         output_dir=resolve_path(run.get("output_dir", "outputs")),
-        reports_dir=resolve_path(run.get("reports_dir", "reports")),
+        reports_dir=resolve_path(run.get("reports_dir", "reports/cta")),
         panel_dir=resolve_path(data.get("panel_dir", "data/panel")),
         panel_start=panel_start,
         panel_end=panel_end,
@@ -513,7 +513,7 @@ def _yamlable(obj: Any) -> Any:
 
 
 def _write_summary_files(folder: Path, params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
-    """写运行汇总的三个文件（入库的 ``reports/<run_id>/`` 与本地产物目录共用同一份）。"""
+    """写运行汇总的三个文件（入库的 ``reports/cta/<run_id>/`` 与本地产物目录共用同一份）。"""
     folder.mkdir(parents=True, exist_ok=True)
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数",
@@ -561,7 +561,7 @@ def save_outputs(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]
 
 
 def save_report(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]) -> Path:
-    """把运行汇总写入 ``<reports_dir>/<run_id>/``（随代码入库），返回该目录。"""
+    """把运行汇总写入 ``<reports_dir>/<run_id>/``（随代码入库；缺省 ``reports/cta/<run_id>/``），返回该目录。"""
     folder = params.reports_dir / params.run_id
     _write_summary_files(folder, params, summary, cfg)
     return folder
@@ -579,11 +579,11 @@ def run_phase4_cta(
     """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
 
     Args:
-        cfg: ``configs/*.yaml`` 读出的配置。
+        cfg: ``configs/cta/*.yaml`` 读出的配置。
         panel: 直接给入面板（测试用）；缺省从 ``data.panel_dir`` 读取 ``[data.start, data.end]``。
         smoke: 冒烟模式——用合成面板跑通全流程，样本外窗口取面板预热之后的区间。
         save: 是否落盘。明细与汇总写入 ``outputs/<run_id>/``（不入库）；正式运行的汇总另写入
-            ``reports/<run_id>/``（随代码入库），冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
+            ``reports/cta/<run_id>/``（随代码入库），冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
         run_id: 输出子目录名；缺省为 ``<run_name>_<UTC 时间>``。
         console: rich 输出对象；缺省新建。
     """

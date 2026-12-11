@@ -1,9 +1,9 @@
 """阶段四 CTA 横向对比的测试（``src/cta/compare.py`` + ``scripts/compare_cta.py``，docs/PHASE4_CTA_SPEC.md 第 4 节）。
 
-用结构与 ``pipeline.build_summary`` 一致的假汇总搭出三场 CTA 与 Exp E，逐格核对样本外表现、成本压力测试、交易统计、
-多空分腿、分年度净值与逐币贡献六张表，以及 Gate 标注、Exp E 市场暴露从本地明细补算并标 † 的接线、命令行入口与各种
-拒绝条件。最后检查仓库里入库的运行汇总确实覆盖整个矩阵，假汇总只用了真实汇总里确有的键，且入库的对比报告与这些汇总
-数字相符。
+用结构与 ``pipeline.build_summary`` 一致的假汇总搭出三场 CTA，配一份路线 A 归档对比矩阵的假快照（Exp E），逐格核对
+样本外表现、成本压力测试、交易统计、多空分腿、分年度净值与逐币贡献六张表，以及 Gate 标注、Exp E 从快照照录并标 † 的
+接线、快照缺失时跳过 Exp E、命令行入口与各种拒绝条件。最后检查仓库里入库的运行汇总确实覆盖整个矩阵，假汇总与假快照
+只用了真实文件里确有的键，且入库的对比报告与这些汇总、快照的数字相符。
 """
 from __future__ import annotations
 
@@ -25,12 +25,14 @@ PERIOD_NAV = (0.95, 1.20, 0.90, 1.10)  # 各区间净值倍数（随实验序号
 PERIOD_DAYS = (31, 366, 365, 334)
 BTC_NAV = (0.20, 1.20, 0.80, 1.30)  # BTC 买入持有的分年度倍数
 EXP_E_NAV = {2023: 0.955, 2024: 0.856, 2025: 1.284, 2026: 1.156}
+EXP_E_BETA = (-0.078, -0.090)  # Exp E 两个相位的 realized BTC beta（快照里记为由本地明细补算）
 WINDOW = {
     "panel_start": "2022-11-01T00:00:00+00:00", "panel_end": "2026-11-30T23:00:00+00:00",
     "oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00",
     "n_hours": 26304, "n_days": 1096, "n_months": 36, "n_pool_symbols": 59, "n_pool_rows_outside_judge_mask": 8,
     "n_months_pool_differs_from_judge_mask": 8,
 }
+SUPPLEMENTED = ["realized_btc_beta", "net_quantile_median_ann_return", "net_long_short_spread_median_ann_return"]
 
 
 def _product(values) -> float:
@@ -132,76 +134,76 @@ def fake_cta_summary(run: cc.CtaRun, index: int) -> dict:
     }
 
 
-def fake_exp_e_summary() -> dict:
-    """Exp E 的假汇总（结构见 ``pipeline.build_summary`` 的阶段一版本）：生成于报告新增 realized_btc_beta 之前，所以没有 beta。"""
-    results = {}
+def fake_exp_e_snapshot(path: Path) -> Path:
+    """路线 A 归档对比矩阵的假快照（结构同 ``archive/route_a_xs/reports/phase3_v2_ablation/comparison.json``）。
+
+    含两个实验（确认按 run_id 取 Exp E）；Exp E 两个相位的数字是相位序号的确定函数 ``y = j + 1``。
+    """
+    phases = {}
     for j, offset in enumerate((0, 12)):
         y = j + 1
-        results[f"offset_{offset}"] = {
-            "metrics": {
-                "oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-29T00:00:00+00:00", "n_oos_rows": 61848,
-                "n_valid_rows": 61847, "n_cross_sections": 1095, "universe_size_median": 57.0, "mean_rank_ic": 0.1014,
-                "std_rank_ic": 0.19, "icir": 0.53, "icir_annualized": 16.6, "ic_t_stat": 17.7, "ic_positive_rate": 0.706,
-                "net_rank_ic": 0.094, "net_ic": {"ic_t_stat": 16.39, "ic_positive_rate": 0.686}, "quantile_ann_return": [0.0] * 5,
-                "quantile_mean_excess": [0.0] * 5, "quantile_excess_t_stat": [0.0] * 5, "quantile_monotonic": False,
-                "long_short_spread_ann_return": -0.1, "long_short_spread_sharpe": -0.5, "net_quantile_ann_return": [0.0] * 5,
-                "net_quantile_mean_excess": [0.0] * 5, "net_quantile_excess_t_stat": [0.0] * 5, "net_quantile_monotonic": False,
-                "net_long_short_spread_ann_return": -0.5, "net_long_short_spread_sharpe": -1.0, "n_ledger_periods": 1096,
-                "n_cross_sections_total": 1095, "n_no_rebalance": 0, "no_rebalance_timestamps": [], "avg_turnover": 0.33 * y,
-                "daily_turnover": round(0.32 * y, 6), "sum_gross_ret": 0.5, "sum_funding_ret": 0.8, "sum_cost_ret": -0.2,
-                "break_even_cost_one_way": 0.002,
-                "legs": {
-                    "long": {"n_positions": 10949, "sum_price_pnl": round(0.25 * y, 6), "sum_funding_paid": 0.07,
-                             "avg_period_return": 0.0, "avg_period_funding": 0.0},
-                    "short": {"n_positions": 10950, "sum_price_pnl": round(1.25 * y, 6), "sum_funding_paid": 0.75,
-                              "avg_period_return": 0.0, "avg_period_funding": 0.0},
-                },
-                "price_only": {"ann_return": 0.5, "ann_vol": 0.4, "sharpe": 1.3, "sortino": 1.5, "max_drawdown": -0.4,
-                               "calmar": 1.2, "win_rate": 0.5, "n_periods": 1096},
-                "after_funding": {"ann_return": 0.17, "ann_vol": 0.4, "sharpe": 0.6, "sortino": 0.7, "max_drawdown": -0.4,
-                                  "calmar": 0.4, "win_rate": 0.5, "n_periods": 1096},
-                "total_return": round(0.2 * y, 6), "ann_return": round(0.06 * y, 6), "ann_vol": 0.36,
-                "sharpe": round(0.30 + 0.05 * y, 6), "sortino": 0.5, "max_drawdown": round(-0.47 + 0.01 * y, 6),
-                "calmar": 0.14, "win_rate": 0.5, "acceptance": {},
-            },
+        phases[f"offset_{offset}"] = {
+            "offset_hours": offset,
+            "net_rank_ic": 0.094,
+            "net_ann_return": round(0.06 * y, 6),
+            "net_sharpe": round(0.30 + 0.05 * y, 6),
+            "max_drawdown": round(-0.47 + 0.01 * y, 6),
+            "daily_turnover": round(0.32 * y, 6),
+            "stress": [  # 账本上线性折算：成本每高一档，夏普 / 年化各降一档、回撤各深 1%；基准档（0.08%）与上面的相位指标相同
+                {"cost_one_way": cost, "n_periods": 1096, "ann_return": round(0.06 * y + 0.004 * (1 - c), 6), "ann_vol": 0.36,
+                 "sharpe": round(0.30 + 0.05 * y + 0.02 * (1 - c), 6), "sortino": 0.6, "max_drawdown": round(-0.47 + 0.01 * y + 0.01 * (1 - c), 6),
+                 "calmar": 0.14, "win_rate": 0.5, "avg_turnover": 0.33 * y, "total_return": 0.2 * y}
+                for c, cost in enumerate(cc.STRESS_COSTS)
+            ],
+            "supplemented_from_outputs": list(SUPPLEMENTED),
+            "realized_btc_beta": EXP_E_BETA[j],
+            "btc_daily_return_correlation": 0.02,
+            "n_btc_days": 900,
+            "oos_start": "2023-12-01T00:00:00+00:00",
+            "oos_end": "2026-11-29T00:00:00+00:00",
             "yearly": [
                 {"year": year, "n_periods": days, "price_only_nav": 1.0, "after_funding_nav": 1.0,
                  "net_nav": round(EXP_E_NAV[year] + 0.01 * y, 6), "sum_price_pnl": 0.0, "sum_funding_paid": 0.0, "sum_cost": 0.0}
                 for year, days in zip((2023, 2024, 2025, 2026), PERIOD_DAYS, strict=True)
             ],
-            "stress": [
-                {"cost_one_way": cost, "n_periods": 1096, "ann_return": round(0.06 * y + 0.004 * (1 - c), 6), "ann_vol": 0.36,
-                 "sharpe": round(0.30 + 0.05 * y + 0.02 * (1 - c), 6), "sortino": 0.6, "max_drawdown": round(-0.47 + 0.01 * y - 0.01 * c, 6),
-                 "calmar": 0.14, "win_rate": 0.5, "avg_turnover": 0.33 * y, "total_return": 0.2 * y}
-                for c, cost in enumerate(cc.STRESS_COSTS)
-            ],
-            "folds": [], "fold_rank_ic": {}, "fold_net_rank_ic": {}, "feature_importance": [], "n_samples": 1, "elapsed_sec": 1.0,
+            "legs": {
+                "long": {"n_positions": 10949, "sum_price_pnl": round(0.25 * y, 6), "sum_funding_paid": 0.07,
+                         "avg_period_return": 0.0, "avg_period_funding": 0.0},
+                "short": {"n_positions": 10950, "sum_price_pnl": round(1.25 * y, 6), "sum_funding_paid": 0.75,
+                          "avg_period_return": 0.0, "avg_period_funding": 0.0},
+            },
         }
-    return {
-        "run_id": cc.EXP_E_RUN_ID, "run_name": cc.EXP_E_RUN_ID, "created_at": "2026-12-10T09:08:43+00:00", "smoke": False,
-        "data": {"source": "fake", "n_rows": 1, "n_symbols": 1, "start": "2022-11-01T00:00:00+00:00", "end": "2026-11-30T23:00:00+00:00"},
-        "freq_hours": 24, "target_mode": "net_funding", "oos_offsets_hours": [0, 12], "trend_daily_return_correlation": 0.3596,
-        "results": results,
-        "acceptance": {"rank_ic_ge_0.025_all_offsets": True, "quantile_monotonic_all_offsets": False, "sharpe_ge_1.5_all_offsets": False,
-                       "max_drawdown_within_20pct_all_offsets": False, "positive_sharpe_all_offsets": True, "trend_consistent": True,
-                       "passed": False},
-        "gates": {"gate_2": False, "gate_3": False},
+    snapshot = {
+        "created_at": "2026-12-11T14:36:00+00:00", "reports_dir": "reports", "gate_1": "passed",
+        "experiments": [
+            {
+                "run_id": "p3_stf_s2_only", "label": "P3-Run1", "offsets": [0, 12],
+                "gates": {"gate_1": "passed", "gate_2": True, "gate_3": False, "detail": {}},
+                "trend_daily_return_correlation": 0.12, "phases": {"offset_0": {"training": {}}, "offset_12": {"training": {}}},
+            },
+            {
+                "run_id": cc.EXP_E_RUN_ID, "label": "Exp E", "offsets": [0, 12],
+                "gates": {"gate_1": "passed", "gate_2": False, "gate_3": False, "detail": {}},
+                "trend_daily_return_correlation": 0.3596, "phases": phases,
+            },
+        ],
     }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    return path
 
 
-def write_reports(root: Path, *, tune: Callable[[cc.CtaRun, dict], None] | None = None) -> Path:
-    """在 ``root/reports/<run_id>/`` 下写出三场 CTA 与 Exp E 的 ``summary.json``。"""
+def write_reports(root: Path, *, tune: Callable[[cc.CtaRun, dict], None] | None = None) -> tuple[Path, Path]:
+    """在 ``root/reports/cta/<run_id>/`` 下写出三场 CTA 的 ``summary.json``，并在归档位置写出 Exp E 假快照。"""
     for index, run in enumerate(cc.CTA_RUNS):
         summary = fake_cta_summary(run, index)
         if tune is not None:
             tune(run, summary)
-        folder = root / "reports" / run.run_id
+        folder = root / "reports" / "cta" / run.run_id
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
-    folder = root / "reports" / cc.EXP_E_RUN_ID
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "summary.json").write_text(json.dumps(fake_exp_e_summary()), encoding="utf-8")
-    return root / "reports"
+    snapshot = fake_exp_e_snapshot(root / "archive" / "route_a_xs" / "reports" / "phase3_v2_ablation" / "comparison.json")
+    return root / "reports" / "cta", snapshot
 
 
 def md_rows(markdown: str, title: str) -> list[list[str]]:
@@ -217,7 +219,23 @@ def md_rows(markdown: str, title: str) -> list[list[str]]:
 
 
 def build(tmp_path: Path, **kwargs) -> dict:
-    return cc.build_cta_comparison(write_reports(tmp_path), **kwargs)
+    """带 Exp E 假快照的对比数据；显式传 ``exp_e_snapshot=None`` 表示没有快照。"""
+    reports, snapshot = write_reports(tmp_path)
+    kwargs.setdefault("exp_e_snapshot", snapshot)
+    return cc.build_cta_comparison(reports, **kwargs)
+
+
+def committed() -> dict:
+    """用入库的三场 CTA 汇总与路线 A 归档快照生成的对比数据。"""
+    return cc.build_cta_comparison(REPO_ROOT / cc.REPORTS_DIR, exp_e_snapshot=REPO_ROOT / cc.EXP_E_SNAPSHOT)
+
+
+def run_cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "compare_cta.py"), *args],
+        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -236,8 +254,9 @@ def test_main_table_lists_every_experiment_with_its_own_conventions(tmp_path):
         ]
     btc = report["btc_buy_and_hold"]["stress"][0.0008]
     assert rows[4] == ["BTC 买入持有", f"{btc['total_return']:.2%}", "34.90%", "55.00%", "0.58", "1.10", "-30.00%", "-", "-"]
-    assert rows[5] == ["Exp E（相位 0）", "20.00%", "6.00%", "36.00%", "0.35", "0.14", "-46.00%", "-", "-"]
-    assert rows[6] == ["Exp E（相位 12）", "40.00%", "12.00%", "36.00%", "0.40", "0.14", "-45.00%", "-", "-"]  # 没有 beta：不读明细时显示 -
+    mark = cc.MARK
+    assert rows[5] == ["Exp E（相位 0）", "20.00%", "6.00%", "36.00%", "0.35", "0.14", "-46.00%", f"-0.08{mark}", f"0.02{mark}"]
+    assert rows[6] == ["Exp E（相位 12）", "40.00%", "12.00%", "36.00%", "0.40", "0.14", "-45.00%", f"-0.09{mark}", f"0.02{mark}"]
     assert report["gate_1"] == {"status": "passed", "note": "uv run pytest -q → 全部通过"}
     assert report["btc_buy_and_hold"]["source_run"] == "p4_cta_long_short"
     assert report["btc_buy_and_hold"]["stress"] == report["cta_runs"][2]["btc_buy_and_hold"]["stress"]
@@ -249,7 +268,7 @@ def test_stress_table_shows_sharpe_drawdown_and_return_per_cost_level(tmp_path):
     assert rows[1] == ["P4-Run1", "0.34 / -4.50% / 3.50%", "0.30 / -5.00% / 3.00%", "0.26 / -5.50% / 2.50%", "0.22 / -6.00% / 2.00%"]
     assert rows[2] == ["P4-Run2", "0.64 / -9.50% / 6.50%", "0.60 / -10.00% / 6.00%", "0.56 / -10.50% / 5.50%", "0.52 / -11.00% / 5.00%"]
     assert rows[4] == ["BTC 买入持有", "0.60 / -30.00% / 35.00%", "0.58 / -30.00% / 34.90%", "0.56 / -30.00% / 34.80%", "0.54 / -30.00% / 34.70%"]
-    assert rows[5] == ["Exp E（相位 0）", "0.37 / -46.00% / 6.40%", "0.35 / -47.00% / 6.00%", "0.33 / -48.00% / 5.60%", "0.31 / -49.00% / 5.20%"]
+    assert rows[5] == ["Exp E（相位 0）", "0.37 / -45.00% / 6.40%", "0.35 / -46.00% / 6.00%", "0.33 / -47.00% / 5.60%", "0.31 / -48.00% / 5.20%"]
 
 
 def test_trade_statistics_table(tmp_path):
@@ -298,7 +317,7 @@ def test_symbol_contribution_table_unions_the_runs_and_marks_unlisted(tmp_path):
 
 
 # --------------------------------------------------------------------------------------
-# 实验矩阵、Gate、Exp E 补算与拒绝条件
+# 实验矩阵、Gate、Exp E 快照与拒绝条件
 # --------------------------------------------------------------------------------------
 def test_matrix_table_and_gates(tmp_path):
     report = build(tmp_path, gate_1="failed", gate_1_note="x")
@@ -311,71 +330,96 @@ def test_matrix_table_and_gates(tmp_path):
     assert rows[4][0] == "Exp E" and "不重跑" in rows[4][2]
     markdown = cc.comparison_markdown(report)
     assert "Gate 1（防泄露与账务单元测试全绿）：**未通过**（failed；x）" in markdown
+    assert f"- 历史参照 Exp E：照录路线 A 归档快照 `{report['exp_e']['snapshot_path']}`，不重跑" in markdown
     assert "## 口径说明" in markdown and "n_pool_rows_outside_judge_mask" in markdown
-    assert not any(cc.MARK in line for line in markdown.split("\n") if line.startswith("|"))  # 不读本地明细：表里没有带 † 的数值
+    marked = [cell for line in markdown.split("\n") if line.startswith("|") for cell in line.split("|") if cc.MARK in cell]
+    assert marked == [" -0.08† ", " 0.02† ", " -0.09† ", " 0.02† "]  # 只有 Exp E 的 beta 与相关系数（两个相位）带 †
 
 
-def test_exp_e_exposure_is_supplemented_from_outputs_and_marked(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_supplement(folder: Path, freq_hours: int, btc_open) -> dict:
-        calls.append((folder, freq_hours))
-        return {"realized_btc_beta": -0.078 if folder.name == "offset_0" else -0.090, "btc_daily_return_correlation": 0.02,
-                "n_btc_days": 900}
-
-    monkeypatch.setattr(cc, "supplement_exposure", fake_supplement)
-    monkeypatch.setattr(cc, "_btc_open", lambda panel_dir, start, end: object())
-    outputs, panel = tmp_path / "outputs", tmp_path / "panel"
-    report = cc.build_cta_comparison(write_reports(tmp_path), outputs_dir=outputs, panel_dir=panel)
-    first, second = report["exp_e"]["offsets"]
-    assert first["exposure"]["realized_btc_beta"] == -0.078 and second["exposure"]["realized_btc_beta"] == -0.090
-    assert first["supplemented_from_outputs"] == second["supplemented_from_outputs"] == [
-        "realized_btc_beta", "btc_daily_return_correlation", "n_btc_days"
-    ]
-    assert calls == [(outputs / cc.EXP_E_RUN_ID / "offset_0", 24), (outputs / cc.EXP_E_RUN_ID / "offset_12", 24)]
+def test_exp_e_is_copied_from_the_snapshot_and_marked(tmp_path):
+    """Exp E 只照录快照：绩效取基准成本档那一行，市场暴露三项按快照的补算记录标 †，资金费率“付息 > 0”换成“收入 > 0”。"""
+    reports, snapshot = write_reports(tmp_path)
+    exp_e = cc.load_exp_e(snapshot)
+    first, second = exp_e["offsets"]
+    assert exp_e["run_id"] == cc.EXP_E_RUN_ID and [first["offset_hours"], second["offset_hours"]] == [0, 12]
+    assert exp_e["gate_2"] is False and exp_e["gate_3"] is False  # 快照里另一个实验的 gate_2 没有被误取
+    assert exp_e["trend_daily_return_correlation"] == 0.3596 and exp_e["snapshot_path"] == snapshot.as_posix()
+    assert (first["total_return"], first["ann_return"], first["ann_vol"], first["sharpe"]) == (0.2, 0.06, 0.36, 0.35)  # 0.08% 那一档
+    assert (first["calmar"], first["max_drawdown"], first["daily_turnover"]) == (0.14, -0.46, 0.32)
+    assert first["exposure"] == {"realized_btc_beta": -0.078, "btc_daily_return_correlation": 0.02, "n_btc_days": 900}
+    assert first["supplemented_from_outputs"] == second["supplemented_from_outputs"] == list(cc.EXPOSURE_KEYS)
+    assert set(first["stress"]) == {0.0005, 0.0008, 0.001, 0.0015} and first["stress"][0.0015]["sharpe"] == 0.31
+    assert first["yearly"] == [{"year": year, "nav": round(EXP_E_NAV[year] + 0.01, 6)} for year in (2023, 2024, 2025, 2026)]
+    assert first["legs"] == {
+        "long": {"n_positions": 10949, "sum_price_pnl": 0.25, "sum_funding_pnl": -0.07},
+        "short": {"n_positions": 10950, "sum_price_pnl": 1.25, "sum_funding_pnl": -0.75},
+    }
+    report = cc.build_cta_comparison(reports, exp_e_snapshot=snapshot)
+    assert report["exp_e"] == exp_e and report["title"].endswith("+ 阶段一最优 Exp E）")
     rows = md_rows(cc.comparison_markdown(report), "样本外表现（基准成本档：单边 0.08% + 真实资金费率）")
     assert rows[5][-2:] == [f"-0.08{cc.MARK}", f"0.02{cc.MARK}"] and rows[6][-2:] == [f"-0.09{cc.MARK}", f"0.02{cc.MARK}"]
     assert rows[1][-2:] == ["0.05", "0.10"] and rows[4][-2:] == ["-", "-"]  # CTA 的 beta 本来就在汇总里，BTC 参照不报
 
 
-def test_exp_e_exposure_stays_blank_when_the_panel_is_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(cc, "_btc_open", lambda panel_dir, start, end: None)
-    report = cc.build_cta_comparison(write_reports(tmp_path), outputs_dir=tmp_path / "outputs", panel_dir=tmp_path / "panel")
-    assert all(row["exposure"] == {name: None for name in ("realized_btc_beta", "btc_daily_return_correlation", "n_btc_days")}
-               for row in report["exp_e"]["offsets"])
-    assert all(row["supplemented_from_outputs"] == [] for row in report["exp_e"]["offsets"])
+def test_exp_e_is_skipped_when_the_snapshot_is_unavailable(tmp_path):
+    """快照不存在、没有提供、或其中没有 Exp E：自动跳过，报告里没有 Exp E 行、没有 †，抬头如实注明，其余对象照常对比。"""
+    reports, snapshot = write_reports(tmp_path)
+    assert cc.load_exp_e(None) is None and cc.load_exp_e(tmp_path / "nowhere.json") is None
+    without_exp_e = fake_exp_e_snapshot(tmp_path / "only_phase3.json")
+    data = json.loads(without_exp_e.read_text(encoding="utf-8"))
+    data["experiments"] = data["experiments"][:1]  # 只剩阶段三的实验
+    without_exp_e.write_text(json.dumps(data), encoding="utf-8")
+    assert cc.load_exp_e(without_exp_e) is None
+
+    with_exp_e = cc.build_cta_comparison(reports, exp_e_snapshot=snapshot)
+    for path in (None, tmp_path / "nowhere.json", without_exp_e):
+        report = cc.build_cta_comparison(reports, exp_e_snapshot=path)
+        assert report["exp_e"] is None and report["exp_e_snapshot"] == (path.as_posix() if path else None)
+        assert report["title"] == "阶段四 CTA 纯规则基线横向对比（P4-Run1 / Run2 / Run3 + BTC 买入持有）"
+        markdown = cc.comparison_markdown(report)
+        if path is None:
+            assert "- 历史参照 Exp E：未提供归档快照，本次对比已跳过" in markdown
+        else:
+            assert f"- 历史参照 Exp E：未找到归档快照 `{path.as_posix()}`，本次对比已跳过" in markdown
+        assert "不重跑" not in markdown and cc.MARK not in markdown  # 表里没有 Exp E 行
+        assert [row[0] for row in md_rows(markdown, "实验矩阵")[1:]] == ["P4-Run1", "P4-Run2", "P4-Run3"]
+        assert [row[0] for row in md_rows(markdown, "样本外表现（基准成本档：单边 0.08% + 真实资金费率）")[1:]] == [
+            "P4-Run1", "P4-Run2", "P4-Run3", "BTC 买入持有"
+        ]
+        legs = md_rows(markdown, "多空分腿（基准成本档，初始净值单位；资金费率收支 + 为收入）")
+        assert [row[0] for row in legs[1:]] == ["P4-Run1", "P4-Run2", "P4-Run3"]
+        # 去掉 Exp E 的那半句之后，各段说明仍然是通顺的整句
+        assert "回归斜率。" in markdown and "只差首尾两次成本。" in markdown
+        assert "单边成交额倍数 = Σ(成交名义 / 成交前权益) / 2。" in markdown and "CTA 的累计各项是逐笔加总。P4-Run2" in markdown
+        assert "全期 = 各段连乘。" in markdown and "不计平仓费。\n- 三场 CTA" in markdown
+        assert report["cta_runs"] == with_exp_e["cta_runs"] and report["btc_buy_and_hold"] == with_exp_e["btc_buy_and_hold"]
 
 
 def test_refuses_smoke_summaries_missing_files_and_mismatched_windows(tmp_path):
-    reports = write_reports(tmp_path, tune=lambda run, summary: summary.update(smoke=run is cc.CTA_RUNS[0]))
+    reports = write_reports(tmp_path, tune=lambda run, summary: summary.update(smoke=run is cc.CTA_RUNS[0]))[0]
     with pytest.raises(ValueError, match="冒烟测试"):
         cc.build_cta_comparison(reports)
-    reports = write_reports(tmp_path, tune=lambda run, summary: summary["window"].update(n_days=1095) if run is cc.CTA_RUNS[2] else None)
+    reports = write_reports(
+        tmp_path, tune=lambda run, summary: summary["window"].update(n_days=1095) if run is cc.CTA_RUNS[2] else None
+    )[0]
     with pytest.raises(ValueError, match="样本外窗口不一致"):
         cc.build_cta_comparison(reports)
-    reports = write_reports(tmp_path)
+    reports, snapshot = write_reports(tmp_path)
     (reports / cc.CTA_RUNS[2].run_id / "summary.json").unlink()
     with pytest.raises(FileNotFoundError, match="p4_cta_ls_fguard"):
-        cc.build_cta_comparison(reports)
-    with pytest.raises(FileNotFoundError, match="p1v2_expE_net_24h_ema"):
-        cc.load_exp_e(reports / "nowhere")
+        cc.build_cta_comparison(reports, exp_e_snapshot=snapshot)
+    reports, _ = write_reports(tmp_path)
     with pytest.raises(ValueError, match="gate_1"):
-        cc.build_cta_comparison(write_reports(tmp_path), gate_1="maybe")
-    assert cc.load_cta_run(cc.CTA_RUNS[0], write_reports(tmp_path))["gate_3"] is False
+        cc.build_cta_comparison(reports, gate_1="maybe")
+    assert cc.load_cta_run(cc.CTA_RUNS[0], reports)["gate_3"] is False
 
 
 def test_cli_writes_the_report(tmp_path):
-    reports = write_reports(tmp_path)
+    reports, snapshot = write_reports(tmp_path)
     out_dir = tmp_path / "comparison"
     note = "uv run pytest -q → 全部通过"
-    completed = subprocess.run(
-        [
-            sys.executable, str(REPO_ROOT / "scripts" / "compare_cta.py"),
-            "--reports-dir", str(reports), "--no-outputs", "--out-dir", str(out_dir),
-            "--gate1", "passed", "--gate1-note", note,
-        ],
-        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    completed = run_cli(
+        "--reports-dir", str(reports), "--exp-e-snapshot", str(snapshot), "--out-dir", str(out_dir), "--gate1", "passed", "--gate1-note", note
     )
     assert completed.returncode == 0, completed.stderr[-3000:]
     assert {p.name for p in out_dir.iterdir()} == set(cc.REPORT_FILES)
@@ -386,21 +430,47 @@ def test_cli_writes_the_report(tmp_path):
     assert [run["label"] for run in stored["cta_runs"]] == ["P4-Run1", "P4-Run2", "P4-Run3"]
     assert stored["btc_buy_and_hold"]["stress"]["0.0008"]["sharpe"] == pytest.approx(0.58)  # JSON 里的成本档键是字符串
     assert stored["exp_e"]["offsets"][0]["stress"]["0.0008"]["sharpe"] == pytest.approx(0.35)
-    refused = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "compare_cta.py"), "--reports-dir", str(reports), "--gate1", "maybe"],
-        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-    )
+    assert stored["exp_e"]["offsets"][0]["exposure"]["realized_btc_beta"] == pytest.approx(-0.078)
+    assert stored["exp_e_snapshot"] == snapshot.as_posix()
+
+
+def test_cli_skips_exp_e_without_a_snapshot_or_on_request(tmp_path):
+    """快照文件不存在，或显式 --no-exp-e：不报错，照常出报告并在抬头如实注明已跳过 Exp E。"""
+    reports, snapshot = write_reports(tmp_path)
+    missing, skipped = tmp_path / "comparison_missing", tmp_path / "comparison_skipped"
+    done = run_cli("--reports-dir", str(reports), "--exp-e-snapshot", str(tmp_path / "nowhere.json"), "--out-dir", str(missing))
+    assert done.returncode == 0, done.stderr[-3000:]
+    done = run_cli("--reports-dir", str(reports), "--exp-e-snapshot", str(snapshot), "--no-exp-e", "--out-dir", str(skipped))
+    assert done.returncode == 0, done.stderr[-3000:]
+    for folder, note in (
+        (missing, f"- 历史参照 Exp E：未找到归档快照 `{(tmp_path / 'nowhere.json').as_posix()}`，本次对比已跳过"),
+        (skipped, "- 历史参照 Exp E：未提供归档快照，本次对比已跳过"),
+    ):
+        markdown = (folder / "comparison.md").read_text(encoding="utf-8")
+        assert note in markdown and cc.MARK not in markdown
+        stored = json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
+        assert stored["exp_e"] is None and [run["label"] for run in stored["cta_runs"]] == ["P4-Run1", "P4-Run2", "P4-Run3"]
+    refused = run_cli("--reports-dir", str(reports), "--gate1", "maybe")
     assert refused.returncode != 0 and "invalid choice" in refused.stderr
 
 
+def test_cli_defaults_point_at_the_committed_layout():
+    """命令行默认值与新目录结构对齐：汇总读 reports/cta/，报告写 reports/cta/phase4_cta_baseline/，Exp E 读归档快照。"""
+    assert cc.REPORTS_DIR == "reports/cta" and cc.OUT_DIR == "reports/cta/phase4_cta_baseline"
+    assert cc.EXP_E_SNAPSHOT == "archive/route_a_xs/reports/phase3_v2_ablation/comparison.json"
+    assert (REPO_ROOT / cc.EXP_E_SNAPSHOT).exists() and (REPO_ROOT / cc.OUT_DIR / "comparison.md").exists()
+    assert all((REPO_ROOT / cc.REPORTS_DIR / run.run_id / "summary.json").exists() for run in cc.CTA_RUNS)
+
+
 # --------------------------------------------------------------------------------------
-# 入库汇总与入库报告
+# 入库汇总、归档快照与入库报告
 # --------------------------------------------------------------------------------------
 def test_committed_reports_cover_the_whole_matrix():
-    """入库的三场 CTA 汇总覆盖规格书第 4 节的矩阵，窗口与规则开关和锁定配置一致。"""
-    report = cc.build_cta_comparison(REPO_ROOT / "reports")
+    """入库的三场 CTA 汇总覆盖规格书第 4 节的矩阵，窗口与规则开关和锁定配置一致；归档快照里有 Exp E 的两个相位。"""
+    report = committed()
     runs = report["cta_runs"]
     assert [run["run_id"] for run in runs] == [run.run_id for run in cc.CTA_RUNS]
+    assert all(Path(run["summary_path"]) == REPO_ROOT / cc.REPORTS_DIR / run["run_id"] / "summary.json" for run in runs)
     assert (report["window"]["oos_start"], report["window"]["oos_end"]) == ("2023-12-01T00:00:00+00:00", "2026-11-30T23:00:00+00:00")
     assert (report["window"]["n_days"], report["window"]["n_months"]) == (1096, 36)
     assert [run["config_line"] for run in runs] == [
@@ -411,11 +481,12 @@ def test_committed_reports_cover_the_whole_matrix():
     assert [row["period"] for row in runs[0]["yearly"]] == list(PERIODS)
     assert [row["offset_hours"] for row in report["exp_e"]["offsets"]] == [0, 12]
     assert (report["exp_e"]["gate_2"], report["exp_e"]["gate_3"]) == (False, False)
+    assert report["exp_e"]["snapshot_path"] == (REPO_ROOT / cc.EXP_E_SNAPSHOT).as_posix()
 
 
-def test_fake_summaries_only_use_keys_that_real_runs_write(tmp_path):
-    """假汇总各层的键都必须是真实运行汇总里确有的键（否则按假汇总写出的排版代码会在真实数据上缺键）。"""
-    real = json.loads((REPO_ROOT / "reports" / cc.CTA_RUNS[0].run_id / "summary.json").read_text(encoding="utf-8"))
+def test_fake_summaries_only_use_keys_that_real_files_write(tmp_path):
+    """假汇总各层的键都必须是真实运行汇总里确有的键，假快照的键必须是归档快照里确有的键（否则按假数据写出的排版代码会在真实文件上缺键）。"""
+    real = json.loads((REPO_ROOT / cc.REPORTS_DIR / cc.CTA_RUNS[0].run_id / "summary.json").read_text(encoding="utf-8"))
     fake = fake_cta_summary(cc.CTA_RUNS[0], 0)
     assert fake.keys() <= real.keys() and fake["window"].keys() <= real["window"].keys()
     assert fake["metrics"].keys() <= real["metrics"].keys() and fake["trades"].keys() <= real["trades"].keys()
@@ -428,21 +499,28 @@ def test_fake_summaries_only_use_keys_that_real_runs_write(tmp_path):
         assert fake_rows[0].keys() <= rows[0].keys(), name
     assert fake["acceptance"].keys() <= real["acceptance"].keys() and fake["btc_buy_and_hold"].keys() <= real["btc_buy_and_hold"].keys()
     assert set(fake["trades"]) == set(cp.TRADE_KEYS) and set(fake["metrics"]) == set(cp.PERFORMANCE_KEYS)
-    real_e = json.loads((REPO_ROOT / "reports" / cc.EXP_E_RUN_ID / "summary.json").read_text(encoding="utf-8"))
-    fake_e = fake_exp_e_summary()
-    assert fake_e.keys() <= real_e.keys()
+
+    def exp_e_of(snapshot: Path) -> tuple[dict, dict]:
+        data = json.loads(snapshot.read_text(encoding="utf-8"))
+        return data, next(exp for exp in data["experiments"] if exp["run_id"] == cc.EXP_E_RUN_ID)
+
+    real_e, real_exp = exp_e_of(REPO_ROOT / cc.EXP_E_SNAPSHOT)
+    fake_e, fake_exp = exp_e_of(fake_exp_e_snapshot(tmp_path / "snapshot.json"))
+    assert fake_e.keys() <= real_e.keys() and fake_exp.keys() <= real_exp.keys()
+    assert fake_exp["gates"].keys() <= real_exp["gates"].keys()
     for key in ("offset_0", "offset_12"):
-        entry = real_e["results"][key]
-        assert fake_e["results"][key].keys() <= entry.keys()
-        assert fake_e["results"][key]["metrics"].keys() <= entry["metrics"].keys()
-        assert fake_e["results"][key]["stress"][0].keys() <= entry["stress"][0].keys()
-        assert fake_e["results"][key]["yearly"][0].keys() <= entry["yearly"][0].keys()
+        entry, made = real_exp["phases"][key], fake_exp["phases"][key]
+        assert made.keys() <= entry.keys()
+        assert made["stress"][0].keys() <= entry["stress"][0].keys()
+        assert made["yearly"][0].keys() <= entry["yearly"][0].keys()
+        assert made["legs"]["long"].keys() <= entry["legs"]["long"].keys()
+        assert made["legs"]["short"].keys() <= entry["legs"]["short"].keys()
     assert set(cc.PERFORMANCE_KEYS) == set(cp.PERFORMANCE_KEYS)
 
 
 def test_committed_report_matches_the_committed_summaries():
-    """入库的阶段四对比报告覆盖规格里的全部对象，且与入库的运行汇总数字相符。"""
-    report = cc.build_cta_comparison(REPO_ROOT / "reports")  # 不读本地明细：带 † 的数值不在这里复算
+    """入库的阶段四对比报告覆盖规格里的全部对象，且与入库的运行汇总、归档快照的数字相符。"""
+    report = committed()
     stored = json.loads((REPO_ROOT / cc.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     assert [run["run_id"] for run in stored["cta_runs"]] == [run.run_id for run in cc.CTA_RUNS]
     for fresh, saved in zip(report["cta_runs"], stored["cta_runs"], strict=True):
@@ -452,18 +530,24 @@ def test_committed_report_matches_the_committed_summaries():
         assert fresh["summary_path"].endswith(saved["summary_path"].split("reports")[-1])
     assert stored["btc_buy_and_hold"]["yearly"] == report["cta_runs"][0]["btc_buy_and_hold"]["yearly"]
     assert {str(cost): row for cost, row in report["cta_runs"][0]["btc_buy_and_hold"]["stress"].items()} == stored["btc_buy_and_hold"]["stress"]
+    assert stored["exp_e"]["snapshot_path"] == cc.EXP_E_SNAPSHOT
     for fresh, saved in zip(report["exp_e"]["offsets"], stored["exp_e"]["offsets"], strict=True):
-        for field in ("ann_return", "ann_vol", "sharpe", "calmar", "max_drawdown", "total_return", "daily_turnover", "yearly", "legs"):
+        for field in ("ann_return", "ann_vol", "sharpe", "calmar", "max_drawdown", "total_return", "daily_turnover", "yearly", "legs", "exposure"):
             assert fresh[field] == saved[field], (fresh["offset_hours"], field)
         assert {str(cost): row for cost, row in fresh["stress"].items()} == saved["stress"]
         assert saved["exposure"]["realized_btc_beta"] is not None
         assert saved["exposure"]["btc_daily_return_correlation"] is not None
-        assert saved["supplemented_from_outputs"] == ["realized_btc_beta", "btc_daily_return_correlation", "n_btc_days"]
-    # Exp E 的 beta 与阶段三对比矩阵里同一口径的补算值一致（同一个裁判层函数、同一份本地明细）
-    phase3 = json.loads((REPO_ROOT / "reports" / "phase3_v2_ablation" / "comparison.json").read_text(encoding="utf-8"))
-    exp_e = next(exp for exp in phase3["experiments"] if exp["run_id"] == cc.EXP_E_RUN_ID)
+        assert saved["supplemented_from_outputs"] == list(cc.EXPOSURE_KEYS)
+    # 入库报告里 Exp E 的数字，就是归档快照里同一相位的值（市场暴露是当时由裁判层函数从本地明细补算后入库的）
+    snapshot = json.loads((REPO_ROOT / cc.EXP_E_SNAPSHOT).read_text(encoding="utf-8"))
+    experiment = next(exp for exp in snapshot["experiments"] if exp["run_id"] == cc.EXP_E_RUN_ID)
     for offset, row in zip((0, 12), stored["exp_e"]["offsets"], strict=True):
-        assert row["exposure"]["realized_btc_beta"] == pytest.approx(exp_e["phases"][f"offset_{offset}"]["realized_btc_beta"], rel=1e-9)
+        phase = experiment["phases"][f"offset_{offset}"]
+        assert row["exposure"] == {name: phase[name] for name in cc.EXPOSURE_KEYS}
+        base = next(item for item in phase["stress"] if item["cost_one_way"] == cc.BASE_COST)
+        assert (row["total_return"], row["ann_return"], row["sharpe"], row["max_drawdown"]) == (
+            base["total_return"], base["ann_return"], base["sharpe"], base["max_drawdown"]
+        )
     markdown = (REPO_ROOT / cc.OUT_DIR / "comparison.md").read_text(encoding="utf-8")
     for title in ("实验矩阵", "样本外表现", "成本压力测试", "交易统计", "多空分腿", "分年度净值倍数", "逐币贡献", "口径说明"):
         assert f"## {title}" in markdown, title

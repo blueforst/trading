@@ -3,8 +3,8 @@
 账本模型（现金 + 持仓浮盈的绝对金额账本，初始权益 ``E0 = 1.0``，单位即初始净值）
 ------------------------------------------------------------------------------
 * 开仓：``notional = w * E_dec``（``E_dec`` 是决策时点的权益，同一批开仓共用），``qty = notional / exec_price``，
-  开仓费 ``notional * fee_one_way`` 立即从现金里扣除；逐笔记录里的 ``equity_at_entry`` 是成交瞬间的权益，
-  同一批里排在前面的开平仓会改变现金，所以 ``notional`` 与 ``weight * equity_at_entry`` 会有千分之一量级以内的出入；
+  开仓费 ``notional * fee_one_way`` 立即从现金里扣除；逐笔记录里的 ``equity_at_entry`` 就是定仓用的决策时点权益
+  ``E_dec``（不是成交瞬间的权益——同一批里排在前面的开平仓会改变现金），所以 ``notional == weight * equity_at_entry``；
 * 平仓：``price_pnl = side * qty * (exec_price - entry_price)`` 入现金，另扣平仓费 ``qty * exec_price * fee_one_way``；
 * 资金费：结算小时结束时仍持仓，则 ``funding_pnl = -side * qty * close_t * funding_rate_t``
   （正费率下多头付息、空头收息）。与裁判层的持仓期口径一致：在 ``t`` 开盘建仓的仓位承担 ``t`` 那根 K 线上的结算，
@@ -57,9 +57,9 @@ TRADE_SCHEMA: dict[str, pl.DataType] = {
     "exit_time": TS,  # 未平仓时为窗口末尾
     "exit_price": pl.Float64,
     "qty": pl.Float64,
-    "notional": pl.Float64,  # = weight * 决策时点权益（同一批里排在前面的开平仓会改变现金，所以会略偏离 weight * equity_at_entry）
+    "notional": pl.Float64,  # = weight * equity_at_entry（决策时点权益 E_dec）
     "weight": pl.Float64,
-    "equity_at_entry": pl.Float64,  # 成交瞬间（扣本笔开仓费之前）的权益，不是定仓用的那个权益
+    "equity_at_entry": pl.Float64,  # 定仓用的决策时点权益 E_dec（4H 决策点的权益，同一批开仓共用）
     "crowd_mult": pl.Float64,
     "adv_rank": pl.Int64,
     "atr_signal": pl.Float64,
@@ -290,6 +290,7 @@ class _Order:
     side: int
     notional: float
     weight: float
+    decision_equity: float  # 定仓用的决策时点权益 E_dec（notional = weight * decision_equity）
     atr: float
     atr_frac: float
     crowd_mult: float
@@ -406,13 +407,13 @@ class _Runner:
     def open_position(self, order: _Order, t: datetime, price: float) -> None:
         fee = order.notional * self.fee
         stop = price - self.rules.k_atr * order.atr if order.side == 1 else price + self.rules.k_atr * order.atr
-        equity = self.equity()  # 成交前权益（扣开仓费之前）
         self.cash -= fee
         self.flow_fees += fee
         self.flow_traded += order.notional
         self.positions[order.symbol] = _Position(
             symbol=order.symbol, side=order.side, qty=order.notional / price, entry_price=price, entry_time=t,
-            signal_time=order.signal_time, notional=order.notional, weight=order.weight, equity_at_entry=equity,
+            signal_time=order.signal_time, notional=order.notional, weight=order.weight,
+            equity_at_entry=order.decision_equity,
             crowd_mult=order.crowd_mult, adv_rank=order.adv_rank, atr_signal=order.atr, atr_frac=order.atr_frac,
             stop_initial=stop, stop=stop, extreme=price, last_price=price, fee_open=fee,
         )
@@ -507,7 +508,8 @@ class _Runner:
             allocated += weight
             self.pending_opens.append(
                 _Order(
-                    symbol=symbol, side=side, notional=weight * equity, weight=weight, atr=atr, atr_frac=atr_frac,
+                    symbol=symbol, side=side, notional=weight * equity, weight=weight, decision_equity=equity,
+                    atr=atr, atr_frac=atr_frac,
                     crowd_mult=crowd, adv_rank=rank, signal_time=t, expire_time=t + timedelta(hours=self.bar_hours),
                 )
             )

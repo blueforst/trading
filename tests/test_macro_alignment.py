@@ -1,4 +1,5 @@
-"""宏观日线的防前视对齐与状态计算（docs/PHASE3_STF_SPEC.md 第 1.2、1.3 节的强制单测）。
+"""宏观日线的防前视对齐与状态计算（共享数据底座的强制单测；口径最早定于
+archive/route_a_xs/docs/PHASE3_STF_SPEC.md 第 1.2、1.3 节，配置在 configs/base.yaml 的 macro 段）。
 
 铁律：交易日 D 的宏观日线只在 **D 22:00:00 UTC 及之后**的 1H K 线上可见——D 21:00 UTC 绝对不可见，严禁对齐到 D 00:00 UTC。
 美股收盘在夏令时是 20:00 UTC、冬令时是 21:00 UTC，22:00 的规定对两者都留了余量，所以全年没有夏令时漏洞。
@@ -544,13 +545,22 @@ def test_load_macro_params_reads_the_config_section(tmp_path):
         load_macro_params({"macro": {"end": "2024-01-01", "lookahead": True}}, data_end=None)
 
 
-@pytest.mark.parametrize("name", ["p3_stf_s2_only", "p3_stf_pretrain_s1s2"])
-def test_phase3_configs_pin_the_22_utc_alignment(name):
-    cfg = load_config(REPO_ROOT / "configs" / f"{name}.yaml")
+@pytest.mark.parametrize("name", ["p4_cta_long_short", "p4_cta_long_only", "p4_cta_ls_fguard"])
+def test_cta_configs_cannot_override_the_macro_alignment(name):
+    """分支配置里没有 macro 段：宏观对齐口径只在共享配置 configs/base.yaml 里声明，分支无法各自改写。"""
+    cfg = load_config(REPO_ROOT / "configs" / "cta" / f"{name}.yaml")
+    assert "macro" not in cfg
+
+
+def test_base_config_pins_the_22_utc_alignment():
+    """共享数据底座配置（两个分支共用）锁定了宏观对齐口径：交易日 D 的日线从 D 22:00 UTC 起才可见。"""
+    cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
     assert cfg["macro"]["available_hour_utc"] == 22 and cfg["macro"]["start"] == "2022-08-01"
     params = load_macro_params(cfg, data_end=datetime(2026, 11, 30, 23, tzinfo=UTC))
     assert (params.available_hour_utc, params.z_window_days, params.z_clip) == (22, 60, 5.0)
     assert params.tickers == {"QQQ": "QQQ", "DXY": "DX-Y.NYB", "VIX": "^VIX"} and params.proxy is None
+    assert params.start == date(2022, 8, 1) and params.end == date(2026, 11, 30)  # macro.end: null = 面板终点
+    assert params.file == REAL_FILE
 
 
 def test_make_synthetic_macro_is_business_days_only():
@@ -669,7 +679,7 @@ def test_fetch_is_lazy_about_yfinance():
     """yfinance 是可选依赖 dl：不执行拉取就不导入。"""
     import subprocess
 
-    code = "import sys; import src.data.macro, src.phase3; assert 'yfinance' not in sys.modules; print('ok')"
+    code = "import sys; import src.data.macro, src.cta.pipeline, src.meta_ai; assert 'yfinance' not in sys.modules; print('ok')"
     done = subprocess.run(
         [sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180
     )
@@ -678,8 +688,8 @@ def test_fetch_is_lazy_about_yfinance():
 
 
 def build_config(tmp_path: Path) -> tuple[Path, Path]:
-    """把真实配置的路径改到临时目录（面板终点固定，便于断言）。"""
-    cfg = load_config(REPO_ROOT / "configs" / "p3_stf_s2_only.yaml")
+    """把共享配置（configs/base.yaml）的路径改到临时目录（面板终点固定，便于断言）。"""
+    cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
     macro_file = tmp_path / "macro" / "macro_daily.parquet"
     cfg["data"]["end"] = "2024-12-31"
     cfg["macro"]["file"] = str(macro_file)
@@ -699,14 +709,15 @@ def test_build_macro_script_rebuilds_states_and_writes_health(tmp_path):
     written = pl.read_parquet(macro_file)
     assert written.columns == [*RAW_DAILY_SCHEMA, *RAW_STATES, *MACRO_FEATURES, "available_ts"]
     assert written["available_ts"].dt.hour().unique().to_list() == [22]
-    for folder in (tmp_path / "outputs" / "macro_health", tmp_path / "reports" / "macro_health"):
+    for folder in (tmp_path / "outputs" / "macro_health", tmp_path / "reports" / "health" / "macro_health"):
         assert sorted(p.name for p in folder.iterdir()) == ["macro_health.json", "macro_health.md"]
-    report = json.loads((tmp_path / "reports" / "macro_health" / "macro_health.json").read_text(encoding="utf-8"))
+    report = json.loads((tmp_path / "reports" / "health" / "macro_health" / "macro_health.json").read_text(encoding="utf-8"))
     assert report["available_hour_utc"] == 22 and report["panel_end"] == "2024-12-31"
     assert set(report["tickers"]) == set(MACRO_NAMES)
     assert {row["name"]: row["n_days"] for row in report["per_ticker"]} == dict.fromkeys(MACRO_NAMES, len(weekdays(params.start, params.end)))
-    markdown = (tmp_path / "reports" / "macro_health" / "macro_health.md").read_text(encoding="utf-8")
+    markdown = (tmp_path / "reports" / "health" / "macro_health" / "macro_health.md").read_text(encoding="utf-8")
     assert "D 22:00:00 UTC" in markdown and "| QQQ |" in markdown
+    assert not (tmp_path / "reports" / "macro_health").exists()  # 旧的落盘位置不再写入
 
 
 def test_build_macro_script_keeps_a_custom_report_dir_out_of_the_repo(tmp_path):

@@ -3,7 +3,7 @@
 职责边界
 --------
 * 下载 / 解析 / 落盘（按月分区 Parquet + 元数据）全部委托给 ``kline_data``，本模块不重复造下载轮子。
-  ``kline_data`` 只在真正下载时惰性导入，裁判层 / 因子层 / 模型层不依赖它。
+  ``kline_data`` 只在真正下载时惰性导入，裁判层与两个策略分支都不依赖它。
 * 合约发现（消除幸存者偏差），三种来源：
   - ``exchange``：Binance 合约 REST ``fapi/v1/exchangeInfo``（在架合约，含 ``onboardDate`` / ``baseAsset``）；
   - ``vision``：``data.binance.vision`` 归档桶目录列举（凡历史上留有月度归档的合约，含已下架）；
@@ -72,6 +72,11 @@ def month_of(ts: datetime) -> tuple[int, int]:
 
 def previous_month(year: int, month: int) -> tuple[int, int]:
     return (year - 1, 12) if month == 1 else (year, month - 1)
+
+
+def previous_month_end(now: datetime) -> datetime:
+    """上一个完整自然月的最后一小时（资金费率只有月度归档，当月数据不完整）。"""
+    return month_end_hour(*previous_month(now.year, now.month))
 
 
 def market_prefix(market: str) -> str:

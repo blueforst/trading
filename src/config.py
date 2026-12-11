@@ -1,6 +1,7 @@
 """配置加载与通用取值工具。
 
-所有脚本只读 ``configs/*.yaml``，代码中不硬编码绝对路径或密钥。
+所有脚本只读 ``configs/*.yaml``，代码中不硬编码绝对路径或密钥。共享数据底座（面板 / 宏观）的配置是
+``configs/base.yaml``，各策略分支的配置在 ``configs/<branch>/``。
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from typing import Any
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "phase1_baseline.yaml"
+DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "base.yaml"
 UTC = timezone.utc
 
 
