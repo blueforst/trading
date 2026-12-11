@@ -28,12 +28,26 @@
 
 杠杆上限 ``max_gross_leverage`` 约束的是**决策时点的分配**：已有持仓按最后有效 ``close`` 计的名义 / 权益，加上本批新开仓
 权重，合计不超过上限。持仓不随行情再平衡，两次决策之间盯市名义杠杆会随价格漂移（引擎另报 ``max_mtm_gross_leverage``）。
+
+Stage 2 可选规则（docs/PHASE4_STAGE2_SPEC.md 第 1–2 节；默认全部关闭，关闭时账本与 Stage 1 逐字节相同）
+----------------------------------------------------------------------------------------------------
+* **组合目标波动率缩放**：每个 4H 决策点 ``t`` 只用**严格早于 ``t`` 所在 UTC 自然日**的完整日收盘权益（每日 23:00 的权益），
+  取最近 ``vol_lookback_days`` 个日简单收益的样本标准差（ddof=1）× √365 得到已实现年化波动，缩放因子
+  ``s_vol(t) = clip(vol_target_ann / sigma_ann, vol_scale_min, vol_scale_max)``；完整日不足 ``vol_min_days`` 或波动为 0 时取 1.0。
+  本批新开仓的目标权重乘以 ``s_vol(t)``，有效总杠杆上限同时缩放为 ``max_gross_leverage * s_vol(t)``；已有持仓不再平衡。
+* **止损后冷静期** ``cooldown_bars``：某合约某方向以止损离场后，``cooldown_bars * bar_hours`` 小时内该合约不能在同一方向重新开仓。
+* **入场过滤**：``require_delta_confirm``（主动买卖失衡须与方向同号）、``min_er_20``（效率比下限）、``max_extension_atr``
+  （顺方向的价格乖离上限）；``crowd_multiplier = 0`` 时命中拥挤阈值直接跳过。过滤项缺值（NaN）一律不开仓。
+* **分批止盈 + 推保本** ``partial_tp_r`` / ``partial_tp_frac`` / ``move_stop_to_be``：盘中先判止损（保守优先），未触发止损且
+  尚未分批止盈时，持多 ``high >= P_tp``（持空 ``low <= P_tp``）按限价 ``P_tp`` 平掉一部分，剩余仓位的止损线单调收紧到保本位。
+* **外部入场权重乘数** ``entry_multipliers``：``(symbol, signal_time, side) -> meta_mult ∈ [0, 1]``。提供时每个候选开仓指令都
+  要查表：目标权重再乘以 ``meta_mult``；未查到或 ``meta_mult <= 0`` 则跳过。引擎不关心乘数的来源（分支二经数据文件接入）。
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -47,6 +61,10 @@ EXIT_STOP, EXIT_DECAY, EXIT_STALE, EXIT_OPEN = "stop", "trend_decay", "delisted_
 EXIT_REASONS: tuple[str, ...] = (EXIT_STOP, EXIT_DECAY, EXIT_STALE, EXIT_OPEN)
 HOUR = timedelta(hours=1)
 TS = pl.Datetime("ms", "UTC")
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+VOL_ANNUALIZATION_DAYS = 365.0  # 组合目标波动率：日收益波动按 √365 年化（与日权益绩效口径一致）
+VOL_EPS = 1e-8  # 已实现年化波动不超过它时缩放因子取 1.0
+MULTIPLIER_KEYS: tuple[str, ...] = ("symbol", "signal_time", "side")
 
 TRADE_SCHEMA: dict[str, pl.DataType] = {
     "symbol": pl.String,
@@ -55,8 +73,8 @@ TRADE_SCHEMA: dict[str, pl.DataType] = {
     "entry_time": TS,
     "entry_price": pl.Float64,
     "exit_time": TS,  # 未平仓时为窗口末尾
-    "exit_price": pl.Float64,
-    "qty": pl.Float64,
+    "exit_price": pl.Float64,  # 最后一次平仓的成交价（分批止盈的仓位记剩余仓位离场的那一次）
+    "qty": pl.Float64,  # 建仓数量（分批止盈的仓位仍记原单数量）
     "notional": pl.Float64,  # = weight * equity_at_entry（决策时点权益 E_dec）
     "weight": pl.Float64,
     "equity_at_entry": pl.Float64,  # 定仓用的决策时点权益 E_dec（4H 决策点的权益，同一批开仓共用）
@@ -70,11 +88,12 @@ TRADE_SCHEMA: dict[str, pl.DataType] = {
     "holding_hours": pl.Float64,
     "exit_reason": pl.String,
     "is_open": pl.Boolean,
-    "price_pnl": pl.Float64,
+    "price_pnl": pl.Float64,  # 分批止盈时为各次平仓的价格损益之和
     "fee_open": pl.Float64,
-    "fee_exit": pl.Float64,
+    "fee_exit": pl.Float64,  # 分批止盈时为各次平仓费之和
     "funding_pnl": pl.Float64,
     "net_pnl": pl.Float64,
+    "partial_tp_hit": pl.Boolean,  # Stage 2：这笔持仓是否触发过分批止盈
 }
 LEDGER_SCHEMA: dict[str, pl.DataType] = {
     "timestamp": TS,
@@ -99,6 +118,22 @@ STOP_SCHEMA: dict[str, pl.DataType] = {
     "extreme": pl.Float64,
     "atr": pl.Float64,
 }
+VOL_HISTORY_SCHEMA: dict[str, pl.DataType] = {
+    "timestamp": TS,  # 4H 决策时刻 t
+    "n_days": pl.Int64,  # 此时可用的完整 UTC 日数（严格早于 t 所在自然日）
+    "vol_ann": pl.Float64,  # 由最近 vol_lookback_days 个日收益算出的已实现年化波动（不足 vol_min_days 时为 NaN）
+    "scale": pl.Float64,  # 本批新开仓实际使用的缩放因子 s_vol(t)
+}
+ENTRY_COUNT_KEYS: tuple[str, ...] = (
+    "n_candidates",  # 满足突破 + 动量同向的候选开仓数（进入过滤之前）
+    "n_blocked_cooldown",
+    "n_blocked_delta",
+    "n_blocked_er",
+    "n_blocked_extension",
+    "n_blocked_crowd_zero",
+    "n_blocked_no_multiplier",  # 乘数表里查不到
+    "n_blocked_zero_multiplier",  # 查到的 meta_mult <= 0
+)
 _PERFORMANCE_KEYS: tuple[str, ...] = (
     "n_days", "total_return", "ann_return", "ann_vol", "sharpe", "sortino", "max_drawdown", "calmar", "win_rate",
     "max_drawdown_hourly", "realized_btc_beta", "btc_daily_return_correlation", "n_btc_days",
@@ -111,7 +146,7 @@ _NO_EXPOSURE: dict[str, Any] = {"realized_btc_beta": None, "btc_daily_return_cor
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class RuleParams:
-    """交易规则（docs/PHASE4_CTA_SPEC.md 2.3）。"""
+    """交易规则（docs/PHASE4_CTA_SPEC.md 2.3；Stage 2 的可选项见 docs/PHASE4_STAGE2_SPEC.md 2.2，默认全部关闭）。"""
 
     allow_short: bool = True
     k_atr: float = 3.0
@@ -119,30 +154,61 @@ class RuleParams:
     crowd_long_threshold: float = 0.0005
     crowd_short_threshold: float = -0.0003
     crowd_multiplier: float = 0.5
+    cooldown_bars: int = 0  # 止损后同方向冷静期（根 4H 柱）；0 = 关闭
+    require_delta_confirm: bool = False  # 入场方向须与主动买卖失衡 delta_ratio 同号
+    min_er_20: float | None = None  # 开仓要求的考夫曼效率比下限；None = 关闭
+    max_extension_atr: float | None = None  # 顺方向价格乖离（EMA20-ATR 距离）的上限；None = 关闭
+    partial_tp_r: float | None = None  # 分批止盈触发距离（初始风险单位 R 的倍数）；None = 关闭
+    partial_tp_frac: float = 0.5  # 分批止盈平掉的仓位比例
+    move_stop_to_be: bool = True  # 分批止盈后把剩余仓位的止损线推到保本位
 
     def __post_init__(self) -> None:
         if self.k_atr <= 0:
             raise ValueError("k_atr 必须 > 0")
         if self.crowd_long_threshold <= 0 or self.crowd_short_threshold >= 0:
             raise ValueError("crowd_long_threshold 必须 > 0，crowd_short_threshold 必须 < 0")
-        if not 0.0 < self.crowd_multiplier <= 1.0:
-            raise ValueError("crowd_multiplier 必须在 (0, 1] 内")
+        if not 0.0 <= self.crowd_multiplier <= 1.0:
+            raise ValueError("crowd_multiplier 必须在 [0, 1] 内")
+        if self.cooldown_bars < 0:
+            raise ValueError("cooldown_bars 必须 >= 0")
+        if self.min_er_20 is not None and not 0.0 <= self.min_er_20 <= 1.0:
+            raise ValueError("min_er_20 必须在 [0, 1] 内（效率比的取值范围）")
+        if self.max_extension_atr is not None and self.max_extension_atr <= 0:
+            raise ValueError("max_extension_atr 必须 > 0")
+        if self.partial_tp_r is not None and self.partial_tp_r <= 0:
+            raise ValueError("partial_tp_r 必须 > 0")
+        if not 0.0 < self.partial_tp_frac < 1.0:
+            raise ValueError("partial_tp_frac 必须在 (0, 1) 内")
 
 
 @dataclass(frozen=True)
 class SizingParams:
-    """ATR 等风险定仓与杠杆约束（docs/PHASE4_CTA_SPEC.md 3.1）。"""
+    """ATR 等风险定仓与杠杆约束（docs/PHASE4_CTA_SPEC.md 3.1）与因果组合目标波动率缩放（Stage 2，默认关闭）。"""
 
     risk_per_trade: float = 0.008
     max_coin_weight: float = 0.25
     max_gross_leverage: float = 1.5
     min_alloc_weight: float = 0.05
+    vol_target_ann: float | None = None  # 年化目标波动；None = 关闭（行为与 Stage 1 逐字节相同）
+    vol_lookback_days: int = 30  # 回看的完整 UTC 日数
+    vol_min_days: int = 20  # 完整日不足这个数时缩放因子取 1.0
+    vol_scale_min: float = 0.25
+    vol_scale_max: float = 1.0
 
     def __post_init__(self) -> None:
         if self.risk_per_trade <= 0 or self.max_coin_weight <= 0:
             raise ValueError("risk_per_trade 与 max_coin_weight 必须 > 0")
         if self.max_gross_leverage <= 0 or not 0 < self.min_alloc_weight <= self.max_gross_leverage:
             raise ValueError("需要 max_gross_leverage > 0 且 0 < min_alloc_weight <= max_gross_leverage")
+        if self.vol_target_ann is not None:
+            if self.vol_target_ann <= 0:
+                raise ValueError("vol_target_ann 必须 > 0")
+            if self.vol_lookback_days < 2 or self.vol_min_days < 2:
+                raise ValueError("vol_lookback_days 与 vol_min_days 必须 >= 2（样本标准差至少要两个日收益）")
+            if self.vol_min_days > self.vol_lookback_days:
+                raise ValueError("vol_min_days 不能超过 vol_lookback_days")
+            if not 0.0 < self.vol_scale_min <= self.vol_scale_max:
+                raise ValueError("需要 0 < vol_scale_min <= vol_scale_max")
 
 
 @dataclass(frozen=True)
@@ -159,6 +225,53 @@ class EngineParams:
             raise ValueError("initial_equity 必须 > 0")
         if self.periods_per_year < 1:
             raise ValueError("periods_per_year 必须 >= 1")
+
+
+def vol_scale(daily_returns: np.ndarray | list[float], sizing: SizingParams) -> tuple[int, float, float]:
+    """组合目标波动率缩放因子 ``s_vol(t)``（docs/PHASE4_STAGE2_SPEC.md 第 1 节）。返回 ``(可用完整日数, 已实现年化波动, 缩放因子)``。
+
+    ``daily_returns`` 是决策时点 ``t`` 之前全部完整 UTC 日的日简单收益（时间升序；首日的前值取初始权益），只用得到最后
+    ``vol_lookback_days`` 个。缩放未开启、完整日不足 ``vol_min_days`` 或年化波动不超过 ``VOL_EPS`` 时缩放因子为 1.0
+    （此时已实现波动一律记 NaN）；否则 ``clip(vol_target_ann / sigma_ann, vol_scale_min, vol_scale_max)``。
+    """
+    returns = np.asarray(daily_returns, dtype=float)
+    n_days = int(returns.size)
+    if sizing.vol_target_ann is None or n_days < sizing.vol_min_days:
+        return n_days, float("nan"), 1.0
+    ann = float(np.std(returns[-sizing.vol_lookback_days :], ddof=1)) * math.sqrt(VOL_ANNUALIZATION_DAYS)
+    if ann <= VOL_EPS:
+        return n_days, ann, 1.0
+    return n_days, ann, float(min(max(sizing.vol_target_ann / ann, sizing.vol_scale_min), sizing.vol_scale_max))
+
+
+def _epoch_ms(ts: datetime) -> int:
+    """时刻 → UTC 纪元毫秒（整数，无浮点误差）；乘数表的 (symbol, signal_time, side) 键用它比较。"""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return (ts - EPOCH) // timedelta(milliseconds=1)
+
+
+def entry_multiplier_map(frame: pl.DataFrame) -> dict[tuple[str, int, str], float]:
+    """外部入场权重乘数表 ``(symbol, signal_time, side, meta_mult)`` → 查表字典 ``(symbol, 纪元毫秒, side) -> meta_mult``。
+
+    键不能重复；``meta_mult`` 必须是 ``[0, 1]`` 内的有限数；``side`` 只能是 ``long`` / ``short``。
+    """
+    missing = [name for name in (*MULTIPLIER_KEYS, "meta_mult") if name not in frame.columns]
+    if missing:
+        raise ValueError(f"入场权重乘数表缺少列: {missing}（需要 symbol / signal_time / side / meta_mult）")
+    if frame.select(pl.struct(*MULTIPLIER_KEYS).n_unique()).item() != frame.height:
+        raise ValueError("入场权重乘数表存在重复的 (symbol, signal_time, side)")
+    bad = frame.filter(
+        pl.col("meta_mult").is_null() | ~pl.col("meta_mult").is_finite() | (pl.col("meta_mult") < 0.0) | (pl.col("meta_mult") > 1.0)
+    )
+    if bad.height:
+        raise ValueError(f"meta_mult 必须在 [0, 1] 内，有 {bad.height} 行不合规")
+    if frame.filter(~pl.col("side").is_in([LONG, SHORT])).height:
+        raise ValueError("side 只能是 long 或 short")
+    return {
+        (symbol, _epoch_ms(ts), side): float(mult)
+        for symbol, ts, side, mult in frame.select(*MULTIPLIER_KEYS, "meta_mult").iter_rows()
+    }
 
 
 # --------------------------------------------------------------------------------------
@@ -282,6 +395,10 @@ class _Position:
     fee_open: float
     funding_pnl: float = 0.0
     stale_hours: int = 0
+    tp_price: float = float("nan")  # 分批止盈触发价（未开启时为 NaN，永不触发）
+    partial_tp_done: bool = False
+    partial_pnl: float = 0.0  # 分批止盈已落袋的价格损益
+    partial_fee: float = 0.0  # 分批止盈已付的平仓费
 
 
 @dataclass(frozen=True)
@@ -312,6 +429,9 @@ class _SymbolSignals:
     donchian_low: np.ndarray
     atr: np.ndarray
     funding_last: np.ndarray
+    delta_ratio: np.ndarray
+    er_20: np.ndarray
+    dist_ema20_atr: np.ndarray
     k: int = 0
 
 
@@ -329,6 +449,8 @@ class EngineResult:
     max_alloc_gross_leverage: float  # 有新开仓的决策时点“已有持仓 + 本批新开仓”的名义杠杆最大值（<= max_gross_leverage；无开仓时为 0）
     max_mtm_gross_leverage: float  # 逐小时盯市名义杠杆的最大值（不随行情再平衡，会漂移）
     n_expired_opens: int  # 到下一个决策点仍未成交而作废的开仓指令数
+    vol_history: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=VOL_HISTORY_SCHEMA))  # 每个 4H 决策点的 s_vol(t)（未开启波动率目标时为空表）
+    entry_counts: dict[str, int] | None = None  # 候选开仓数与各道过滤拦截的数量（ENTRY_COUNT_KEYS）
 
     @property
     def dates(self) -> pl.Series:
@@ -343,8 +465,14 @@ def _index_signals(signals: pl.DataFrame, bars: HourlyBars) -> dict[str, _Symbol
         pl.col("symbol").is_in(list(bars.symbols)) & (pl.col("close_time") >= bars.start)
     ).with_columns(((pl.col("close_time") - pl.lit(bars.start)).dt.total_hours()).cast(pl.Int64).alias("_hour"))
     names = ("high", "low", "close", "score", "donchian_high", "donchian_low", "atr", "funding_last")
+    stage2 = ("delta_ratio", "er_20", "dist_ema20_atr")  # 旧信号表没有这些列时按缺失（NaN）处理
     for (symbol,), part in frame.sort("_hour").group_by("symbol", maintain_order=True):
         columns = [part[name].fill_null(float("nan")).to_numpy().astype(float) for name in names]
+        columns += [
+            (part[name] if name in part.columns else pl.Series(name, [None] * part.height, dtype=pl.Float64))
+            .fill_null(float("nan")).to_numpy().astype(float)
+            for name in stage2
+        ]
         out[symbol] = _SymbolSignals(part["_hour"].to_numpy(), *columns)
     return out
 
@@ -366,6 +494,7 @@ class _Runner:
         bar_hours: int,
         entry_score: float,
         exit_score: float,
+        entry_multipliers: dict[tuple[str, int, str], float] | None = None,
     ) -> None:
         if fee < 0:
             raise ValueError("fee 必须 >= 0")
@@ -392,6 +521,16 @@ class _Runner:
         self.flow_fees = 0.0
         self.flow_funding = 0.0
         self.flow_traded = 0.0
+        # Stage 2 状态（默认关闭时这些量全程不被使用，账本与 Stage 1 逐字节相同）
+        self.entry_mult = entry_multipliers
+        self.cooldown_until: dict[tuple[str, str], datetime] = {}  # (symbol, side) -> 该方向最早可再开仓的时刻
+        self.vol_on = sizing.vol_target_ann is not None
+        self.daily_returns: list[float] = []  # 已结束的完整 UTC 日的日简单收益（时间升序）
+        self.day_close_prev = engine.initial_equity  # 上一日收盘权益（首日的前值取初始权益）
+        self.day_is_full = False  # 当前自然日是否从 00:00 起完整落在窗口里
+        self.scale_now = 1.0  # 当前 4H 决策点的 s_vol(t)
+        self.vol_rows: list[tuple] = []
+        self.counts: dict[str, int] = dict.fromkeys(ENTRY_COUNT_KEYS, 0)
 
     # ---- 权益与名义 ----
     def unrealized(self) -> float:
@@ -407,6 +546,10 @@ class _Runner:
     def open_position(self, order: _Order, t: datetime, price: float) -> None:
         fee = order.notional * self.fee
         stop = price - self.rules.k_atr * order.atr if order.side == 1 else price + self.rules.k_atr * order.atr
+        tp = float("nan")
+        if self.rules.partial_tp_r is not None:  # 初始风险单位 R = |P_entry − P_stop,init|
+            risk = abs(price - stop)
+            tp = price + self.rules.partial_tp_r * risk if order.side == 1 else price - self.rules.partial_tp_r * risk
         self.cash -= fee
         self.flow_fees += fee
         self.flow_traded += order.notional
@@ -415,24 +558,47 @@ class _Runner:
             signal_time=order.signal_time, notional=order.notional, weight=order.weight,
             equity_at_entry=order.decision_equity,
             crowd_mult=order.crowd_mult, adv_rank=order.adv_rank, atr_signal=order.atr, atr_frac=order.atr_frac,
-            stop_initial=stop, stop=stop, extreme=price, last_price=price, fee_open=fee,
+            stop_initial=stop, stop=stop, extreme=price, last_price=price, fee_open=fee, tp_price=tp,
         )
         self.stop_rows.append((order.symbol, _side_name(order.side), t, stop, price, order.atr))
 
-    def close_position(self, pos: _Position, t: datetime, price: float, reason: str) -> None:
-        price_pnl = pos.side * pos.qty * (price - pos.entry_price)
-        fee = pos.qty * price * self.fee
-        self.cash += price_pnl - fee
-        self.flow_realized += price_pnl
+    def take_partial(self, pos: _Position, t: datetime) -> None:
+        """分批止盈：按保守限价 ``P_tp`` 平掉 ``partial_tp_frac`` 的仓位（平仓费从现金里扣），剩余仓位继续持有。"""
+        qty = pos.qty * self.rules.partial_tp_frac
+        pnl = pos.side * qty * (pos.tp_price - pos.entry_price)
+        fee = qty * pos.tp_price * self.fee
+        self.cash += pnl - fee
+        self.flow_realized += pnl
         self.flow_fees += fee
+        self.flow_traded += qty * pos.tp_price
+        pos.qty -= qty
+        pos.partial_pnl += pnl
+        pos.partial_fee += fee
+        pos.partial_tp_done = True  # 同一笔持仓最多触发一次
+        if self.rules.move_stop_to_be:  # 剩余仓位的止损线单调收紧到至少保本位
+            pos.stop = max(pos.stop, pos.entry_price) if pos.side == 1 else min(pos.stop, pos.entry_price)
+        self.stop_rows.append((pos.symbol, _side_name(pos.side), t, pos.stop, pos.extreme, float("nan")))
+
+    def close_position(self, pos: _Position, t: datetime, price: float, reason: str) -> None:
+        # 剩余仓位这一次平仓的损益与费用入现金和逐小时流量；分批止盈已落袋的部分（pos.partial_*）当时就入过账，
+        # 这里只在逐笔记录里合并（price_pnl / fee_exit 记整笔的合计），绝不能再加一次
+        realized = pos.side * pos.qty * (price - pos.entry_price)
+        fee_now = pos.qty * price * self.fee
+        self.cash += realized - fee_now
+        self.flow_realized += realized
+        self.flow_fees += fee_now
         self.flow_traded += pos.qty * price
         del self.positions[pos.symbol]
         self.pending_exits = [symbol for symbol in self.pending_exits if symbol != pos.symbol]
+        if reason == EXIT_STOP and self.rules.cooldown_bars:
+            self.cooldown_until[(pos.symbol, _side_name(pos.side))] = t + timedelta(hours=self.rules.cooldown_bars * self.bar_hours)
         self.trade_rows.append((
-            pos.symbol, _side_name(pos.side), pos.signal_time, pos.entry_time, pos.entry_price, t, price, pos.qty,
+            pos.symbol, _side_name(pos.side), pos.signal_time, pos.entry_time, pos.entry_price, t, price,
+            pos.notional / pos.entry_price,  # 原单数量（分批止盈后 pos.qty 只剩剩余仓位）
             pos.notional, pos.weight, pos.equity_at_entry, pos.crowd_mult, pos.adv_rank, pos.atr_signal, pos.atr_frac,
-            pos.stop_initial, pos.stop, pos.extreme, (t - pos.entry_time) / HOUR, reason, False, price_pnl,
-            pos.fee_open, fee, pos.funding_pnl, price_pnl - pos.fee_open - fee + pos.funding_pnl,
+            pos.stop_initial, pos.stop, pos.extreme, (t - pos.entry_time) / HOUR, reason, False,
+            pos.partial_pnl + realized, pos.fee_open, pos.partial_fee + fee_now, pos.funding_pnl,
+            pos.partial_pnl + realized - pos.fee_open - (pos.partial_fee + fee_now) + pos.funding_pnl, pos.partial_tp_done,
         ))
 
     # ---- 4H 决策点 ----
@@ -470,11 +636,15 @@ class _Runner:
                 self.pending_exits.remove(symbol)
 
     def _size_entries(self, t: datetime, i: int) -> None:
-        """(b) 空仓且在当月币池内的合约：新闭合柱上的开仓信号，按 ADV 降序分配剩余杠杆。"""
+        """(b) 空仓且在当月币池内的合约：新闭合柱上的开仓信号，按 ADV 降序分配剩余杠杆。
+
+        Stage 2：候选先过冷静期与微观结构 / 体制过滤，再查外部入场权重乘数；目标权重与有效杠杆上限都乘以 ``s_vol(t)``。
+        """
         rules, sizing = self.rules, self.sizing
         equity = self.equity()
         if not self.current_pool or equity <= 0:
             return
+        scale, counts = self.scale_now, self.counts
         gross = self.gross_notional() / equity
         allocated = 0.0
         for rank, symbol in enumerate(self.current_pool, start=1):
@@ -499,9 +669,44 @@ class _Runner:
                     crowd = rules.crowd_multiplier
             else:
                 continue
+            counts["n_candidates"] += 1
+            # ---- Stage 2 过滤（默认全关；缺值一律不开仓）----
+            if rules.cooldown_bars and t < self.cooldown_until.get((symbol, _side_name(side)), t):
+                counts["n_blocked_cooldown"] += 1
+                continue
+            if rules.require_delta_confirm:
+                delta = sg.delta_ratio[b]
+                if not delta == delta or side * delta <= 0.0:
+                    counts["n_blocked_delta"] += 1
+                    continue
+            if rules.min_er_20 is not None:
+                er = sg.er_20[b]
+                if not er == er or er < rules.min_er_20:
+                    counts["n_blocked_er"] += 1
+                    continue
+            if rules.max_extension_atr is not None:
+                dist = sg.dist_ema20_atr[b]
+                if not dist == dist or side * dist > rules.max_extension_atr:
+                    counts["n_blocked_extension"] += 1
+                    continue
+            if crowd <= 0.0:  # crowd_multiplier = 0：命中拥挤阈值直接跳过
+                counts["n_blocked_crowd_zero"] += 1
+                continue
+            mult = 1.0
+            if self.entry_mult is not None:
+                mult = self.entry_mult.get((symbol, _epoch_ms(t), _side_name(side)))
+                if mult is None:
+                    counts["n_blocked_no_multiplier"] += 1
+                    continue
+                if not mult > 0.0:
+                    counts["n_blocked_zero_multiplier"] += 1
+                    continue
             atr_frac = atr / close
             target = min(sizing.risk_per_trade / (rules.k_atr * atr_frac) * crowd, sizing.max_coin_weight)
-            avail = sizing.max_gross_leverage - gross - allocated
+            if self.entry_mult is not None:
+                target *= mult
+            target *= scale
+            avail = sizing.max_gross_leverage * scale - gross - allocated
             if avail < sizing.min_alloc_weight:
                 continue
             weight = min(target, avail)
@@ -520,6 +725,9 @@ class _Runner:
         kept = [order for order in self.pending_opens if order.expire_time > t]
         self.n_expired += len(self.pending_opens) - len(kept)
         self.pending_opens = kept
+        if self.vol_on:  # s_vol(t) 只看 t 之前已结束的完整日（日收益序列在每个 23:00 小时收账后才追加）
+            n_days, ann, self.scale_now = vol_scale(self.daily_returns, self.sizing)
+            self.vol_rows.append((t, n_days, ann, self.scale_now))
         self._manage_positions(t, i)
         self._size_entries(t, i)
 
@@ -528,6 +736,7 @@ class _Runner:
         bars, index = self.bars, self.index
         open_, high, low, close, funding = bars.open, bars.high, bars.low, bars.close, bars.funding
         valid = ~np.isnan(close)
+        partial_tp = self.rules.partial_tp_r is not None
         pool_ptr = 0
         for i in range(bars.n_hours):
             t = bars.start + timedelta(hours=i)
@@ -558,6 +767,19 @@ class _Runner:
                     self.close_position(pos, t, min(open_[j, i], pos.stop), EXIT_STOP)
                 elif pos.side == -1 and high[j, i] >= pos.stop:
                     self.close_position(pos, t, max(open_[j, i], pos.stop), EXIT_STOP)
+            # 2b) 盘中分批止盈：先判过了止损（保守优先），未触发止损且尚未分批止盈的仓位再判止盈
+            if partial_tp:
+                for symbol in list(self.positions):
+                    pos = self.positions[symbol]
+                    if pos.partial_tp_done:
+                        continue
+                    j = index[symbol]
+                    if not valid[j, i]:
+                        continue
+                    if pos.side == 1 and high[j, i] >= pos.tp_price:
+                        self.take_partial(pos, t)
+                    elif pos.side == -1 and low[j, i] <= pos.tp_price:
+                        self.take_partial(pos, t)
             # 3) 资金费结算
             for pos in self.positions.values():
                 f = funding[index[pos.symbol], i]
@@ -584,15 +806,24 @@ class _Runner:
                 sum(1 for p in self.positions.values() if p.side == -1),
                 self.flow_realized, self.flow_fees, self.flow_funding, self.flow_traded,
             ))
-        # 窗口结束时仍未平仓：按最后有效 close 入表（is_open），不计平仓费
+            # 5) 日界：把刚结束的 UTC 自然日记入日收益序列（窗口内不从 00:00 起的头一天、以及没走到 23:00 的末天不算完整日）
+            if self.vol_on:
+                if t.hour == 0 or i == 0:
+                    self.day_is_full = t.hour == 0
+                if t.hour == 23 or i + 1 == bars.n_hours:
+                    if self.day_is_full:
+                        self.daily_returns.append(equity / self.day_close_prev - 1.0)
+                    self.day_close_prev = equity
+        # 窗口结束时仍未平仓：按最后有效 close 入表（is_open），剩余仓位不计平仓费；分批止盈已落袋的部分照常合并
         end_time = bars.end + HOUR
         for pos in self.positions.values():
-            price_pnl = pos.side * pos.qty * (pos.last_price - pos.entry_price)
+            price_pnl = pos.partial_pnl + pos.side * pos.qty * (pos.last_price - pos.entry_price)
             self.trade_rows.append((
                 pos.symbol, _side_name(pos.side), pos.signal_time, pos.entry_time, pos.entry_price, end_time, pos.last_price,
-                pos.qty, pos.notional, pos.weight, pos.equity_at_entry, pos.crowd_mult, pos.adv_rank, pos.atr_signal,
-                pos.atr_frac, pos.stop_initial, pos.stop, pos.extreme, (end_time - pos.entry_time) / HOUR, EXIT_OPEN, True,
-                price_pnl, pos.fee_open, 0.0, pos.funding_pnl, price_pnl - pos.fee_open + pos.funding_pnl,
+                pos.notional / pos.entry_price, pos.notional, pos.weight, pos.equity_at_entry, pos.crowd_mult, pos.adv_rank,
+                pos.atr_signal, pos.atr_frac, pos.stop_initial, pos.stop, pos.extreme, (end_time - pos.entry_time) / HOUR, EXIT_OPEN, True,
+                price_pnl, pos.fee_open, pos.partial_fee, pos.funding_pnl, price_pnl - pos.fee_open - pos.partial_fee + pos.funding_pnl,
+                pos.partial_tp_done,
             ))
         ledger = pl.DataFrame(self.ledger_rows, schema=LEDGER_SCHEMA, orient="row")
         leverage = ledger["gross_leverage"].to_numpy() if ledger.height else np.array([], dtype=float)
@@ -607,6 +838,9 @@ class _Runner:
             max_alloc_gross_leverage=self.max_alloc_gross,
             max_mtm_gross_leverage=float(finite.max()) if finite.size else float("nan"),
             n_expired_opens=self.n_expired,
+            vol_history=pl.DataFrame(self.vol_rows, schema=VOL_HISTORY_SCHEMA, orient="row") if self.vol_on
+            else pl.DataFrame(schema=VOL_HISTORY_SCHEMA),
+            entry_counts=dict(self.counts),
         )
 
 
@@ -622,6 +856,7 @@ def run_engine(
     bar_hours: int = 4,
     entry_score: float = 0.25,
     exit_score: float = 0.0,
+    entry_multipliers: dict[tuple[str, int, str], float] | None = None,
 ) -> EngineResult:
     """在 1H 整点网格上逐小时推进的 CTA 回测（事件顺序见模块文档）。
 
@@ -633,8 +868,11 @@ def run_engine(
         fee: 单边综合摩擦（手续费 + 滑点）。
         bar_hours: 信号柱长度（决策点间隔）。
         entry_score / exit_score: 开仓动量阈值与趋势衰减平仓阈值（与信号表同一套参数）。
+        entry_multipliers: 外部入场权重乘数（:func:`entry_multiplier_map`）；``None`` = 不启用。
     """
-    return _Runner(bars, signals, pools, rules, sizing, engine, fee, bar_hours, entry_score, exit_score).run()
+    return _Runner(
+        bars, signals, pools, rules, sizing, engine, fee, bar_hours, entry_score, exit_score, entry_multipliers
+    ).run()
 
 
 # --------------------------------------------------------------------------------------

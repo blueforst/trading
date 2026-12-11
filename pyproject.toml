@@ -14,6 +14,7 @@ dependencies = [
     "pandas>=2.1",
     "pyyaml>=6.0",
     "rich>=13.0",
+    "scikit-learn>=1.7.2",
 ]
 
 # 数据接入依赖按需安装：uv sync --extra ingest

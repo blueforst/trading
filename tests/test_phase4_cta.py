@@ -348,7 +348,7 @@ def test_month_starts_and_members():
 # ======================================================================================
 # 二、4H 聚合与信号
 # ======================================================================================
-BAR_FILES = ("symbol", "bar_time", "close_time", "open", "high", "low", "close", "n_bars", "quote_volume", "last_bar_ts", "funding_last")
+BAR_FILES = ("symbol", "bar_time", "close_time", "open", "high", "low", "close", "n_bars", "quote_volume", "last_bar_ts", "funding_last", "taker_buy_quote_volume")  # 末列是 Stage 2 新增
 
 
 def test_aggregate_bars_groups_by_utc_4h_and_exposes_at_close_time():
@@ -363,6 +363,7 @@ def test_aggregate_bars_groups_by_utc_4h_and_exposes_at_close_time():
     assert first["bar_time"] == T0 and first["close_time"] == at(4)  # [00:00, 04:00) 在 04:00 才闭合可见
     assert (first["open"], first["high"], first["low"], first["close"]) == (100.0, 103.0, 99.0, 102.5)  # first / max / min / last
     assert first["n_bars"] == 3 and first["quote_volume"] == 4_000.0
+    assert first["taker_buy_quote_volume"] == 2_000.0  # Stage 2：主动买入成交额同步求和（panel_from 取成交额的一半）
     assert first["last_bar_ts"] == dt.datetime(2024, 1, 1, 3, tzinfo=UTC)
     assert bars["n_bars"].to_list() == [3, 3]
     assert bars["close_time"].to_list() == [at(4), at(8)]
@@ -987,7 +988,7 @@ def _trades_frame(rows: list[tuple]) -> pl.DataFrame:
             "equity_at_entry": 1.0, "crowd_mult": 1.0, "adv_rank": 1, "atr_signal": 2.0, "atr_frac": 0.02,
             "stop_initial": 94.0, "stop_final": 94.0, "extreme_final": 100.0, "holding_hours": float(holding),
             "exit_reason": reason, "is_open": is_open, "price_pnl": price_pnl, "fee_open": fee_open, "fee_exit": exit_fee,
-            "funding_pnl": funding_pnl, "net_pnl": price_pnl - fee_open - exit_fee + funding_pnl,
+            "funding_pnl": funding_pnl, "net_pnl": price_pnl - fee_open - exit_fee + funding_pnl, "partial_tp_hit": False,
         }
         for name in columns:
             columns[name].append(values[name])

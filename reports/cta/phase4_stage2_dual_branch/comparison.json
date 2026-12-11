@@ -1,0 +1,1836 @@
+{
+  "title": "阶段四 Stage 2 双分支横向对比（纯规则 CTA v2：P4-Run3 / R1 / R2 / R3；AI Meta-Labeling：A1 / A2）",
+  "generated_at": "2026-12-11T13:09:13.770905+00:00",
+  "gate_1": {
+    "status": "passed",
+    "note": "uv run pytest -q → 383 passed"
+  },
+  "window": {
+    "oos_start": "2023-12-01T00:00:00+00:00",
+    "oos_end": "2026-11-30T23:00:00+00:00",
+    "n_days": 1096,
+    "n_months": 36
+  },
+  "runs": [
+    {
+      "run_id": "p4_cta_ls_fguard",
+      "label": "P4-Run3",
+      "branch": "rule",
+      "change": "Stage 1 基线：多空趋势 CTA + 资金费率防拥挤减仓（无波动率目标）",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 3×ATR · 防拥挤开（×0.5）",
+      "reports_dir": "reports/cta",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 0.542319629260013,
+        "ann_return": 0.15522762236312326,
+        "ann_vol": 0.3743025390666379,
+        "sharpe": 0.5674050748841143,
+        "calmar": 0.40726574029144985,
+        "max_drawdown": -0.3811457900977342,
+        "realized_btc_beta": -0.054318698872101626
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 0.7343059688787059,
+          "ann_return": 0.2012567640929892,
+          "ann_vol": 0.3738313280816577,
+          "sharpe": 0.6721755214506184,
+          "sortino": 1.3034664870250936,
+          "max_drawdown": -0.3650819363243032,
+          "max_drawdown_hourly": -0.37068833214453834,
+          "calmar": 0.5512646451897097,
+          "win_rate": 0.4197080291970803,
+          "realized_btc_beta": -0.054242464438610805,
+          "btc_daily_return_correlation": -0.06793771407568425,
+          "n_btc_days": 1096,
+          "n_trades": 1641
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 0.542319629260013,
+          "ann_return": 0.15522762236312326,
+          "ann_vol": 0.3743025390666379,
+          "sharpe": 0.5674050748841143,
+          "sortino": 1.09461897126555,
+          "max_drawdown": -0.3811457900977342,
+          "max_drawdown_hourly": -0.38633733337024123,
+          "calmar": 0.40726574029144985,
+          "win_rate": 0.41605839416058393,
+          "realized_btc_beta": -0.054318698872101626,
+          "btc_daily_return_correlation": -0.06794754906977535,
+          "n_btc_days": 1096,
+          "n_trades": 1641
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.4262485441429862,
+          "ann_return": 0.12551557282570824,
+          "ann_vol": 0.37462335770377525,
+          "sharpe": 0.49768524820253096,
+          "sortino": 0.9568220435607105,
+          "max_drawdown": -0.391632428965178,
+          "max_drawdown_hourly": -0.3965569883410561,
+          "calmar": 0.320493308374288,
+          "win_rate": 0.4142335766423358,
+          "realized_btc_beta": -0.05436955636361411,
+          "btc_daily_return_correlation": -0.06795292381152956,
+          "n_btc_days": 1096,
+          "n_trades": 1641
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.17275305509555872,
+          "ann_return": 0.05450297526753678,
+          "ann_vol": 0.3754486857362157,
+          "sharpe": 0.3238504738253101,
+          "sortino": 0.617284155672421,
+          "max_drawdown": -0.41709104701935784,
+          "max_drawdown_hourly": -0.42138041777257096,
+          "calmar": 0.13067404744606567,
+          "win_rate": 0.4114963503649635,
+          "realized_btc_beta": -0.054496821082221314,
+          "btc_daily_return_correlation": -0.06796225679484567,
+          "n_btc_days": 1096,
+          "n_trades": 1641
+        }
+      ],
+      "trades": {
+        "n_trades": 1641,
+        "win_rate": 0.3534430225472273,
+        "profit_factor": 1.9959748826982973,
+        "sum_price_pnl": 0.9896451311712812,
+        "sum_funding_pnl": -0.007970663604625939,
+        "sum_fees": 0.42761170686763905
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 1.0681640814396574,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 1.1881361683976734,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.25683090707029,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 0.9669262426124295,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "gates": {
+        "n_trades": 1641,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "gate_3": false
+      }
+    },
+    {
+      "run_id": "p4s2_cta_r1_slow",
+      "label": "R1",
+      "branch": "rule",
+      "change": "相对 P4-Run3：Donchian 60、TSMOM 30/90/240、k_atr 4.0、止损后冷静期 6 根、目标波动 18%",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 4×ATR · 防拥挤开（×0.5） · 目标波动 0.18",
+      "reports_dir": "reports/cta",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 0.9756200681994436,
+        "ann_return": 0.2545208266316594,
+        "ann_vol": 0.28871617603457894,
+        "sharpe": 0.9204853768363599,
+        "calmar": 1.243386130981341,
+        "max_drawdown": -0.2046997471580121,
+        "realized_btc_beta": -0.017980420934553334
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 1.0521668125003103,
+          "ann_return": 0.27050369212355885,
+          "ann_vol": 0.2888686155760511,
+          "sharpe": 0.9639389122283281,
+          "sortino": 1.9112065060966619,
+          "max_drawdown": -0.20086827059948886,
+          "max_drawdown_hourly": -0.21236567327030453,
+          "calmar": 1.3466720817391613,
+          "win_rate": 0.4023722627737226,
+          "realized_btc_beta": -0.017967622771019938,
+          "btc_daily_return_correlation": -0.029123091292276238,
+          "n_btc_days": 1096,
+          "n_trades": 821
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 0.9756200681994436,
+          "ann_return": 0.2545208266316594,
+          "ann_vol": 0.28871617603457894,
+          "sharpe": 0.9204853768363599,
+          "sortino": 1.8189929639120617,
+          "max_drawdown": -0.2046997471580121,
+          "max_drawdown_hourly": -0.2160688063258963,
+          "calmar": 1.243386130981341,
+          "win_rate": 0.40145985401459855,
+          "realized_btc_beta": -0.017980420934553334,
+          "btc_daily_return_correlation": -0.02915922307058997,
+          "n_btc_days": 1096,
+          "n_trades": 821
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.9262094387206379,
+          "ann_return": 0.24398338611812198,
+          "ann_vol": 0.2886166403109464,
+          "sharpe": 0.8915037041080907,
+          "sortino": 1.758000382809207,
+          "max_drawdown": -0.20724011637850848,
+          "max_drawdown_hourly": -0.21852426310119688,
+          "calmar": 1.177298055905859,
+          "win_rate": 0.4005474452554745,
+          "realized_btc_beta": -0.01798897644134909,
+          "btc_daily_return_correlation": -0.02918315869116866,
+          "n_btc_days": 1096,
+          "n_trades": 821
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.80808846800551,
+          "ann_return": 0.21804031314507943,
+          "ann_vol": 0.28837522691737816,
+          "sharpe": 0.8189931113046415,
+          "sortino": 1.6073679090890354,
+          "max_drawdown": -0.21355385273998873,
+          "max_drawdown_hourly": -0.2246278172751176,
+          "calmar": 1.0210085669142817,
+          "win_rate": 0.3968978102189781,
+          "realized_btc_beta": -0.018010168366827485,
+          "btc_daily_return_correlation": -0.02924199739958715,
+          "n_btc_days": 1096,
+          "n_trades": 821
+        }
+      ],
+      "trades": {
+        "n_trades": 821,
+        "win_rate": 0.35809987819732036,
+        "profit_factor": 2.582589313783,
+        "sum_price_pnl": 0.8565210295449459,
+        "sum_funding_pnl": 0.24773229984749884,
+        "sum_fees": 0.1286332611930208
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 1.0414391824081959,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 0.9698141125535704,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.544379850428303,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 1.2665632700286569,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "gates": {
+        "n_trades": 821,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "gate_3": false
+      }
+    },
+    {
+      "run_id": "p4s2_cta_r2_micro",
+      "label": "R2",
+      "branch": "rule",
+      "change": "相对 R1：主动买卖失衡确认、min_er_20 0.20、防追高 3.5ATR、拥挤仓位直接跳过",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 4×ATR · 防拥挤开（×0） · 目标波动 0.18",
+      "reports_dir": "reports/cta",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 1.0112050101681813,
+        "ann_return": 0.2620013573069355,
+        "ann_vol": 0.2713967018359395,
+        "sharpe": 0.9831573524264154,
+        "calmar": 1.6138850543255607,
+        "max_drawdown": -0.16234201847567475,
+        "realized_btc_beta": -0.04020365989862983
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 1.07785087966254,
+          "ann_return": 0.275777271608038,
+          "ann_vol": 0.271272541355078,
+          "sharpe": 1.0235249254123582,
+          "sortino": 2.069130611624797,
+          "max_drawdown": -0.15912160731260905,
+          "max_drawdown_hourly": -0.1716238011943707,
+          "calmar": 1.7331227120289714,
+          "win_rate": 0.3886861313868613,
+          "realized_btc_beta": -0.04019939131108896,
+          "btc_daily_return_correlation": -0.06938424258232756,
+          "n_btc_days": 1096,
+          "n_trades": 671
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 1.0112050101681813,
+          "ann_return": 0.2620013573069355,
+          "ann_vol": 0.2713967018359395,
+          "sharpe": 0.9831573524264154,
+          "sortino": 1.984056733448999,
+          "max_drawdown": -0.16234201847567475,
+          "max_drawdown_hourly": -0.17470995604615325,
+          "calmar": 1.6138850543255607,
+          "win_rate": 0.38686131386861317,
+          "realized_btc_beta": -0.04020365989862983,
+          "btc_daily_return_correlation": -0.06935986441016952,
+          "n_btc_days": 1096,
+          "n_trades": 671
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.9679667507635428,
+          "ann_return": 0.2529002544171055,
+          "ann_vol": 0.27148064072225203,
+          "sharpe": 0.9562642161095326,
+          "sortino": 1.9266765659239637,
+          "max_drawdown": -0.1644823287734083,
+          "max_drawdown_hourly": -0.17676122153995355,
+          "calmar": 1.5375527347105002,
+          "win_rate": 0.38686131386861317,
+          "realized_btc_beta": -0.04020637702689049,
+          "btc_daily_return_correlation": -0.06934310526291357,
+          "n_btc_days": 1096,
+          "n_trades": 671
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.863832765157212,
+          "ann_return": 0.2304200708771742,
+          "ann_vol": 0.2716921761751152,
+          "sharpe": 0.8890622400836381,
+          "sortino": 1.7857490140867687,
+          "max_drawdown": -0.1698099876435618,
+          "max_drawdown_hourly": -0.1818678672897186,
+          "calmar": 1.3569288477944859,
+          "win_rate": 0.3841240875912409,
+          "realized_btc_beta": -0.040208871148357896,
+          "btc_daily_return_correlation": -0.0692934139718136,
+          "n_btc_days": 1096,
+          "n_trades": 671
+        }
+      ],
+      "trades": {
+        "n_trades": 671,
+        "win_rate": 0.368107302533532,
+        "profit_factor": 2.581290851859819,
+        "sum_price_pnl": 0.8437371826683672,
+        "sum_funding_pnl": 0.28931191544749346,
+        "sum_fees": 0.12184408794768288
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 1.0459848855267113,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 1.020331194997227,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.590518439916734,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 1.1848164081270025,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": true,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "gates": {
+        "n_trades": 671,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": true,
+        "gate_3": false
+      }
+    },
+    {
+      "run_id": "p4s2_cta_r3_partial_tp",
+      "label": "R3",
+      "branch": "rule",
+      "change": "相对 R2：+2R 分批止盈 50% 并把止损推到保本位",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 4×ATR · 防拥挤开（×0） · 目标波动 0.18",
+      "reports_dir": "reports/cta",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 0.6761822590801634,
+        "ann_return": 0.18769662495575568,
+        "ann_vol": 0.20457987999920793,
+        "sharpe": 0.9405547934773958,
+        "calmar": 1.2688325236149696,
+        "max_drawdown": -0.14792860480987535,
+        "realized_btc_beta": -0.03989882469663582
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 0.7332728487753135,
+          "ann_return": 0.20101840619578915,
+          "ann_vol": 0.20447552475015557,
+          "sharpe": 0.9954975883879339,
+          "sortino": 1.7257997383845882,
+          "max_drawdown": -0.13996131673624201,
+          "max_drawdown_hourly": -0.15241311939615998,
+          "calmar": 1.436242605337942,
+          "win_rate": 0.39233576642335766,
+          "realized_btc_beta": -0.03986786758788872,
+          "btc_daily_return_correlation": -0.09129119381573209,
+          "n_btc_days": 1096,
+          "n_trades": 676
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 0.6761822590801634,
+          "ann_return": 0.18769662495575568,
+          "ann_vol": 0.20457987999920793,
+          "sharpe": 0.9405547934773958,
+          "sortino": 1.626056885582532,
+          "max_drawdown": -0.14792860480987535,
+          "max_drawdown_hourly": -0.15527188544019943,
+          "calmar": 1.2688325236149696,
+          "win_rate": 0.3905109489051095,
+          "realized_btc_beta": -0.03989882469663582,
+          "btc_daily_return_correlation": -0.09131547738852568,
+          "n_btc_days": 1096,
+          "n_trades": 676
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.6391685950631214,
+          "ann_return": 0.178897192490848,
+          "ann_vol": 0.20465095478483578,
+          "sharpe": 0.9039514047386055,
+          "sortino": 1.559389619930258,
+          "max_drawdown": -0.15361613061284607,
+          "max_drawdown_hourly": -0.15855494693402716,
+          "calmar": 1.1645729636408888,
+          "win_rate": 0.3905109489051095,
+          "realized_btc_beta": -0.03991896006744199,
+          "btc_daily_return_correlation": -0.09132983107499687,
+          "n_btc_days": 1096,
+          "n_trades": 676
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.5502181667735364,
+          "ann_return": 0.15719452081418628,
+          "ann_vol": 0.2048328113773396,
+          "sharpe": 0.812594615722126,
+          "sortino": 1.3959448503937233,
+          "max_drawdown": -0.16767108637299333,
+          "max_drawdown_hourly": -0.17252112832304212,
+          "calmar": 0.9375171606182513,
+          "win_rate": 0.38594890510948904,
+          "realized_btc_beta": -0.03996438810711784,
+          "btc_daily_return_correlation": -0.0913525874397902,
+          "n_btc_days": 1096,
+          "n_trades": 676
+        }
+      ],
+      "trades": {
+        "n_trades": 676,
+        "win_rate": 0.3683431952662722,
+        "profit_factor": 2.316171504911967,
+        "sum_price_pnl": 0.6454901169690015,
+        "sum_funding_pnl": 0.14623174034568034,
+        "sum_fees": 0.11553959823453253
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 1.0454136516061958,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 1.0338217957721487,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.3697577578540725,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 1.1322533643390649,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": true,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "gates": {
+        "n_trades": 676,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": true,
+        "gate_3": false
+      }
+    },
+    {
+      "run_id": "p4s2_ai_a1_filter",
+      "label": "A1",
+      "branch": "ai",
+      "change": "接在 P4-Run3 候选池上：LightGBM 盈利概率 p ≥ 0.38 放行、否则跳过；目标波动 18%",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 3×ATR · 防拥挤开（×0.5） · 目标波动 0.18",
+      "reports_dir": "reports/meta_ai",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 0.4429222241338371,
+        "ann_return": 0.12988057592225744,
+        "ann_vol": 0.19469197547997782,
+        "sharpe": 0.7232144765097189,
+        "calmar": 0.4251154621605354,
+        "max_drawdown": -0.30551835320732446,
+        "realized_btc_beta": -0.0603050749614553
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 0.5133059560037481,
+          "ann_return": 0.14794441170615302,
+          "ann_vol": 0.1944793642451892,
+          "sharpe": 0.8053584339436752,
+          "sortino": 1.2093158288721175,
+          "max_drawdown": -0.2926753936747173,
+          "max_drawdown_hourly": -0.29525383432665064,
+          "calmar": 0.5054897504317705,
+          "win_rate": 0.3494525547445255,
+          "realized_btc_beta": -0.060374847334853786,
+          "btc_daily_return_correlation": -0.14535491787349666,
+          "n_btc_days": 1096,
+          "n_trades": 716
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 0.4429222241338371,
+          "ann_return": 0.12988057592225744,
+          "ann_vol": 0.19469197547997782,
+          "sharpe": 0.7232144765097189,
+          "sortino": 1.0798609898180365,
+          "max_drawdown": -0.30551835320732446,
+          "max_drawdown_hourly": -0.30803896649300533,
+          "calmar": 0.4251154621605354,
+          "win_rate": 0.34854014598540145,
+          "realized_btc_beta": -0.0603050749614553,
+          "btc_daily_return_correlation": -0.1450283882246791,
+          "n_btc_days": 1096,
+          "n_trades": 716
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.3978430089502927,
+          "ann_return": 0.11800023218717648,
+          "ann_vol": 0.19483721717756755,
+          "sharpe": 0.6685635850466849,
+          "sortino": 0.9945942372008488,
+          "max_drawdown": -0.3139333052440989,
+          "max_drawdown_hourly": -0.3164158982321471,
+          "calmar": 0.3758767554000853,
+          "win_rate": 0.3476277372262774,
+          "realized_btc_beta": -0.06025860159367945,
+          "btc_daily_return_correlation": -0.14480859555673217,
+          "n_btc_days": 1096,
+          "n_trades": 716
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.2913110586811296,
+          "ann_return": 0.08887122623099297,
+          "ann_vol": 0.1952133703830577,
+          "sharpe": 0.5324100519453971,
+          "sortino": 0.7852098021981436,
+          "max_drawdown": -0.3344719605114479,
+          "max_drawdown_hourly": -0.3386385250021736,
+          "calmar": 0.26570605827495425,
+          "win_rate": 0.34397810218978103,
+          "realized_btc_beta": -0.06014297583475653,
+          "btc_daily_return_correlation": -0.1442522393644272,
+          "n_btc_days": 1096,
+          "n_trades": 716
+        }
+      ],
+      "trades": {
+        "n_trades": 716,
+        "win_rate": 0.38268156424581007,
+        "profit_factor": 1.9165421030592964,
+        "sum_price_pnl": 0.5962299700770043,
+        "sum_funding_pnl": 0.026261658145437582,
+        "sum_fees": 0.17956940408860267
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 0.9803626804254488,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 1.1383036262107593,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.5688509049708148,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 0.824169161236141,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "ai": {
+        "mapping": {
+          "kind": "hard_filter",
+          "threshold": 0.38,
+          "floor": null,
+          "span": null
+        },
+        "mapping_stats": {
+          "n_rows": 1640,
+          "n_zero": 924,
+          "n_partial": 0,
+          "n_full": 716,
+          "mean_positive": 1.0
+        },
+        "n_folds": 12,
+        "oos": {
+          "n": 1638,
+          "n_positive": 579,
+          "base_rate": 0.3534798534798535,
+          "mean_p": 0.36402003274789435,
+          "auc": 0.5402039594820937,
+          "brier": 0.2323799464504357
+        },
+        "folds": [
+          {
+            "fold": 1,
+            "test_start": "2023-12-01T00:00:00+00:00",
+            "test_end": "2024-03-01T00:00:00+00:00",
+            "n_train": 430,
+            "n_purged": 5,
+            "train_base_rate": 0.34418604651162793,
+            "fallback": null,
+            "n_test": 128,
+            "n_test_labeled": 128,
+            "test_win_rate": 0.328125,
+            "auc": 0.5033222591362126,
+            "brier": 0.23376769682345913
+          },
+          {
+            "fold": 2,
+            "test_start": "2024-03-01T00:00:00+00:00",
+            "test_end": "2024-06-01T00:00:00+00:00",
+            "n_train": 556,
+            "n_purged": 7,
+            "train_base_rate": 0.34172661870503596,
+            "fallback": null,
+            "n_test": 136,
+            "n_test_labeled": 136,
+            "test_win_rate": 0.3235294117647059,
+            "auc": 0.6121541501976284,
+            "brier": 0.2095502205024813
+          },
+          {
+            "fold": 3,
+            "test_start": "2024-06-01T00:00:00+00:00",
+            "test_end": "2024-09-01T00:00:00+00:00",
+            "n_train": 697,
+            "n_purged": 2,
+            "train_base_rate": 0.33715925394548063,
+            "fallback": null,
+            "n_test": 127,
+            "n_test_labeled": 127,
+            "test_win_rate": 0.41732283464566927,
+            "auc": 0.4760326364099949,
+            "brier": 0.26095275999570505
+          },
+          {
+            "fold": 4,
+            "test_start": "2024-09-01T00:00:00+00:00",
+            "test_end": "2024-12-01T00:00:00+00:00",
+            "n_train": 821,
+            "n_purged": 5,
+            "train_base_rate": 0.34835566382460414,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.4142857142857143,
+            "auc": 0.5998738435660219,
+            "brier": 0.2429999506061123
+          },
+          {
+            "fold": 5,
+            "test_start": "2024-12-01T00:00:00+00:00",
+            "test_end": "2025-03-01T00:00:00+00:00",
+            "n_train": 957,
+            "n_purged": 9,
+            "train_base_rate": 0.3594566353187043,
+            "fallback": null,
+            "n_test": 135,
+            "n_test_labeled": 135,
+            "test_win_rate": 0.3925925925925926,
+            "auc": 0.6012425218591808,
+            "brier": 0.2325772052783278
+          },
+          {
+            "fold": 6,
+            "test_start": "2025-03-01T00:00:00+00:00",
+            "test_end": "2025-06-01T00:00:00+00:00",
+            "n_train": 1095,
+            "n_purged": 6,
+            "train_base_rate": 0.36255707762557077,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.34285714285714286,
+            "auc": 0.6216032608695652,
+            "brier": 0.21849577691911928
+          },
+          {
+            "fold": 7,
+            "test_start": "2025-06-01T00:00:00+00:00",
+            "test_end": "2025-09-01T00:00:00+00:00",
+            "n_train": 1233,
+            "n_purged": 8,
+            "train_base_rate": 0.3609083536090835,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.32857142857142857,
+            "auc": 0.5240518038852914,
+            "brier": 0.23011520582486605
+          },
+          {
+            "fold": 8,
+            "test_start": "2025-09-01T00:00:00+00:00",
+            "test_end": "2025-12-01T00:00:00+00:00",
+            "n_train": 1375,
+            "n_purged": 6,
+            "train_base_rate": 0.3592727272727273,
+            "fallback": null,
+            "n_test": 128,
+            "n_test_labeled": 128,
+            "test_win_rate": 0.515625,
+            "auc": 0.6004398826979472,
+            "brier": 0.26382761407033106
+          },
+          {
+            "fold": 9,
+            "test_start": "2025-12-01T00:00:00+00:00",
+            "test_end": "2026-03-01T00:00:00+00:00",
+            "n_train": 1508,
+            "n_purged": 1,
+            "train_base_rate": 0.3713527851458886,
+            "fallback": null,
+            "n_test": 145,
+            "n_test_labeled": 145,
+            "test_win_rate": 0.35172413793103446,
+            "auc": 0.45202336253650394,
+            "brier": 0.24034641649082034
+          },
+          {
+            "fold": 10,
+            "test_start": "2026-03-01T00:00:00+00:00",
+            "test_end": "2026-06-01T00:00:00+00:00",
+            "n_train": 1651,
+            "n_purged": 3,
+            "train_base_rate": 0.3700787401574803,
+            "fallback": null,
+            "n_test": 155,
+            "n_test_labeled": 155,
+            "test_win_rate": 0.24516129032258063,
+            "auc": 0.5,
+            "brier": 0.2099816907792605
+          },
+          {
+            "fold": 11,
+            "test_start": "2026-06-01T00:00:00+00:00",
+            "test_end": "2026-09-01T00:00:00+00:00",
+            "n_train": 1808,
+            "n_purged": 1,
+            "train_base_rate": 0.35896017699115046,
+            "fallback": null,
+            "n_test": 127,
+            "n_test_labeled": 127,
+            "test_win_rate": 0.30708661417322836,
+            "auc": 0.5154428904428905,
+            "brier": 0.22452715290699476
+          },
+          {
+            "fold": 12,
+            "test_start": "2026-09-01T00:00:00+00:00",
+            "test_end": "2026-12-01T00:00:00+00:00",
+            "n_train": 1936,
+            "n_purged": 0,
+            "train_base_rate": 0.35588842975206614,
+            "fallback": null,
+            "n_test": 139,
+            "n_test_labeled": 137,
+            "test_win_rate": 0.29927007299270075,
+            "auc": 0.5200711382113821,
+            "brier": 0.22752210015245233
+          }
+        ],
+        "calibration": [
+          {
+            "bin": 1,
+            "n": 328,
+            "p_lo": 0.08792183702604123,
+            "p_hi": 0.2773453125890375,
+            "mean_p": 0.22801930575432766,
+            "win_rate": 0.29878048780487804,
+            "gap": 0.07076118205055038
+          },
+          {
+            "bin": 2,
+            "n": 327,
+            "p_lo": 0.27750112150687717,
+            "p_hi": 0.3359765849609588,
+            "mean_p": 0.3077231321969927,
+            "win_rate": 0.345565749235474,
+            "gap": 0.0378426170384813
+          },
+          {
+            "bin": 3,
+            "n": 328,
+            "p_lo": 0.33601024962207837,
+            "p_hi": 0.38986266836347266,
+            "mean_p": 0.3615646609720112,
+            "win_rate": 0.3628048780487805,
+            "gap": 0.001240217076769301
+          },
+          {
+            "bin": 4,
+            "n": 327,
+            "p_lo": 0.389973969402763,
+            "p_hi": 0.44733471672276276,
+            "mean_p": 0.4155050537431627,
+            "win_rate": 0.363914373088685,
+            "gap": -0.051590680654477694
+          },
+          {
+            "bin": 5,
+            "n": 328,
+            "p_lo": 0.4475720036617736,
+            "p_hi": 0.6384219066550209,
+            "mean_p": 0.5072733407084788,
+            "win_rate": 0.39634146341463417,
+            "gap": -0.11093187729384468
+          }
+        ],
+        "selection": {
+          "skipped": {
+            "n": 922,
+            "win_rate": 0.33080260303687636,
+            "avg_net_pnl": 0.00020472460694245359,
+            "sum_net_pnl": 0.1887560876009422
+          },
+          "passed": {
+            "n": 716,
+            "win_rate": 0.38268156424581007,
+            "avg_net_pnl": 0.0005656117773662642,
+            "sum_net_pnl": 0.40497803259424514
+          }
+        },
+        "tail_audit": {
+          "n_closed": 1638,
+          "top_count": 82,
+          "top_5pct": {
+            "n_big": 82,
+            "sum_net_pnl": 3.729540610291165,
+            "kept": {
+              "n": 36,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.04094107467354127,
+              "sum_net_pnl": 1.4738786882474857
+            },
+            "killed": {
+              "n": 46,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.04903612874007993,
+              "sum_net_pnl": 2.255661922043677
+            }
+          },
+          "above_3pct": {
+            "n_big": 66,
+            "sum_net_pnl": 3.3032258589332018,
+            "kept": {
+              "n": 26,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.0465706931664711,
+              "sum_net_pnl": 1.2108380223282484
+            },
+            "killed": {
+              "n": 40,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.05230969591512381,
+              "sum_net_pnl": 2.0923878366049524
+            }
+          },
+          "union": {
+            "n_big": 82,
+            "sum_net_pnl": 3.7295406102911643,
+            "kept": {
+              "n": 36,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.040941074673541265,
+              "sum_net_pnl": 1.4738786882474855
+            },
+            "killed": {
+              "n": 46,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.04903612874007994,
+              "sum_net_pnl": 2.2556619220436773
+            }
+          }
+        },
+        "importance": [
+          {
+            "feature": "macro_qqq_z_signed",
+            "mean_gain_share": 0.13151032910967342,
+            "n_folds": 12
+          },
+          {
+            "feature": "funding_pct_rank_180",
+            "mean_gain_share": 0.11170989133632886,
+            "n_folds": 12
+          },
+          {
+            "feature": "btc_trend_align",
+            "mean_gain_share": 0.0935203169217889,
+            "n_folds": 12
+          },
+          {
+            "feature": "cvd_div_12",
+            "mean_gain_share": 0.07743162116188736,
+            "n_folds": 12
+          },
+          {
+            "feature": "macro_vix_z",
+            "mean_gain_share": 0.07677579024395569,
+            "n_folds": 12
+          },
+          {
+            "feature": "vol_expansion_20",
+            "mean_gain_share": 0.07653075930158583,
+            "n_folds": 12
+          },
+          {
+            "feature": "hmm_chop_prob",
+            "mean_gain_share": 0.06622252616074127,
+            "n_folds": 12
+          },
+          {
+            "feature": "atr_pct_rank_180",
+            "mean_gain_share": 0.06254391368444484,
+            "n_folds": 12
+          },
+          {
+            "feature": "er_20",
+            "mean_gain_share": 0.059501800501034756,
+            "n_folds": 12
+          },
+          {
+            "feature": "dist_ema20_atr_signed",
+            "mean_gain_share": 0.053175098623638,
+            "n_folds": 12
+          }
+        ]
+      },
+      "gates": {
+        "n_trades": 716,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "gate_3": false
+      }
+    },
+    {
+      "run_id": "p4s2_ai_a2_sizing",
+      "label": "A2",
+      "branch": "ai",
+      "change": "同上，连续缩放 meta_mult = clip((p − 0.30) / 0.25, 0, 1)",
+      "config_line": "4H · Top 10 · 多空 · 吊灯 3×ATR · 防拥挤开（×0.5） · 目标波动 0.18",
+      "reports_dir": "reports/meta_ai",
+      "window": {
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_days": 1096,
+        "n_months": 36
+      },
+      "metrics": {
+        "total_return": 0.3299095579567579,
+        "ann_return": 0.09960416703035979,
+        "ann_vol": 0.1404121489746499,
+        "sharpe": 0.7456218142382806,
+        "calmar": 0.4938896202454891,
+        "max_drawdown": -0.20167293044314494,
+        "realized_btc_beta": -0.05130117211975023
+      },
+      "stress": [
+        {
+          "cost_one_way": 0.0005,
+          "n_days": 1096,
+          "total_return": 0.37963349369501276,
+          "ann_return": 0.11312875679535472,
+          "ann_vol": 0.14024341865295106,
+          "sharpe": 0.8335318466460614,
+          "sortino": 1.339494049698411,
+          "max_drawdown": -0.1909337858242759,
+          "max_drawdown_hourly": -0.19189285133330725,
+          "calmar": 0.5925025594971007,
+          "win_rate": 0.4041970802919708,
+          "realized_btc_beta": -0.05136202697914071,
+          "btc_daily_return_correlation": -0.1714773942582728,
+          "n_btc_days": 1096,
+          "n_trades": 1191
+        },
+        {
+          "cost_one_way": 0.0008,
+          "n_days": 1096,
+          "total_return": 0.3299095579567579,
+          "ann_return": 0.09960416703035979,
+          "ann_vol": 0.1404121489746499,
+          "sharpe": 0.7456218142382806,
+          "sortino": 1.192208608404912,
+          "max_drawdown": -0.20167293044314494,
+          "max_drawdown_hourly": -0.20265892671655927,
+          "calmar": 0.4938896202454891,
+          "win_rate": 0.40145985401459855,
+          "realized_btc_beta": -0.05130117211975023,
+          "btc_daily_return_correlation": -0.1710684074422735,
+          "n_btc_days": 1096,
+          "n_trades": 1191
+        },
+        {
+          "cost_one_way": 0.001,
+          "n_days": 1096,
+          "total_return": 0.29775505489924226,
+          "ann_return": 0.09067782575479333,
+          "ann_vol": 0.14052805962403722,
+          "sharpe": 0.6871119603192438,
+          "sortino": 1.0945765471673328,
+          "max_drawdown": -0.2087545396090693,
+          "max_drawdown_hourly": -0.20975799507468296,
+          "calmar": 0.4343753478348494,
+          "win_rate": 0.4005474452554745,
+          "realized_btc_beta": -0.05126061271998574,
+          "btc_daily_return_correlation": -0.17079216900130925,
+          "n_btc_days": 1096,
+          "n_trades": 1191
+        },
+        {
+          "cost_one_way": 0.0015,
+          "n_days": 1096,
+          "total_return": 0.2207133115813873,
+          "ann_return": 0.06867311657883457,
+          "ann_vol": 0.14082977331797347,
+          "sharpe": 0.541200471106434,
+          "sortino": 0.8546625487753955,
+          "max_drawdown": -0.22619005302616624,
+          "max_drawdown_hourly": -0.2272354651648144,
+          "calmar": 0.30360803076910853,
+          "win_rate": 0.3968978102189781,
+          "realized_btc_beta": -0.05115925313057584,
+          "btc_daily_return_correlation": -0.17008927343943972,
+          "n_btc_days": 1096,
+          "n_trades": 1191
+        }
+      ],
+      "trades": {
+        "n_trades": 1191,
+        "win_rate": 0.37699412258606213,
+        "profit_factor": 1.9904395483666983,
+        "sum_price_pnl": 0.4326465331149854,
+        "sum_funding_pnl": 0.02265975197996081,
+        "sum_fees": 0.12468364938700283
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "year": 2023,
+          "n_days": 31,
+          "nav": 0.9912372722080774,
+          "start_date": "2023-12-01",
+          "end_date": "2023-12-31"
+        },
+        {
+          "period": "2024",
+          "year": 2024,
+          "n_days": 366,
+          "nav": 1.1107014166077536,
+          "start_date": "2024-01-01",
+          "end_date": "2024-12-31"
+        },
+        {
+          "period": "2025",
+          "year": 2025,
+          "n_days": 365,
+          "nav": 1.3390321422057678,
+          "start_date": "2025-01-01",
+          "end_date": "2025-12-31"
+        },
+        {
+          "period": "2026-01~11",
+          "year": 2026,
+          "n_days": 334,
+          "nav": 0.9021030592958802,
+          "start_date": "2026-01-01",
+          "end_date": "2026-11-30"
+        }
+      ],
+      "acceptance": {
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "stage2_reference_sharpe_ge_1.0": false,
+        "passed": false
+      },
+      "ai": {
+        "mapping": {
+          "kind": "linear",
+          "threshold": null,
+          "floor": 0.3,
+          "span": 0.25
+        },
+        "mapping_stats": {
+          "n_rows": 1640,
+          "n_zero": 447,
+          "n_partial": 1139,
+          "n_full": 54,
+          "mean_positive": 0.4297068273788532
+        },
+        "n_folds": 12,
+        "oos": {
+          "n": 1638,
+          "n_positive": 579,
+          "base_rate": 0.3534798534798535,
+          "mean_p": 0.36402003274789435,
+          "auc": 0.5402039594820937,
+          "brier": 0.2323799464504357
+        },
+        "folds": [
+          {
+            "fold": 1,
+            "test_start": "2023-12-01T00:00:00+00:00",
+            "test_end": "2024-03-01T00:00:00+00:00",
+            "n_train": 430,
+            "n_purged": 5,
+            "train_base_rate": 0.34418604651162793,
+            "fallback": null,
+            "n_test": 128,
+            "n_test_labeled": 128,
+            "test_win_rate": 0.328125,
+            "auc": 0.5033222591362126,
+            "brier": 0.23376769682345913
+          },
+          {
+            "fold": 2,
+            "test_start": "2024-03-01T00:00:00+00:00",
+            "test_end": "2024-06-01T00:00:00+00:00",
+            "n_train": 556,
+            "n_purged": 7,
+            "train_base_rate": 0.34172661870503596,
+            "fallback": null,
+            "n_test": 136,
+            "n_test_labeled": 136,
+            "test_win_rate": 0.3235294117647059,
+            "auc": 0.6121541501976284,
+            "brier": 0.2095502205024813
+          },
+          {
+            "fold": 3,
+            "test_start": "2024-06-01T00:00:00+00:00",
+            "test_end": "2024-09-01T00:00:00+00:00",
+            "n_train": 697,
+            "n_purged": 2,
+            "train_base_rate": 0.33715925394548063,
+            "fallback": null,
+            "n_test": 127,
+            "n_test_labeled": 127,
+            "test_win_rate": 0.41732283464566927,
+            "auc": 0.4760326364099949,
+            "brier": 0.26095275999570505
+          },
+          {
+            "fold": 4,
+            "test_start": "2024-09-01T00:00:00+00:00",
+            "test_end": "2024-12-01T00:00:00+00:00",
+            "n_train": 821,
+            "n_purged": 5,
+            "train_base_rate": 0.34835566382460414,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.4142857142857143,
+            "auc": 0.5998738435660219,
+            "brier": 0.2429999506061123
+          },
+          {
+            "fold": 5,
+            "test_start": "2024-12-01T00:00:00+00:00",
+            "test_end": "2025-03-01T00:00:00+00:00",
+            "n_train": 957,
+            "n_purged": 9,
+            "train_base_rate": 0.3594566353187043,
+            "fallback": null,
+            "n_test": 135,
+            "n_test_labeled": 135,
+            "test_win_rate": 0.3925925925925926,
+            "auc": 0.6012425218591808,
+            "brier": 0.2325772052783278
+          },
+          {
+            "fold": 6,
+            "test_start": "2025-03-01T00:00:00+00:00",
+            "test_end": "2025-06-01T00:00:00+00:00",
+            "n_train": 1095,
+            "n_purged": 6,
+            "train_base_rate": 0.36255707762557077,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.34285714285714286,
+            "auc": 0.6216032608695652,
+            "brier": 0.21849577691911928
+          },
+          {
+            "fold": 7,
+            "test_start": "2025-06-01T00:00:00+00:00",
+            "test_end": "2025-09-01T00:00:00+00:00",
+            "n_train": 1233,
+            "n_purged": 8,
+            "train_base_rate": 0.3609083536090835,
+            "fallback": null,
+            "n_test": 140,
+            "n_test_labeled": 140,
+            "test_win_rate": 0.32857142857142857,
+            "auc": 0.5240518038852914,
+            "brier": 0.23011520582486605
+          },
+          {
+            "fold": 8,
+            "test_start": "2025-09-01T00:00:00+00:00",
+            "test_end": "2025-12-01T00:00:00+00:00",
+            "n_train": 1375,
+            "n_purged": 6,
+            "train_base_rate": 0.3592727272727273,
+            "fallback": null,
+            "n_test": 128,
+            "n_test_labeled": 128,
+            "test_win_rate": 0.515625,
+            "auc": 0.6004398826979472,
+            "brier": 0.26382761407033106
+          },
+          {
+            "fold": 9,
+            "test_start": "2025-12-01T00:00:00+00:00",
+            "test_end": "2026-03-01T00:00:00+00:00",
+            "n_train": 1508,
+            "n_purged": 1,
+            "train_base_rate": 0.3713527851458886,
+            "fallback": null,
+            "n_test": 145,
+            "n_test_labeled": 145,
+            "test_win_rate": 0.35172413793103446,
+            "auc": 0.45202336253650394,
+            "brier": 0.24034641649082034
+          },
+          {
+            "fold": 10,
+            "test_start": "2026-03-01T00:00:00+00:00",
+            "test_end": "2026-06-01T00:00:00+00:00",
+            "n_train": 1651,
+            "n_purged": 3,
+            "train_base_rate": 0.3700787401574803,
+            "fallback": null,
+            "n_test": 155,
+            "n_test_labeled": 155,
+            "test_win_rate": 0.24516129032258063,
+            "auc": 0.5,
+            "brier": 0.2099816907792605
+          },
+          {
+            "fold": 11,
+            "test_start": "2026-06-01T00:00:00+00:00",
+            "test_end": "2026-09-01T00:00:00+00:00",
+            "n_train": 1808,
+            "n_purged": 1,
+            "train_base_rate": 0.35896017699115046,
+            "fallback": null,
+            "n_test": 127,
+            "n_test_labeled": 127,
+            "test_win_rate": 0.30708661417322836,
+            "auc": 0.5154428904428905,
+            "brier": 0.22452715290699476
+          },
+          {
+            "fold": 12,
+            "test_start": "2026-09-01T00:00:00+00:00",
+            "test_end": "2026-12-01T00:00:00+00:00",
+            "n_train": 1936,
+            "n_purged": 0,
+            "train_base_rate": 0.35588842975206614,
+            "fallback": null,
+            "n_test": 139,
+            "n_test_labeled": 137,
+            "test_win_rate": 0.29927007299270075,
+            "auc": 0.5200711382113821,
+            "brier": 0.22752210015245233
+          }
+        ],
+        "calibration": [
+          {
+            "bin": 1,
+            "n": 328,
+            "p_lo": 0.08792183702604123,
+            "p_hi": 0.2773453125890375,
+            "mean_p": 0.22801930575432766,
+            "win_rate": 0.29878048780487804,
+            "gap": 0.07076118205055038
+          },
+          {
+            "bin": 2,
+            "n": 327,
+            "p_lo": 0.27750112150687717,
+            "p_hi": 0.3359765849609588,
+            "mean_p": 0.3077231321969927,
+            "win_rate": 0.345565749235474,
+            "gap": 0.0378426170384813
+          },
+          {
+            "bin": 3,
+            "n": 328,
+            "p_lo": 0.33601024962207837,
+            "p_hi": 0.38986266836347266,
+            "mean_p": 0.3615646609720112,
+            "win_rate": 0.3628048780487805,
+            "gap": 0.001240217076769301
+          },
+          {
+            "bin": 4,
+            "n": 327,
+            "p_lo": 0.389973969402763,
+            "p_hi": 0.44733471672276276,
+            "mean_p": 0.4155050537431627,
+            "win_rate": 0.363914373088685,
+            "gap": -0.051590680654477694
+          },
+          {
+            "bin": 5,
+            "n": 328,
+            "p_lo": 0.4475720036617736,
+            "p_hi": 0.6384219066550209,
+            "mean_p": 0.5072733407084788,
+            "win_rate": 0.39634146341463417,
+            "gap": -0.11093187729384468
+          }
+        ],
+        "selection": {
+          "skipped": {
+            "n": 447,
+            "win_rate": 0.29082774049217003,
+            "avg_net_pnl": -0.0009764606957750212,
+            "sum_net_pnl": -0.4364779310114345
+          },
+          "passed": {
+            "n": 1191,
+            "win_rate": 0.37699412258606213,
+            "avg_net_pnl": 0.0008649975241029572,
+            "sum_net_pnl": 1.030212051206622
+          }
+        },
+        "tail_audit": {
+          "n_closed": 1638,
+          "top_count": 82,
+          "top_5pct": {
+            "n_big": 82,
+            "sum_net_pnl": 3.729540610291165,
+            "kept": {
+              "n": 67,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.04435418770211701,
+              "sum_net_pnl": 2.9717305760418395
+            },
+            "killed": {
+              "n": 15,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.050520668949954994,
+              "sum_net_pnl": 0.7578100342493249
+            }
+          },
+          "above_3pct": {
+            "n_big": 66,
+            "sum_net_pnl": 3.3032258589332018,
+            "kept": {
+              "n": 53,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.049056426447993566,
+              "sum_net_pnl": 2.599990601743659
+            },
+            "killed": {
+              "n": 13,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.05409501978381093,
+              "sum_net_pnl": 0.703235257189542
+            }
+          },
+          "union": {
+            "n_big": 82,
+            "sum_net_pnl": 3.7295406102911643,
+            "kept": {
+              "n": 67,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.04435418770211699,
+              "sum_net_pnl": 2.9717305760418387
+            },
+            "killed": {
+              "n": 15,
+              "win_rate": 1.0,
+              "avg_net_pnl": 0.050520668949954994,
+              "sum_net_pnl": 0.7578100342493249
+            }
+          }
+        },
+        "importance": [
+          {
+            "feature": "macro_qqq_z_signed",
+            "mean_gain_share": 0.13151032910967342,
+            "n_folds": 12
+          },
+          {
+            "feature": "funding_pct_rank_180",
+            "mean_gain_share": 0.11170989133632886,
+            "n_folds": 12
+          },
+          {
+            "feature": "btc_trend_align",
+            "mean_gain_share": 0.0935203169217889,
+            "n_folds": 12
+          },
+          {
+            "feature": "cvd_div_12",
+            "mean_gain_share": 0.07743162116188736,
+            "n_folds": 12
+          },
+          {
+            "feature": "macro_vix_z",
+            "mean_gain_share": 0.07677579024395569,
+            "n_folds": 12
+          },
+          {
+            "feature": "vol_expansion_20",
+            "mean_gain_share": 0.07653075930158583,
+            "n_folds": 12
+          },
+          {
+            "feature": "hmm_chop_prob",
+            "mean_gain_share": 0.06622252616074127,
+            "n_folds": 12
+          },
+          {
+            "feature": "atr_pct_rank_180",
+            "mean_gain_share": 0.06254391368444484,
+            "n_folds": 12
+          },
+          {
+            "feature": "er_20",
+            "mean_gain_share": 0.059501800501034756,
+            "n_folds": 12
+          },
+          {
+            "feature": "dist_ema20_atr_signed",
+            "mean_gain_share": 0.053175098623638,
+            "n_folds": 12
+          }
+        ]
+      },
+      "gates": {
+        "n_trades": 1191,
+        "enough_trades": true,
+        "sharpe_ge_1.5": false,
+        "max_drawdown_within_20pct": false,
+        "gate_3": false
+      }
+    }
+  ],
+  "btc_buy_and_hold": {
+    "label": "BTC 买入持有",
+    "stress": [
+      {
+        "cost_one_way": 0.0005,
+        "n_days": 1096,
+        "total_return": 0.13925741810498304,
+        "ann_return": 0.044375642159457884,
+        "ann_vol": 0.536745293020868,
+        "sharpe": 0.34820058135811793,
+        "sortino": 0.5240186424071709,
+        "max_drawdown": -0.6191817550965848,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07166820048264476,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.001289920433545705
+      },
+      {
+        "cost_one_way": 0.0008,
+        "n_days": 1096,
+        "total_return": 0.1384834658448555,
+        "ann_return": 0.044139306220368324,
+        "ann_vol": 0.5368422550276745,
+        "sharpe": 0.3478123315117709,
+        "sortino": 0.5234453616222084,
+        "max_drawdown": -0.6192446806419377,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07127926585434932,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.002063872693673128
+      },
+      {
+        "cost_one_way": 0.001,
+        "n_days": 1096,
+        "total_return": 0.13796749767143712,
+        "ann_return": 0.04398168938949554,
+        "ann_vol": 0.5369070094740193,
+        "sharpe": 0.3475534660560924,
+        "sortino": 0.5230629423350257,
+        "max_drawdown": -0.6192866381114657,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07101992305795439,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.00257984086709141
+      },
+      {
+        "cost_one_way": 0.0015,
+        "n_days": 1096,
+        "total_return": 0.13667757723789165,
+        "ann_return": 0.043587438666126355,
+        "ann_vol": 0.5370692916939455,
+        "sharpe": 0.3469061903989324,
+        "sortino": 0.5221060844670661,
+        "max_drawdown": -0.6193915566645714,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07037138010218459,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.003869761300637115
+      }
+    ],
+    "yearly": [
+      {
+        "period": "2023-12",
+        "year": 2023,
+        "n_days": 31,
+        "nav": 1.1020031156143797,
+        "start_date": "2023-12-01",
+        "end_date": "2023-12-31"
+      },
+      {
+        "period": "2024",
+        "year": 2024,
+        "n_days": 366,
+        "nav": 2.0358656351704796,
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31"
+      },
+      {
+        "period": "2025",
+        "year": 2025,
+        "n_days": 365,
+        "nav": 0.8665117554551356,
+        "start_date": "2025-01-01",
+        "end_date": "2025-12-31"
+      },
+      {
+        "period": "2026-01~11",
+        "year": 2026,
+        "n_days": 334,
+        "nav": 0.5856259797600629,
+        "start_date": "2026-01-01",
+        "end_date": "2026-11-30"
+      }
+    ]
+  },
+  "sharpe_elasticity": [
+    {
+      "label": "P4-Run3",
+      "run_id": "p4_cta_ls_fguard",
+      "sharpe_cheap": 0.6721755214506184,
+      "sharpe_base": 0.5674050748841143,
+      "delta": 0.10477044656650414
+    },
+    {
+      "label": "R1",
+      "run_id": "p4s2_cta_r1_slow",
+      "sharpe_cheap": 0.9639389122283281,
+      "sharpe_base": 0.9204853768363599,
+      "delta": 0.04345353539196817
+    },
+    {
+      "label": "R2",
+      "run_id": "p4s2_cta_r2_micro",
+      "sharpe_cheap": 1.0235249254123582,
+      "sharpe_base": 0.9831573524264154,
+      "delta": 0.040367572985942735
+    },
+    {
+      "label": "R3",
+      "run_id": "p4s2_cta_r3_partial_tp",
+      "sharpe_cheap": 0.9954975883879339,
+      "sharpe_base": 0.9405547934773958,
+      "delta": 0.054942794910538106
+    },
+    {
+      "label": "A1",
+      "run_id": "p4s2_ai_a1_filter",
+      "sharpe_cheap": 0.8053584339436752,
+      "sharpe_base": 0.7232144765097189,
+      "delta": 0.0821439574339563
+    },
+    {
+      "label": "A2",
+      "run_id": "p4s2_ai_a2_sizing",
+      "sharpe_cheap": 0.8335318466460614,
+      "sharpe_base": 0.7456218142382806,
+      "delta": 0.08791003240778084
+    },
+    {
+      "label": "BTC 买入持有",
+      "run_id": "btc_buy_and_hold",
+      "sharpe_cheap": 0.34820058135811793,
+      "sharpe_base": 0.3478123315117709,
+      "delta": 0.00038824984634705517
+    }
+  ],
+  "verdict": {
+    "best_rule": {
+      "run_id": "p4s2_cta_r2_micro",
+      "label": "R2",
+      "sharpe": 0.9831573524264154,
+      "max_drawdown": -0.16234201847567475,
+      "meets_trade_line": true
+    },
+    "ai": [
+      {
+        "run_id": "p4s2_ai_a1_filter",
+        "label": "A1",
+        "sharpe": 0.7232144765097189,
+        "max_drawdown": -0.30551835320732446,
+        "oos_auc": 0.5402039594820937,
+        "best_rule": "R2",
+        "best_rule_sharpe": 0.9831573524264154,
+        "best_rule_max_drawdown": -0.16234201847567475,
+        "enough_trades": true,
+        "same_drawdown": false,
+        "sharpe_edge": false,
+        "auc_above_floor": true,
+        "ai_wins": false
+      },
+      {
+        "run_id": "p4s2_ai_a2_sizing",
+        "label": "A2",
+        "sharpe": 0.7456218142382806,
+        "max_drawdown": -0.20167293044314494,
+        "oos_auc": 0.5402039594820937,
+        "best_rule": "R2",
+        "best_rule_sharpe": 0.9831573524264154,
+        "best_rule_max_drawdown": -0.16234201847567475,
+        "enough_trades": true,
+        "same_drawdown": false,
+        "sharpe_edge": false,
+        "auc_above_floor": true,
+        "ai_wins": false
+      }
+    ],
+    "winner": null
+  },
+  "decision": "优先采用纯规则分支：R2（没有任何 AI 实验同时满足≥ 300 笔、回撤不深于最优纯规则、净夏普高出 ≥ 0.15、OOS AUC > 0.53）",
+  "thresholds": {
+    "min_trades": 300,
+    "gate_3_sharpe": 1.5,
+    "gate_3_max_drawdown": -0.2,
+    "ai_sharpe_edge": 0.15,
+    "ai_auc_floor": 0.53
+  },
+  "cta_reports_dir": "reports/cta",
+  "ai_reports_dir": "reports/meta_ai"
+}

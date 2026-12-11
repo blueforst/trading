@@ -1,0 +1,105 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段四 Stage 2 分支二（AI Meta-Labeling + 因果前向 HMM）受控实验 A1：p4s2_ai_a1_filter
+# 一份配置同时驱动两步（docs/PHASE4_STAGE2_SPEC.md 3.4–3.5），两个分支只经文件衔接、互不导入：
+#   1) scripts/run_phase4_meta_ai.py 读 meta_ai 段：候选池 → 16 个因果特征 → 12 折季度 Purged Walk-Forward
+#      → outputs/<run_id>/meta_multipliers.parquet + reports/meta_ai/<run_id>/ai_diagnostics.*；
+#   2) scripts/run_phase4_cta.py --entry-multipliers 读其余段回放统一账本（与 R1 / R2 / R3 同一窗口、同一成本档、
+#      同一套组合目标波动率缩放），汇总写入 reports/meta_ai/<run_id>/。
+# 候选池是分支一按 Stage 1 P4-Run3 规则从 2023-01-01 起导出的 outputs/p4_cta_ls_fguard_fulltrain/trades.csv
+# （2023-01-01 ~ 2023-11-30 只作 AI 初始训练集，不计入样本外绩效；不叠加 R1 / R2 的硬规则）。
+# 映射（硬过滤）：meta_mult = 1.0 if p >= 0.38 else 0.0。
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。本文件不得出现 macro 段（宏观口径只在 configs/base.yaml）。
+# 运行：uv run python scripts/run_phase4_meta_ai.py --config configs/meta_ai/p4s2_ai_a1_filter.yaml --run-id p4s2_ai_a1_filter
+# ==============================================================================
+
+run:
+  name: p4s2_ai_a1_filter
+  seed: 42
+  output_dir: outputs            # 训练明细（乘数表、样本外预测）与回放明细，不入库
+  reports_dir: reports/meta_ai   # AI 诊断汇总与回放的运行汇总，随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet），与候选池那次运行同一起止
+  start: "2022-11-01"            # 面板读取起点：指标预热（最长的动量 / 秩窗口需要 240 根 4H 柱），不计入样本外
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 严格样本外窗口（整 3 年，与分支一同窗）；之前只作 Purged Walk-Forward 的初始训练集
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 62          # 仅 --smoke-test：合成面板起点到样本外起点的预热天数
+  candidates: outputs/p4_cta_ls_fguard_fulltrain/trades.csv   # 分支一经文件接口导出的全期候选交易表（不入库）
+  base_config: configs/base.yaml # 宏观日线（QQQ / VIX）与 22:00 UTC 对齐口径的唯一来源
+
+universe:                        # 以下五段与 configs/cta/p4_cta_ls_fguard.yaml 逐字相同，供回放使用
+  min_list_bars: 720
+  adv_window_bars: 720
+  min_adv_usd: 100000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 同时决定特征里的 4H 柱与趋势指标（18 / 60 / 180 TSMOM、20 根 Donchian、ATR14）
+  bar_hours: 4
+  min_bars_per_bar: 3
+  vol_window: 60
+  atr_window: 14
+  tsmom_lookbacks: [18, 60, 180]
+  donchian_window: 20
+  entry_score: 0.25
+  exit_score: 0.0
+  eps: 1.0e-8
+
+rules:                           # 回放用的交易规则：Stage 1 P4-Run3（分支二不叠加 R1 / R2 的任何硬规则）
+  allow_short: true
+  k_atr: 3.0
+  funding_crowd_guard: true
+  crowd_long_threshold: 0.0005
+  crowd_short_threshold: -0.0003
+  crowd_multiplier: 0.5
+
+sizing:                          # P4-Run3 的定仓 + 共享的组合目标波动率缩放（规格书第 1 节）
+  risk_per_trade: 0.008
+  max_coin_weight: 0.25
+  max_gross_leverage: 1.5
+  min_alloc_weight: 0.05
+  vol_target_ann: 0.18
+  vol_lookback_days: 30
+  vol_min_days: 20
+  vol_scale_min: 0.25
+  vol_scale_max: 1.0
+
+engine:
+  stale_hours: 24
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT      # HMM 观测序列与 btc_trend_align 的标的
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008            # 标签口径：基准成本档 + 真实资金费率下该笔候选单是否盈利
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+
+meta_ai:                         # 分支二专有段（规格书 3.3–3.5）
+  hmm:
+    n_states: 2                  # 0 = chop（状态内 er_20 均值低），1 = trend；按 er_20 均值升序锁定编号
+    max_iter: 50                 # EM 最多 50 轮，只在各折训练窗（闭合时刻 < T_k 的 BTC 柱）内拟合
+    tol: 1.0e-6
+    seed: 42
+    var_floor: 1.0e-6
+  walk_forward:
+    min_train_samples: 100       # 某折训练样本不足或单一类别 → 降级输出训练集基础胜率
+  model:                         # 锁定的 LightGBM 超参（强正则浅树）
+    objective: binary
+    max_depth: 3
+    num_leaves: 7
+    min_child_samples: 40
+    learning_rate: 0.03
+    n_estimators: 150
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.7
+    reg_lambda: 5.0
+    random_state: 42
+    n_jobs: 4
+    verbose: -1
+  mapping:                       # A1：硬过滤
+    kind: hard_filter
+    threshold: 0.38

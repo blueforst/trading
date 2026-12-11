@@ -1,0 +1,79 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段四 Stage 2 分支一（纯规则 CTA v2）受控消融 R1：p4s2_cta_r1_slow
+# 相对 P4-Run3（configs/cta/p4_cta_ls_fguard.yaml）只改五项（docs/PHASE4_STAGE2_SPEC.md 2.3）：
+#   donchian_window 20 → 60、tsmom_lookbacks [18,60,180] → [30,90,240]、k_atr 3.0 → 4.0、
+#   cooldown_bars 0 → 6、vol_target_ann 关 → 0.18
+# 核心假说：拉长突破周期 + 放宽止损 + 冷静期 + 因果波动率目标，砍掉过半换手与手续费。
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase4_cta.py --config configs/cta/p4s2_cta_r1_slow.yaml --run-id p4s2_cta_r1_slow
+# ==============================================================================
+
+run:
+  name: p4s2_cta_r1_slow
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、交易表、币池、信号表、vol_scale_history.csv），不入库
+  reports_dir: reports/cta       # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 Stage 1 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 62          # 仅 --smoke-test：合成面板起点到样本外起点的预热天数
+
+universe:                        # 月度 Top 10 主流币币池（与 Stage 1 逐字相同）
+  min_list_bars: 720
+  adv_window_bars: 720
+  min_adv_usd: 100000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 严格因果的 4H 聚合与趋势信号
+  bar_hours: 4                   # 4H 柱 [00,04) [04,08) ... [20,24) UTC，柱在 T+4h 闭合
+  min_bars_per_bar: 3            # 4H 柱至少含 3 根有效 1H K 线才保留
+  vol_window: 60                 # σ：60 根 4H 对数收益的样本标准差（10 天）
+  atr_window: 14                 # ATR：14 根 4H 真实波幅的简单均值
+  tsmom_lookbacks: [30, 90, 240] # R1：多尺度 TSMOM 5 天 / 15 天 / 40 天（原 18 / 60 / 180）
+  donchian_window: 60            # R1：Donchian 通道 60 根已闭合柱（10 天，原 20）
+  entry_score: 0.25              # 开仓动量阈值：多头 S > +0.25，空头 S < -0.25
+  exit_score: 0.0                # 趋势衰减主动平仓：持多 S < 0，持空 S > 0
+  eps: 1.0e-8
+
+rules:                           # 开仓 / 移动止损 / 退出
+  allow_short: true
+  k_atr: 4.0                     # R1：吊灯移动止损 4.0 × ATR_14（原 3.0）
+  funding_crowd_guard: true      # 资金费率防拥挤减仓（与 P4-Run3 相同）
+  crowd_long_threshold: 0.0005   # 开新多时 funding_last > +0.05% / 8H → 初始目标仓位 × crowd_multiplier
+  crowd_short_threshold: -0.0003 # 开新空时 funding_last < -0.03% / 8H → 初始目标仓位 × crowd_multiplier
+  crowd_multiplier: 0.5
+  cooldown_bars: 6               # R1：止损后 6 根 4H 柱（24 小时）内同一方向不能再开仓
+  require_delta_confirm: false   # R1 不用（R2 才开）
+  min_er_20: null
+  max_extension_atr: null
+  partial_tp_r: null             # 分批止盈关闭（R3 才开）
+  partial_tp_frac: 0.5
+  move_stop_to_be: true
+
+sizing:                          # ATR 等风险定仓 + 因果组合目标波动率缩放
+  risk_per_trade: 0.008          # 触发初始止损约亏当前净值的 0.8%
+  max_coin_weight: 0.25          # 单币名义权重上限 25%
+  max_gross_leverage: 1.5        # 组合总名义杠杆上限 1.5×（决策时再乘以 s_vol）
+  min_alloc_weight: 0.05         # 剩余杠杆额度 < 5% 则跳过该笔开仓
+  vol_target_ann: 0.18           # R1：年化目标波动 18%
+  vol_lookback_days: 30          # 回看过去 30 个完整 UTC 交易日的日收益
+  vol_min_days: 20               # 完整日不足 20 个时缩放因子取 1.0
+  vol_scale_min: 0.25            # 缩放因子下限
+  vol_scale_max: 1.0             # 缩放因子上限：只向下控风险，不放大杠杆
+
+engine:                          # 逐小时事件驱动账本
+  stale_hours: 24
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT      # BTC 买入持有参照与 realized BTC beta 的标的
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008            # 单边综合摩擦（手续费 + 滑点）
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]   # 每一档独立重跑完整账本

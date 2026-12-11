@@ -8,6 +8,13 @@
   月度币池、币池成员的 4H 信号表；
 * ``reports/cta/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
 
+Stage 2（docs/PHASE4_STAGE2_SPEC.md）
+------------------------------------
+* ``entry_multipliers``：外部入场权重乘数表 ``(symbol, signal_time, side, meta_mult)``（分支二经数据文件接入统一账本）；
+* ``save_report=False``（命令行 ``--no-reports``）：只写 ``outputs/``，不写 ``reports/``（仅用于导出 AI 训练候选池）；
+* Stage 2 的规则与诊断只在**确有启用**时才写进汇总（顶层键 ``stage2``、报告里的“Stage 2 规则与诊断”小节），
+  三份 Stage 1 配置的汇总文件因此逐字节不变。
+
 统计口径
 --------
 * 绩效指标（年化、夏普、回撤、Calmar）都在**日权益序列**（UTC 每日 23:00）上计算，定义与裁判层一致，每年按 365 天年化；
@@ -50,6 +57,9 @@ SMOKE_SYMBOLS = 40
 SMOKE_HOURS = 24 * 200
 TOP_SYMBOLS = 10  # 逐币贡献表列出的交易最频繁合约数
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
+DETAIL_FILES: tuple[str, ...] = ("hourly_ledger.csv", "daily_nav.csv", "trades.csv", "stop_history.csv", "monthly_pools.csv", "signals_4h.parquet")
+VOL_HISTORY_FILE = "vol_scale_history.csv"  # 启用波动率目标缩放时另存的逐决策点 s_vol(t)
+ENTRY_MULTIPLIER_COLUMNS: tuple[str, ...] = (*cta.MULTIPLIER_KEYS, "meta_mult")
 PERFORMANCE_KEYS: tuple[str, ...] = (
     "n_days", "total_return", "ann_return", "ann_vol", "sharpe", "sortino", "max_drawdown", "max_drawdown_hourly", "calmar",
     "win_rate", "realized_btc_beta", "btc_daily_return_correlation", "n_btc_days",
@@ -110,12 +120,14 @@ def _section(cls: type, mapping: Any) -> dict[str, Any]:
     for key, value in out.items():
         kind = spec[key].type
         if value is None:
+            if "None" in str(kind):  # 形如 ``float | None`` 的可选项：显式写 null 等于关闭
+                continue
             raise ValueError(f"{cls.__name__}.{key} 不能为空")
-        if kind == "int":
+        if kind.split("|")[0].strip() == "int":  # 可选字段按 ``float | None`` 里 | 前的基本类型转换
             out[key] = int(value)
-        elif kind == "float":
+        elif kind.split("|")[0].strip() == "float":
             out[key] = float(value)
-        elif kind == "bool":
+        elif kind.split("|")[0].strip() == "bool":
             if not isinstance(value, bool):
                 raise ValueError(f"{cls.__name__}.{key} 必须是布尔值，得到 {value!r}")
         elif kind.startswith("tuple["):
@@ -167,11 +179,47 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
 
 
 def config_line(params: CtaParams) -> str:
-    """关键规则摘要，如 ``4H · Top 10 · 多空 · 吊灯 3.0×ATR · 防拥挤关``。"""
+    """关键规则摘要，如 ``4H · Top 10 · 多空 · 吊灯 3.0×ATR · 防拥挤关``；启用波动率目标时另附目标波动。"""
     guard = f"防拥挤开（×{params.rules.crowd_multiplier:g}）" if params.rules.funding_crowd_guard else "防拥挤关"
-    return (
+    line = (
         f"{params.signals.bar_hours}H · Top {params.universe.top_n} · {'多空' if params.rules.allow_short else '纯多头'}"
         f" · 吊灯 {params.rules.k_atr:g}×ATR · {guard}"
+    )
+    if params.sizing.vol_target_ann is not None:
+        line += f" · 目标波动 {params.sizing.vol_target_ann:g}"
+    return line
+
+
+def load_entry_multipliers(source: str | Path | pl.DataFrame) -> pl.DataFrame:
+    """读取并校验外部入场权重乘数表 ``(symbol, signal_time, side, meta_mult)``（Parquet 路径或现成的表）。
+
+    键不能重复，``meta_mult`` 必须是 ``[0, 1]`` 内的有限数，``side`` 只能是 ``long`` / ``short``；时间统一成毫秒精度的 UTC。
+    """
+    frame = source if isinstance(source, pl.DataFrame) else pl.read_parquet(source)
+    if missing := [name for name in ENTRY_MULTIPLIER_COLUMNS if name not in frame.columns]:
+        raise ValueError(f"入场权重乘数表缺少列: {missing}（需要 symbol / signal_time / side / meta_mult）")
+    out = frame.select(
+        pl.col("symbol").cast(pl.String),
+        pl.col("signal_time").cast(cta.TS),
+        pl.col("side").cast(pl.String),
+        pl.col("meta_mult").cast(pl.Float64),
+    )
+    cta.entry_multiplier_map(out)  # 键唯一、取值范围与方向的校验都在这里
+    return out
+
+
+def stage2_enabled(params: CtaParams, entry_multipliers: pl.DataFrame | None = None) -> bool:
+    """是否启用了任何 Stage 2 规则（都没有启用时汇总与报告与 Stage 1 完全相同）。"""
+    rules, sizing = params.rules, params.sizing
+    return bool(
+        entry_multipliers is not None
+        or sizing.vol_target_ann is not None
+        or rules.cooldown_bars > 0
+        or rules.require_delta_confirm
+        or rules.min_er_20 is not None
+        or rules.max_extension_atr is not None
+        or rules.partial_tp_r is not None
+        or (rules.funding_crowd_guard and rules.crowd_multiplier == 0.0)
     )
 
 
@@ -357,6 +405,69 @@ def pool_history(pools: pl.DataFrame) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------------------
+# Stage 2：规则与诊断（只在确有启用时才进入汇总）
+# --------------------------------------------------------------------------------------
+def stage2_summary(
+    params: CtaParams, result: cta.EngineResult, trades: pl.DataFrame, multipliers: pl.DataFrame | None
+) -> dict[str, Any]:
+    """Stage 2 规则与诊断（基准成本档）：波动率目标缩放的触发情况、各道入场过滤的拦截数、分批止盈与外部乘数的使用情况。"""
+    rules, sizing = params.rules, params.sizing
+    history = result.vol_history
+    closed = trades.filter(~pl.col("is_open")) if trades.height else trades
+    opened = trades.filter(pl.col("is_open")) if trades.height else trades
+    out: dict[str, Any] = {
+        "rules": {
+            "vol_target_ann": sizing.vol_target_ann, "vol_lookback_days": sizing.vol_lookback_days,
+            "vol_min_days": sizing.vol_min_days, "vol_scale_min": sizing.vol_scale_min, "vol_scale_max": sizing.vol_scale_max,
+            "cooldown_bars": rules.cooldown_bars, "require_delta_confirm": rules.require_delta_confirm, "min_er_20": rules.min_er_20,
+            "max_extension_atr": rules.max_extension_atr,
+            "crowd_multiplier": rules.crowd_multiplier if rules.funding_crowd_guard else None,
+            "partial_tp_r": rules.partial_tp_r, "partial_tp_frac": rules.partial_tp_frac, "move_stop_to_be": rules.move_stop_to_be,
+        },
+        "vol_target": None,
+        "entry_multipliers": None,
+        "entries": dict(result.entry_counts or {}),
+        "partial_tp": None,
+    }
+    if sizing.vol_target_ann is not None:
+        scales = history["scale"].to_numpy()
+        warmed = history.filter(pl.col("n_days") >= sizing.vol_min_days)
+        at_entry = (  # 每笔开仓在它的决策时点上实际用到的 s_vol
+            trades.select("signal_time").join(history.rename({"timestamp": "signal_time"}), on="signal_time", how="inner")["scale"]
+            if trades.height and history.height
+            else pl.Series("scale", [], dtype=pl.Float64)
+        )
+        out["vol_target"] = {
+            "n_decisions": int(history.height),
+            "n_decisions_warmup": int((history["n_days"] < sizing.vol_min_days).sum()),
+            "n_decisions_scaled_down": int((scales < 1.0).sum()),
+            "avg_scale": _mean(pl.Series(scales)),
+            "min_scale": _finite(scales.min()) if scales.size else None,
+            "avg_realized_vol_ann": _mean(warmed["vol_ann"]),
+            "n_entries": int(at_entry.len()),
+            "avg_entry_scale": _mean(at_entry),
+            "min_entry_scale": _finite(at_entry.min()) if at_entry.len() else None,
+        }
+    if multipliers is not None:
+        values = multipliers["meta_mult"]
+        out["entry_multipliers"] = {
+            "n_rows": int(values.len()),
+            "n_zero": int((values <= 0.0).sum()),
+            "n_partial": int(((values > 0.0) & (values < 1.0)).sum()),
+            "n_full": int((values >= 1.0).sum()),
+            "mean_positive": _mean(values.filter(values > 0.0)),
+        }
+    if rules.partial_tp_r is not None:
+        n_hit = int(closed["partial_tp_hit"].sum()) if closed.height else 0
+        out["partial_tp"] = {
+            "n_hit_closed": n_hit,
+            "n_hit_open": int(opened["partial_tp_hit"].sum()) if opened.height else 0,
+            "share_closed": n_hit / closed.height if closed.height else None,
+        }
+    return out
+
+
+# --------------------------------------------------------------------------------------
 # 运行
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -370,7 +481,7 @@ class _LevelResult:
 
 def _evaluate_levels(
     bars: cta.HourlyBars, btc_bars: cta.HourlyBars, signals: pl.DataFrame, members: dict[datetime, list[str]],
-    btc_ret: pl.DataFrame, params: CtaParams
+    btc_ret: pl.DataFrame, params: CtaParams, entry_multipliers: dict[tuple[str, int, str], float] | None = None
 ) -> dict[float, _LevelResult]:
     """四档成本各跑一遍完整账本（费用会影响权益，进而影响之后的定仓，所以每档独立推进而不是线性折算）。"""
     timestamps = bars.timestamps
@@ -379,6 +490,7 @@ def _evaluate_levels(
         result = cta.run_engine(
             bars, signals, members, params.rules, params.sizing, params.engine, cost,
             bar_hours=params.signals.bar_hours, entry_score=params.signals.entry_score, exit_score=params.signals.exit_score,
+            entry_multipliers=entry_multipliers,
         )
         btc = cta.run_buy_and_hold(btc_bars, cost, initial_equity=params.engine.initial_equity)
         btc_dates, btc_daily = cta.daily_equity(timestamps, btc["equity"])
@@ -395,9 +507,13 @@ def _evaluate_levels(
 
 
 def build_summary(
-    params: CtaParams, pools: pl.DataFrame, levels: dict[float, _LevelResult], data_info: dict[str, Any], elapsed_sec: float
+    params: CtaParams, pools: pl.DataFrame, levels: dict[float, _LevelResult], data_info: dict[str, Any], elapsed_sec: float,
+    entry_multipliers: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。"""
+    """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。
+
+    ``entry_multipliers`` 是外部入场权重乘数表；任何 Stage 2 规则启用时汇总多一个顶层键 ``stage2``，否则键集与 Stage 1 相同。
+    """
     base = levels[params.cost.fee_one_way]
     trades = base.result.trades
     ledger = base.result.ledger
@@ -415,7 +531,7 @@ def build_summary(
         "stage2_reference_sharpe_ge_1.0": bool(sharpe is not None and sharpe >= STAGE2_SHARPE_FLOOR),
     }
     acceptance["passed"] = acceptance["sharpe_ge_1.5"] and acceptance["max_drawdown_within_20pct"]
-    return {
+    summary = {
         "run_id": params.run_id,
         "run_name": params.run_name,
         "created_at": datetime.now(UTC).isoformat(),
@@ -472,6 +588,9 @@ def build_summary(
         "gates": {"gate_3": acceptance["passed"]},
         "elapsed_sec": elapsed_sec,
     }
+    if stage2_enabled(params, entry_multipliers):
+        summary["stage2"] = stage2_summary(params, base.result, trades, entry_multipliers)
+    return summary
 
 
 def _jsonable(obj: Any) -> Any:
@@ -548,6 +667,8 @@ def save_outputs(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]
     nav.write_csv(out_dir / "daily_nav.csv")
     base.result.trades.write_csv(out_dir / "trades.csv")
     base.result.stops.write_csv(out_dir / "stop_history.csv")
+    if base.result.vol_history.height:  # 启用波动率目标缩放：另存逐决策点的 s_vol(t)
+        base.result.vol_history.write_csv(out_dir / VOL_HISTORY_FILE)
     pools.write_csv(out_dir / "monthly_pools.csv")
     members = sorted(set(pools["symbol"].to_list())) if pools.height else []
     (
@@ -575,6 +696,8 @@ def run_phase4_cta(
     save: bool = True,
     run_id: str | None = None,
     console: Console | None = None,
+    entry_multipliers: str | Path | pl.DataFrame | None = None,
+    write_report: bool = True,
 ) -> dict[str, Any]:
     """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
 
@@ -586,10 +709,15 @@ def run_phase4_cta(
             ``reports/cta/<run_id>/``（随代码入库），冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
         run_id: 输出子目录名；缺省为 ``<run_name>_<UTC 时间>``。
         console: rich 输出对象；缺省新建。
+        entry_multipliers: 外部入场权重乘数表 ``(symbol, signal_time, side, meta_mult)``（Parquet 路径或现成的表，
+            :func:`load_entry_multipliers`）；给出后每个候选开仓都查表，未查到或乘数 ≤ 0 的不开仓。
+        write_report: 是否把运行汇总写入 ``reports/``（命令行 ``--no-reports`` 关闭；仅用于导出 AI 训练候选池）。
     """
     con = console or make_console()
     started = time.perf_counter()
     params = load_cta_params(cfg, run_id=run_id)
+    multipliers = None if entry_multipliers is None else load_entry_multipliers(entry_multipliers)
+    multiplier_map = None if multipliers is None else cta.entry_multiplier_map(multipliers)
     passed = panel is not None
     if smoke:
         if panel is None:
@@ -622,6 +750,8 @@ def run_phase4_cta(
     )
     if smoke:
         con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
+    if multipliers is not None:
+        con.print(f"[yellow]外部入场权重乘数：{multipliers.height:,} 行；未查到或乘数 ≤ 0 的候选开仓一律跳过。[/yellow]")
     con.print(f"[2/5] 月度 Top {params.universe.top_n} 币池（{params.n_months} 次月初刷新）...")
     pools = monthly_pools(panel, params.oos_start, params.oos_end, params.universe)
     members = pool_members(pools)
@@ -639,15 +769,15 @@ def run_phase4_cta(
     btc_bars = cta.build_hourly_bars(panel, [params.engine.btc_symbol], params.oos_start, params.oos_end)
     btc_ret = cta.btc_daily_returns(panel, params.engine.btc_symbol, params.oos_start, params.oos_end)
     con.print(f"[4/5] 逐小时账本 × {len(params.cost.all_levels)} 档成本（{params.oos_start:%Y-%m-%d} ~ {params.oos_end:%Y-%m-%d}）...")
-    levels = _evaluate_levels(bars, btc_bars, signals, members, btc_ret, params)
+    levels = _evaluate_levels(bars, btc_bars, signals, members, btc_ret, params, multiplier_map)
     con.print("[5/5] 汇总完成")
-    summary = build_summary(params, pools, levels, data_info, time.perf_counter() - started)
+    summary = build_summary(params, pools, levels, data_info, time.perf_counter() - started, multipliers)
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
     for item in render_summary(summary, params):
         con.print(item)
     if save:
         out_dir = save_outputs(params, summary, cfg, levels, pools, signals)
-        report_dir = None if smoke else save_report(params, summary, cfg)
+        report_dir = None if smoke or not write_report else save_report(params, summary, cfg)
         con.print(f"全部产物已写入 {out_dir}（不入库）")
         if report_dir is not None:
             con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
@@ -916,7 +1046,105 @@ def report_sections(summary: dict[str, Any], params: CtaParams) -> tuple[Section
             ),
         ),
     )
-    return (performance, stress, trade_section, yearly, symbols, pools, btc_section, gates)
+    sections = (performance, stress, trade_section, yearly, symbols, pools, btc_section, gates)
+    if summary.get("stage2"):  # 只有启用了 Stage 2 规则才多出这一节（Stage 1 的报告不变）
+        sections += (stage2_section(summary, params),)
+    return sections
+
+
+def stage2_items(params: CtaParams, has_multipliers: bool = False) -> list[str]:
+    """启用了哪些 Stage 2 规则（报告抬头用）；一个都没有时为空。"""
+    rules, sizing = params.rules, params.sizing
+    items = []
+    if sizing.vol_target_ann is not None:
+        items.append(f"目标波动 {sizing.vol_target_ann:.0%}")
+    if rules.cooldown_bars:
+        items.append(f"止损后冷静期 {rules.cooldown_bars} 根 4H 柱")
+    if rules.require_delta_confirm:
+        items.append("主动买卖失衡确认")
+    if rules.min_er_20 is not None:
+        items.append(f"效率比下限 {rules.min_er_20:g}")
+    if rules.max_extension_atr is not None:
+        items.append(f"防追高 {rules.max_extension_atr:g}")
+    if rules.funding_crowd_guard and rules.crowd_multiplier == 0.0:
+        items.append("拥挤仓位直接跳过")
+    if rules.partial_tp_r is not None:
+        items.append(f"+{rules.partial_tp_r:g}R 分批止盈 {rules.partial_tp_frac:.0%}")
+    if has_multipliers:
+        items.append("外部入场权重乘数")
+    return items
+
+
+def stage2_section(summary: dict[str, Any], params: CtaParams) -> Section:
+    s2 = summary["stage2"]
+    rules, vol, mult, entries, tp = s2["rules"], s2["vol_target"], s2["entry_multipliers"], s2["entries"], s2["partial_tp"]
+    rows: list[tuple[str, str]] = [
+        (
+            "波动率目标缩放",
+            "关" if vol is None else (
+                f"目标 {rules['vol_target_ann']:.0%} · 回看 {rules['vol_lookback_days']} 个完整日 · 不足 {rules['vol_min_days']} 日取 1"
+                f" · 下限 {rules['vol_scale_min']:g}"
+            ),
+        )
+    ]
+    if vol is not None:
+        rows += [
+            ("s_vol：决策点数 / 预热期决策点 / 触发缩小的决策点", f"{vol['n_decisions']} / {vol['n_decisions_warmup']} / {vol['n_decisions_scaled_down']}"),
+            ("s_vol：平均 / 最小", f"{_fmt(vol['avg_scale'], 4)} / {_fmt(vol['min_scale'], 4)}"),
+            ("已实现年化波动（预热期之后的决策点）：平均", _fmt(vol["avg_realized_vol_ann"], 2, pct=True)),
+            (
+                "开仓时用到的 s_vol：笔数 / 平均 / 最小",
+                f"{vol['n_entries']} / {_fmt(vol['avg_entry_scale'], 4)} / {_fmt(vol['min_entry_scale'], 4)}",
+            ),
+        ]
+    crowd = rules["crowd_multiplier"]
+    rows += [
+        (
+            "止损后冷静期",
+            "关" if not rules["cooldown_bars"] else f"{rules['cooldown_bars']} 根 4H 柱（{rules['cooldown_bars'] * params.signals.bar_hours} 小时），同方向",
+        ),
+        ("主动买卖失衡确认 require_delta_confirm", "开" if rules["require_delta_confirm"] else "关"),
+        ("效率比下限 min_er_20", "关" if rules["min_er_20"] is None else f"{rules['min_er_20']:g}"),
+        ("防追高 max_extension_atr", "关" if rules["max_extension_atr"] is None else f"{rules['max_extension_atr']:g}"),
+        ("拥挤仓位乘数 crowd_multiplier", "关" if crowd is None else f"×{crowd:g}" + ("（命中即跳过）" if crowd == 0 else "")),
+        (
+            "分批止盈",
+            "关" if rules["partial_tp_r"] is None else f"+{rules['partial_tp_r']:g}R 平 {rules['partial_tp_frac']:.0%}"
+            + (" · 推保本" if rules["move_stop_to_be"] else ""),
+        ),
+        ("候选开仓数（突破 + 动量同向，过滤之前）", str(entries.get("n_candidates", 0))),
+        (
+            "被拦截：冷静期 / 失衡确认 / 效率比 / 防追高 / 拥挤归零",
+            " / ".join(str(entries.get(key, 0)) for key in (
+                "n_blocked_cooldown", "n_blocked_delta", "n_blocked_er", "n_blocked_extension", "n_blocked_crowd_zero"
+            )),
+        ),
+        (
+            "外部入场权重乘数",
+            "未提供" if mult is None else (
+                f"{mult['n_rows']} 行：为 0 的 {mult['n_zero']} 行，部分缩放 {mult['n_partial']} 行，满仓 {mult['n_full']} 行"
+            ),
+        ),
+        (
+            "被拦截：乘数表查不到 / 乘数 ≤ 0",
+            f"{entries.get('n_blocked_no_multiplier', 0)} / {entries.get('n_blocked_zero_multiplier', 0)}",
+        ),
+    ]
+    if tp is not None:
+        rows.append((
+            "触发分批止盈的持仓：已平仓 / 期末未平仓（占已平仓笔数）",
+            f"{tp['n_hit_closed']} / {tp['n_hit_open']}（{_fmt(tp['share_closed'], 1, pct=True)}）",
+        ))
+    return Section(
+        "Stage 2 规则与诊断（基准成本档，docs/PHASE4_STAGE2_SPEC.md 第 1–2 节）",
+        ("项目", "取值"),
+        tuple(rows),
+        note=(
+            "s_vol(t) 只用严格早于决策时点所在 UTC 自然日的完整日收盘权益（最近 N 个日收益的样本标准差 × √365），"
+            "只缩小本批新开仓的目标权重与有效杠杆上限，已有持仓不再平衡。过滤项缺值时一律不开仓；"
+            "分批止盈先判止损（保守优先），同一根 K 线里两者都触及按止损处理。"
+        ),
+    )
 
 
 def _fmt_list(row: dict[str, Any], *specs: tuple[Any, ...]) -> list[str]:
@@ -956,11 +1184,15 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
         f"单笔风险 {params.sizing.risk_per_trade:.1%}，单币上限 {params.sizing.max_coin_weight:.0%}，总杠杆上限 {params.sizing.max_gross_leverage:.2f}×",
         f"- 成本：单边 {summary['cost']['fee_one_way']:.2%}（压力测试 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
+    if summary.get("stage2"):
+        items = stage2_items(params, summary["stage2"]["entry_multipliers"] is not None)
+        header.append(f"- Stage 2 已启用：{'；'.join(items)}（明细见文末“Stage 2 规则与诊断”）")
     return markdown_report(header, report_sections(summary, params))
 
 
 __all__ = [
-    "REPORT_FILES", "CtaParams", "build_summary", "closed_trades", "config_line", "leg_breakdown", "load_cta_params",
-    "make_console", "pool_history", "report_sections", "run_phase4_cta", "save_outputs", "save_report", "summary_markdown",
+    "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "REPORT_FILES", "VOL_HISTORY_FILE", "CtaParams", "build_summary", "closed_trades",
+    "config_line", "leg_breakdown", "load_cta_params", "load_entry_multipliers", "make_console", "pool_history", "report_sections",
+    "run_phase4_cta", "save_outputs", "save_report", "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown",
     "symbol_contributions", "trade_statistics", "yearly_multiples",
 ]

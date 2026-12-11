@@ -19,6 +19,14 @@
 * ``score``：各 ``momentum_L`` 的等权平均（任一缺失即为 null）；
 * ``donchian_high`` / ``donchian_low``：**不含当前柱**的 ``donchian_window``（20）根最高价 / 最低价，满窗才有效；
 * ``funding_last``：截至该柱最后一根有效 1H K 线、最近一次非零结算的资金费率（与一期因子同一口径：非零值向前填充）。
+
+Stage 2 新增（docs/PHASE4_STAGE2_SPEC.md 2.1，全部严格因果；原有列的位置与数值不变，新列追加在表尾）
+------------------------------------------------------------------------------------------------
+* ``taker_buy_quote_volume``：柱内有效 1H K 线的主动买入成交额之和（与 ``quote_volume`` 同步聚合）；
+* ``delta_ratio``：主动买卖失衡 ``(2 · taker_buy_quote_volume − quote_volume) / max(quote_volume, eps)``，取值在 [-1, +1]；
+* ``er_20``：考夫曼效率比 ``|C_t − C_{t-20}| / max(Σ_{j=0}^{19} |C_{t-j} − C_{t-j-1}|, eps)``，满 21 根保留柱才有值；
+* ``dist_ema20_atr``：价格乖离 ``(C_t − EMA_20(C)_t) / max(ATR_14, eps)``，``EMA_20`` 为
+  ``ewm_mean(span=20, adjust=False, min_samples=20)``；ATR 或 EMA 缺失时为 null（不会退化成除以 eps 的巨值）。
 """
 from __future__ import annotations
 
@@ -31,6 +39,10 @@ import polars as pl
 
 BAR_COLUMNS: tuple[str, ...] = ("symbol", "bar_time", "close_time", "open", "high", "low", "close", "n_bars", "quote_volume", "last_bar_ts")
 DEFAULT_LOOKBACKS: tuple[int, ...] = (18, 60, 180)
+ER_WINDOW = 20  # 考夫曼效率比窗口（根 4H 柱）；规则名 ``min_er_20`` 与列名 ``er_20`` 都绑定这个常数
+EMA_SPAN = 20  # 价格乖离用的 EMA 窗口（根 4H 柱）
+NEW_BAR_COLUMNS: tuple[str, ...] = ("taker_buy_quote_volume",)
+NEW_INDICATOR_COLUMNS: tuple[str, ...] = ("delta_ratio", "er_20", "dist_ema20_atr")
 
 
 @dataclass(frozen=True)
@@ -73,7 +85,8 @@ def aggregate_bars(panel: pl.DataFrame, params: SignalParams = SignalParams()) -
     """把有效 1H K 线按 UTC 整点聚合为 4H 柱，丢掉有效 1H K 线不足 ``min_bars_per_bar`` 的柱。
 
     聚合规则：``open = first``、``high = max``、``low = min``、``close = last``、``quote_volume = sum``、``n_bars = count``；
-    ``funding_last`` 取柱内最后一根有效 1H K 线上的值（见模块文档）。输出按 ``(symbol, bar_time)`` 升序。
+    ``funding_last`` 取柱内最后一根有效 1H K 线上的值（见模块文档）；``taker_buy_quote_volume = sum``（Stage 2，追加在表尾）。
+    输出按 ``(symbol, bar_time)`` 升序。
     """
     sym = pl.col("symbol")
     ts_type = panel.schema["timestamp"]
@@ -97,6 +110,7 @@ def aggregate_bars(panel: pl.DataFrame, params: SignalParams = SignalParams()) -
             "close",
             "quote_volume",
             funding_last.alias("funding_last"),
+            *NEW_BAR_COLUMNS,
         )
     )
     return (
@@ -110,16 +124,26 @@ def aggregate_bars(panel: pl.DataFrame, params: SignalParams = SignalParams()) -
             pl.col("quote_volume").sum(),
             pl.col("funding_last").last(),
             pl.col("timestamp").max().alias("last_bar_ts"),
+            *[pl.col(name).sum() for name in NEW_BAR_COLUMNS],
         )
         .sort(["symbol", "bar_time"])
         .filter(pl.col("n_bars") >= params.min_bars_per_bar)
         .with_columns((pl.col("bar_time") + pl.duration(hours=params.bar_hours)).cast(ts_type).alias("close_time"))
-        .select(list(BAR_COLUMNS) + ["funding_last"])
+        .select(bar_columns())
     )
 
 
+def bar_columns() -> list[str]:
+    """4H 聚合表的列：Stage 1 的 11 列原位不动，Stage 2 新增列追加在表尾。"""
+    return [*BAR_COLUMNS, "funding_last", *NEW_BAR_COLUMNS]
+
+
 def add_indicators(bars: pl.DataFrame, params: SignalParams = SignalParams()) -> pl.DataFrame:
-    """在 4H 柱上逐合约计算波动率、ATR、多尺度 TSMOM 与 Donchian 通道（输入须按 ``(symbol, bar_time)`` 升序）。"""
+    """在 4H 柱上逐合约计算波动率、ATR、多尺度 TSMOM 与 Donchian 通道（输入须按 ``(symbol, bar_time)`` 升序）。
+
+    Stage 2 另算 ``delta_ratio`` / ``er_20`` / ``dist_ema20_atr``（见模块文档）。输出列顺序：Stage 1 的列在前且原位不变，
+    新增列追加在表尾。
+    """
     sym = pl.col("symbol")
     log_close = pl.col("close").log()
     sigma_denominator = pl.when(pl.col("sigma").is_not_null()).then(pl.max_horizontal(pl.col("sigma"), pl.lit(params.eps)))
@@ -157,13 +181,39 @@ def add_indicators(bars: pl.DataFrame, params: SignalParams = SignalParams()) ->
         pl.col("high").shift(1).over(sym).rolling_max(params.donchian_window, min_samples=params.donchian_window).over(sym).alias("donchian_high"),
         pl.col("low").shift(1).over(sym).rolling_min(params.donchian_window, min_samples=params.donchian_window).over(sym).alias("donchian_low"),
     )
-    return out.drop("_prev_close").sort(["symbol", "bar_time"])
+    out = out.with_columns(stage2_indicators(params))
+    return out.drop("_prev_close").sort(["symbol", "bar_time"]).select(signal_columns(params))
+
+
+def stage2_indicators(params: SignalParams = SignalParams()) -> list[pl.Expr]:
+    """Stage 2 的三个因果指标表达式（``delta_ratio`` / ``er_20`` / ``dist_ema20_atr``），都在保留下来的 4H 柱上按合约向后计算。"""
+    sym = pl.col("symbol")
+    close = pl.col("close")
+    change = (close - close.shift(1).over(sym)).abs()
+    ema = close.ewm_mean(span=EMA_SPAN, adjust=False, min_samples=EMA_SPAN).over(sym)
+    return [
+        (
+            (2.0 * pl.col("taker_buy_quote_volume") - pl.col("quote_volume"))
+            / pl.max_horizontal(pl.col("quote_volume"), pl.lit(params.eps))
+        ).alias("delta_ratio"),
+        (
+            (close - close.shift(ER_WINDOW).over(sym)).abs()
+            / pl.max_horizontal(change.rolling_sum(ER_WINDOW, min_samples=ER_WINDOW).over(sym), pl.lit(params.eps))
+        ).alias("er_20"),
+        pl.when(pl.col("atr").is_not_null())
+        .then((close - ema) / pl.max_horizontal(pl.col("atr"), pl.lit(params.eps)))
+        .otherwise(None)
+        .alias("dist_ema20_atr"),
+    ]
 
 
 def signal_columns(params: SignalParams = SignalParams()) -> list[str]:
-    """完整信号表的列（动量列名随 ``tsmom_lookbacks`` 变化）。"""
+    """完整信号表的列（动量列名随 ``tsmom_lookbacks`` 变化）：Stage 1 的列在前且原位不变，Stage 2 新增列追加在表尾。"""
     momentum = [f"momentum_{k}" for k in params.tsmom_lookbacks]
-    return [*BAR_COLUMNS, "funding_last", "log_ret", "sigma", "true_range", "atr", *momentum, "score", "donchian_high", "donchian_low"]
+    return [
+        *BAR_COLUMNS, "funding_last", "log_ret", "sigma", "true_range", "atr", *momentum, "score", "donchian_high", "donchian_low",
+        *NEW_BAR_COLUMNS, *NEW_INDICATOR_COLUMNS,
+    ]
 
 
 def compute_signals(panel: pl.DataFrame, params: SignalParams = SignalParams()) -> pl.DataFrame:
