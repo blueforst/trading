@@ -1,0 +1,87 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段六支柱 C 受控实验 O1：p6_oirev_o1_baseline
+# 构成：单支柱 OI 爆仓出清 / 拥挤反转（多空双向）——机制 A「多头爆仓出清反转」做多 + 机制 B「拥挤追多过热回调」做空
+#       （docs/PHASE6_TRI_PILLAR_SPEC.md 3.1 ~ 3.4、第 5 节）。
+# 核心检验问题：爆仓出清多 + 拥挤过热空，在 2025–2026 震荡 / 熊市是否有独立正 Alpha？
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。数据底座：data/panel（永续 1H）+ data/metrics_panel
+# （Binance Vision 永续 metrics 1H 面板，由 scripts/build_metrics.py 构建）。
+# 运行：uv run python scripts/run_phase6_oirev.py --config configs/oi_rev/p6_oirev_o1_baseline.yaml --run-id p6_oirev_o1_baseline
+# ==============================================================================
+
+run:
+  name: p6_oirev_o1_baseline
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、逐笔交易、波动率缩放历史、月度币池、4H 信号表），不入库
+  reports_dir: reports/oi_rev    # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 输出单币利润集中度审计
+
+data:
+  perp_panel_dir: data/panel     # 全市场永续面板（按 year/month 分区的 Parquet）
+  metrics_panel_dir: data/metrics_panel  # 永续 metrics 1H 面板（scripts/build_metrics.py）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C1 / Y1 / P1 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成面板起点到样本外起点的预热天数（覆盖 180 天上市门槛）
+  btc_symbol: BTC/USDT:USDT      # 绩效里的 BTC beta / 相关系数参照
+  periods_per_year: 365
+
+universe:                        # 月度 Top 20 成熟币币池（每个自然月 1 日 00:00 UTC 严格因果刷新）
+  min_list_bars: 4320            # 永续上市满 180 天
+  adv_window_bars: 720           # 30 天
+  min_adv_usd: 50000000          # 过去 30 天日均成交额 ≥ 5000 万
+  top_n: 20
+  missing_window_bars: 720       # 缺线率窗口：过去 720 小时（30 天）
+  max_kline_missing: 0.05        # 1H K 线缺线率 ≤ 5%
+  max_metrics_missing: 0.10      # 1H metrics（oi_contracts > 0）缺线率 ≤ 10%
+
+signals:                         # 4H 因果特征（00 / 04 / 08 / 12 / 16 / 20 UTC）
+  bar_hours: 4
+  min_bars_per_bar: 3            # 一根 4H 柱至少要有 3 根有效 1H K 线
+  ema_span: 20
+  atr_window: 20
+  oi_ffill_limit: 1              # metrics 缺失时最多沿用前一根 4H 柱的值（严禁前向填充超过 1 根 4H 柱）
+  z_window: 60                   # oi_chg_12h 的滚动 Z-score：过去 60 根 4H 柱
+  z_eps: 1.0e-9
+  rank_window: 180               # funding_pct_rank_180：过去 180 根 4H 柱
+  wick_ratio: 0.40               # 企稳形态：影线占全幅 ≥ 40%
+  wick_eps: 1.0e-12
+  eps: 1.0e-8
+
+rules:                           # 入场 / 离场 / 风控（规格书 3.3 ~ 3.4）
+  allow_short: true              # O1：机制 B（做空）启用；O2 改为 false
+  dist_long: -1.80               # 机制 A：dist_ema20_atr <= -1.80
+  oi_chg_long: -0.05             #         且 oi_chg_12h <= -5%
+  z_long: -1.50                  #         且 oi_chg_12h_z <= -1.50
+  funding_rank_long: 0.40        #         且 funding_pct_rank_180 <= 0.40
+  dist_short: 2.00               # 机制 B：dist_ema20_atr >= +2.00
+  oi_chg_short: 0.08             #         且 oi_chg_24h >= +8%
+  funding_rank_short: 0.85       #         且 funding_pct_rank_180 >= 0.85
+  funding_last_short: 0.0001     #         且最近一次结算 funding_rate > 0.0001
+  stop_k_atr: 2.5                # 硬止损：成交价 ∓ 2.5 × 信号柱 ATR20，逐小时 low / high 检查，跳空按更差开盘价
+  max_hold_bars: 18              # 时间止损：持仓满 18 根 4H 柱（72 小时）
+  cooldown_bars: 6               # 硬止损后同币同向冷静 6 根 4H 柱（24 小时）
+  max_positions: 6               # 最多同时持有 6 个仓位；超出按 |dist_ema20_atr| 降序优先
+
+sizing:                          # 定仓与杠杆（规格书 3.4 第 6 条）
+  risk_per_trade: 0.006          # 单笔风险预算 0.6% 权益
+  max_single_weight: 0.15        # raw_w = min(0.006 / (2.5 × atr_pct), 0.15)
+  vol_target_ann: 0.12           # 因果组合波动率缩放：目标年化波动 12%
+  vol_lookback_days: 20          # 最近 20 个完整日的日收益
+  vol_min_days: 20               # 完整日不足 20 天时缩放因子取 1.0（与 CTA 的 vol_min_days 相同）
+  vol_scale_min: 0.5
+  vol_scale_max: 1.5
+  max_gross_leverage: 0.90       # 单支柱 O1 / O2 的总名义杠杆上限（三支柱 T1 / T2 为 0.60）
+
+engine:
+  stale_hours: 12                # 连续缺失超过 12 根 1H K 线 → 按最后有效收盘价强平
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008            # 基准档：永续单边 0.08%（常规调仓与紧急平仓同档）
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]  # 压力测试：永续 0.05% / 0.08% / 0.10% / 0.15%
+  maker:                         # 小资金 Maker 调仓专项档（规格书第 5 节）
+    fee_one_way: 0.0003          # 常规调仓（开仓 / 止盈 / 时间止损）永续单边 0.03%
+    fee_taker_one_way: 0.0008    # 硬止损 / 缺线强平等紧急平仓 0.08%（Taker）

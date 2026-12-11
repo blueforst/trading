@@ -1,0 +1,154 @@
+note: config 为运行时读取的原始配置；resolved 为解析后的全部参数
+config:
+  run:
+    name: p6_oirev_o2_long_only
+    seed: 42
+    output_dir: outputs
+    reports_dir: reports/oi_rev
+    audit_concentration: true
+  data:
+    perp_panel_dir: data/panel
+    metrics_panel_dir: data/metrics_panel
+    start: '2022-11-01'
+    end: '2026-11-30 23:00:00'
+    oos_start: '2023-12-01'
+    oos_end: '2026-11-30 23:00:00'
+    smoke_warmup_days: 200
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 720
+    max_kline_missing: 0.05
+    max_metrics_missing: 0.1
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    ema_span: 20
+    atr_window: 20
+    oi_ffill_limit: 1
+    z_window: 60
+    z_eps: 1.0e-09
+    rank_window: 180
+    wick_ratio: 0.4
+    wick_eps: 1.0e-12
+    eps: 1.0e-08
+  rules:
+    allow_short: false
+    dist_long: -1.8
+    oi_chg_long: -0.05
+    z_long: -1.5
+    funding_rank_long: 0.4
+    dist_short: 2.0
+    oi_chg_short: 0.08
+    funding_rank_short: 0.85
+    funding_last_short: 0.0001
+    stop_k_atr: 2.5
+    max_hold_bars: 18
+    cooldown_bars: 6
+    max_positions: 6
+  sizing:
+    risk_per_trade: 0.006
+    max_single_weight: 0.15
+    vol_target_ann: 0.12
+    vol_lookback_days: 20
+    vol_min_days: 20
+    vol_scale_min: 0.5
+    vol_scale_max: 1.5
+    max_gross_leverage: 0.9
+  engine:
+    stale_hours: 12
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      fee_one_way: 0.0003
+      fee_taker_one_way: 0.0008
+resolved:
+  run_id: p6_oirev_o2_long_only
+  run_name: p6_oirev_o2_long_only
+  seed: 42
+  output_dir: E:\E_workspace\trading\outputs
+  reports_dir: E:\E_workspace\trading\reports\oi_rev
+  perp_panel_dir: E:\E_workspace\trading\data\panel
+  metrics_panel_dir: E:\E_workspace\trading\data\metrics_panel
+  panel_start: '2022-11-01T00:00:00+00:00'
+  panel_end: '2026-11-30T23:00:00+00:00'
+  oos_start: '2023-12-01T00:00:00+00:00'
+  oos_end: '2026-11-30T23:00:00+00:00'
+  smoke_warmup_days: 200
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000.0
+    top_n: 20
+    missing_window_bars: 720
+    max_kline_missing: 0.05
+    max_metrics_missing: 0.1
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    ema_span: 20
+    atr_window: 20
+    oi_ffill_limit: 1
+    z_window: 60
+    z_eps: 1.0e-09
+    rank_window: 180
+    wick_ratio: 0.4
+    wick_eps: 1.0e-12
+    eps: 1.0e-08
+  rules:
+    allow_short: false
+    dist_long: -1.8
+    oi_chg_long: -0.05
+    z_long: -1.5
+    funding_rank_long: 0.4
+    dist_short: 2.0
+    oi_chg_short: 0.08
+    funding_rank_short: 0.85
+    funding_last_short: 0.0001
+    stop_k_atr: 2.5
+    max_hold_bars: 18
+    cooldown_bars: 6
+    max_positions: 6
+  sizing:
+    risk_per_trade: 0.006
+    max_single_weight: 0.15
+    vol_target_ann: 0.12
+    vol_lookback_days: 20
+    vol_min_days: 20
+    vol_scale_min: 0.5
+    vol_scale_max: 1.5
+    max_gross_leverage: 0.9
+  engine:
+    stale_hours: 12
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      fee_one_way: 0.0003
+      fee_taker_one_way: 0.0008
+  audit_concentration: true
+acceptance:
+  sharpe_ge_1.5: false
+  max_drawdown_within_20pct: true
+  passed: false

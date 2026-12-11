@@ -1,0 +1,30 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段六 Binance Vision 永续 metrics 数据底座配置（configs/metrics.yaml）
+# 支柱 C（OI 爆仓出清与拥挤反转）的数据来源：Binance Vision 公开归档的 U 本位永续 5 分钟 metrics
+# （sum_open_interest / sum_open_interest_value / 大户与全账户多空比 / 主动买卖量比），日度 zip，
+# 下载后按 [H:00, H:55] 严格因果聚合成 1H 面板 data/metrics_panel/year=YYYY/month=MM/part.parquet
+# （docs/PHASE6_TRI_PILLAR_SPEC.md 2.1 ~ 2.3）。这里只有数据接入与落盘路径，不含任何策略参数；时间一律 UTC。
+# 运行：scripts/build_metrics.py 默认读本文件。
+# ==============================================================================
+
+run:
+  output_dir: outputs            # 体检明细输出到 outputs/metrics_health/（不入库）
+  reports_dir: reports           # 体检汇总另存到 <reports_dir>/health/metrics_health/，随代码入库
+
+data:
+  perp_panel_dir: data/panel     # 现有永续 1H 面板：只用来发现候选成熟币并按各合约首末 K 线裁剪下载区间
+  metrics_panel_dir: data/metrics_panel  # metrics 1H 面板（按 year/month 分区的 Parquet），不入库
+  raw_root: data/metrics_raw     # 日度 zip 归档（raw/<SYMBOL>/）与断点状态 metrics_status.json，不入库
+  start: "2022-11-01"            # 下载起点（自然日，含）；自动裁剪到永续面板的首末月
+  end: "2026-11-30"              # 下载终点（自然日，含）
+  min_list_bars: 4320            # 候选：月初已上市满 180 天（口径同支柱 C 币池的上市成熟度）
+  adv_window_bars: 720           # 候选：30 天 = 720 根 1H（裁判层 adv_usd 同一口径）
+  monthly_top_n: 30              # 每个月初 30 日 ADV 排名前 30 的成熟币
+  full_top_n: 60                 # 或全期累计 ADV 前 60 的合约；两者并集 = 下载清单
+  boundary_date: "2026-06-25"    # 体检：Binance 静默更改 metrics create_time 语义的日期（binance-public-data#491）
+  ingest:
+    proxy: null                  # 如 "http://127.0.0.1:7897"；null = 直连（可用 --proxy 覆盖）
+    timeout_sec: 60
+    max_workers: 8               # 下载并发数（与 configs/spot.yaml 一致，防 SSL 限流）
+    force: false                 # true = 忽略断点状态与已下载文件全量重拉（--force）
+    max_attempts: 3              # 单个文件（含网络抖动与解析）的最大尝试次数

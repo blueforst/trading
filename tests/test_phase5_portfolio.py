@@ -488,7 +488,7 @@ BRANCH_RULES: dict[str, set[str]] = {
     "cta": SHARED | {"src.cta"},
     "carry": SHARED | {"src.carry"},
     "meta_ai": SHARED | {"src.meta_ai"},
-    "portfolio": SHARED | {"src.cta", "src.carry", "src.portfolio"},  # 只有组合层可以调用两条策略腿，且不得导入 meta_ai
+    "portfolio": SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio"},  # 只有组合层可以调用三条策略腿，且不得导入 meta_ai
 }
 SCRIPTS: dict[str, set[str]] = {
     "build_spot.py": SHARED | {"src.carry"},

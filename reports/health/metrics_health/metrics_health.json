@@ -1,0 +1,430 @@
+{
+  "n_rows": 5152617,
+  "n_symbols": 207,
+  "first_ts": "2022-11-01T00:00:00+00:00",
+  "last_ts": "2026-11-30T23:00:00+00:00",
+  "n_duplicate_keys": 0,
+  "n_invalid_oi_rows": 0,
+  "grid_hours": 5155906,
+  "missing_rate": 0.0006379092248772755,
+  "n_symbols_missing_gt_5pct": 0,
+  "n_symbols_missing_gt_10pct": 0,
+  "kline_hours": 5187318,
+  "kline_missing_rate": 0.006767851903430655,
+  "n_raw_rows": 61825990,
+  "n_duplicates_removed": 2,
+  "n_cross_day_duplicates": 2,
+  "n_outside_window": 1833,
+  "samples_per_hour": {
+    "1": 21,
+    "2": 105,
+    "3": 19,
+    "4": 61,
+    "5": 379,
+    "6": 225,
+    "7": 258,
+    "8": 668,
+    "9": 983,
+    "10": 1098,
+    "11": 4253,
+    "12": 5144535,
+    "13": 12
+  },
+  "boundary": {
+    "date": "2026-06-25",
+    "week_before": {
+      "from": "2026-06-18T00:00:00+00:00",
+      "to": "2026-06-24T23:00:00+00:00",
+      "n_hours": 30034,
+      "n_symbols": 179,
+      "share_12_samples": 0.9998668176067124,
+      "share_11_samples": 9.988679496570554e-05,
+      "share_lt_11_samples": 3.329559832190184e-05,
+      "kline_hours": 30034,
+      "kline_missing_rate": 0.0
+    },
+    "week_after": {
+      "from": "2026-06-25T00:00:00+00:00",
+      "to": "2026-07-01T23:00:00+00:00",
+      "n_hours": 29794,
+      "n_symbols": 178,
+      "share_12_samples": 0.9997650533664496,
+      "share_11_samples": 0.00020138282875746796,
+      "share_lt_11_samples": 3.3563804792911326e-05,
+      "kline_hours": 29794,
+      "kline_missing_rate": 0.0
+    },
+    "seam_pm2h": {
+      "from": "2026-06-24T22:00:00+00:00",
+      "to": "2026-06-25T01:00:00+00:00",
+      "n_hours": 712,
+      "n_symbols": 178,
+      "share_12_samples": 1.0,
+      "share_11_samples": 0.0,
+      "share_lt_11_samples": 0.0,
+      "kline_hours": 712,
+      "kline_missing_rate": 0.0
+    },
+    "raw_files": {
+      "before": {
+        "n_files": 187174,
+        "mean_rows": 287.7159274258177,
+        "share_288_rows": 0.995351918535694,
+        "share_time_sorted": 0.28538685928601193,
+        "n_rows_other_date": 1223
+      },
+      "after": {
+        "n_files": 27687,
+        "mean_rows": 287.9708527467765,
+        "share_288_rows": 0.9968577310651208,
+        "share_time_sorted": 0.2775309712139271,
+        "n_rows_other_date": 3
+      }
+    }
+  },
+  "monthly": [
+    {
+      "year": 2022,
+      "month": 11,
+      "rows": 61920,
+      "symbols": 86,
+      "rows_12_samples": 61325
+    },
+    {
+      "year": 2022,
+      "month": 12,
+      "rows": 63984,
+      "symbols": 86,
+      "rows_12_samples": 63263
+    },
+    {
+      "year": 2023,
+      "month": 1,
+      "rows": 64507,
+      "symbols": 88,
+      "rows_12_samples": 63970
+    },
+    {
+      "year": 2023,
+      "month": 2,
+      "rows": 61074,
+      "symbols": 95,
+      "rows_12_samples": 60609
+    },
+    {
+      "year": 2023,
+      "month": 3,
+      "rows": 72081,
+      "symbols": 100,
+      "rows_12_samples": 72055
+    },
+    {
+      "year": 2023,
+      "month": 4,
+      "rows": 72060,
+      "symbols": 101,
+      "rows_12_samples": 72053
+    },
+    {
+      "year": 2023,
+      "month": 5,
+      "rows": 77580,
+      "symbols": 105,
+      "rows_12_samples": 77575
+    },
+    {
+      "year": 2023,
+      "month": 6,
+      "rows": 75804,
+      "symbols": 106,
+      "rows_12_samples": 75697
+    },
+    {
+      "year": 2023,
+      "month": 7,
+      "rows": 79208,
+      "symbols": 109,
+      "rows_12_samples": 79201
+    },
+    {
+      "year": 2023,
+      "month": 8,
+      "rows": 81454,
+      "symbols": 110,
+      "rows_12_samples": 81257
+    },
+    {
+      "year": 2023,
+      "month": 9,
+      "rows": 79748,
+      "symbols": 112,
+      "rows_12_samples": 79608
+    },
+    {
+      "year": 2023,
+      "month": 10,
+      "rows": 84446,
+      "symbols": 116,
+      "rows_12_samples": 84411
+    },
+    {
+      "year": 2023,
+      "month": 11,
+      "rows": 84833,
+      "symbols": 121,
+      "rows_12_samples": 84195
+    },
+    {
+      "year": 2023,
+      "month": 12,
+      "rows": 90285,
+      "symbols": 124,
+      "rows_12_samples": 90263
+    },
+    {
+      "year": 2024,
+      "month": 1,
+      "rows": 93013,
+      "symbols": 128,
+      "rows_12_samples": 93008
+    },
+    {
+      "year": 2024,
+      "month": 2,
+      "rows": 88664,
+      "symbols": 131,
+      "rows_12_samples": 88528
+    },
+    {
+      "year": 2024,
+      "month": 3,
+      "rows": 99328,
+      "symbols": 135,
+      "rows_12_samples": 99324
+    },
+    {
+      "year": 2024,
+      "month": 4,
+      "rows": 99403,
+      "symbols": 139,
+      "rows_12_samples": 99399
+    },
+    {
+      "year": 2024,
+      "month": 5,
+      "rows": 103786,
+      "symbols": 140,
+      "rows_12_samples": 103781
+    },
+    {
+      "year": 2024,
+      "month": 6,
+      "rows": 100655,
+      "symbols": 141,
+      "rows_12_samples": 100651
+    },
+    {
+      "year": 2024,
+      "month": 7,
+      "rows": 103786,
+      "symbols": 140,
+      "rows_12_samples": 102929
+    },
+    {
+      "year": 2024,
+      "month": 8,
+      "rows": 104712,
+      "symbols": 144,
+      "rows_12_samples": 104301
+    },
+    {
+      "year": 2024,
+      "month": 9,
+      "rows": 103163,
+      "symbols": 145,
+      "rows_12_samples": 103046
+    },
+    {
+      "year": 2024,
+      "month": 10,
+      "rows": 107256,
+      "symbols": 145,
+      "rows_12_samples": 106970
+    },
+    {
+      "year": 2024,
+      "month": 11,
+      "rows": 104148,
+      "symbols": 145,
+      "rows_12_samples": 104124
+    },
+    {
+      "year": 2024,
+      "month": 12,
+      "rows": 110179,
+      "symbols": 152,
+      "rows_12_samples": 110166
+    },
+    {
+      "year": 2025,
+      "month": 1,
+      "rows": 112523,
+      "symbols": 155,
+      "rows_12_samples": 112107
+    },
+    {
+      "year": 2025,
+      "month": 2,
+      "rows": 103913,
+      "symbols": 156,
+      "rows_12_samples": 103909
+    },
+    {
+      "year": 2025,
+      "month": 3,
+      "rows": 115498,
+      "symbols": 159,
+      "rows_12_samples": 115265
+    },
+    {
+      "year": 2025,
+      "month": 4,
+      "rows": 114347,
+      "symbols": 163,
+      "rows_12_samples": 113771
+    },
+    {
+      "year": 2025,
+      "month": 5,
+      "rows": 120983,
+      "symbols": 165,
+      "rows_12_samples": 120979
+    },
+    {
+      "year": 2025,
+      "month": 6,
+      "rows": 118093,
+      "symbols": 166,
+      "rows_12_samples": 118087
+    },
+    {
+      "year": 2025,
+      "month": 7,
+      "rows": 124420,
+      "symbols": 170,
+      "rows_12_samples": 124071
+    },
+    {
+      "year": 2025,
+      "month": 8,
+      "rows": 127425,
+      "symbols": 174,
+      "rows_12_samples": 127241
+    },
+    {
+      "year": 2025,
+      "month": 9,
+      "rows": 126270,
+      "symbols": 181,
+      "rows_12_samples": 126259
+    },
+    {
+      "year": 2025,
+      "month": 10,
+      "rows": 133174,
+      "symbols": 182,
+      "rows_12_samples": 133166
+    },
+    {
+      "year": 2025,
+      "month": 11,
+      "rows": 130648,
+      "symbols": 184,
+      "rows_12_samples": 130638
+    },
+    {
+      "year": 2025,
+      "month": 12,
+      "rows": 135138,
+      "symbols": 184,
+      "rows_12_samples": 135105
+    },
+    {
+      "year": 2026,
+      "month": 1,
+      "rows": 135408,
+      "symbols": 182,
+      "rows_12_samples": 135401
+    },
+    {
+      "year": 2026,
+      "month": 2,
+      "rows": 122170,
+      "symbols": 182,
+      "rows_12_samples": 122148
+    },
+    {
+      "year": 2026,
+      "month": 3,
+      "rows": 134664,
+      "symbols": 181,
+      "rows_12_samples": 134613
+    },
+    {
+      "year": 2026,
+      "month": 4,
+      "rows": 130029,
+      "symbols": 181,
+      "rows_12_samples": 129987
+    },
+    {
+      "year": 2026,
+      "month": 5,
+      "rows": 133176,
+      "symbols": 179,
+      "rows_12_samples": 133160
+    },
+    {
+      "year": 2026,
+      "month": 6,
+      "rows": 128800,
+      "symbols": 180,
+      "rows_12_samples": 128786
+    },
+    {
+      "year": 2026,
+      "month": 7,
+      "rows": 130944,
+      "symbols": 176,
+      "rows_12_samples": 130818
+    },
+    {
+      "year": 2026,
+      "month": 8,
+      "rows": 130085,
+      "symbols": 176,
+      "rows_12_samples": 129974
+    },
+    {
+      "year": 2026,
+      "month": 9,
+      "rows": 124560,
+      "symbols": 173,
+      "rows_12_samples": 124548
+    },
+    {
+      "year": 2026,
+      "month": 10,
+      "rows": 128712,
+      "symbols": 173,
+      "rows_12_samples": 128240
+    },
+    {
+      "year": 2026,
+      "month": 11,
+      "rows": 124560,
+      "symbols": 173,
+      "rows_12_samples": 124553
+    }
+  ]
+}
