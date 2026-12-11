@@ -7,6 +7,7 @@ Binance U 本位永续合约横截面多空量化系统。
 - 阶段一启动任务书：[`docs/TASK_BRIEF.md`](docs/TASK_BRIEF.md)
 - 阶段一 v2 增量规格（裁判层扩展 + 5 组受控消融）：[`docs/PHASE1_V2_SPEC.md`](docs/PHASE1_V2_SPEC.md) / [`docs/TASK_BRIEF_V2.md`](docs/TASK_BRIEF_V2.md)
 - 阶段三 Crypto-STF 规格与任务书（时空多任务模型 + 宏观状态）：[`docs/PHASE3_STF_SPEC.md`](docs/PHASE3_STF_SPEC.md) / [`docs/TASK_BRIEF_PHASE3.md`](docs/TASK_BRIEF_PHASE3.md)
+- 阶段三 v2 规格与任务书（非对称目标 + 组合 PnL 损失 + 空头风控）：[`docs/PHASE3_V2_SPEC.md`](docs/PHASE3_V2_SPEC.md) / [`docs/TASK_BRIEF_PHASE3_V2.md`](docs/TASK_BRIEF_PHASE3_V2.md)
 - 研发进度日志：[`PROGRESS.md`](PROGRESS.md)
 
 ## 快速开始（uv）
@@ -25,6 +26,10 @@ uv run python scripts/run_phase3.py --config configs/p3_stf_s2_only.yaml --run-i
 uv run python scripts/run_phase3.py --config configs/p3_stf_pretrain_s1s2.yaml --run-id p3_stf_pretrain_s1s2   # 阶段三 Run 2（每折 Stage 1 + Stage 2，约 100 分钟）；中断后加 --resume
 uv run python scripts/compare_runs.py --matrix phase3 --gate1 passed --gate1-note "uv run pytest -q → 413 passed"   # 基线 + Exp E + P3-Run1 + P3-Run2 的横向对比
 uv run python scripts/run_phase3.py --smoke-test   # 阶段三冒烟（合成面板，本地 3060 约 20 秒）
+uv run python scripts/run_phase3.py --config configs/p35_stf_volscaled.yaml --run-id p35_stf_volscaled   # 阶段三 v2 P3.5-Run1（非对称目标 + 修训练动力学，约 28 分钟）
+uv run python scripts/run_phase3.py --config configs/p35_stf_pnl_loss.yaml --run-id p35_stf_pnl_loss   # 阶段三 v2 P3.5-Run2（组合 PnL 损失，约 21 分钟）
+uv run python scripts/run_phase3.py --config configs/p35_stf_pnl_guarded.yaml --run-id p35_stf_pnl_guarded --reuse-predictions outputs/p35_stf_pnl_loss   # 阶段三 v2 P3.5-Run3（复用 Run 2 的预测 + 双空头保护，约 1 分钟）
+uv run python scripts/compare_runs.py --matrix phase3_v2 --gate1 passed --gate1-note "uv run pytest -q → 487 passed"   # Exp E + P3-Run1 / Run2 + P3.5-Run1 / Run2 / Run3 的横向对比 + 空头毒区诊断
 ```
 
 ## 仓库结构
@@ -37,10 +42,10 @@ src/models/    【实验层】统一模型接口与 LightGBM 基线
 src/pipeline.py  【实验层】端到端编排（因子 → 裁判层 → 滚动训练 → 组合 → 账本 → outputs/<run_id>/ 报告）
 src/dl/        【实验层】阶段三 Crypto-STF：序列数据集、模型、损失、Stage 1 预训练、训练循环
 src/phase3.py  【实验层】阶段三端到端编排（面板 + 宏观 → 季度扩展滚动训练 → 裁判层 → 报告）
-src/compare.py   【实验层】多次运行的横向对比汇总（只读取已落盘的 summary.json）
+src/compare.py   【实验层】多次运行的横向对比汇总（读取已落盘的 summary.json；阶段三 v2 另在已有的样本外预测上重放空头保护诊断）
 scripts/       脚本入口（build_panel.py / run_phase1.py / compare_runs.py / build_macro.py / run_phase3.py）
-configs/       YAML 配置（phase1_baseline.yaml、v2 消融 p1v2_exp*.yaml、阶段三 p3_stf_*.yaml）
+configs/       YAML 配置（phase1_baseline.yaml、v2 消融 p1v2_exp*.yaml、阶段三 p3_stf_*.yaml 与 p35_stf_*.yaml）
 tests/         防泄露、账务、端到端冒烟测试
-reports/       运行汇总（随代码入库）：reports/<run_id>/ 下的 summary.md / summary.json / config_snapshot.yaml；reports/phase1_v2_ablation/ 与 reports/phase3_stf_ablation/ 为横向对比
+reports/       运行汇总（随代码入库）：reports/<run_id>/ 下的 summary.md / summary.json / config_snapshot.yaml；reports/phase1_v2_ablation/、reports/phase3_stf_ablation/ 与 reports/phase3_v2_ablation/ 为横向对比
 data/ outputs/ 本地数据与实验明细（不入库）
 ```
