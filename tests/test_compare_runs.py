@@ -1,8 +1,10 @@
-"""横向对比脚本的测试（``src/compare.py`` + ``scripts/compare_runs.py``，docs/PHASE1_V2_SPEC.md 第 3 节、PHASE3_STF_SPEC.md 第 5 节）。
+"""横向对比脚本的测试（``src/compare.py`` + ``scripts/compare_runs.py``，docs/PHASE1_V2_SPEC.md 第 3 节、PHASE3_STF_SPEC.md 第 5 节、
+PHASE3_V2_SPEC.md 第 3 节）。
 
 用结构 ``pipeline.build_summary`` 一致的假汇总搭出对比矩阵里的实验，逐格核对主对比表、Gate 判定、v1 基线缺失项的补算与标注，
-以及命令行入口；阶段三的对比矩阵另核对市场暴露、分年度净值与逐折训练概况三张表。最后检查仓库里入库的运行汇总确实覆盖
-整个矩阵，且入库的对比报告与这些汇总数字相符。
+以及命令行入口；阶段三的对比矩阵另核对市场暴露、分年度净值与逐折训练概况三张表；阶段三 v2 的矩阵另核对五分位均值 / 中位数、
+空头端 G1、多空分腿、最佳轮分布与空头毒区诊断表。最后检查仓库里入库的运行汇总确实覆盖整个矩阵，且入库的对比报告与这些汇总
+数字相符。
 """
 from __future__ import annotations
 
@@ -20,18 +22,30 @@ import pytest
 import yaml
 
 from src.compare import (
+    DIAGNOSTIC_HEADER,
+    DIAGNOSTIC_SKIP,
+    DIAGNOSTIC_SOURCE,
     EXPERIMENTS,
     EXPOSURE_KEYS,
+    EPOCH_HEADER,
+    FOLD_HEADER,
+    G1_HEADER,
     GATE_LABELS,
+    LEG_HEADER,
     MAIN_HEADER,
     MARK,
     MATRICES,
+    N_GROUPS,
     PHASE3_EXPERIMENTS,
+    PHASE3_V2_EXPERIMENTS,
+    QUANTILE_MEAN_MEDIAN_HEADER,
     REPORT_FILES,
     STRESS_COSTS,
+    V2_SUPPLEMENTED_KEYS,
     build_report,
     comparison_markdown,
     config_line,
+    epoch_distribution,
     stage3_markdown,
     supplement_from_outputs,
     write_report,
@@ -588,7 +602,8 @@ ROW_KEYS = [(label, run_id, offset) for label, run_id, offsets in zip(RUN_LABELS
 
 class TestPhase3Matrix:
     def test_four_experiments_and_the_phase1_report_gains_no_keys(self, tmp_path):
-        assert set(MATRICES) == {"phase1_v2", "phase3"} and MATRICES["phase3"].stage3 and not MATRICES["phase1_v2"].stage3
+        assert set(MATRICES) == {"phase1_v2", "phase3", "phase3_v2"} and MATRICES["phase3"].stage3 and not MATRICES["phase1_v2"].stage3
+        assert not MATRICES["phase3"].v2 and not MATRICES["phase1_v2"].v2  # v2 的附加表只在阶段三 v2 的矩阵里
         reports = write_stage3_reports(tmp_path / "p3")
         report = build_report(reports, None, matrix="phase3")
         assert (report["matrix"], report["title"]) == ("phase3", MATRICES["phase3"].title)
@@ -758,3 +773,346 @@ def test_fake_stage3_summaries_only_use_keys_that_real_runs_write():
     assert fake_resolved.keys() <= real_resolved.keys()
     for section in ("label", "split", "portfolio"):
         assert fake_resolved[section].keys() <= real_resolved[section].keys(), section
+
+
+# --------------------------------------------------------------------------------------
+# 阶段三 v2 对比矩阵（docs/PHASE3_V2_SPEC.md 第 3 节）
+# --------------------------------------------------------------------------------------
+V2_LABELS = [exp.label for exp in PHASE3_V2_EXPERIMENTS]
+V2_IDS = [f"`{exp.run_id}`" for exp in PHASE3_V2_EXPERIMENTS]
+SETTINGS = ["skip=0、无保护", "skip=0、双保护", "skip=5、无保护", "skip=5、双保护"]
+V2_SECTIONS = [
+    "主对比表（实验 × 相位）",
+    "市场暴露：样本外组合日收益对 BTC 日收益（基准成本档）",
+    "分年度净值倍数（标的 / 扣资金费率后 / 再扣单边 0.08% 成本）",
+    "验收判定明细",
+    "五组分层年化收益（按样本外分数升序分组，第 5 组分数最高；资金费率后净收益口径，未扣成本）",
+    "五分位年化收益：均值 vs 中位数（资金费率后净收益口径，未扣成本）",
+    "空头端 G1 与多空价差：均值 vs 中位数",
+    "多空分腿：累计价格 PnL 与资金费率付息（逐期简单加总，未扣交易成本）",
+    "成本压力测试（扣真实资金费率后的净夏普）与未调仓截面数",
+    "RankIC 细节与逐折汇总（阶段一每月一折、阶段三每季度一折；净收益口径）",
+    "阶段三训练概况（每折可选 Stage 1 → Stage 2；早停指标见“各折最佳 Epoch 分布”一节）",
+    "各折最佳 Epoch 分布（确认 1-Epoch 瞬时过拟合是否缓解）",
+    "空头毒区诊断：在 P3.5-Run2 样本外预测上重放 4 组组合层设置（零重训）",
+]
+GUARD_LABEL = "funding_last ≥ -0.03% 且 σ 百分位 ≤ 80% 才新开空"
+
+
+def fake_v2_summary(index: int) -> tuple[dict, dict]:
+    """阶段三 v2 对比矩阵里第 ``index`` 个实验的假汇总（``index`` 同 :data:`PHASE3_V2_EXPERIMENTS`）。
+
+    Exp E 与 P3-Run1 / P3-Run2 沿用阶段三矩阵里对应的假汇总（换成各自的 run_id）。五分位中位数按真实汇总的情况给出：Exp E 的
+    汇总生成于新增中位数之前，所以没有中位数。P3.5 的三次另带验证集早停指标的取值、实际训练的折数与复用信息（键与真实
+    运行的汇总相同）。
+    """
+    exp = PHASE3_V2_EXPERIMENTS[index]
+    summary, resolved = fake_stage3_summary((1, 2, 3, 2, 2, 2)[index])
+    summary["run_id"] = summary["run_name"] = exp.run_id
+    for j, offset in enumerate(summary["oos_offsets_hours"]):
+        entry = summary["results"][f"offset_{offset}"]
+        metrics, x = entry["metrics"], index + j / 10
+        metrics["legs"] = {
+            side: {
+                "n_positions": 100,
+                "sum_price_pnl": round(base + 0.01 * x, 6),
+                "sum_funding_paid": paid,
+                "avg_period_return": 0.0001,
+                "avg_period_funding": 0.00002,
+            }
+            for side, base, paid in (("long", 0.10, 0.02), ("short", 0.50, 0.30))
+        }
+        metrics["net_long_short_spread_ann_return"] = round(0.70 + 0.01 * x, 6)  # 价差的均值在 Exp E 的汇总里本来就有
+        metrics["net_long_short_spread_sharpe"] = 1.0
+        if index >= 1:
+            metrics["net_quantile_median_ann_return"] = [round(value - 0.05, 6) for value in metrics["net_quantile_ann_return"]]
+            metrics["net_long_short_spread_median_ann_return"] = round(0.80 + 0.01 * x, 6)
+        if index >= 3:
+            for fold in entry["folds"]:
+                fold["valid_metric"] = round(0.10 * (fold["fold"] + 1), 6)
+    if index >= 3:
+        summary["phase3"]["train"].update(val_metric="ls_net_sharpe", max_epochs=12)
+        summary["phase3"]["n_folds_trained"] = 0 if index == 5 else 2
+        summary["phase3"]["reused_predictions"] = (
+            {"source_dir": "outputs/p35_stf_pnl_loss", "source_run_id": "p35_stf_pnl_loss", "source_fingerprint": "0123456789abcdef"}
+            if index == 5
+            else "None"  # 落盘的汇总把 None 写成字符串（pipeline._jsonable）
+        )
+    if index == 5:
+        resolved["portfolio"].update(short_min_funding=-0.0003, short_max_vol_rank=0.8)
+    return summary, resolved
+
+
+def write_v2_reports(root: Path) -> Path:
+    """在 ``root/reports/<run_id>/`` 下写出阶段三 v2 对比矩阵的 6 份 summary.json 与 config_snapshot.yaml。"""
+    for index, exp in enumerate(PHASE3_V2_EXPERIMENTS):
+        summary, resolved = fake_v2_summary(index)
+        folder = root / "reports" / exp.run_id
+        folder.mkdir(parents=True)
+        (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        (folder / "config_snapshot.yaml").write_text(yaml.safe_dump({"resolved": resolved}), encoding="utf-8")
+    return root / "reports"
+
+
+def fake_diagnostic() -> dict:
+    """空头毒区诊断的假重放结果：4 组设置 × 2 个相位，结构与 :func:`src.phase3.short_guard_diagnostic` 的返回值相同。"""
+    rows = []
+    for i, setting in enumerate(SETTINGS):
+        for j, offset in enumerate((0, 12)):
+            x = i + j / 10
+            rows.append(
+                {
+                    "setting": setting,
+                    "offset_hours": offset,
+                    "short_rank_skip": 0 if i < 2 else DIAGNOSTIC_SKIP,
+                    "short_min_funding": -0.0003 if i % 2 else None,
+                    "short_max_vol_rank": 0.8 if i % 2 else None,
+                    "metrics": {
+                        "sharpe": round(0.5 + 0.1 * x, 6),
+                        "ann_return": round(0.12 + 0.01 * x, 6),
+                        "max_drawdown": round(-0.08 - 0.001 * x, 6),
+                        "sum_funding_ret": 0.30,
+                        "legs": {
+                            "long": {"sum_price_pnl": 0.10, "sum_funding_paid": 0.02},
+                            "short": {"sum_price_pnl": round(0.40 + 0.01 * x, 6), "sum_funding_paid": 0.20},
+                        },
+                    },
+                }
+            )
+    return {"source_run_id": DIAGNOSTIC_SOURCE, "skip": DIAGNOSTIC_SKIP, "rows": rows}
+
+
+V2_KEYS = [(label, offset) for label in V2_LABELS for offset in ("0", "12")]  # 12 行 = 6 个实验 × 各 2 个相位
+
+
+class TestPhase3V2Matrix:
+    def test_six_experiments_and_the_shared_sections_are_unchanged(self, tmp_path):
+        assert MATRICES["phase3_v2"].stage3 and MATRICES["phase3_v2"].v2 and MATRICES["phase3_v2"].out_dir == "reports/phase3_v2_ablation"
+        report = build_report(write_v2_reports(tmp_path), None, gate_1="passed", matrix="phase3_v2")
+        assert (report["matrix"], report["title"]) == ("phase3_v2", MATRICES["phase3_v2"].title)
+        assert report["short_guard_diagnostic"] is None  # 没有提供重放结果：如实记为 None
+        experiments = report["experiments"]
+        assert [exp["run_id"] for exp in experiments] == [exp.run_id for exp in PHASE3_V2_EXPERIMENTS]
+        assert [exp["offsets"] for exp in experiments] == [[0, 12]] * 6
+        assert [exp["config_line"] for exp in experiments] == [EXP_E_LINE] * 5 + [f"{EXP_E_LINE} · 空头保护 -0.03%"]
+        assert [exp["gate_2_basis"] for exp in experiments] == ["net_fwd_ret"] * 6  # 六个实验的训练目标都是净收益
+        assert ["training" in exp for exp in experiments] == [False, True, True, True, True, True]
+        markdown = comparison_markdown(report)
+        assert markdown == stage3_markdown(report) and markdown.startswith(f"# {MATRICES['phase3_v2'].title}\n")
+        assert [line[3:] for line in markdown.split("\n") if line.startswith("## ")] == V2_SECTIONS
+        assert V2_SECTIONS[:5] == SECTIONS[:5] and V2_SECTIONS[8:10] == SECTIONS[5:7]  # 与阶段三矩阵共用的小节原样保留
+        assert "修复 `cap_weights()`" in markdown  # 如实提示：Exp E 与 P3-Run1 / Run2 生成于裁判层修复之前
+        header, *body = md_rows(markdown, V2_SECTIONS[0])
+        assert header == MAIN_HEADER and [(row[0], row[3]) for row in body] == V2_KEYS
+        assert [row[1] for row in body] == [run_id for run_id in V2_IDS for _ in ("0", "12")]
+        assert MARK not in "\n".join(line for line in markdown.split("\n") if line.startswith("|"))  # 没有本地明细：表格里没有任何补算
+
+    def test_quantile_mean_median_g1_and_leg_tables(self, tmp_path):
+        markdown = comparison_markdown(build_report(write_v2_reports(tmp_path), None, matrix="phase3_v2"))
+        (mean_median,) = md_tables(markdown, V2_SECTIONS[5])
+        assert mean_median[0] == QUANTILE_MEAN_MEDIAN_HEADER == [
+            "实验", "相位", *[f"G{i} {name}" for i in range(1, N_GROUPS + 1) for name in ("均值", "中位数")], "单调",
+        ]
+        assert [(row[0], row[1]) for row in mean_median[1:]] == V2_KEYS
+        run2 = mean_median[1 + 4 * 2 + 1]  # P3.5-Run2、相位 12
+        assert run2[2:] == ["11.0%", "6.0%", "-20.0%", "-25.0%", "0.0%", "-5.0%", "20.0%", "15.0%", "91.0%", "86.0%", "是"]
+        exp_e = mean_median[1]  # Exp E、相位 0：汇总里没有中位数，也没有本地明细
+        assert exp_e[2:] == ["10.0%", "-", "-20.0%", "-", "0.0%", "-", "20.0%", "-", "90.0%", "-", "是"]
+
+        (g1,) = md_tables(markdown, V2_SECTIONS[6])
+        assert g1[0] == G1_HEADER and [(row[0], row[1]) for row in g1[1:]] == V2_KEYS
+        assert g1[1 + 4 * 2 + 1][2:] == ["11.0%", "6.0%", "5.0%", "91.0%", "86.0%", "74.1%", "84.1%"]  # G1 的均值比中位数高 5 个百分点
+        assert g1[1][2:] == ["10.0%", "-", "-", "90.0%", "-", "70.0%", "-"]  # 价差的均值在 Exp E 的汇总里本来就有
+
+        (legs,) = md_tables(markdown, V2_SECTIONS[7])
+        assert legs[0] == LEG_HEADER == [
+            "实验", "相位", "多头腿累计价格 PnL", "多头腿累计资金费率付息", "空头腿累计价格 PnL", "空头腿累计资金费率付息",
+        ]
+        assert [(row[0], row[1]) for row in legs[1:]] == V2_KEYS and legs[1 + 4 * 2 + 1][2:] == ["14.10%", "2.00%", "54.10%", "30.00%"]
+
+    def test_fold_table_early_stopping_column_and_epoch_distribution(self, tmp_path):
+        report = build_report(write_v2_reports(tmp_path), None, matrix="phase3_v2")
+        markdown = comparison_markdown(report)
+        resources, folds = md_tables(markdown, V2_SECTIONS[10])
+        assert resources[0] == [
+            "实验", "run_id", "参数量", "设备", "折数", "轮数上限 / 耐心", "总用时（分钟）", "显存峰值 (MiB)", "Stage 1 预训练",
+        ]
+        assert [row[0] for row in resources[1:]] == V2_LABELS[1:]
+        assert [row[7] for row in resources[1:]] == ["892", "893", "892", "892", "-"]  # 复用的运行没有训练：不报显存峰值
+        assert folds[0] == [*FOLD_HEADER, "验证集早停指标"]  # v2 的折表多一列：早停指标在最优轮上的取值
+        assert [(row[0], row[1], row[2]) for row in folds[1:]] == [
+            (label, offset, str(fold)) for label in V2_LABELS[1:] for offset in ("0", "12") for fold in range(2)
+        ]
+        assert [row[-1] for row in folds[1:]] == ["-", "-"] * 4 + ["0.1000", "0.2000"] * 6  # 阶段三 v1 的汇总里没有这一项
+        assert folds[1][7:10] == ["1 / 4", "0.0500", "0.0300"] and folds[6][7:] == ["2 / 4", "0.1000", "0.0600", "-"]  # P3-Run2、相位 0、第 1 折
+        assert folds[10][7:] == ["2 / 4", "0.1000", "0.0600", "0.2000"]  # P3.5-Run1、相位 0、第 1 折
+
+        (epochs,) = md_tables(markdown, V2_SECTIONS[11])
+        assert epochs[0] == EPOCH_HEADER
+        spread = "第 1 轮 × 1 · 第 2 轮 × 1"
+        assert epochs[1:] == [
+            ["P3-Run1", V2_IDS[1], "2", spread, "1", "1.5", "8", "8 / 3", "验证集 RankIC", "本次训练 2 / 2 折"],
+            ["P3-Run2", V2_IDS[2], "2", spread, "1", "1.5", "8", "8 / 3", "验证集 RankIC", "本次训练 2 / 2 折"],
+            ["P3.5-Run1", V2_IDS[3], "2", spread, "1", "1.5", "8", "12 / 3", "验证集多空净收益夏普", "本次训练 2 / 2 折"],
+            ["P3.5-Run2", V2_IDS[4], "2", spread, "1", "1.5", "8", "12 / 3", "验证集多空净收益夏普", "本次训练 2 / 2 折"],
+            ["P3.5-Run3", V2_IDS[5], "2", spread, "1", "1.5", "8", "12 / 3", "验证集多空净收益夏普", "复用 `p35_stf_pnl_loss` 的样本外预测，未训练"],
+        ]
+        training = report["experiments"][5]["training"]
+        assert training["best_epoch"] == {"n_folds": 2, "counts": {"1": 1, "2": 1}, "n_best_epoch_1": 1, "median_best_epoch": 1.5, "total_epochs_run": 8}
+        assert (training["val_metric"], training["n_folds_trained"], training["reused_predictions"]["source_run_id"]) == ("ls_net_sharpe", 0, "p35_stf_pnl_loss")
+        old = report["experiments"][1]["training"]
+        assert (old["val_metric"], old["n_folds_trained"], old["reused_predictions"]) == ("rank_ic", 2, None)  # v1 的汇总里没有这两个键
+
+    def test_epoch_distribution_counts_ties_and_reports_the_median(self):
+        folds = [{"fold": i, "best_epoch": epoch, "epochs_run": run} for i, (epoch, run) in enumerate([(1, 4), (3, 7), (1, 4), (2, 5), (3, 3), (1, 9)])]
+        assert epoch_distribution(folds) == {  # 排序后 1, 1, 1, 2, 3, 3：中位数 = (1 + 2) / 2
+            "n_folds": 6, "counts": {"1": 3, "2": 1, "3": 2}, "n_best_epoch_1": 3, "median_best_epoch": 1.5, "total_epochs_run": 32,
+        }
+        assert epoch_distribution(folds + [{"fold": 6, "best_epoch": 4, "epochs_run": 4}])["median_best_epoch"] == 2.0  # 奇数折：取中间一个
+        assert epoch_distribution([]) == {"n_folds": 0, "counts": {}, "n_best_epoch_1": 0, "median_best_epoch": None, "total_epochs_run": 0}
+
+    def test_short_guard_diagnostic_table_is_the_last_section(self, tmp_path):
+        report = build_report(write_v2_reports(tmp_path), None, gate_1="passed", matrix="phase3_v2", diagnostic=fake_diagnostic())
+        markdown = comparison_markdown(report)
+        assert [line[3:] for line in markdown.split("\n") if line.startswith("## ")] == V2_SECTIONS
+        assert "没有重放结果" not in markdown
+        (table,) = md_tables(markdown, V2_SECTIONS[12])
+        assert table[0] == DIAGNOSTIC_HEADER == [
+            "设置", "相位", "skip", "空头新开空条件", "净夏普", "净年化", "最大回撤", "累计资金费率付息",
+            "空头腿累计价格 PnL", "空头腿累计资金费率付息", "多头腿累计价格 PnL",
+        ]
+        assert [row[:4] for row in table[1:]] == [
+            ["skip=0、无保护", "0", "0", "无"],
+            ["skip=0、无保护", "12", "0", "无"],
+            ["skip=0、双保护", "0", "0", GUARD_LABEL],
+            ["skip=0、双保护", "12", "0", GUARD_LABEL],
+            ["skip=5、无保护", "0", "5", "无"],
+            ["skip=5、无保护", "12", "5", "无"],
+            ["skip=5、双保护", "0", "5", GUARD_LABEL],
+            ["skip=5、双保护", "12", "5", GUARD_LABEL],
+        ]
+        assert table[1][4:] == ["0.50", "12.00%", "-8.00%", "30.00%", "40.00%", "20.00%", "10.00%"]
+        assert table[2][4:] == ["0.51", "12.10%", "-8.01%", "30.00%", "40.10%", "20.00%", "10.00%"]
+        assert table[5][4:] == ["0.70", "14.00%", "-8.20%", "30.00%", "42.00%", "20.00%", "10.00%"]  # skip=5、无保护、相位 0
+        assert table[-1][4:] == ["0.81", "15.10%", "-8.31%", "30.00%", "43.10%", "20.00%", "10.00%"]  # skip=5、双保护、相位 12
+        assert markdown.rstrip("\n").split("\n")[-1] == "| " + " | ".join(table[-1]) + " |"  # 诊断表排在报告的最后
+        out_dir = write_report(report, tmp_path / "ablation")
+        written = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
+        assert written["matrix"] == "phase3_v2" and written["short_guard_diagnostic"] == fake_diagnostic()
+        assert (out_dir / "comparison.md").read_text(encoding="utf-8") == markdown
+        assert [exp["run_id"] for exp in written["experiments"]] == [exp.run_id for exp in PHASE3_V2_EXPERIMENTS]
+
+    def test_without_a_diagnostic_the_report_says_so(self, tmp_path):
+        markdown = comparison_markdown(build_report(write_v2_reports(tmp_path), None, matrix="phase3_v2"))
+        assert md_tables(markdown, V2_SECTIONS[12]) == []
+        assert markdown.rstrip("\n").split("\n")[-1].startswith("没有重放结果：生成报告时未提供")
+
+    def test_medians_of_old_runs_come_from_the_local_predictions_and_are_marked(self, tmp_path):
+        """Exp E 的汇总里没有五分位中位数：有本地样本外预测时按它补算（与 ``pipeline.quantile_median_summary`` 同口径）。"""
+        root = tmp_path / "with_outputs"
+        reports = write_v2_reports(root)
+        level, slope = [0.01, 0.02, 0.03, 0.04, 0.05], [0.001, 0.002, 0.003, 0.004, 0.005]  # 每组两个合约、组内逐期收益相同
+        rows = []
+        for t in range(3):  # 三个截面、每个 10 个合约：各组的逐期收益 = level + t × slope，中位数取中间那一期（t = 1）
+            stamp = dt.datetime(2024, 1, 2, tzinfo=UTC) + dt.timedelta(days=t)
+            rows += [(stamp, f"S{i:02d}/USDT:USDT", float(i), level[i // 2] + t * slope[i // 2], 0.0) for i in range(10)]
+        folder = root / "outputs" / "p1v2_expE_net_24h_ema" / "offset_0"
+        folder.mkdir(parents=True)
+        pl.DataFrame(
+            rows,
+            orient="row",
+            schema={"timestamp": pl.Datetime("ms", "UTC"), "symbol": pl.String, "score": pl.Float64, "fwd_ret": pl.Float64, "funding_hold": pl.Float64},
+        ).write_parquet(folder / "oos_predictions.parquet")
+        report = build_report(reports, root / "outputs", matrix="phase3_v2")
+        got = phase(report, 0, 0)
+        ppy = 365  # 24H 调仓
+        assert got["net_quantile_median_ann_return"] == pytest.approx([(a + b) * ppy for a, b in zip(level, slope, strict=True)], rel=1e-12)
+        spread = (level[4] - level[0]) + (slope[4] - slope[0])  # G5 − G1 的逐期价差，同样取中间那一期
+        assert got["net_long_short_spread_median_ann_return"] == pytest.approx(spread * ppy, rel=1e-12)
+        assert got["supplemented_from_outputs"] == list(V2_SUPPLEMENTED_KEYS)
+        assert phase(report, 0, 1)["net_quantile_median_ann_return"] is None  # 另一个相位没有本地预测
+        assert phase(report, 4, 0)["supplemented_from_outputs"] == []  # P3.5 的汇总里本来就有，不补
+        (mean_median,) = md_tables(comparison_markdown(report), V2_SECTIONS[5])
+        assert mean_median[1][3::2] == [f"{(a + b) * ppy * 100:.1f}%{MARK}" for a, b in zip(level, slope, strict=True)]  # 中位数（年化）带 †
+        assert MARK not in "".join(mean_median[2]) and MARK not in "".join(mean_median[1 + 4 * 2 + 1])
+
+
+def test_cli_writes_the_v2_report(tmp_path):
+    reports = write_v2_reports(tmp_path)
+    out_dir = tmp_path / "ablation"
+    completed = subprocess.run(
+        [
+            sys.executable, str(REPO_ROOT / "scripts" / "compare_runs.py"),
+            "--matrix", "phase3_v2", "--reports-dir", str(reports), "--no-outputs", "--out-dir", str(out_dir),
+            "--gate1", "passed", "--gate1-note", "uv run pytest -q → 999 passed",
+        ],
+        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    assert completed.returncode == 0, completed.stderr[-3000:]
+    assert {p.name for p in out_dir.iterdir()} == set(REPORT_FILES)
+    markdown = (out_dir / "comparison.md").read_text(encoding="utf-8")
+    assert markdown.startswith(f"# {MATRICES['phase3_v2'].title}\n")
+    assert [line[3:] for line in markdown.split("\n") if line.startswith("## ")] == V2_SECTIONS
+    assert "Gate 1（防泄露与账务单元测试全绿）：通过（uv run pytest -q → 999 passed）" in markdown
+    assert "没有重放结果" in markdown  # --no-outputs：既不补算，也不做空头毒区诊断
+    written = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
+    assert written["matrix"] == "phase3_v2" and written["short_guard_diagnostic"] is None
+    assert written["experiments"][5]["training"]["best_epoch"]["counts"] == {"1": 1, "2": 1}
+
+
+def test_fake_v2_summaries_only_use_keys_that_real_runs_write():
+    """假汇总各层的键都必须是真实运行汇总里确有的键（否则按假汇总写出的排版代码会在真实数据上缺键）。"""
+    folder = REPO_ROOT / "reports" / "p35_stf_volscaled"
+    real = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    real_resolved = yaml.safe_load((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))["resolved"]
+    entry = real["results"]["offset_0"]
+    for index in (3, 4, 5):
+        fake, fake_resolved = fake_v2_summary(index)
+        fake_entry = fake["results"]["offset_0"]
+        assert fake_entry.keys() <= entry.keys() and fake["phase3"].keys() <= real["phase3"].keys(), index
+        for name in ("metrics", "yearly", "folds", "stress"):
+            real_part, fake_part = entry[name], fake_entry[name]
+            real_keys = real_part.keys() if name == "metrics" else real_part[0].keys()
+            fake_keys = fake_part.keys() if name == "metrics" else fake_part[0].keys()
+            assert fake_keys <= real_keys, (index, name, sorted(fake_keys - real_keys))
+        assert fake_resolved.keys() <= real_resolved.keys()
+        for section in ("label", "split", "portfolio"):
+            assert fake_resolved[section].keys() <= real_resolved[section].keys(), section
+
+
+def test_committed_v2_report_matches_the_committed_summaries():
+    """入库的阶段三 v2 对比报告覆盖规格里的 6 个实验、与入库的运行汇总数字相符；诊断里 skip=0 的两组逐项等于 Run 2 / Run 3。"""
+    report = build_report(REPO_ROOT / "reports", None, matrix="phase3_v2")  # 不读本地明细：带 † 的数值不在这里复算
+    experiments = report["experiments"]
+    assert [exp["run_id"] for exp in experiments] == [exp.run_id for exp in PHASE3_V2_EXPERIMENTS]
+    assert [exp["offsets"] for exp in experiments] == [[0, 12]] * 6
+    comparison = json.loads((REPO_ROOT / MATRICES["phase3_v2"].out_dir / "comparison.json").read_text(encoding="utf-8"))
+    assert comparison["matrix"] == "phase3_v2"
+    for fresh, saved in zip(experiments, comparison["experiments"], strict=True):
+        assert fresh.get("training") == saved.get("training")
+        for key, values in fresh["phases"].items():
+            stored = saved["phases"][key]
+            for field in ("price_rank_ic", "net_sharpe", "net_ann_return", "max_drawdown", "daily_turnover", "sum_funding_ret", "yearly", "legs"):
+                assert values[field] == stored[field], (fresh["run_id"], key, field)
+            for field in V2_SUPPLEMENTED_KEYS:  # Exp E 的中位数只存在于入库报告里（来自本地预测补算）
+                assert values[field] is None or values[field] == stored[field], (fresh["run_id"], key, field)
+    saved = comparison["experiments"]
+    assert [exp["training"]["best_epoch"]["counts"] for exp in saved[1:4]] == [  # 入库汇总里的事实：v1 的 1-Epoch 过拟合与 v2 的铺开
+        {"1": 12}, {"1": 8, "2": 4}, {"1": 3, "2": 3, "3": 2, "5": 1, "6": 1, "9": 1, "11": 1},
+    ]
+    assert saved[5]["training"]["best_epoch"] == saved[4]["training"]["best_epoch"]  # Run 3 复用 Run 2：同一批训练
+    assert saved[1]["training"]["val_metric"] == "rank_ic" and saved[4]["training"]["val_metric"] == "ls_net_sharpe"
+    assert (saved[5]["training"]["n_folds_trained"], saved[5]["training"]["reused_predictions"]["source_run_id"]) == (0, "p35_stf_pnl_loss")
+    diagnostic = comparison["short_guard_diagnostic"]
+    assert (diagnostic["source_run_id"], diagnostic["skip"]) == (DIAGNOSTIC_SOURCE, DIAGNOSTIC_SKIP)
+    assert [(row["setting"], row["offset_hours"], row["short_rank_skip"]) for row in diagnostic["rows"]] == [
+        (setting, offset, skip) for setting, skip in zip(SETTINGS, (0, 0, 5, 5), strict=True) for offset in (0, 12)
+    ]
+    for position, run_id in enumerate(("p35_stf_pnl_loss", "p35_stf_pnl_guarded")):  # skip=0 的两组就是这两次运行本身
+        summary = json.loads((REPO_ROOT / "reports" / run_id / "summary.json").read_text(encoding="utf-8"))
+        for j, offset in enumerate((0, 12)):
+            replayed = diagnostic["rows"][position * 2 + j]["metrics"]
+            stored = summary["results"][f"offset_{offset}"]["metrics"]
+            for field in ("sharpe", "ann_return", "max_drawdown", "sum_funding_ret", "legs"):
+                assert replayed[field] == stored[field], (run_id, offset, field)
