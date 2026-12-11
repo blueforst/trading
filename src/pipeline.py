@@ -1355,12 +1355,16 @@ def _md_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 def _portfolio_label(portfolio: pf.PortfolioParams) -> str:
-    """组合关键参数：加权方式、缓冲带，以及启用时的信号平滑与空头负费率保护。"""
+    """组合关键参数：加权方式、缓冲带，以及启用时的信号平滑与空头保护（负费率 / 高波动 / 极值跳过）。"""
     text = f"{portfolio.weighting}，enter_k/exit_k = {portfolio.enter_k}/{portfolio.exit_k}"
     if portfolio.score_ema_alpha < 1.0:
         text += f"，信号 EMA α = {portfolio.score_ema_alpha:g}"
     if portfolio.short_min_funding is not None:
         text += f"，空头新开仓 funding_last 下限 = {portfolio.short_min_funding:g}"
+    if portfolio.short_max_vol_rank is not None:
+        text += f"，空头新开仓波动率百分位上限 = {portfolio.short_max_vol_rank:g}"
+    if portfolio.short_rank_skip:
+        text += f"，做空跳过预测分最低的前 {portfolio.short_rank_skip} 名"
     return text
 
 
