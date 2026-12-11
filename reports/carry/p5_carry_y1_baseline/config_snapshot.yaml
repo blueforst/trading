@@ -1,0 +1,145 @@
+note: config 为运行时读取的原始配置；resolved 为解析后的全部参数
+config:
+  run:
+    name: p5_carry_y1_baseline
+    seed: 42
+    output_dir: outputs
+    reports_dir: reports/carry
+    audit_concentration: true
+  data:
+    perp_panel_dir: data/panel
+    spot_panel_dir: data/spot_panel
+    start: '2022-11-01'
+    end: '2026-11-30 23:00:00'
+    oos_start: '2023-12-01'
+    oos_end: '2026-11-30 23:00:00'
+    btc_symbol: BTC/USDT:USDT
+    smoke_warmup_days: 200
+    periods_per_year: 365
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000
+    min_spot_adv_usd: 20000000
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.001
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.12
+    max_total_spot_weight: 0.6
+  account:
+    initial_equity: 1.0
+    max_futures_leverage: 2.2
+    margin_ratio_floor: 0.3
+  cost:
+    fee_perp_one_way: 0.0008
+    spot_fee_multiple: 1.25
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      perp_one_way: 0.0003
+      spot_one_way: 0.00075
+      perp_taker_one_way: 0.0008
+      spot_taker_one_way: 0.001
+resolved:
+  run_id: p5_carry_y1_baseline
+  run_name: p5_carry_y1_baseline
+  seed: 42
+  output_dir: E:\E_workspace\trading\outputs
+  reports_dir: E:\E_workspace\trading\reports\carry
+  perp_panel_dir: E:\E_workspace\trading\data\panel
+  spot_panel_dir: E:\E_workspace\trading\data\spot_panel
+  panel_start: '2022-11-01T00:00:00+00:00'
+  panel_end: '2026-11-30T23:00:00+00:00'
+  oos_start: '2023-12-01T00:00:00+00:00'
+  oos_end: '2026-11-30T23:00:00+00:00'
+  smoke_warmup_days: 200
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000.0
+    min_spot_adv_usd: 20000000.0
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+    stablecoin_bases:
+    - AEUR
+    - BUSD
+    - DAI
+    - EUR
+    - EURC
+    - FDUSD
+    - FRAX
+    - GBP
+    - GUSD
+    - LUSD
+    - SUSD
+    - TUSD
+    - USD1
+    - USDC
+    - USDD
+    - USDP
+    - USDT
+    - USDY
+    - UST
+    - USTC
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.001
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.12
+    max_total_spot_weight: 0.6
+  account:
+    initial_equity: 1.0
+    max_futures_leverage: 2.2
+    margin_ratio_floor: 0.3
+  cost:
+    fee_perp_one_way: 0.0008
+    spot_fee_multiple: 1.25
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      perp_one_way: 0.0003
+      spot_one_way: 0.00075
+      perp_taker_one_way: 0.0008
+      spot_taker_one_way: 0.001
+  audit_concentration: true
+acceptance:
+  sharpe_ge_1.5: true
+  max_drawdown_within_20pct: true
+  passed: true

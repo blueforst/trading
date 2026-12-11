@@ -1,0 +1,27 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段五 现货 1H 面板配置（configs/spot.yaml）
+# 支柱 B（Delta 中性期现资金费率套利）的现货数据底座：按需发现候选现货 → 复用 kline_data 下载 Binance Spot 1H 归档
+# → 构建按月分区的现货面板 data/spot_panel/YYYY/MM/data.parquet（docs/PHASE5_DUAL_PILLAR_SPEC.md 1.1）。
+# 这里只有数据接入与落盘路径，不含任何策略参数；时间一律 UTC。运行：scripts/build_spot.py 默认读本文件。
+# ==============================================================================
+
+run:
+  output_dir: outputs            # 体检明细输出到 outputs/spot_health/（不入库）
+  reports_dir: reports           # 体检汇总另存到 <reports_dir>/health/spot_health/，随代码入库
+
+data:
+  perp_panel_dir: data/panel     # 现有永续面板（configs/base.yaml 构建的同一份），只用来发现候选现货
+  spot_panel_dir: data/spot_panel  # 现货面板（按 year/month 分区的 Parquet），不入库
+  raw_root: data/kline_spot      # kline_data 的 storage.root_path（单币按月 Parquet + 元数据），不入库
+  interval: 1h
+  exchange: binance
+  start: "2022-11-01"            # 与永续面板同起点
+  end: null                      # 下载 / 构建终点；null = 上一个完整自然月的最后一小时（与 configs/base.yaml 同约定）
+  min_adv_usd: 20000000          # 候选永续：历史上任意时刻 30 天滚动日均成交额 >= 2000 万 USDT（裁判层 adv_usd 同一口径）
+  adv_window_bars: 720           # 30 天 = 720 根 1H
+  ingest:
+    proxy: null                  # 如 "http://127.0.0.1:7897"；null = 沿用系统 / 环境代理设置（可用 --proxy 覆盖）
+    timeout_sec: 60
+    max_workers: 8               # 下载并发数：本机实测 16 并发时有 70 个归档文件 SSL 失败，8 并发重试 0 失败（可用 --workers 覆盖）
+    force: false                 # true = 忽略断点状态全量重拉（--force）
+    fresh_hours: 24              # 已有数据距下载终点不足该小时数视为已最新

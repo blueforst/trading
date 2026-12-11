@@ -48,7 +48,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
@@ -56,9 +56,14 @@ import polars as pl
 from ..judge import metrics as mt
 from .signals import is_valid_bar
 
+if TYPE_CHECKING:  # 仅用于类型标注；运行时惰性导入，避免循环导入
+    from .continuous import ContinuousParams
+
 LONG, SHORT = "long", "short"
+MODES: tuple[str, ...] = ("discrete", "continuous")  # 规则模式（阶段五新增；默认 discrete，行为与 Stage 1 / Stage 2 逐字节相同）
 EXIT_STOP, EXIT_DECAY, EXIT_STALE, EXIT_OPEN = "stop", "trend_decay", "delisted_or_stale", "open"
 EXIT_REASONS: tuple[str, ...] = (EXIT_STOP, EXIT_DECAY, EXIT_STALE, EXIT_OPEN)
+URGENT_EXITS: frozenset[str] = frozenset({EXIT_STOP, EXIT_STALE})  # 按 Taker 费率成交的紧急平仓（止损 / 缺线强平）
 HOUR = timedelta(hours=1)
 TS = pl.Datetime("ms", "UTC")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -146,7 +151,12 @@ _NO_EXPOSURE: dict[str, Any] = {"realized_btc_beta": None, "btc_daily_return_cor
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class RuleParams:
-    """交易规则（docs/PHASE4_CTA_SPEC.md 2.3；Stage 2 的可选项见 docs/PHASE4_STAGE2_SPEC.md 2.2，默认全部关闭）。"""
+    """交易规则（docs/PHASE4_CTA_SPEC.md 2.3；Stage 2 的可选项见 docs/PHASE4_STAGE2_SPEC.md 2.2，默认全部关闭）。
+
+    ``mode``（阶段五，docs/PHASE5_DUAL_PILLAR_SPEC.md 2.2）：``"discrete"`` = 离散突破 CTA（默认，本类的全部行为）；
+    ``"continuous"`` = 连续预测 + 惰性缓冲带 CTA（:mod:`src.cta.continuous`，常数见 :class:`ContinuousParams`，
+    不使用本类里的 ``k_atr`` / 资金费率防拥挤 / 三道入场过滤 / 分批止盈）。
+    """
 
     allow_short: bool = True
     k_atr: float = 3.0
@@ -161,8 +171,11 @@ class RuleParams:
     partial_tp_r: float | None = None  # 分批止盈触发距离（初始风险单位 R 的倍数）；None = 关闭
     partial_tp_frac: float = 0.5  # 分批止盈平掉的仓位比例
     move_stop_to_be: bool = True  # 分批止盈后把剩余仓位的止损线推到保本位
+    mode: str = "discrete"
 
     def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f"mode 只能是 {MODES} 之一，得到 {self.mode!r}")
         if self.k_atr <= 0:
             raise ValueError("k_atr 必须 > 0")
         if self.crowd_long_threshold <= 0 or self.crowd_short_threshold >= 0:
@@ -451,6 +464,7 @@ class EngineResult:
     n_expired_opens: int  # 到下一个决策点仍未成交而作废的开仓指令数
     vol_history: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=VOL_HISTORY_SCHEMA))  # 每个 4H 决策点的 s_vol(t)（未开启波动率目标时为空表）
     entry_counts: dict[str, int] | None = None  # 候选开仓数与各道过滤拦截的数量（ENTRY_COUNT_KEYS）
+    fills: pl.DataFrame | None = None  # 连续模式（阶段五）的逐笔成交明细；离散模式为 None
 
     @property
     def dates(self) -> pl.Series:
@@ -495,12 +509,20 @@ class _Runner:
         entry_score: float,
         exit_score: float,
         entry_multipliers: dict[tuple[str, int, str], float] | None = None,
+        account: Any = None,
+        fee_taker: float | None = None,
     ) -> None:
-        if fee < 0:
+        if fee < 0 or (fee_taker is not None and fee_taker < 0):
             raise ValueError("fee 必须 >= 0")
         if bar_hours < 1 or 24 % bar_hours != 0:
             raise ValueError("bar_hours 必须能整除 24 小时")
         self.bars, self.rules, self.sizing, self.engine, self.fee = bars, rules, sizing, engine, fee
+        # 阶段五新增（默认 None / None：独立账本、全程同一个费率，账本与 Stage 1 / Stage 2 逐字节相同）：
+        # account = 统一账户（共享 USDT 现金与权益，见 src/portfolio/dual_pillar.py）；fee_taker = 紧急平仓（止损 / 缺线强平）的 Taker 费率
+        self.account = account
+        if account is not None and hasattr(account, "bind_runner"):  # 统一账户要读取本腿的实时持仓与逐小时流量
+            account.bind_runner(self)
+        self.fee_taker = fee if fee_taker is None else fee_taker
         self.bar_hours, self.entry_score, self.exit_score = bar_hours, entry_score, exit_score
         self.index = bars.symbol_index
         self.sig = _index_signals(signals, bars)
@@ -532,11 +554,20 @@ class _Runner:
         self.vol_rows: list[tuple] = []
         self.counts: dict[str, int] = dict.fromkeys(ENTRY_COUNT_KEYS, 0)
 
-    # ---- 权益与名义 ----
+    # ---- 现金、权益与名义 ----
+    def _post(self, amount: float) -> None:
+        """现金收支入账：独立账本直接加减自身现金；接入统一账户时记入共享的 USDT 现金池。"""
+        if self.account is None:
+            self.cash += amount
+        else:
+            self.account.post(amount)
+
     def unrealized(self) -> float:
         return sum(p.side * p.qty * (p.last_price - p.entry_price) for p in self.positions.values())
 
     def equity(self) -> float:
+        if self.account is not None:  # 统一账户：总权益 = 现金 + 现货市值 + 全部永续浮盈
+            return self.account.equity()
         return self.cash + self.unrealized()
 
     def gross_notional(self) -> float:
@@ -550,7 +581,7 @@ class _Runner:
         if self.rules.partial_tp_r is not None:  # 初始风险单位 R = |P_entry − P_stop,init|
             risk = abs(price - stop)
             tp = price + self.rules.partial_tp_r * risk if order.side == 1 else price - self.rules.partial_tp_r * risk
-        self.cash -= fee
+        self._post(-fee)
         self.flow_fees += fee
         self.flow_traded += order.notional
         self.positions[order.symbol] = _Position(
@@ -567,7 +598,7 @@ class _Runner:
         qty = pos.qty * self.rules.partial_tp_frac
         pnl = pos.side * qty * (pos.tp_price - pos.entry_price)
         fee = qty * pos.tp_price * self.fee
-        self.cash += pnl - fee
+        self._post(pnl - fee)
         self.flow_realized += pnl
         self.flow_fees += fee
         self.flow_traded += qty * pos.tp_price
@@ -583,8 +614,9 @@ class _Runner:
         # 剩余仓位这一次平仓的损益与费用入现金和逐小时流量；分批止盈已落袋的部分（pos.partial_*）当时就入过账，
         # 这里只在逐笔记录里合并（price_pnl / fee_exit 记整笔的合计），绝不能再加一次
         realized = pos.side * pos.qty * (price - pos.entry_price)
-        fee_now = pos.qty * price * self.fee
-        self.cash += realized - fee_now
+        rate = self.fee_taker if reason in URGENT_EXITS else self.fee  # 止损 / 缺线强平按 Taker（默认与常规档相同）
+        fee_now = pos.qty * price * rate
+        self._post(realized - fee_now)
         self.flow_realized += realized
         self.flow_fees += fee_now
         self.flow_traded += pos.qty * price
@@ -645,6 +677,9 @@ class _Runner:
         if not self.current_pool or equity <= 0:
             return
         scale, counts = self.scale_now, self.counts
+        cap = sizing.max_gross_leverage * scale
+        if self.account is not None:  # 统一账户：再受账户级期货保证金上限约束（已折算成相对总权益的权重）
+            cap = min(cap, self.account.cta_leverage_cap())
         gross = self.gross_notional() / equity
         allocated = 0.0
         for rank, symbol in enumerate(self.current_pool, start=1):
@@ -706,7 +741,7 @@ class _Runner:
             if self.entry_mult is not None:
                 target *= mult
             target *= scale
-            avail = sizing.max_gross_leverage * scale - gross - allocated
+            avail = cap - gross - allocated
             if avail < sizing.min_alloc_weight:
                 continue
             weight = min(target, avail)
@@ -744,19 +779,28 @@ class _Runner:
             while pool_ptr < len(self.month_stamps) and self.month_stamps[pool_ptr] <= t:
                 self.current_pool = self.pools[self.month_stamps[pool_ptr]]
                 pool_ptr += 1
+            hooks = self.account  # 统一账户的钩子（None = 独立账本：一个都不调用，账本与 Stage 1 / Stage 2 逐字节相同）
+            if hooks is not None:
+                hooks.on_hour_begin(t, i)
             # 0) 4H 决策点
             if t.hour % self.bar_hours == 0:
                 self.decide(t, i)
+            if hooks is not None:
+                hooks.on_decided(t, i)
             # 1) 开盘事件：先主动平仓，再新开仓
             for symbol in list(self.pending_exits):
                 j = index[symbol]
                 if valid[j, i]:
                     self.close_position(self.positions[symbol], t, open_[j, i], EXIT_DECAY)
+            if hooks is not None:
+                hooks.on_open_reduce(t, i)
             for order in list(self.pending_opens):
                 j = index[order.symbol]
                 if valid[j, i]:
                     self.open_position(order, t, open_[j, i])
                     self.pending_opens.remove(order)
+            if hooks is not None:
+                hooks.on_open_increase(t, i)
             # 2) 盘中止损（跳空时按更差的开盘价成交）
             for symbol in list(self.positions):
                 pos = self.positions[symbol]
@@ -786,8 +830,10 @@ class _Runner:
                 if f == f and f != 0.0:
                     pnl = -pos.side * pos.qty * close[index[pos.symbol], i] * f
                     pos.funding_pnl += pnl
-                    self.cash += pnl
+                    self._post(pnl)
                     self.flow_funding += pnl
+            if hooks is not None:
+                hooks.on_settled(t, i)
             # 4) 盯市与缺线保护
             for symbol in list(self.positions):
                 pos = self.positions[symbol]
@@ -800,8 +846,9 @@ class _Runner:
                 if pos.stale_hours >= self.engine.stale_hours:
                     self.close_position(pos, t, pos.last_price, EXIT_STALE)
             equity, gross = self.equity(), self.gross_notional()
+            cash = self.cash if self.account is None else self.account.cash_balance()  # 统一账户：权益 / 现金两列是账户口径
             self.ledger_rows.append((
-                t, equity, self.cash, equity - self.cash, gross, gross / equity if equity > 0 else float("nan"),
+                t, equity, cash, equity - cash, gross, gross / equity if equity > 0 else float("nan"),
                 sum(1 for p in self.positions.values() if p.side == 1),
                 sum(1 for p in self.positions.values() if p.side == -1),
                 self.flow_realized, self.flow_fees, self.flow_funding, self.flow_traded,
@@ -814,6 +861,8 @@ class _Runner:
                     if self.day_is_full:
                         self.daily_returns.append(equity / self.day_close_prev - 1.0)
                     self.day_close_prev = equity
+            if hooks is not None:
+                hooks.on_hour_end(t, i)
         # 窗口结束时仍未平仓：按最后有效 close 入表（is_open），剩余仓位不计平仓费；分批止盈已落袋的部分照常合并
         end_time = bars.end + HOUR
         for pos in self.positions.values():
@@ -857,8 +906,14 @@ def run_engine(
     entry_score: float = 0.25,
     exit_score: float = 0.0,
     entry_multipliers: dict[tuple[str, int, str], float] | None = None,
+    account: Any = None,
+    fee_taker: float | None = None,
+    continuous: ContinuousParams | None = None,
 ) -> EngineResult:
     """在 1H 整点网格上逐小时推进的 CTA 回测（事件顺序见模块文档）。
+
+    ``rules.mode`` 决定用哪套规则：``"discrete"``（默认）是本模块的离散突破 CTA；``"continuous"`` 是
+    :mod:`src.cta.continuous` 的连续预测 + 惰性缓冲带 CTA（常数取 ``continuous``，缺省为 :class:`ContinuousParams` 的默认值）。
 
     Args:
         bars: 样本外窗口内各合约的有效 1H K 线（:func:`build_hourly_bars`），须覆盖币池成员与参照合约。
@@ -869,9 +924,22 @@ def run_engine(
         bar_hours: 信号柱长度（决策点间隔）。
         entry_score / exit_score: 开仓动量阈值与趋势衰减平仓阈值（与信号表同一套参数）。
         entry_multipliers: 外部入场权重乘数（:func:`entry_multiplier_map`）；``None`` = 不启用。
+        account: 统一账户（阶段五；``src/portfolio/dual_pillar.py``）。``None`` = 独立账本。接入后现金收支记入共享现金池、
+            定仓用账户总权益，并在每个小时的固定位置调用账户钩子；此时 ``ledger`` 的权益 / 现金两列是账户口径，
+            持仓与流量各列只含本 CTA 腿。
+        fee_taker: 止损 / 缺线强平这类紧急平仓的费率（阶段五的小资金 Maker 档）；``None`` = 与 ``fee`` 相同。
+        continuous: 连续模式的常数（仅 ``rules.mode == "continuous"`` 时使用）。
     """
+    if rules.mode == "continuous":
+        from .continuous import ContinuousParams, ContinuousRunner  # 惰性导入：continuous 依赖本模块的类型，避免循环导入
+
+        return ContinuousRunner(
+            bars, signals, pools, rules, sizing, engine, fee, continuous or ContinuousParams(), bar_hours,
+            account=account, fee_taker=fee_taker,
+        ).run()
     return _Runner(
-        bars, signals, pools, rules, sizing, engine, fee, bar_hours, entry_score, exit_score, entry_multipliers
+        bars, signals, pools, rules, sizing, engine, fee, bar_hours, entry_score, exit_score, entry_multipliers,
+        account=account, fee_taker=fee_taker,
     ).run()
 
 

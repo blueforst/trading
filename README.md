@@ -1,8 +1,9 @@
 # crypto_xs_quant
 
-Binance U 本位永续合约主流币 CTA 与双分支量化系统：**纯规则 CTA**（分支一，Stage 1 基线 + Stage 2 v2）与 **AI Meta-Labeling / 体制识别**（分支二，Stage 2 已实现）。两个分支共用同一份数据面板、同一套锁定的裁判口径与同一个样本外窗口，彼此只通过文件衔接、互不导入。
+Binance U 本位永续合约主流币 CTA 与双分支量化系统：**纯规则 CTA**（分支一，Stage 1 基线 + Stage 2 v2 + 阶段五的离散成熟币 C1 / 连续缓冲带 C2）、**AI Meta-Labeling / 体制识别**（分支二，Stage 2 已实现）与**Delta 中性期现资金费率套利**（支柱 B），三者在**统一账户组合层**里共用同一份现金与保证金池联合回放（阶段五 P1 / P2）。各分支共用同一份数据面板、同一套锁定的裁判口径与同一个样本外窗口，彼此只通过组合层或文件衔接、互不导入。
 
 - 工程铁律与提交规范：[`AGENTS.md`](AGENTS.md)
+- 阶段五规格与任务书（成熟主流币 CTA + 期现套利双支柱组合）：[`docs/PHASE5_DUAL_PILLAR_SPEC.md`](docs/PHASE5_DUAL_PILLAR_SPEC.md) / [`docs/TASK_BRIEF_PHASE5.md`](docs/TASK_BRIEF_PHASE5.md)
 - 阶段四 Stage 1 规格与任务书（Top 10 主流币多周期趋势跟随 CTA）：[`docs/PHASE4_CTA_SPEC.md`](docs/PHASE4_CTA_SPEC.md) / [`docs/TASK_BRIEF_PHASE4.md`](docs/TASK_BRIEF_PHASE4.md)
 - 阶段四 Stage 2 规格与任务书（纯规则 CTA v2 + AI Meta-Labeling 双分支并行）：[`docs/PHASE4_STAGE2_SPEC.md`](docs/PHASE4_STAGE2_SPEC.md) / [`docs/TASK_BRIEF_PHASE4_STAGE2.md`](docs/TASK_BRIEF_PHASE4_STAGE2.md)
 - 仓库整理任务书：[`docs/TASK_BRIEF_REPO_CLEANUP.md`](docs/TASK_BRIEF_REPO_CLEANUP.md)
@@ -14,24 +15,33 @@ Binance U 本位永续合约主流币 CTA 与双分支量化系统：**纯规则
 ```
 AGENTS.md / README.md / PROGRESS.md
 configs/
-  base.yaml            共享数据底座配置（面板 + 宏观日线），两个分支共用
-  cta/                 分支一：纯规则 CTA 的锁定配置（Stage 1：p4_cta_long_short / long_only / ls_fguard；Stage 2：p4s2_cta_r1_slow / r2_micro / r3_partial_tp，以及只供分支二取候选池的 p4_cta_ls_fguard_fulltrain）
+  base.yaml            共享数据底座配置（面板 + 宏观日线），各分支共用
+  spot.yaml            现货数据底座配置（候选主流币的 Binance Spot 1H 归档与 data/spot_panel/）
+  cta/                 分支一：纯规则 CTA 的锁定配置（Stage 1：p4_cta_long_short / long_only / ls_fguard；Stage 2：p4s2_cta_r1_slow / r2_micro / r3_partial_tp，以及只供分支二取候选池的 p4_cta_ls_fguard_fulltrain；阶段五：p5_cta_c1_mature_r2 / p5_cta_c2_continuous）
   meta_ai/             分支二：AI 分支锁定配置（p4s2_ai_a1_filter / p4s2_ai_a2_sizing，同时声明回放用的 CTA 参数）
+  carry/               支柱 B：期现套利锁定配置（p5_carry_y1_baseline）
+  portfolio/           统一账户组合层配置（p5_port_p1_carry_c1 / p5_port_p2_carry_c2，同时声明两条腿的参数）
 src/
   config.py            共享配置加载
   data/                共享数据底座：数据接入（ingest）、面板构建（panel_builder）、宏观日线（macro）、合成数据（synthetic）
   judge/               锁定裁判层：币池、标签、Purged 切分、组合、回测账本、指标（逻辑不得修改）
-  cta/                 分支一：月度币池、4H 信号、逐小时账本、端到端编排、横向对比（compare.py 管 Stage 1，compare_s2.py 管 Stage 2 双分支）
+  cta/                 分支一：月度币池、4H 信号、逐小时账本（离散突破；continuous.py 是阶段五的连续预测 + 惰性缓冲带模式）、端到端编排、横向对比（compare.py 管 Stage 1，compare_s2.py 管 Stage 2 双分支）
   meta_ai/             分支二：因果前向 2 态高斯 HMM（hmm）、16 个因果特征（features）、Purged Walk-Forward + LightGBM（train）、端到端编排（pipeline）
+  carry/               支柱 B：现货数据接入与面板（spot_data）、月度 Top 15 套利池（universe）、年化资金费率与基差（signals）、Delta 中性引擎与账户（backtester）、编排（pipeline / metrics / report）；只依赖共享底座
+  portfolio/           统一账户组合层：同一份现金与保证金池里联合回放两条腿（dual_pillar）、编排（pipeline）、阶段五横向对比（compare_p5）；只有这一层可以调用 cta 与 carry，不得导入 meta_ai
 scripts/
   build_panel.py       构建全市场 1H 面板（可选 --ingest 先拉取 / 增量更新）
+  build_spot.py        拉取候选主流币 Binance Spot 1H 归档并构建现货面板（可选 --smoke-test 离线冒烟）
   build_macro.py       拉取宏观日线（QQQ / DXY / VIX）并计算防前视对齐的状态
-  run_phase4_cta.py    纯规则 CTA 入口（支持 --smoke-test、--entry-multipliers、--no-reports）
+  run_phase4_cta.py    纯规则 CTA 入口（支持 --smoke-test、--entry-multipliers、--no-reports；阶段五的 C1 / C2 也走这里）
   compare_cta.py       Stage 1 三场 CTA 横向对比
   run_phase4_meta_ai.py  AI Meta-Labeling 入口：候选池 → 训练 → 乘数表 → 调用分支一命令行回放（支持 --smoke-test）
   compare_phase4_s2.py Stage 2 双分支横向对比
-tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、对比报告
-reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、cta/phase4_cta_baseline/ 与 cta/phase4_stage2_dual_branch/；health/ 下是面板与宏观数据体检
+  run_phase5_carry.py      期现套利单支柱入口（支持 --smoke-test）
+  run_phase5_portfolio.py  统一账户双支柱入口（支持 --smoke-test）
+  compare_phase5.py        阶段五横向对比（R2 / C1 / C2 / Y1 / P1 / P2 + BTC 买入持有，只读入库汇总）
+tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、期现套利、统一账户账务、连续缓冲带、对比报告
+reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、carry/<run_id>/、portfolio/<run_id>/；横向对比在 cta/phase4_cta_baseline/、cta/phase4_stage2_dual_branch/、portfolio/phase5_dual_pillar/；health/ 下是面板、现货面板与宏观数据体检
 archive/route_a_xs/    路线 A 只读归档：完整日志、旧规格书与任务书、两份最终对比矩阵
 docs/                  现行规格书与任务书
 data/ outputs/         本地数据与实验明细（不入库）
@@ -49,6 +59,8 @@ uv run pytest -q                       # 全量测试（含数据层 / 裁判层
 ```bash
 uv run --extra ingest python scripts/build_panel.py --ingest   # 拉取 Binance UM 1H 数据并构建按月分区面板（断点续传）
 uv run python scripts/build_panel.py                           # 只用本地已有数据重建面板
+uv run --extra ingest python scripts/build_spot.py --ingest    # 阶段五：拉取候选主流币的 Binance Spot 1H 归档并构建 data/spot_panel/（直连不通时加 --proxy http://127.0.0.1:7897）
+uv run python scripts/build_spot.py                            # 只用本地已有归档重建现货面板与体检汇总
 uv run --extra macro python scripts/build_macro.py --proxy http://127.0.0.1:7897   # 拉取宏观日线；Yahoo 直连不通时走本机代理
 uv run --extra macro python scripts/build_macro.py --rebuild-only                   # 不联网：只用已落盘的日线重算状态与体检
 ```
@@ -93,3 +105,29 @@ uv run python scripts/run_phase4_meta_ai.py --smoke-test   # 导出候选池 →
 - 分支二的明细（乘数表、样本外预测、回放账本）在 `outputs/<run_id>/`，不入库；诊断汇总 `ai_diagnostics.md` / `.json` 与回放的 `summary.md` / `.json` 写入 `reports/meta_ai/<run_id>/`，随代码入库。
 - 横向对比写入 `reports/cta/phase4_stage2_dual_branch/comparison.md` / `.json`：核心指标、四档成本压力测试与夏普弹性、分年度净值倍数、AI 专项诊断（逐折 AUC / Brier、校准分箱、被跳过 / 放行、肥尾审计、特征重要性）、门槛与双分支裁决。
 - 两个分支的全部规则常数、特征公式与超参都由规格书事前锁定，脚本不提供调参入口；实验结论见 [`PROGRESS.md`](PROGRESS.md)。
+
+## Phase 5：成熟主流币 CTA + 期现资金费率套利双支柱组合
+
+阶段五在分支一上加了两样东西：上市满 180 天的成熟主流币币池（C1，相对阶段四 R2 只改这一项）与连续预测 + ±15% 惰性缓冲带模式（C2，`rules.mode: continuous`）；新增支柱 B（Delta 中性期现套利 Y1：做空永续、按乘数 1:1 买入现货，赚资金费率）；再用统一账户把 Carry 与 CTA 放进同一份现金与保证金池联合回放（P1 / P2）。默认规则模式仍是 `discrete`，阶段四的配置与结果不受影响。
+
+```bash
+# 冒烟（合成面板，无需本地数据）：五个入口都支持
+uv run python scripts/build_spot.py --smoke-test
+uv run python scripts/run_phase5_carry.py --smoke-test --config configs/carry/p5_carry_y1_baseline.yaml
+uv run python scripts/run_phase5_portfolio.py --smoke-test --config configs/portfolio/p5_port_p1_carry_c1.yaml
+
+# 五场受控实验（需要先构建 data/panel 与 data/spot_panel；本地 CPU 单场约 1 ~ 5 分钟）
+uv run python scripts/run_phase4_cta.py --config configs/cta/p5_cta_c1_mature_r2.yaml --run-id p5_cta_c1_mature_r2       # C1 离散 + 成熟币池
+uv run python scripts/run_phase4_cta.py --config configs/cta/p5_cta_c2_continuous.yaml --run-id p5_cta_c2_continuous     # C2 连续缓冲带
+uv run python scripts/run_phase5_carry.py --config configs/carry/p5_carry_y1_baseline.yaml --run-id p5_carry_y1_baseline   # Y1 期现套利单支柱
+uv run python scripts/run_phase5_portfolio.py --config configs/portfolio/p5_port_p1_carry_c1.yaml --run-id p5_port_p1_carry_c1   # P1 统一账户 Carry + C1
+uv run python scripts/run_phase5_portfolio.py --config configs/portfolio/p5_port_p2_carry_c2.yaml --run-id p5_port_p2_carry_c2   # P2 统一账户 Carry + C2
+
+# 横向对比：只读已落盘的汇总，不重跑任何实验；--r2-trades 给出时用 R2 的本地逐笔文件补算它的利润集中度审计
+uv run python scripts/compare_phase5.py --gate-1 passed --gate-1-note "uv run pytest -q → <测试数> passed" --r2-trades outputs/p4s2_cta_r2_micro/trades.csv
+```
+
+- 运行汇总写入 `reports/cta/<run_id>/`（C1 / C2）、`reports/carry/<run_id>/`（Y1）与 `reports/portfolio/<run_id>/`（P1 / P2），随代码入库；明细（逐小时账本、逐笔交易、连续模式的 `fills.csv`、逐配对记录、四条腿的成交、月度币池）在 `outputs/<run_id>/`，不入库。
+- 横向对比写入 `reports/portfolio/phase5_dual_pillar/comparison.md` / `.json`：核心指标、统一账户诊断（两支柱归因、资金费、手续费、现货占用、保证金率）、四档成本压力测试与小资金 Maker 调仓专项档、分年度净值倍数、分年度两支柱贡献与相关性、单币 / 单笔利润集中度审计、Gate 3 判定。
+- 诚实账务：买入现货的本金从统一账户的 USDT 现金实扣，四条腿各自全额扣费，统一账户逐小时执行期货保证金上限与保证金率警戒减半；组合结果是联合回放的账本，不是两条策略收益率的事后线性相加（有测试锁定恒等式与零前视）。
+- 全部常数由 `docs/PHASE5_DUAL_PILLAR_SPEC.md` 事前锁定，脚本不提供调参入口；实验结论、真实数据上才发现并修复的问题、以及等待研发团队确认的口径见 [`PROGRESS.md`](PROGRESS.md)。

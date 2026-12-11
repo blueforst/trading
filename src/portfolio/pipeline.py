@@ -1,0 +1,650 @@
+"""【实验层 · 阶段五】统一账户双支柱端到端编排：面板 → 两支柱各自的币池 / 信号 / 行情 → 同一现金与保证金池里逐小时
+联合回放（四档成本 + 小资金 Maker 专项档）→ 两支柱归因、日收益相关性、保证金极值 → 指标与报告。
+
+脚本入口见 ``scripts/run_phase5_portfolio.py``。全部口径来自锁定配置 ``configs/portfolio/*.yaml``（常数即规格书事前锁定的值），
+本模块不提供任何调参入口。配置把两支柱各自的常数段（``cta:`` / ``carry:``）完整写出，解析后分别交给
+:func:`src.cta.pipeline.load_cta_params` 与 :func:`src.carry.pipeline.load_carry_params` 校验，与单支柱实验 ``C1/C2``、``Y1``
+用的是同一套解析；``tests/test_phase5_portfolio.py`` 核对两者只差规格书指明的三项（现货配额 9% / 45% 与 CTA 总杠杆上限 1.0）。
+
+产物分两处：
+* ``outputs/<run_id>/``（不入库）：账户逐小时账本、日净值（各成本档 + Maker 档）、两条腿各自的逐笔记录与成交明细、币池截面；
+* ``reports/portfolio/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+import yaml
+from rich.console import Console
+
+from ..carry import backtester as cb
+from ..carry import metrics as cm
+from ..carry import pipeline as lv
+from ..carry import report as cr
+from ..carry.spot_data import SMOKE_HOURS, make_synthetic_markets, read_spot_panel
+from ..config import UTC, resolve_path
+from ..cta import pipeline as cp
+from ..data.panel_builder import read_panel
+from . import dual_pillar as dp
+
+SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）
+MAX_DRAWDOWN_FLOOR = -0.20
+REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
+TOP_KEYS: tuple[str, ...] = ("run", "data", "cost", "cta", "carry")
+CTA_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "sizing", "engine", "continuous")
+CARRY_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "account")
+DATA_KEYS: tuple[str, ...] = (
+    "panel_dir", "spot_panel_dir", "start", "end", "oos_start", "oos_end", "smoke_warmup_days", "btc_symbol", "periods_per_year",
+)
+CTA_TRADE_KEYS: tuple[str, ...] = cp.TRADE_KEYS
+ACCOUNT_KEYS: tuple[str, ...] = (
+    *lv.ACCOUNT_KEYS, "max_cta_gross_leverage", "avg_cta_gross_leverage", "max_attribution_error",
+)
+
+
+# --------------------------------------------------------------------------------------
+# 配置
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PortfolioParams:
+    run_id: str
+    run_name: str
+    seed: int
+    output_dir: Path  # 全部产物（明细 + 汇总），不入库
+    reports_dir: Path  # 只存运行汇总，随代码入库
+    audit_concentration: bool  # 是否输出两支柱各自的利润集中度审计
+    cta: cp.CtaParams  # CTA 腿（sizing.max_gross_leverage 即 cta_max_gross_leverage）
+    carry: lv.CarryParams  # Carry 腿（account 即账户级参数；rules 里的现货配额取双支柱的 9% / 45%；cost 即两腿共用的成本段）
+    cta_maker_cost: cp.MakerCost | None = None  # CTA 腿的 Maker 专项档费率（取自 cost.maker 的永续费率）
+
+    @property
+    def n_months(self) -> int:
+        """样本外窗口覆盖的自然月数。"""
+        return self.carry.n_months
+
+
+def _check_keys(mapping: Any, allowed: tuple[str, ...], name: str) -> dict[str, Any]:
+    if mapping is None:
+        mapping = {}
+    if not isinstance(mapping, dict):
+        raise ValueError(f"{name} 必须是映射，得到 {type(mapping).__name__}")
+    unknown = sorted(set(mapping) - set(allowed))
+    if unknown:
+        raise ValueError(f"{name} 含不认识的参数: {unknown}（只允许 {allowed}）")
+    return dict(mapping)
+
+
+def load_portfolio_params(cfg: dict[str, Any], *, run_id: str | None = None) -> PortfolioParams:
+    """把 YAML 配置解析成参数对象：``cta:`` / ``carry:`` 两段分别交给各分支的解析器校验，再核对两腿窗口与初始净值一致。"""
+    top = _check_keys(cfg, TOP_KEYS, "配置顶层")
+    run = _check_keys(top.get("run"), ("name", "seed", "output_dir", "reports_dir", "audit_concentration"), "run 段")
+    data = _check_keys(top.get("data"), DATA_KEYS, "data 段")
+    cta_section = _check_keys(top.get("cta"), CTA_SECTION_KEYS, "cta 段")
+    carry_section = _check_keys(top.get("carry"), CARRY_SECTION_KEYS, "carry 段")
+    cost = _check_keys(top.get("cost"), ("fee_perp_one_way", "spot_fee_multiple", "stress_levels", "maker"), "cost 段")
+    name = str(run.get("name", "p5_portfolio"))
+    output_dir, reports_dir = resolve_path(run.get("output_dir", "outputs")), resolve_path(run.get("reports_dir", "reports/portfolio"))
+    cta_run = {"name": f"{name}_cta", "seed": int(run.get("seed", 42)), "output_dir": str(output_dir), "reports_dir": str(reports_dir)}
+    cta_params = cp.load_cta_params(
+        {"run": cta_run, "data": {key: data[key] for key in DATA_KEYS if key in data and key != "spot_panel_dir"}, **cta_section},
+        run_id=run_id,
+    )
+    carry_data = {key: data[key] for key in DATA_KEYS if key in data}
+    carry_data["perp_panel_dir"] = data.get("panel_dir", "data/panel")
+    carry_params = lv.load_carry_params(
+        {"run": {**cta_run, "name": f"{name}_carry"}, "data": carry_data, **carry_section, "cost": cost}, run_id=run_id
+    )
+    for label, left, right in (
+        ("样本外起点", cta_params.oos_start, carry_params.oos_start), ("样本外终点", cta_params.oos_end, carry_params.oos_end),
+        ("面板读取起点", cta_params.panel_start, carry_params.panel_start), ("面板读取终点", cta_params.panel_end, carry_params.panel_end),
+    ):
+        if left != right:
+            raise ValueError(f"两条腿的{label}必须相同：CTA {left} vs Carry {right}")
+    if cta_params.engine.initial_equity != carry_params.account.initial_equity:
+        raise ValueError("两条腿必须共用同一个初始净值（engine.initial_equity 与 account.initial_equity）")
+    maker = carry_params.cost.maker
+    return PortfolioParams(
+        run_id=run_id or f"{name}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}",
+        run_name=name,
+        seed=int(run.get("seed", 42)),
+        output_dir=output_dir,
+        reports_dir=reports_dir,
+        audit_concentration=bool(run.get("audit_concentration", False)),
+        cta=cta_params,
+        carry=carry_params,
+        cta_maker_cost=None if maker is None else cp.MakerCost(fee_one_way=maker.perp_one_way, fee_taker_one_way=maker.perp_taker_one_way),
+    )
+
+
+def config_line(params: PortfolioParams) -> str:
+    """关键规则摘要：CTA 模式 + Carry 配额 + 账户级上限。"""
+    cta_line = "连续缓冲带 CTA" if params.cta.rules.mode == "continuous" else "离散突破 CTA"
+    rules = params.carry.rules
+    return (
+        f"统一账户：{cta_line}（Top {params.cta.universe.top_n}，上市满 {params.cta.universe.min_list_bars // 24} 天，"
+        f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×）+ 期现套利（Top {params.carry.universe.top_n}，"
+        f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}）；"
+        f"账户级永续名义上限 {params.carry.account.max_futures_leverage:g}×，保证金率 < {params.carry.account.margin_ratio_floor:.0%} 减半"
+    )
+
+
+# --------------------------------------------------------------------------------------
+# 运行
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PortfolioLevel:
+    """某一档费率下的一遍统一账户完整回放及其绩效指标。"""
+
+    cost_perp_one_way: float  # 两腿共用的永续单边费率（常规调仓）
+    tag: str  # ``"stress"``（四档成本）或 ``"maker"``（小资金 Maker 专项档）
+    result: dp.UnifiedResult
+    metrics: dict[str, Any]
+
+    def row(self) -> dict[str, Any]:
+        """成本档一行：费率 + 绩效指标 + 两条腿的已平仓笔数。"""
+        result = self.result
+        return {
+            "cost_one_way": self.cost_perp_one_way, "fee_spot_one_way": result.carry_cost.spot_one_way,
+            "fee_taker_one_way": result.cta_fee_taker, "tag": self.tag,
+            **{key: self.metrics.get(key) for key in cm.PERFORMANCE_KEYS},
+            "n_trades_cta": cp.closed_trades(result.cta_result.trades).height,
+            "n_trades_carry": lv.closed_trades(result.carry_result.trades).height,
+        }
+
+
+def run_portfolio_level(
+    cta_inputs: cp.CtaInputs, params: PortfolioParams, carry_inputs: lv.CarryInputs, carry_cost: cb.CarryCost, *,
+    cta_cost: float, cta_fee_taker: float | None = None, tag: str = "stress",
+) -> PortfolioLevel:
+    """用给定费率跑一遍统一账户回放并计算绩效指标。"""
+    carry_params = params.carry
+    result = dp.run_unified_account(
+        cta_inputs, params.cta, carry_inputs, carry_params, carry_cost, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker
+    )
+    metrics = cm.evaluate(
+        result.timestamps, result.equity, cta_inputs.btc_ret, initial_equity=carry_params.account.initial_equity,
+        periods_per_year=carry_params.periods_per_year,
+    )
+    return PortfolioLevel(cta_cost, tag, result, metrics)
+
+
+def run_portfolio_levels(
+    cta_inputs: cp.CtaInputs, params: PortfolioParams, carry_inputs: lv.CarryInputs
+) -> tuple[dict[float, PortfolioLevel], PortfolioLevel | None]:
+    """四档成本各跑一遍完整回放，外加（配置了的话）小资金 Maker 专项档。"""
+    cost = params.carry.cost
+    levels = {
+        level: run_portfolio_level(cta_inputs, params, carry_inputs, cost.at(level), cta_cost=level) for level in cost.all_levels
+    }
+    maker_cost, maker_cta = cost.maker_cost, params.cta_maker_cost
+    maker = None
+    if maker_cost is not None and maker_cta is not None:
+        maker = run_portfolio_level(
+            cta_inputs, params, carry_inputs, maker_cost, cta_cost=maker_cta.fee_one_way, cta_fee_taker=maker_cta.fee_taker_one_way,
+            tag="maker",
+        )
+    return levels, maker
+
+
+def build_summary(
+    params: PortfolioParams, cta_inputs: cp.CtaInputs, carry_inputs: lv.CarryInputs, levels: dict[float, PortfolioLevel],
+    data_info: dict[str, Any], elapsed_sec: float, maker: PortfolioLevel | None = None, listing: pl.DataFrame | None = None,
+) -> dict[str, Any]:
+    """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。"""
+    base = levels[params.carry.cost.fee_perp_one_way]
+    result = base.result
+    ledger, cta_res, carry_res = result.ledger, result.cta_result, result.carry_result
+    assert cta_res is not None
+    initial = params.carry.account.initial_equity
+    n_days = int(base.metrics["n_days"])
+    cta_stats = cp.trade_statistics(
+        cta_res.trades, cta_res.ledger, n_months=params.n_months, n_days=n_days, initial_equity=initial,
+        max_alloc_gross_leverage=cta_res.max_alloc_gross_leverage, n_expired_opens=cta_res.n_expired_opens,
+    )
+    carry_stats = lv.carry_statistics(carry_res.trades, ledger, n_months=params.n_months, initial_equity=initial)
+    account = lv.account_statistics(ledger, carry_res.counts)
+    account.update(
+        max_cta_gross_leverage=cr.finite(ledger["cta_gross_leverage"].max()),
+        avg_cta_gross_leverage=cr.finite(ledger["cta_gross_leverage"].mean()),
+        max_attribution_error=dp.account_check(ledger, initial_equity=initial)["max_attribution_error"],
+    )
+    attribution = dp.pillar_attribution(ledger, initial_equity=initial)
+    correlation = dp.pillar_correlation(result.timestamps, result.equity, ledger, initial_equity=initial)
+    dates, daily = cm.daily_equity(result.timestamps, result.equity)
+    yearly = yearly_table(result, initial_equity=initial)
+    sharpe, drawdown = base.metrics["sharpe"], base.metrics["max_drawdown"]
+    acceptance = {
+        "sharpe_ge_1.5": bool(sharpe is not None and sharpe >= SHARPE_FLOOR),
+        "max_drawdown_within_20pct": bool(drawdown is not None and drawdown >= MAX_DRAWDOWN_FLOOR),
+    }
+    acceptance["passed"] = acceptance["sharpe_ge_1.5"] and acceptance["max_drawdown_within_20pct"]
+    cta_sizes = pl.Series([len(group) for group in cta_inputs.members.values()], dtype=pl.Int32) if cta_inputs.members else pl.Series([], dtype=pl.Int32)
+    carry_sizes = pl.Series([len(group) for group in carry_inputs.pools.values()], dtype=pl.Int32)
+    summary: dict[str, Any] = {
+        "run_id": params.run_id,
+        "run_name": params.run_name,
+        "created_at": datetime.now(UTC).isoformat(),
+        "smoke": bool(data_info["smoke"]),
+        "data": data_info,
+        "window": {
+            "panel_start": params.carry.panel_start.isoformat(), "panel_end": params.carry.panel_end.isoformat(),
+            "oos_start": params.carry.oos_start.isoformat(), "oos_end": params.carry.oos_end.isoformat(),
+            "n_hours": int(result.timestamps.len()), "n_days": n_days, "n_months": params.n_months,
+            "n_cta_pool_symbols": int(cta_inputs.pools["symbol"].n_unique()) if cta_inputs.pools.height else 0,
+            "cta_pool_size_min": int(cta_sizes.min()) if len(cta_sizes) else 0,
+            "n_carry_pairs_traded": carry_inputs.n_pairs_traded,
+            "carry_pool_size_min": int(carry_sizes.min()) if len(carry_sizes) else 0,
+            "carry_pool_size_max": int(carry_sizes.max()) if len(carry_sizes) else 0,
+        },
+        "config_line": config_line(params),
+        "cost": {
+            "fee_perp_one_way": params.carry.cost.fee_perp_one_way,
+            "fee_spot_one_way": params.carry.cost.at(params.carry.cost.fee_perp_one_way).spot_one_way,
+            "stress_levels": list(params.carry.cost.stress_levels),
+            "all_levels": list(params.carry.cost.all_levels),
+            "maker": None if params.carry.cost.maker is None else asdict(params.carry.cost.maker),
+        },
+        "metrics": {key: base.metrics.get(key) for key in cm.PERFORMANCE_KEYS},
+        "stress": [levels[level].row() for level in sorted(levels)],
+        "maker_stress": None if maker is None else maker.row(),
+        "pillars": {**attribution, "correlation": correlation},
+        "trades": {"cta": {key: cta_stats.get(key) for key in CTA_TRADE_KEYS}, "carry": {key: carry_stats.get(key) for key in lv.TRADE_KEYS}},
+        "pnl": {
+            "cta": {key: cta_stats.get(key) for key in ("sum_price_pnl", "sum_funding_pnl", "sum_fees", "sum_net_pnl", "open_net_pnl_end")},
+            "carry": {key: lv.pnl_breakdown(carry_res.trades).get(key) for key in lv.PNL_KEYS},
+        },
+        "cta_legs": cp.leg_breakdown(cta_res.trades),
+        "account": {key: account.get(key) for key in ACCOUNT_KEYS},
+        "counts": {"cta": dict(getattr(cta_res, "counts", None) or {}), "carry": dict(carry_res.counts)},
+        "phase5": cp.phase5_summary(params.cta, cta_res) if params.cta.rules.mode == "continuous" else None,
+        "yearly": yearly,
+        "cta_symbols": cp.symbol_contributions(cta_res.trades),
+        "carry_symbols": lv.symbol_contributions(carry_res.trades),
+        "cta_pools": cp.pool_history(cta_inputs.pools),
+        "carry_pools": lv.pool_history(carry_inputs.universes, params.carry.universe.top_n),
+        "acceptance": acceptance,
+        "gates": {"gate_3": acceptance["passed"]},
+        "elapsed_sec": elapsed_sec,
+    }
+    if params.audit_concentration:
+        summary["concentration"] = {
+            "cta": cp.concentration_audit(cta_res.trades, listing=listing),
+            "carry": lv.concentration_audit(carry_res.trades, "perp_symbol", listing=None if listing is None else listing.rename({"symbol": "perp_symbol"})),
+        }
+    return summary
+
+
+def yearly_table(result: dp.UnifiedResult, *, initial_equity: float) -> list[dict[str, Any]]:
+    """分年度：净值倍数 + 两支柱各自的贡献（各支柱当年损益 / 年初总权益，两者之和 = 倍数 − 1）。"""
+    dates, daily = cm.daily_equity(result.timestamps, result.equity)
+    labels = {row["year"]: row for row in cm.yearly_multiples(dates, daily, initial_equity=initial_equity)}
+    rows: list[dict[str, Any]] = []
+    for row in dp.yearly_pillars(result.timestamps, result.ledger, initial_equity=initial_equity):
+        base = labels.get(row["year"], {})
+        rows.append({
+            "period": base.get("period", str(row["year"])), "year": row["year"], "n_days": base.get("n_days"), "nav": row["nav"],
+            "cta_contribution": row["cta_contribution"], "carry_contribution": row["carry_contribution"],
+            "start_date": row["start_date"], "end_date": row["end_date"],
+        })
+    return rows
+
+
+def _write_summary_files(folder: Path, params: PortfolioParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    snapshot = {
+        "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry 两段分别经各分支的解析器校验）",
+        "config": cr.yamlable(cfg),
+        "resolved": {"cta": cr.yamlable(_resolved(params.cta)), "carry": cr.yamlable(asdict(params.carry))},
+        "acceptance": summary["acceptance"],
+    }
+    (folder / "config_snapshot.yaml").write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(cr.jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
+    (folder / "summary.md").write_text(summary_markdown(summary, params), encoding="utf-8")
+
+
+def _resolved(params: cp.CtaParams) -> dict[str, Any]:
+    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五的可选字段未启用时不写）。"""
+    resolved = cr.yamlable(asdict(params))
+    for key in cp.PHASE5_KEYS:
+        if key in resolved and not resolved[key]:
+            del resolved[key]
+    return resolved
+
+
+def save_outputs(
+    params: PortfolioParams, summary: dict[str, Any], cfg: dict[str, Any], levels: dict[float, PortfolioLevel],
+    cta_inputs: cp.CtaInputs, carry_inputs: lv.CarryInputs, maker: PortfolioLevel | None = None,
+) -> Path:
+    """把汇总与全部明细写入 ``<output_dir>/<run_id>/``（不入库），返回该目录。"""
+    base = levels[params.carry.cost.fee_perp_one_way]
+    cta_res, carry_res = base.result.cta_result, base.result.carry_result
+    out_dir = params.output_dir / params.run_id
+    _write_summary_files(out_dir, params, summary, cfg)
+    base.result.ledger.write_csv(out_dir / "hourly_ledger.csv")
+    timestamps = base.result.timestamps
+    nav = pl.DataFrame({"date": cm.daily_equity(timestamps, base.result.equity)[0]})
+    for level in sorted(levels):
+        nav = nav.with_columns(pl.Series(f"portfolio_{level:.4f}", cm.daily_equity(timestamps, levels[level].result.equity)[1]))
+    if maker is not None:
+        nav = nav.with_columns(pl.Series("portfolio_maker", cm.daily_equity(timestamps, maker.result.equity)[1]))
+    nav.write_csv(out_dir / "daily_nav.csv")
+    assert cta_res is not None
+    cta_res.trades.write_csv(out_dir / "cta_trades.csv")
+    cta_res.stops.write_csv(out_dir / "cta_stop_history.csv")
+    if cta_res.fills is not None and cta_res.fills.height:
+        cta_res.fills.write_csv(out_dir / "cta_fills.csv")
+    carry_res.trades.write_csv(out_dir / "carry_trades.csv")
+    carry_res.fills.write_csv(out_dir / "carry_fills.csv")
+    cta_inputs.pools.write_csv(out_dir / "cta_monthly_pools.csv")
+    carry_inputs.universes.write_csv(out_dir / "carry_monthly_pools.csv")
+    return out_dir
+
+
+def save_report(params: PortfolioParams, summary: dict[str, Any], cfg: dict[str, Any]) -> Path:
+    """把运行汇总写入 ``<reports_dir>/<run_id>/``（随代码入库；缺省 ``reports/portfolio/<run_id>/``），返回该目录。"""
+    folder = params.reports_dir / params.run_id
+    _write_summary_files(folder, params, summary, cfg)
+    return folder
+
+
+def run_phase5_portfolio(
+    cfg: dict[str, Any],
+    *,
+    perp: pl.DataFrame | None = None,
+    spot: pl.DataFrame | None = None,
+    smoke: bool = False,
+    save: bool = True,
+    run_id: str | None = None,
+    console: Console | None = None,
+    write_report: bool = True,
+) -> dict[str, Any]:
+    """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
+
+    Args:
+        cfg: ``configs/portfolio/*.yaml`` 读出的配置。
+        perp / spot: 直接给入永续 / 现货面板（测试用）；缺省从 ``data.panel_dir`` / ``data.spot_panel_dir`` 读取。
+        smoke: 冒烟模式——用合成行情跑通全流程，样本外窗口取预热之后的区间。
+        save: 是否落盘。明细与汇总写入 ``outputs/<run_id>/``（不入库）；正式运行的汇总另写入
+            ``reports/portfolio/<run_id>/``（随代码入库），冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
+        run_id: 输出子目录名；缺省为 ``<run_name>_<UTC 时间>``。
+        console: rich 输出对象；缺省新建。
+        write_report: 是否把运行汇总写入 ``reports/``（命令行 ``--no-reports`` 关闭）。
+    """
+    con = console or cr.make_console()
+    started = time.perf_counter()
+    params = load_portfolio_params(cfg, run_id=run_id)
+    if smoke:
+        if perp is None or spot is None:
+            perp, spot = make_synthetic_markets(n_symbols=cp.SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=params.seed)
+        first, last = perp["timestamp"].min(), perp["timestamp"].max()
+        warm = timedelta(days=params.carry.smoke_warmup_days)
+        params = replace(
+            params,
+            cta=replace(params.cta, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
+            carry=replace(params.carry, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
+        )
+    elif perp is None or spot is None:
+        con.print("[1/6] 读取永续与现货面板 ...")
+        perp = read_panel(params.cta.panel_dir, start=params.cta.panel_start, end=params.cta.panel_end)
+        spot = read_spot_panel(params.carry.spot_panel_dir, start=params.carry.panel_start, end=params.carry.panel_end, columns=lv.SPOT_COLUMNS)
+    if perp is None or spot is None:
+        raise RuntimeError("永续面板与现货面板都必须给出")
+    first, last = perp["timestamp"].min(), perp["timestamp"].max()
+    if not (first <= params.carry.oos_start and last >= params.carry.oos_end):
+        raise RuntimeError(
+            f"永续面板时间范围 {first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
+            f" {params.carry.oos_start:%Y-%m-%d %H:%M} ~ {params.carry.oos_end:%Y-%m-%d %H:%M}（data.start / data.end / data.oos_*）"
+        )
+    data_info = {
+        "smoke": smoke,
+        "source": "synthetic" if smoke else str(params.cta.panel_dir),
+        "n_perp_rows": int(perp.height),
+        "n_perp_symbols": int(perp["symbol"].n_unique()),
+        "n_spot_rows": int(spot.height),
+        "n_spot_symbols": int(spot["spot_symbol"].n_unique()),
+        "start": first.isoformat(),
+        "end": last.isoformat(),
+    }
+    con.print(
+        f"[1/6] 面板就绪：永续 {data_info['n_perp_rows']:,} 行 / {data_info['n_perp_symbols']} 个合约，"
+        f"现货 {data_info['n_spot_rows']:,} 行 / {data_info['n_spot_symbols']} 个现货对，"
+        f"{first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC" + ("（合成行情）" if smoke else "")
+    )
+    if smoke:
+        con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
+    con.print(f"[2/6] CTA 腿：月度 Top {params.cta.universe.top_n} 币池、{params.cta.signals.bar_hours}H 信号 ...")
+    cta_inputs = cp.prepare_cta_inputs(perp, params.cta, console=con)
+    con.print(f"[3/6] Carry 腿：月度 Top {params.carry.universe.top_n} 套利池（{params.n_months} 次月初刷新）...")
+    carry_inputs = lv.prepare_carry_inputs(perp, spot, params.carry, console=con)
+    tiers = len(params.carry.cost.all_levels) + (1 if params.cta_maker_cost is not None else 0)
+    con.print(f"[4/6] 统一账户逐小时联合回放 × {tiers} 档费率（{params.carry.oos_start:%Y-%m-%d} ~ {params.carry.oos_end:%Y-%m-%d}）...")
+    levels, maker = run_portfolio_levels(cta_inputs, params, carry_inputs)
+    con.print("[5/6] 汇总完成")
+    listing = cp.listing_table(perp) if params.audit_concentration else None
+    summary = build_summary(params, cta_inputs, carry_inputs, levels, data_info, time.perf_counter() - started, maker, listing)
+    con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
+    con.print("[6/6] 报告完成")
+    for table in cr.rich_tables(report_sections(summary, params)):
+        con.print(table)
+    if save:
+        out_dir = save_outputs(params, summary, cfg, levels, cta_inputs, carry_inputs, maker)
+        report_dir = None if smoke or not write_report else save_report(params, summary, cfg)
+        con.print(f"全部产物已写入 {out_dir}（不入库）")
+        if report_dir is not None:
+            con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
+        summary["output_dir"] = str(out_dir)
+        if report_dir is not None:
+            summary["report_dir"] = str(report_dir)
+    return summary
+
+
+# --------------------------------------------------------------------------------------
+# 报告
+# --------------------------------------------------------------------------------------
+def _passed(flag: bool) -> str:
+    return "通过" if flag else "未通过"
+
+
+def _pair(name: str, value: Any, digits: int = 4, *, pct: bool = False) -> tuple[str, str]:
+    """``(项目, 取值)``；字符串与整数原样输出。"""
+    if isinstance(value, str):
+        return name, value
+    if isinstance(value, int):
+        return name, f"{value:d}"
+    return name, cr.fmt(value, digits, pct=pct)
+
+
+def _pair_rows(pairs: list[tuple[str, Any, bool]]) -> tuple[tuple[str, ...], ...]:
+    return tuple(_pair(name, value, 2 if pct else 4, pct=pct) for name, value, pct in pairs)
+
+
+def _tiny(value: Any) -> str:
+    """浮点舍入量级的恒等式误差：科学计数法。"""
+    return "-" if value is None else f"{float(value):.1e}"
+
+
+def report_sections(summary: dict[str, Any], params: PortfolioParams) -> tuple[cr.Section, ...]:
+    """运行汇总的各小节（终端表格与 Markdown 报告共用）。"""
+    m, account, pillars = summary["metrics"], summary["account"], summary["pillars"]
+    performance = cr.Section(
+        "样本外表现（统一账户，基准成本档 + 真实资金费率）",
+        ("总收益", "年化", "年化波动", "夏普", "索提诺", "最大回撤", "小时级最大回撤", "Calmar", "日胜率", "realized BTC beta",
+         "BTC 日收益相关系数", "交易日数"),
+        ((
+            cr.fmt(m["total_return"], 2, pct=True), cr.fmt(m["ann_return"], 2, pct=True), cr.fmt(m["ann_vol"], 2, pct=True),
+            cr.fmt(m["sharpe"], 2), cr.fmt(m["sortino"], 2), cr.fmt(m["max_drawdown"], 2, pct=True),
+            cr.fmt(m["max_drawdown_hourly"], 2, pct=True), cr.fmt(m["calmar"], 2), cr.fmt(m["win_rate"], 1, pct=True),
+            cr.fmt(m["realized_btc_beta"], 3), cr.fmt(m["btc_daily_return_correlation"], 3), str(m["n_days"]),
+        ),),
+        note="绩效指标在日权益序列（UTC 每日 23:00）上计算，每年按 365 天年化；小时级最大回撤另按逐小时权益计算（含初始权益点）。",
+    )
+    stress_rows = [stress_row(row) for row in summary["stress"]]
+    if summary.get("maker_stress"):
+        stress_rows.append(stress_row(summary["maker_stress"], label="Maker"))
+    stress = cr.Section(
+        "费率压力测试（两腿共用的永续单边 / Carry 现货单边；各档均已扣除真实资金费率）",
+        ("档位", "永续单边", "Carry 现货单边", "总收益", "年化", "年化波动", "夏普", "最大回撤", "Calmar", "CTA 已平仓", "Carry 已平仓"),
+        tuple(stress_rows),
+        note=(
+            "四档成本：Carry 现货单边 = 1.25 × 永续单边，CTA 单边 = 永续单边。每一档都独立重跑完整账本。"
+            "Maker 专项档：常规调仓永续 0.03% / Carry 现货 0.075%，紧急平仓（CTA 止损、期现脱锚、缺线强平、保证金减半）"
+            "永续 0.08% / 现货 0.10%。"
+        ),
+    )
+    corr = pillars["correlation"]
+    pillar_section = cr.Section(
+        "两支柱收益归因与日收益相关性（基准成本档，初始净值单位）",
+        ("项目", "取值"),
+        _pair_rows([
+            ("全期净损益", pillars["total_pnl"], True),
+            ("CTA 累计损益（占全期净损益）", f"{cr.fmt(pillars['cta_pnl'], 2, pct=True)}（{cr.fmt(pillars['cta_share_of_pnl'], 1, pct=True)}）", False),
+            ("Carry 累计损益（占全期净损益）", f"{cr.fmt(pillars['carry_pnl'], 2, pct=True)}（{cr.fmt(pillars['carry_share_of_pnl'], 1, pct=True)}）", False),
+            ("CTA：已实现价格损益 / 资金费率收支 / 费用",
+             f"{cr.fmt(pillars['cta_sum_realized_pnl'], 2, pct=True)} / {cr.fmt(pillars['cta_sum_funding_pnl'], 2, pct=True)} / {cr.fmt(pillars['cta_sum_fees'], 2, pct=True)}", False),
+            ("Carry：基差损益 / 资金费率收入 / 四腿费用",
+             f"{cr.fmt(pillars['carry_sum_basis_pnl'], 2, pct=True)} / {cr.fmt(pillars['carry_sum_funding_pnl'], 2, pct=True)} / "
+             f"{cr.fmt(pillars['carry_sum_fees_spot'] + pillars['carry_sum_fees_perp'], 2, pct=True)}", False),
+            ("全账户资金费率净收入 / 全部手续费", f"{cr.fmt(pillars['funding_net_total'], 2, pct=True)} / {cr.fmt(pillars['fees_total'], 2, pct=True)}", False),
+            ("两支柱日收益相关系数 ρ(CTA, Carry)", corr["rho"], False),
+            ("两支柱同日都亏损的天数占比", corr["both_negative_share"], True),
+            ("归因恒等式最大误差（equity − E0 − CTA − Carry）", _tiny(account["max_attribution_error"]), False),
+        ]),
+        note=(
+            "CTA 累计损益 = 已实现损益 − 费用 + 资金费率收支 + 期末浮动；Carry 累计损益同理。日收益 = 该支柱当日损益 / 前一日收盘总权益。"
+        ),
+    )
+    account_section = cr.Section(
+        "账户与保证金（基准成本档）",
+        ("项目", "取值"),
+        _pair_rows([
+            ("全程最低期货保证金率", account["min_margin_ratio"], False),
+            ("平均期货保证金率（有永续仓位的小时）", account["avg_margin_ratio"], False),
+            ("保证金警戒的小时数", account["margin_guard_hours"], False),
+            ("全程 Carry 配对减半次数", account["n_halvings"], False),
+            ("平均 / 最高现货占用率", f"{cr.fmt(account['avg_spot_utilization'], 2, pct=True)} / {cr.fmt(account['max_spot_utilization'], 2, pct=True)}", False),
+            ("CTA 名义杠杆：最高 / 平均", f"{cr.fmt(account['max_cta_gross_leverage'], 4)} / {cr.fmt(account['avg_cta_gross_leverage'], 4)}", False),
+            ("全账户永续名义杠杆最高", account["max_perp_gross_leverage"], False),
+            ("最低期货保证金权益", account["min_futures_equity"], False),
+            ("最低总权益", account["min_equity"], False),
+            ("资产负债表恒等式最大误差", _tiny(account["max_balance_sheet_error"]), False),
+        ]),
+        note=(
+            "期货保证金率 = Futures_Equity / Perp_Gross_Notional（Futures_Equity = USDT_Cash + 全部永续浮盈，现货市值不计入）；"
+            "盘后低于 30% 时下一小时开盘把全部 Carry 配对减半。全账户永续名义杠杆 = (Carry 空头名义 + CTA 总名义) / 总权益，上限 2.2×。"
+        ),
+    )
+    yearly = cr.Section(
+        "分年度净值倍数与两支柱贡献（基准成本档）",
+        ("区间", "天数", "净值倍数", "CTA 贡献", "Carry 贡献", "起始日", "截止日"),
+        (
+            *(
+                (
+                    row["period"], str(row["n_days"]), f"{row['nav']:.4f}x", cr.fmt(row["cta_contribution"], 2, pct=True),
+                    cr.fmt(row["carry_contribution"], 2, pct=True), row["start_date"], row["end_date"],
+                )
+                for row in summary["yearly"]
+            ),
+            (
+                "全期", str(m["n_days"]), f"{1.0 + (m['total_return'] or 0.0):.4f}x",
+                cr.fmt(pillars["cta_pnl"], 2, pct=True), cr.fmt(pillars["carry_pnl"], 2, pct=True),
+                summary["yearly"][0]["start_date"] if summary["yearly"] else "-", summary["yearly"][-1]["end_date"] if summary["yearly"] else "-",
+            ),
+        ),
+        note="贡献 = 该支柱当年损益 / 年初总权益，两者之和 = 当年净值倍数 − 1；全期行是初始净值单位。",
+    )
+    tc, tv = summary["trades"]["cta"], summary["trades"]["carry"]
+    trades = cr.Section(
+        "两条腿的交易统计（基准成本档）",
+        ("项目", "CTA 腿", "Carry 腿"),
+        (
+            ("已平仓笔数 / 配对段数", str(tc["n_trades"]), str(tv["n_trades"])),
+            ("期末未平仓", str(tc["n_open_end"]), str(tv["n_open_end"])),
+            ("胜率", cr.fmt(tc["win_rate"], 2, pct=True), cr.fmt(tv["win_rate"], 2, pct=True)),
+            ("平均持仓小时", cr.fmt(tc["avg_holding_hours"], 1), cr.fmt(tv["avg_holding_hours"], 1)),
+            ("止损（灾难止损）/ 缺线强平离场", f"{tc['n_exit_stop']} / {tc['n_exit_stale']}", f"{tv['n_exit_stale']}（期现脱锚 {tv['n_exit_basis']}）"),
+            ("趋势衰减（信号）离场", str(tc["n_exit_decay"]), str(tv["n_exit_signal"])),
+            ("平均单币（配对）权重", cr.fmt(tc["avg_weight"], 2, pct=True), cr.fmt(tv["avg_weight"], 2, pct=True)),
+            ("月均单边换手", cr.fmt(tc["monthly_one_way_turnover"], 2, pct=True), cr.fmt(tv["monthly_one_way_turnover"], 2, pct=True)),
+            ("CTA：作废的开仓指令", str(tc["n_expired_opens"]), "-"),
+            ("Carry：保证金减半次数", "-", str(tv["n_halvings"])),
+        ),
+        note="各腿只计已平仓记录；连续模式下 CTA 一段持仓（空仓到再次空仓，或反手）记一条，反手离场不在上面几类里。",
+    )
+    sections = [performance, stress, pillar_section, account_section, yearly, trades]
+    if summary.get("concentration"):
+        sections.append(cp.concentration_section(summary["concentration"]["cta"]))
+        sections.append(lv.concentration_section(summary["concentration"]["carry"], "配对"))
+    if summary.get("phase5"):
+        sections.append(cp.phase5_section(summary["phase5"]))
+    acceptance = summary["acceptance"]
+    sections.append(cr.Section(
+        "Gate 3 正式判定（基准成本档，docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）",
+        ("门槛", "结果", "备注"),
+        (
+            (f"3 年样本外净夏普 ≥ {SHARPE_FLOOR:g}", _passed(acceptance["sharpe_ge_1.5"]), f"净夏普 {cr.fmt(m['sharpe'], 2)}"),
+            (
+                f"最大回撤 ≤ {abs(MAX_DRAWDOWN_FLOOR):.0%}", _passed(acceptance["max_drawdown_within_20pct"]),
+                f"最大回撤 {cr.fmt(m['max_drawdown'], 2, pct=True)}",
+            ),
+            ("Gate 3（上两项同时满足）", _passed(acceptance["passed"]), "基准成本档：永续 0.08% / 现货 0.10%"),
+        ),
+    ))
+    return tuple(sections)
+
+
+def stress_row(row: dict[str, Any], label: str | None = None) -> tuple[str, ...]:
+    """成本档一行的表格单元（末两列是两条腿各自的已平仓笔数）。"""
+    return (
+        label or f"{row['cost_one_way']:.4%}", cr.fmt(row["cost_one_way"], 4, pct=True), cr.fmt(row["fee_spot_one_way"], 4, pct=True),
+        cr.fmt(row["total_return"], 2, pct=True), cr.fmt(row["ann_return"], 2, pct=True), cr.fmt(row["ann_vol"], 2, pct=True),
+        cr.fmt(row["sharpe"], 2), cr.fmt(row["max_drawdown"], 2, pct=True), cr.fmt(row["calmar"], 2),
+        str(row["n_trades_cta"]), str(row["n_trades_carry"]),
+    )
+
+
+def _clock(iso: str) -> str:
+    """ISO 时间串 → ``YYYY-MM-DD HH:MM``。"""
+    return iso[:16].replace("T", " ")
+
+
+def summary_markdown(summary: dict[str, Any], params: PortfolioParams) -> str:
+    data = summary["data"]
+    if summary.get("smoke"):
+        data_line = "**合成行情（冒烟测试，指标无实际意义）**"
+    else:
+        data_line = (
+            f"`{data['source']}`，永续 {data['n_perp_rows']:,} 行 / {data['n_perp_symbols']} 个合约，"
+            f"现货 {data['n_spot_rows']:,} 行 / {data['n_spot_symbols']} 个现货对"
+        )
+    window = summary["window"]
+    header = [
+        f"# {params.run_name} — 阶段五统一账户双支柱组合样本外报告",
+        "",
+        f"- run_id：`{params.run_id}`",
+        f"- 数据：{data_line}",
+        f"- 面板读取：{_clock(window['panel_start'])} ~ {_clock(window['panel_end'])} UTC；样本外窗口：{_clock(window['oos_start'])} ~ "
+        f"{_clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_months']} 次月初币池刷新）。样本外起点之前的数据只作预热",
+        f"- 规则：{summary['config_line']}",
+        f"- 成本：永续单边 {summary['cost']['fee_perp_one_way']:.3%}（两腿共用的常规调仓档）/ Carry 现货单边 "
+        f"{summary['cost']['fee_spot_one_way']:.3%}（压力测试永续 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
+    ]
+    if summary.get("maker_stress"):
+        row = summary["maker_stress"]
+        header.append(
+            f"- 小资金 Maker 调仓专项档：常规调仓永续 {row['cost_one_way']:.3%} / Carry 现货 {row['fee_spot_one_way']:.3%}，"
+            f"紧急平仓永续 {row['fee_taker_one_way']:.3%}（另跑一条完整账本）"
+        )
+    return cr.markdown_report(header, report_sections(summary, params))
+
+
+__all__ = [
+    "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "PortfolioLevel", "PortfolioParams", "REPORT_FILES",
+    "TOP_KEYS", "build_summary", "config_line", "load_portfolio_params", "report_sections", "run_phase5_portfolio",
+    "run_portfolio_level", "run_portfolio_levels", "save_outputs", "save_report", "stress_row", "summary_markdown", "yearly_table",
+]

@@ -1,0 +1,101 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段五支柱 A 受控实验 C2：p5_cta_c2_continuous
+# 构成：连续预测 + ±15% 惰性缓冲带 CTA + 180 天成熟主流币池（docs/PHASE5_DUAL_PILLAR_SPEC.md 2.2、第 5 节）。
+# 相对 C1（p5_cta_c1_mature_r2.yaml）只改规则模式：rules.mode: discrete → continuous，常数见 continuous 段。
+# 连续模式不再使用离散突破专用的几道开关，这里显式关掉以免误读：
+#   funding_crowd_guard（拥挤改由连续预测里的资金费率拥挤阻尼处理）、require_delta_confirm、min_er_20、
+#   max_extension_atr（效率改由效率阻尼处理）、partial_tp_r；k_atr / donchian_window / entry_score / exit_score 仍参与信号表计算，
+#   但连续模式不读它们。保留：cooldown_bars = 6（灾难止损后的同向冷静期）、vol_target_ann = 0.18（s_vol 与 Stage 2 同口径）、
+#   max_coin_weight = 0.25（w_max）、max_gross_leverage = 1.5（L_max）。
+# 核心检验问题：连续缓冲带能否相比 C1 进一步压低止损磨损、平滑曲线？
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase4_cta.py --config configs/cta/p5_cta_c2_continuous.yaml --run-id p5_cta_c2_continuous
+# ==============================================================================
+
+run:
+  name: p5_cta_c2_continuous
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、交易表、逐笔成交 fills.csv、币池、信号表），不入库
+  reports_dir: reports/cta       # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 阶段五：单笔 / 单币利润集中度审计
+
+data:
+  panel_dir: data/panel
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C1 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成面板起点到样本外起点的预热天数（覆盖 180 天上市门槛）
+
+universe:                        # 月度 Top 10 主流币币池（与 C1 逐字相同）
+  min_list_bars: 4320            # 上市满 180 天
+  adv_window_bars: 720
+  min_adv_usd: 100000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 与 C1 逐字相同：多尺度 TSMOM 得分 S 用的就是这张信号表
+  bar_hours: 4
+  min_bars_per_bar: 3
+  vol_window: 60
+  atr_window: 14
+  tsmom_lookbacks: [30, 90, 240]
+  donchian_window: 60
+  entry_score: 0.25
+  exit_score: 0.0
+  eps: 1.0e-8
+
+rules:                           # 连续模式：每个 4H 柱闭合时给每个合约一个连续目标权重，偏差超出缓冲带才调仓
+  mode: continuous               # C2：连续预测 + 惰性缓冲带（C1 缺省 discrete）
+  allow_short: true
+  k_atr: 4.0                     # 连续模式不读（灾难止损用 continuous.disaster_k_atr）
+  funding_crowd_guard: false     # 连续模式不读（拥挤由连续预测里的资金费率拥挤阻尼处理）
+  crowd_long_threshold: 0.0005
+  crowd_short_threshold: -0.0003
+  crowd_multiplier: 0.5
+  cooldown_bars: 6               # 灾难止损后的同向冷静期 6 根 4H 柱（24 小时）
+  require_delta_confirm: false   # 连续模式不读
+  min_er_20: null                # 连续模式不读（效率由连续预测里的效率阻尼处理）
+  max_extension_atr: null        # 连续模式不读
+  partial_tp_r: null             # 连续模式不读
+  partial_tp_frac: 0.5
+  move_stop_to_be: true
+
+continuous:                      # 连续模式的锁定常数（规格书 2.2；全部取缺省值，这里显式写出备查）
+  dead_zone: 0.15                # 得分死区：|S| ≤ 0.15 时预测为 0
+  ramp: 0.60                     # 线性斜坡：|S| 越过 0.15 + 0.60 后到满信度
+  er_scale: 0.25                 # 效率阻尼：er_20 / 0.25，截断到 [er_floor, 1]
+  er_floor: 0.40                 # 效率阻尼下限（er_20 缺失时也取它）
+  fund_damping: 0.50             # 资金费率拥挤阻尼：做多且 funding_last > +0.0005，或做空且 < -0.0003 时 ×0.5
+  vol_floor: 0.15                # 单币年化波动下限
+  coin_vol_target: 0.06          # 单币满信度年化波动预算 6%
+  buffer_rel: 0.15               # 惰性缓冲带：max(0.15 × |w_target|, 0.025) 之内不调仓
+  buffer_abs: 0.025
+  min_target_weight: 0.02        # 目标权重绝对值 < 2% 即清仓
+  disaster_k_atr: 6.0            # 灾难保护宽止损：6.0 × ATR_14 吊灯线
+
+sizing:                          # 与 C1 逐字相同（连续模式只读 max_coin_weight / max_gross_leverage / vol_*）
+  risk_per_trade: 0.008
+  max_coin_weight: 0.25          # w_max
+  max_gross_leverage: 1.5        # L_max
+  min_alloc_weight: 0.05
+  vol_target_ann: 0.18           # s_vol(t)：与 Stage 2 完全同口径
+  vol_lookback_days: 30
+  vol_min_days: 20
+  vol_scale_min: 0.25
+  vol_scale_max: 1.0
+
+engine:
+  stale_hours: 24
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 阶段五：小资金 Maker 调仓专项档
+    fee_one_way: 0.0003          # 常规调仓（新开 / 加仓 / 减仓 / 清仓）永续单边 0.03%
+    fee_taker_one_way: 0.0008    # 灾难止损 / 缺线强平 0.08%（Taker）

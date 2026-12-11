@@ -1,0 +1,83 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段五支柱 A 受控实验 C1：p5_cta_c1_mature_r2
+# 构成：离散突破 CTA R2（p4s2_cta_r2_micro.yaml）+ 180 天成熟主流币池（docs/PHASE5_DUAL_PILLAR_SPEC.md 2.1、第 5 节）。
+# 相对 R2 只改一项规则：universe.min_list_bars 720（30 天）→ 4320（180 天）；其余常数逐字相同。
+# 核心检验问题：剔除 MYX 等上市 180 天内的次新妖币后，离散 R2 的真实底色是多少？
+# 另开两项阶段五诊断（不改任何交易规则）：利润集中度审计 run.audit_concentration、小资金 Maker 调仓专项档 cost.maker。
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase4_cta.py --config configs/cta/p5_cta_c1_mature_r2.yaml --run-id p5_cta_c1_mature_r2
+# ==============================================================================
+
+run:
+  name: p5_cta_c1_mature_r2
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、交易表、币池、信号表、vol_scale_history.csv），不入库
+  reports_dir: reports/cta       # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 阶段五：单笔 / 单币利润集中度审计（汇总多一个顶层键 concentration）
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 Stage 1 / Stage 2 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成面板起点到样本外起点的预热天数（覆盖 180 天上市门槛）
+
+universe:                        # 月度 Top 10 主流币币池
+  min_list_bars: 4320            # C1：上市满 180 天（R2 为 720 = 30 天）
+  adv_window_bars: 720
+  min_adv_usd: 100000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 与 R2 逐字相同
+  bar_hours: 4
+  min_bars_per_bar: 3
+  vol_window: 60
+  atr_window: 14
+  tsmom_lookbacks: [30, 90, 240]
+  donchian_window: 60
+  entry_score: 0.25
+  exit_score: 0.0
+  eps: 1.0e-8
+
+rules:                           # 开仓 / 移动止损 / 退出（与 R2 逐字相同；mode 缺省即 discrete）
+  allow_short: true
+  k_atr: 4.0
+  funding_crowd_guard: true
+  crowd_long_threshold: 0.0005
+  crowd_short_threshold: -0.0003
+  crowd_multiplier: 0.0          # R2：命中拥挤阈值直接跳过该笔开仓
+  cooldown_bars: 6
+  require_delta_confirm: true    # R2：做多要求 delta_ratio > 0，做空要求 delta_ratio < 0
+  min_er_20: 0.20                # R2：20 根 4H 柱考夫曼效率比 ≥ 0.20 才允许开仓
+  max_extension_atr: 3.5         # R2：做多 dist_ema20_atr ≤ 3.5，做空 dist_ema20_atr ≥ -3.5（防追高）
+  partial_tp_r: null             # 分批止盈关闭
+  partial_tp_frac: 0.5
+  move_stop_to_be: true
+
+sizing:                          # 与 R2 逐字相同
+  risk_per_trade: 0.008
+  max_coin_weight: 0.25
+  max_gross_leverage: 1.5
+  min_alloc_weight: 0.05
+  vol_target_ann: 0.18
+  vol_lookback_days: 30
+  vol_min_days: 20
+  vol_scale_min: 0.25
+  vol_scale_max: 1.0
+
+engine:
+  stale_hours: 24
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 阶段五：小资金 Maker 调仓专项档（规格书第 5 节）
+    fee_one_way: 0.0003          # 常规调仓（新开仓 / 趋势衰减平仓）永续单边 0.03%
+    fee_taker_one_way: 0.0008    # 止损 / 缺线强平等紧急平仓 0.08%（Taker）

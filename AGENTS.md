@@ -24,12 +24,14 @@
 | 层 | 位置 | 约定 |
 | :--- | :--- | :--- |
 | **锁定的共享底座** | `src/data/`（数据接入、面板、宏观日线）、`src/judge/`（币池、标签、切分、组合、账本、指标）、`configs/base.yaml`、`tests/test_anti_leakage.py` | 两个分支共用的数据与裁判口径。**一期验收后锁定，任何分支的迭代任务都禁止修改其逻辑**；如发现真实 Bug，必须先向研发团队说明原因并获批后再改 |
-| **分支一 · 纯规则 CTA** | `src/cta/`、`configs/cta/`、`scripts/run_phase4_cta.py`、`scripts/compare_cta.py`、`reports/cta/` | 可按任务书迭代，但规则常数只能来自锁定配置，全部实验必须经共享底座输出统一口径的样本外指标 |
+| **分支一 · 纯规则 CTA** | `src/cta/`、`configs/cta/`、`scripts/run_phase4_cta.py`、`scripts/compare_cta.py`、`reports/cta/` | 可按任务书迭代，但规则常数只能来自锁定配置，全部实验必须经共享底座输出统一口径的样本外指标。阶段五起含两种模式：离散突破 CTA 与连续预测 + 惰性缓冲带 CTA（`rules.mode`，默认 `discrete`，默认模式下 Stage 1 / Stage 2 结果逐字节不变） |
 | **分支二 · AI Meta-Labeling / 体制识别** | `src/meta_ai/`、`configs/meta_ai/`、`reports/meta_ai/`（预留） | 策略设计、标签定义与验收口径由研发团队拍板后再实现 |
+| **支柱 B · 期现资金费率套利（阶段五新增，研发团队批准）** | `src/carry/`、`configs/carry/`、`configs/spot.yaml`、`scripts/build_spot.py`、`scripts/run_phase5_carry.py`、`reports/carry/`、`reports/health/spot_health/` | 独立模块：现货 1H 数据接入与面板构建（`data/spot_panel/`）+ Delta 中性期现套利单支柱引擎。只依赖共享底座，不得导入任何策略分支；规则常数只能来自锁定配置 |
+| **统一账户组合层（阶段五新增，研发团队批准）** | `src/portfolio/`、`configs/portfolio/`、`scripts/run_phase5_portfolio.py`、`scripts/compare_phase5.py`、`reports/portfolio/` | 顶层组合账本：在同一份现金与保证金池里逐小时联合回放各支柱，可调用 `src/cta/` 与 `src/carry/`（经 AST 静态测试锁定）；横向对比只读已落盘的汇总，不重跑、不调参 |
 | **归档区（只读）** | `archive/route_a_xs/` | 只留路线 A 的完整日志、旧规格书与任务书、两份最终对比矩阵。不得在此新增或改写文件来“复活”路线 A，回看代码请用 Tag `archive/route-a-final` |
 
 - **双分支对照铁律**：两个分支必须共用同一份数据面板（`configs/base.yaml`）、同一套锁定裁判口径（`src/judge/` 的指标定义、成本压力测试与 Purged 切分）与同一个样本外窗口做对照；**AI 分支必须在同一成本档、同一窗口上显著跑赢纯规则分支，才允许胜出**，否则以纯规则分支为准。禁止给某一个分支单独更换数据口径、成本假设或评估窗口。
-- **分支隔离**：`src/cta/` 与 `src/meta_ai/` 只能依赖共享底座，彼此不得互相导入；任一分支的配置里不得出现 `macro` 段或任何改写数据口径的键。
+- **分支隔离**：`src/cta/`、`src/carry/`、`src/meta_ai/` 三者都只能依赖共享底座，彼此不得互相导入；只有 `src/portfolio/` 可以调用 `src/cta/` 与 `src/carry/`（`src/portfolio/` 不得导入 `src/meta_ai/`）。任一分支的配置里不得出现 `macro` 段或任何改写数据口径的键。
 - **裁判层与数据层防泄露闸门不随分支降级**：共享底座的任何改动都要过 `tests/test_anti_leakage.py`，各分支另在自己的测试文件里对信号与撮合链路做扰动测试。
 
 ---

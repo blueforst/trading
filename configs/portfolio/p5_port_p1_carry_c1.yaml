@@ -1,0 +1,120 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段五统一账户双支柱受控实验 P1：p5_port_p1_carry_c1
+# 构成：同一现金与保证金池里联合回放「Carry（最多 5 对 × 9% = 45% 现货）+ 离散成熟 CTA（C1）」
+#       （docs/PHASE5_DUAL_PILLAR_SPEC.md 第 4 节、第 5 节）。
+# cta 段与 C1（configs/cta/p5_cta_c1_mature_r2.yaml）只差一项：sizing.max_gross_leverage 1.5 → 1.0（cta_max_gross_leverage）；
+# carry 段与 Y1（configs/carry/p5_carry_y1_baseline.yaml）只差两项：pair_spot_weight 0.12 → 0.09、
+# max_total_spot_weight 0.60 → 0.45。其余常数逐字相同（tests/test_phase5_portfolio.py 核对）。
+# 核心检验问题：闲置保证金盘活后，双支柱能否在 2024 牛 / 2025 震荡 / 2026 熊全周期互补？
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase5_portfolio.py --config configs/portfolio/p5_port_p1_carry_c1.yaml --run-id p5_port_p1_carry_c1
+# ==============================================================================
+
+run:
+  name: p5_port_p1_carry_c1
+  seed: 42
+  output_dir: outputs            # 全部明细（账户逐小时账本、两条腿的逐笔记录与成交明细、币池截面），不入库
+  reports_dir: reports/portfolio  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 两支柱各自的利润集中度审计
+
+data:                            # 两条腿共用的面板路径与窗口
+  panel_dir: data/panel
+  spot_panel_dir: data/spot_panel
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C1 / C2 / Y1 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成行情起点到样本外起点的预热天数
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cta:                             # CTA 腿 = C1（离散突破 R2 + 180 天成熟币池），只把总杠杆上限改成 1.0
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 100000000
+    top_n: 10
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    vol_window: 60
+    atr_window: 14
+    tsmom_lookbacks: [30, 90, 240]
+    donchian_window: 60
+    entry_score: 0.25
+    exit_score: 0.0
+    eps: 1.0e-8
+  rules:                         # 与 C1 逐字相同（mode 缺省即 discrete）
+    allow_short: true
+    k_atr: 4.0
+    funding_crowd_guard: true
+    crowd_long_threshold: 0.0005
+    crowd_short_threshold: -0.0003
+    crowd_multiplier: 0.0
+    cooldown_bars: 6
+    require_delta_confirm: true
+    min_er_20: 0.20
+    max_extension_atr: 3.5
+    partial_tp_r: null
+    partial_tp_frac: 0.5
+    move_stop_to_be: true
+  sizing:
+    risk_per_trade: 0.008
+    max_coin_weight: 0.25
+    max_gross_leverage: 1.0      # P1：CTA 总分配名义杠杆上限 cta_max_gross_leverage = 1.0（单支柱 C1 为 1.5）
+    min_alloc_weight: 0.05
+    vol_target_ann: 0.18
+    vol_lookback_days: 30
+    vol_min_days: 20
+    vol_scale_min: 0.25
+    vol_scale_max: 1.0
+  engine:
+    stale_hours: 24
+    initial_equity: 1.0          # 两条腿共用的初始净值（与 carry.account.initial_equity 相同）
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+
+carry:                           # Carry 腿 = Y1 的套利池与规则，只把现货配额改成 5 × 9% = 45%
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000
+    min_spot_adv_usd: 20000000
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.0010
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.09       # P1：单配对目标现货权重 9%（单支柱 Y1 为 12%）
+    max_total_spot_weight: 0.45  # P1：最高占用 45% 资金买现货（单支柱 Y1 为 60%）
+  account:                       # 账户级资金与保证金闸门（统一账户）
+    initial_equity: 1.0
+    max_futures_leverage: 2.2    # 账户全部永续名义 ≤ 2.2 × Futures_Equity
+    margin_ratio_floor: 0.30     # 盘后期货保证金率 < 30% → 下一小时开盘把全部 Carry 配对减半
+
+cost:                            # 两条腿共用：CTA 单边 = 永续单边；Carry 现货单边 = 1.25 × 永续单边
+  fee_perp_one_way: 0.0008
+  spot_fee_multiple: 1.25
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 调仓专项档（规格书第 5 节）：两腿的常规调仓与紧急平仓分别给定
+    perp_one_way: 0.0003         # 常规调仓永续 0.03%（CTA 与 Carry 永续腿）
+    spot_one_way: 0.00075        # 常规调仓 Carry 现货 0.075%
+    perp_taker_one_way: 0.0008   # 紧急平仓永续 0.08%（Taker）
+    spot_taker_one_way: 0.0010   # 紧急平仓 Carry 现货 0.10%（Taker）

@@ -15,6 +15,15 @@ Stage 2（docs/PHASE4_STAGE2_SPEC.md）
 * Stage 2 的规则与诊断只在**确有启用**时才写进汇总（顶层键 ``stage2``、报告里的“Stage 2 规则与诊断”小节），
   三份 Stage 1 配置的汇总文件因此逐字节不变。
 
+阶段五（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 2 节）——全部是可选项，不配置就不出现，旧配置的汇总与快照逐字节不变
+------------------------------------------------------------------------------------------------
+* ``rules.mode: continuous`` + ``continuous`` 配置段：连续预测 + 惰性缓冲带 CTA（:mod:`src.cta.continuous`），
+  汇总多出顶层键 ``phase5``（决策点计数），``outputs/`` 另存逐笔成交明细 ``fills.csv``；
+* ``cost.maker``：小资金 Maker 调仓专项档（常规调仓按 Maker 费率、止损 / 缺线强平按 Taker 费率，整条账本独立重跑），
+  汇总多出顶层键 ``maker_stress``；
+* ``run.audit_concentration: true``：单笔 / 单币利润集中度审计，汇总多出顶层键 ``concentration``；
+* :func:`prepare_cta_inputs` 把“币池 → 信号 → 1H 行情”单独拆出，统一账户组合层（``src/portfolio/``）与这里共用同一份输入。
+
 统计口径
 --------
 * 绩效指标（年化、夏普、回撤、Calmar）都在**日权益序列**（UTC 每日 23:00）上计算，定义与裁判层一致，每年按 365 天年化；
@@ -47,15 +56,18 @@ from ..data.synthetic import make_synthetic_panel
 from ..judge import backtester as bt
 from ..judge import universe as un
 from . import backtester as cta
-from .signals import SignalParams, compute_signals
+from .continuous import ContinuousParams
+from .signals import SignalParams, compute_signals, is_valid_bar
 from .universe import month_starts, monthly_pools, pool_members
 
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE4_CTA_SPEC.md 0）
 STAGE2_SHARPE_FLOOR = 1.0  # Stage 2 立项参考线：纯规则 Stage 1 基线净夏普 ≥ 1.0 且逻辑稳健
 MAX_DRAWDOWN_FLOOR = -0.20
 SMOKE_SYMBOLS = 40
-SMOKE_HOURS = 24 * 200
+SMOKE_OOS_DAYS = 138  # 冒烟模式样本外窗口的天数；合成面板长度 = 预热天数 + 138 天（Stage 1 / Stage 2 的 62 + 138 = 200 天，不变）
 TOP_SYMBOLS = 10  # 逐币贡献表列出的交易最频繁合约数
+FILLS_FILE = "fills.csv"  # 连续模式（阶段五）另存的逐笔成交明细
+PHASE5_KEYS: tuple[str, ...] = ("continuous", "maker_cost", "audit_concentration")  # 阶段五的可选字段（未启用时不写进配置快照）
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 DETAIL_FILES: tuple[str, ...] = ("hourly_ledger.csv", "daily_nav.csv", "trades.csv", "stop_history.csv", "monthly_pools.csv", "signals_4h.parquet")
 VOL_HISTORY_FILE = "vol_scale_history.csv"  # 启用波动率目标缩放时另存的逐决策点 s_vol(t)
@@ -81,6 +93,18 @@ LEG_KEYS: tuple[str, ...] = (
 # 配置
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
+class MakerCost:
+    """小资金 Maker 调仓专项档（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）：常规调仓永续 0.03%，止损 / 缺线强平 0.08%（Taker）。"""
+
+    fee_one_way: float = 0.0003
+    fee_taker_one_way: float = 0.0008
+
+    def __post_init__(self) -> None:
+        if min(self.fee_one_way, self.fee_taker_one_way) < 0:
+            raise ValueError("Maker 专项档的费率必须 >= 0")
+
+
+@dataclass(frozen=True)
 class CtaParams:
     run_id: str
     run_name: str
@@ -99,6 +123,9 @@ class CtaParams:
     sizing: cta.SizingParams
     engine: cta.EngineParams
     cost: bt.CostParams
+    continuous: ContinuousParams | None = None  # 阶段五：连续模式的常数（仅 rules.mode == "continuous" 时使用）
+    maker_cost: MakerCost | None = None  # 阶段五：小资金 Maker 调仓专项档；None = 不跑
+    audit_concentration: bool = False  # 阶段五：是否输出单笔 / 单币利润集中度审计
 
     @property
     def n_months(self) -> int:
@@ -157,6 +184,13 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
     if not panel_start <= oos_start <= oos_end <= panel_end:
         raise ValueError("需要 data.start <= data.oos_start <= data.oos_end <= data.end")
     name = str(run.get("name", "p4_cta"))
+    rules = cta.RuleParams(**_section(cta.RuleParams, cfg.get("rules")))
+    continuous_mapping = cfg.get("continuous")  # 阶段五：连续模式的常数（缺省即锁定值）
+    if rules.mode != "continuous" and continuous_mapping is not None:
+        raise ValueError("rules.mode 不是 continuous 时不应出现 continuous 配置段")
+    cost_mapping, maker = dict(cfg.get("cost") or {}), None
+    if "maker" in cost_mapping:  # 阶段五：小资金 Maker 调仓专项档
+        maker = cost_mapping.pop("maker")
     return CtaParams(
         run_id=run_id or f"{name}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}",
         run_name=name,
@@ -171,20 +205,28 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
         smoke_warmup_days=int(data.get("smoke_warmup_days", 62)),
         universe=un.UniverseParams(**_section(un.UniverseParams, cfg.get("universe"))),
         signals=SignalParams(**_section(SignalParams, cfg.get("signals"))),
-        rules=cta.RuleParams(**_section(cta.RuleParams, cfg.get("rules"))),
+        rules=rules,
         sizing=cta.SizingParams(**_section(cta.SizingParams, cfg.get("sizing"))),
         engine=cta.EngineParams(**_section(cta.EngineParams, cfg.get("engine"))),
-        cost=bt.CostParams(**_section(bt.CostParams, cfg.get("cost"))),
+        cost=bt.CostParams(**_section(bt.CostParams, cost_mapping)),
+        continuous=ContinuousParams(**_section(ContinuousParams, continuous_mapping)) if rules.mode == "continuous" else None,
+        maker_cost=MakerCost(**_section(MakerCost, maker)) if maker else None,
+        audit_concentration=bool(run.get("audit_concentration", False)),
     )
 
 
 def config_line(params: CtaParams) -> str:
     """关键规则摘要，如 ``4H · Top 10 · 多空 · 吊灯 3.0×ATR · 防拥挤关``；启用波动率目标时另附目标波动。"""
-    guard = f"防拥挤开（×{params.rules.crowd_multiplier:g}）" if params.rules.funding_crowd_guard else "防拥挤关"
-    line = (
-        f"{params.signals.bar_hours}H · Top {params.universe.top_n} · {'多空' if params.rules.allow_short else '纯多头'}"
-        f" · 吊灯 {params.rules.k_atr:g}×ATR · {guard}"
-    )
+    direction = "多空" if params.rules.allow_short else "纯多头"
+    if params.rules.mode == "continuous":  # 阶段五：连续预测 + 惰性缓冲带
+        cont = params.continuous or ContinuousParams()
+        line = (
+            f"{params.signals.bar_hours}H · Top {params.universe.top_n} · {direction} · 连续预测 + 惰性缓冲带 "
+            f"±{cont.buffer_rel:.0%} · 灾难止损 {cont.disaster_k_atr:g}×ATR"
+        )
+    else:
+        guard = f"防拥挤开（×{params.rules.crowd_multiplier:g}）" if params.rules.funding_crowd_guard else "防拥挤关"
+        line = f"{params.signals.bar_hours}H · Top {params.universe.top_n} · {direction} · 吊灯 {params.rules.k_atr:g}×ATR · {guard}"
     if params.sizing.vol_target_ann is not None:
         line += f" · 目标波动 {params.sizing.vol_target_ann:g}"
     return line
@@ -405,6 +447,144 @@ def pool_history(pools: pl.DataFrame) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------------------
+# 阶段五：输入复用与单笔 / 单币利润集中度审计
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CtaInputs:
+    """月度币池、4H 信号表与样本外窗口的 1H 行情（币池成员与参照合约）。"""
+
+    pools: pl.DataFrame
+    members: dict[datetime, list[str]]
+    signals: pl.DataFrame
+    bars: cta.HourlyBars
+    btc_bars: cta.HourlyBars
+    btc_ret: pl.DataFrame
+
+
+def prepare_pools(panel: pl.DataFrame, params: CtaParams) -> tuple[pl.DataFrame, dict[datetime, list[str]]]:
+    """月度币池截面与 ``month_start -> 当月成员``。"""
+    pools = monthly_pools(panel, params.oos_start, params.oos_end, params.universe)
+    return pools, pool_members(pools)
+
+
+def prepare_market(
+    panel: pl.DataFrame, params: CtaParams, members: dict[datetime, list[str]]
+) -> tuple[pl.DataFrame, cta.HourlyBars, cta.HourlyBars, pl.DataFrame]:
+    """4H 信号表与样本外窗口的 1H 行情：``(signals, 币池成员与参照合约的行情, 参照合约的行情, 参照合约日收益)``。"""
+    signals = compute_signals(panel, params.signals)
+    symbols = sorted({*({symbol for group in members.values() for symbol in group}), params.engine.btc_symbol})
+    return (
+        signals,
+        cta.build_hourly_bars(panel, symbols, params.oos_start, params.oos_end),
+        cta.build_hourly_bars(panel, [params.engine.btc_symbol], params.oos_start, params.oos_end),
+        cta.btc_daily_returns(panel, params.engine.btc_symbol, params.oos_start, params.oos_end),
+    )
+
+
+def prepare_cta_inputs(panel: pl.DataFrame, params: CtaParams, *, console: Console | None = None) -> CtaInputs:
+    """面板 → :class:`CtaInputs`。统一账户组合层（``src/portfolio/``）也走这里，保证与单支柱 CTA 用的是同一份币池与行情。"""
+    pools, members = prepare_pools(panel, params)
+    if console is not None:
+        sizes = pl.Series([len(group) for group in members.values()], dtype=pl.Int32) if members else pl.Series([], dtype=pl.Int32)
+        console.print(
+            f"      币池成员数 最少 {sizes.min()} / 中位数 {sizes.median()} / 最多 {sizes.max()}，"
+            f"窗口内共出现 {pools['symbol'].n_unique() if pools.height else 0} 个合约"
+        )
+        console.print(f"      {params.signals.bar_hours}H 信号（ATR、TSMOM、Donchian、funding_last）...")
+    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members)
+    return CtaInputs(pools=pools, members=members, signals=signals, bars=bars, btc_bars=btc_bars, btc_ret=btc_ret)
+
+
+def listing_table(panel: pl.DataFrame) -> pl.DataFrame:
+    """各合约首根有效 1H K 线的时间 ``(symbol, first_ts)``，供集中度审计计算开仓时距上市天数。"""
+    return panel.filter(is_valid_bar()).group_by("symbol").agg(pl.col("timestamp").min().alias("first_ts"))
+
+
+def concentration_audit(trades: pl.DataFrame, *, listing: pl.DataFrame | None = None, top: int = TOP_SYMBOLS) -> dict[str, Any]:
+    """单笔 / 单币利润集中度审计（阶段五）：按**全部**已平仓交易汇总每个合约的净损益，另列净损益最大的几笔。
+
+    ``share_of_net`` = 该合约（或该笔）的净损益 / 全部已平仓净损益（合计不为正时为 None）；
+    ``share_of_gross_profit`` = 该合约的净损益 / 各合约净损益中正部分的合计。``listing`` 是 :func:`listing_table` 的输出，
+    给出时另报开仓时距首根 K 线天数的最小值 / 中位数，用来核对“剔除 180 天内次新币”是否生效。
+    与 ``src/carry/pipeline.py`` 的同名函数同构（分支隔离，两边各自实现，输出结构由 ``tests/test_phase5_*`` 对照）。
+    """
+    empty: dict[str, Any] = {
+        "n_symbols": 0, "n_trades": 0, "sum_net_pnl": 0.0, "gross_profit": 0.0, "gross_loss": 0.0, "top_symbol": None,
+        "top5_symbols_share_of_gross_profit": None, "top_trade": None, "top5_trades_share_of_net": None, "top_symbols": [],
+        "top_trades": [], "min_listing_days_at_entry": None, "median_listing_days_at_entry": None,
+    }
+    closed = closed_trades(trades)
+    if closed.height == 0:
+        return empty
+    total_net = float(closed["net_pnl"].sum())
+    share = pl.when(pl.lit(total_net) > 0.0).then(pl.col("net_pnl") / pl.lit(total_net)).otherwise(None)
+    by_symbol = closed.group_by("symbol").agg(
+        n_trades=pl.len(),
+        sum_price_pnl=pl.col("price_pnl").sum(),
+        sum_funding_pnl=pl.col("funding_pnl").sum(),
+        sum_fees=pl.col("fee_open").sum() + pl.col("fee_exit").sum(),
+        sum_net_pnl=pl.col("net_pnl").sum(),
+        win_rate=(pl.col("net_pnl") > 0).mean(),
+        avg_holding_hours=pl.col("holding_hours").mean(),
+        avg_weight=pl.col("weight").mean(),
+        n_exit_stop=(pl.col("exit_reason") == cta.EXIT_STOP).sum(),
+    ).sort(["sum_net_pnl", "symbol"], descending=[True, False])
+    nets = by_symbol["sum_net_pnl"].to_numpy().astype(float)
+    gross_profit = float(nets[nets > 0].sum())
+    top_symbol = by_symbol.row(0, named=True)
+    listing_days = pl.Series("_days", [], dtype=pl.Float64)
+    if listing is not None and listing.height:
+        joined = closed.select("symbol", "entry_time").join(listing.rename({"first_ts": "_first"}), on="symbol", how="inner")
+        if joined.height:  # 开仓时距首根 K 线的天数，按 (symbol, entry_time) 贴回每笔交易
+            days = joined.with_columns(((pl.col("entry_time") - pl.col("_first")).dt.total_hours() / 24.0).alias("listing_days")).drop("_first")
+            listing_days = days["listing_days"]
+            closed = closed.join(days, on=["symbol", "entry_time"], how="left")
+    top_trades = (
+        closed.with_columns(share.alias("share_of_net"))
+        .select(
+            "symbol", "side", "signal_time", "entry_time", "exit_time", "exit_reason", "holding_hours", "weight", "net_pnl",
+            "share_of_net", *(["listing_days"] if "listing_days" in closed.columns else []),
+        )
+        .sort("net_pnl", descending=True)
+        .head(top)
+    )
+    top5_trades = float(top_trades["net_pnl"].head(5).sum())
+    return {
+        "n_symbols": int(by_symbol.height),
+        "n_trades": int(closed.height),
+        "sum_net_pnl": total_net,
+        "gross_profit": gross_profit,
+        "gross_loss": float(nets[nets < 0].sum()),
+        "top_symbol": {
+            "symbol": top_symbol["symbol"], "sum_net_pnl": float(top_symbol["sum_net_pnl"]), "n_trades": int(top_symbol["n_trades"]),
+            "share_of_net": float(top_symbol["sum_net_pnl"]) / total_net if total_net > 0.0 else None,
+            "share_of_gross_profit": float(top_symbol["sum_net_pnl"]) / gross_profit if gross_profit > 0.0 else None,
+        },
+        "top5_symbols_share_of_gross_profit": float(nets[:5].sum()) / gross_profit if gross_profit > 0.0 else None,
+        "top_trade": top_trades.row(0, named=True),
+        "top5_trades_share_of_net": top5_trades / total_net if total_net > 0.0 else None,
+        "top_symbols": by_symbol.head(top).to_dicts(),
+        "top_trades": top_trades.to_dicts(),
+        "min_listing_days_at_entry": _finite(listing_days.min()) if listing_days.len() else None,
+        "median_listing_days_at_entry": _median(listing_days) if listing_days.len() else None,
+    }
+
+
+def phase5_summary(params: CtaParams, result: cta.EngineResult) -> dict[str, Any]:
+    """连续模式（阶段五）的常数与决策点计数（基准成本档）。"""
+    counts = dict(result.counts) if result.counts else {}
+    closed = (counts["n_disaster_stops"] + counts["n_stale_closes"] + counts["n_flat_closes"] + counts["n_flips"])
+    return {
+        "params": asdict(params.continuous or ContinuousParams()),
+        "counts": counts,
+        "in_buffer_share": counts["n_in_buffer"] / counts["n_decisions"] if counts.get("n_decisions") else None,  # 缓冲带内不动的占比
+        "stop_share_of_episodes": counts["n_disaster_stops"] / closed if closed else None,  # 灾难止损离场占已结束持仓段的比例
+        "n_expired_opens": int(result.n_expired_opens),
+        "n_fills": int(result.fills.height) if result.fills is not None else 0,
+    }
+
+
+# --------------------------------------------------------------------------------------
 # Stage 2：规则与诊断（只在确有启用时才进入汇总）
 # --------------------------------------------------------------------------------------
 def stage2_summary(
@@ -479,40 +659,62 @@ class _LevelResult:
     btc_metrics: dict[str, Any]
 
 
+def _run_level(
+    bars: cta.HourlyBars, btc_bars: cta.HourlyBars, signals: pl.DataFrame, members: dict[datetime, list[str]],
+    btc_ret: pl.DataFrame, params: CtaParams, cost: float, *, fee_taker: float | None = None,
+    entry_multipliers: dict[tuple[str, int, str], float] | None = None,
+) -> _LevelResult:
+    """某一档费率下的一遍完整账本（CTA + BTC 买入持有参照）及其绩效指标。``fee_taker`` 是紧急平仓的费率（Maker 专项档）。"""
+    result = cta.run_engine(
+        bars, signals, members, params.rules, params.sizing, params.engine, cost,
+        bar_hours=params.signals.bar_hours, entry_score=params.signals.entry_score, exit_score=params.signals.exit_score,
+        entry_multipliers=entry_multipliers, fee_taker=fee_taker, continuous=params.continuous,
+    )
+    btc = cta.run_buy_and_hold(btc_bars, cost, initial_equity=params.engine.initial_equity)
+    btc_dates, btc_daily = cta.daily_equity(bars.timestamps, btc["equity"])
+    return _LevelResult(
+        cost=cost,
+        result=result,
+        metrics=cta.evaluate(result, btc_ret, periods_per_year=params.engine.periods_per_year),
+        btc=btc,
+        btc_metrics=cta.performance(
+            btc_dates, btc_daily, initial_equity=params.engine.initial_equity, periods_per_year=params.engine.periods_per_year
+        ),
+    )
+
+
 def _evaluate_levels(
     bars: cta.HourlyBars, btc_bars: cta.HourlyBars, signals: pl.DataFrame, members: dict[datetime, list[str]],
     btc_ret: pl.DataFrame, params: CtaParams, entry_multipliers: dict[tuple[str, int, str], float] | None = None
 ) -> dict[float, _LevelResult]:
     """四档成本各跑一遍完整账本（费用会影响权益，进而影响之后的定仓，所以每档独立推进而不是线性折算）。"""
-    timestamps = bars.timestamps
-    out: dict[float, _LevelResult] = {}
-    for cost in params.cost.all_levels:
-        result = cta.run_engine(
-            bars, signals, members, params.rules, params.sizing, params.engine, cost,
-            bar_hours=params.signals.bar_hours, entry_score=params.signals.entry_score, exit_score=params.signals.exit_score,
-            entry_multipliers=entry_multipliers,
-        )
-        btc = cta.run_buy_and_hold(btc_bars, cost, initial_equity=params.engine.initial_equity)
-        btc_dates, btc_daily = cta.daily_equity(timestamps, btc["equity"])
-        out[cost] = _LevelResult(
-            cost=cost,
-            result=result,
-            metrics=cta.evaluate(result, btc_ret, periods_per_year=params.engine.periods_per_year),
-            btc=btc,
-            btc_metrics=cta.performance(
-                btc_dates, btc_daily, initial_equity=params.engine.initial_equity, periods_per_year=params.engine.periods_per_year
-            ),
-        )
-    return out
+    return {
+        cost: _run_level(bars, btc_bars, signals, members, btc_ret, params, cost, entry_multipliers=entry_multipliers)
+        for cost in params.cost.all_levels
+    }
+
+
+def _maker_level(
+    bars: cta.HourlyBars, btc_bars: cta.HourlyBars, signals: pl.DataFrame, members: dict[datetime, list[str]],
+    btc_ret: pl.DataFrame, params: CtaParams, entry_multipliers: dict[tuple[str, int, str], float] | None = None
+) -> _LevelResult | None:
+    """小资金 Maker 调仓专项档（阶段五；``cost.maker`` 配置了才跑）：常规调仓按 Maker 费率、紧急平仓按 Taker 费率，整条账本独立重跑。"""
+    maker = params.maker_cost
+    if maker is None:
+        return None
+    return _run_level(bars, btc_bars, signals, members, btc_ret, params, maker.fee_one_way, fee_taker=maker.fee_taker_one_way,
+                      entry_multipliers=entry_multipliers)
 
 
 def build_summary(
     params: CtaParams, pools: pl.DataFrame, levels: dict[float, _LevelResult], data_info: dict[str, Any], elapsed_sec: float,
-    entry_multipliers: pl.DataFrame | None = None,
+    entry_multipliers: pl.DataFrame | None = None, *, maker: _LevelResult | None = None, listing: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。
 
     ``entry_multipliers`` 是外部入场权重乘数表；任何 Stage 2 规则启用时汇总多一个顶层键 ``stage2``，否则键集与 Stage 1 相同。
+    阶段五的可选项同理，未启用时键集不变：``maker``（Maker 专项档账本）给出时多一个 ``maker_stress``，
+    ``params.audit_concentration`` 时多一个 ``concentration``，``rules.mode == "continuous"`` 时多一个 ``phase5``。
     """
     base = levels[params.cost.fee_one_way]
     trades = base.result.trades
@@ -590,6 +792,30 @@ def build_summary(
     }
     if stage2_enabled(params, entry_multipliers):
         summary["stage2"] = stage2_summary(params, base.result, trades, entry_multipliers)
+    if params.audit_concentration:  # 阶段五的可选项：未启用时键集与 Stage 1 / Stage 2 相同
+        summary["concentration"] = concentration_audit(trades, listing=listing)
+    if params.rules.mode == "continuous":
+        summary["phase5"] = phase5_summary(params, base.result)
+    if maker is not None:
+        maker_cost = params.maker_cost
+        closed = closed_trades(maker.result.trades)
+        summary["maker_stress"] = {
+            "fee_one_way": maker.cost,
+            "fee_taker_one_way": maker_cost.fee_taker_one_way if maker_cost else maker.cost,
+            **{key: maker.metrics.get(key) for key in PERFORMANCE_KEYS},
+            "n_trades": closed.height,
+            "sum_fees": float(closed["fee_open"].sum() + closed["fee_exit"].sum()) if closed.height else 0.0,
+            "sum_funding_pnl": float(closed["funding_pnl"].sum()) if closed.height else 0.0,
+            "sum_net_pnl": float(closed["net_pnl"].sum()) if closed.height else 0.0,
+        }
+    if params.maker_cost is not None or params.audit_concentration:  # 阶段五：账本口径的累计流量（含期末未平仓的仓位）
+        summary["flows"] = {
+            "sum_realized_pnl": float(ledger["realized_pnl"].sum()),
+            "sum_funding_pnl": float(ledger["funding_pnl"].sum()),
+            "sum_fees": float(ledger["fees"].sum()),
+            "sum_traded_notional": float(ledger["traded_notional"].sum()),
+            "unrealized_end": float(ledger["unrealized"][-1]),
+        }
     return summary
 
 
@@ -634,10 +860,14 @@ def _yamlable(obj: Any) -> Any:
 def _write_summary_files(folder: Path, params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
     """写运行汇总的三个文件（入库的 ``reports/cta/<run_id>/`` 与本地产物目录共用同一份）。"""
     folder.mkdir(parents=True, exist_ok=True)
+    resolved = _yamlable(asdict(params))
+    for key in PHASE5_KEYS:  # 阶段五的可选字段未启用时不写进快照，Stage 1 / Stage 2 配置的 config_snapshot.yaml 逐字节不变
+        if key in resolved and not resolved[key]:
+            del resolved[key]
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数",
         "config": _yamlable(cfg),
-        "resolved": _yamlable(asdict(params)),
+        "resolved": resolved,
         "acceptance": summary["acceptance"],
     }
     (folder / "config_snapshot.yaml").write_text(
@@ -667,6 +897,8 @@ def save_outputs(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]
     nav.write_csv(out_dir / "daily_nav.csv")
     base.result.trades.write_csv(out_dir / "trades.csv")
     base.result.stops.write_csv(out_dir / "stop_history.csv")
+    if base.result.fills is not None and base.result.fills.height:  # 连续模式（阶段五）：另存逐笔成交明细
+        base.result.fills.write_csv(out_dir / FILLS_FILE)
     if base.result.vol_history.height:  # 启用波动率目标缩放：另存逐决策点的 s_vol(t)
         base.result.vol_history.write_csv(out_dir / VOL_HISTORY_FILE)
     pools.write_csv(out_dir / "monthly_pools.csv")
@@ -721,7 +953,9 @@ def run_phase4_cta(
     passed = panel is not None
     if smoke:
         if panel is None:
-            panel = make_synthetic_panel(n_symbols=SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=params.seed)
+            panel = make_synthetic_panel(
+                n_symbols=SMOKE_SYMBOLS, n_hours=24 * (params.smoke_warmup_days + SMOKE_OOS_DAYS), seed=params.seed
+            )
         first, last = panel["timestamp"].min(), panel["timestamp"].max()
         params = replace(
             params, panel_start=first, panel_end=last,
@@ -753,8 +987,7 @@ def run_phase4_cta(
     if multipliers is not None:
         con.print(f"[yellow]外部入场权重乘数：{multipliers.height:,} 行；未查到或乘数 ≤ 0 的候选开仓一律跳过。[/yellow]")
     con.print(f"[2/5] 月度 Top {params.universe.top_n} 币池（{params.n_months} 次月初刷新）...")
-    pools = monthly_pools(panel, params.oos_start, params.oos_end, params.universe)
-    members = pool_members(pools)
+    pools, members = prepare_pools(panel, params)
     sizes = pl.Series([len(group) for group in members.values()], dtype=pl.Int32) if members else pl.Series([], dtype=pl.Int32)
     outside = int((~pools["in_judge_mask"]).sum()) if pools.height else 0
     con.print(
@@ -763,15 +996,20 @@ def run_phase4_cta(
         f"与裁判层“先排名后筛选”掩码不一致的成员行 {outside} 条（带 * 标记）"
     )
     con.print(f"[3/5] {params.signals.bar_hours}H 信号（ATR、TSMOM、Donchian、funding_last）...")
-    signals = compute_signals(panel, params.signals)
-    symbols = sorted({*({s for group in members.values() for s in group}), params.engine.btc_symbol})
-    bars = cta.build_hourly_bars(panel, symbols, params.oos_start, params.oos_end)
-    btc_bars = cta.build_hourly_bars(panel, [params.engine.btc_symbol], params.oos_start, params.oos_end)
-    btc_ret = cta.btc_daily_returns(panel, params.engine.btc_symbol, params.oos_start, params.oos_end)
+    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members)
+    if params.maker_cost is not None:
+        con.print(
+            f"[yellow]小资金 Maker 调仓专项档：常规调仓单边 {params.maker_cost.fee_one_way:.3%}，"
+            f"止损 / 缺线强平 {params.maker_cost.fee_taker_one_way:.3%}（另跑一条完整账本）。[/yellow]"
+        )
     con.print(f"[4/5] 逐小时账本 × {len(params.cost.all_levels)} 档成本（{params.oos_start:%Y-%m-%d} ~ {params.oos_end:%Y-%m-%d}）...")
     levels = _evaluate_levels(bars, btc_bars, signals, members, btc_ret, params, multiplier_map)
+    maker = _maker_level(bars, btc_bars, signals, members, btc_ret, params, multiplier_map)
     con.print("[5/5] 汇总完成")
-    summary = build_summary(params, pools, levels, data_info, time.perf_counter() - started, multipliers)
+    listing = listing_table(panel) if params.audit_concentration else None
+    summary = build_summary(
+        params, pools, levels, data_info, time.perf_counter() - started, multipliers, maker=maker, listing=listing
+    )
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
     for item in render_summary(summary, params):
         con.print(item)
@@ -1046,10 +1284,114 @@ def report_sections(summary: dict[str, Any], params: CtaParams) -> tuple[Section
             ),
         ),
     )
-    sections = (performance, stress, trade_section, yearly, symbols, pools, btc_section, gates)
+    sections = [performance, stress, trade_section, yearly, symbols, pools, btc_section, gates]
     if summary.get("stage2"):  # 只有启用了 Stage 2 规则才多出这一节（Stage 1 的报告不变）
-        sections += (stage2_section(summary, params),)
-    return sections
+        sections.append(stage2_section(summary, params))
+    # 阶段五的可选项：未启用时小节与顺序都与 Stage 1 / Stage 2 相同
+    if summary.get("maker_stress"):
+        sections.insert(2, maker_section(summary["maker_stress"]))
+    if summary.get("concentration"):
+        sections.insert(6, concentration_section(summary["concentration"]))
+    if summary.get("phase5"):
+        sections.append(phase5_section(summary["phase5"]))
+    return tuple(sections)
+
+
+def maker_section(row: dict[str, Any]) -> Section:
+    """小资金 Maker 调仓专项档（阶段五，``cost.maker`` 配置了才出现）。"""
+    return Section(
+        "小资金 Maker 调仓专项档（常规调仓按 Maker 费率、止损 / 缺线强平按 Taker 费率；整条账本独立重跑）",
+        ("常规调仓单边", "紧急平仓单边", "总收益", "年化", "年化波动", "夏普", "最大回撤", "Calmar", "已平仓交易数",
+         "累计费用", "累计资金费率收支"),
+        ((
+            f"{row['fee_one_way']:.4%}", f"{row['fee_taker_one_way']:.4%}", _fmt(row["total_return"], 2, pct=True),
+            _fmt(row["ann_return"], 2, pct=True), _fmt(row["ann_vol"], 2, pct=True), _fmt(row["sharpe"], 2),
+            _fmt(row["max_drawdown"], 2, pct=True), _fmt(row["calmar"], 2), str(row["n_trades"]),
+            _fmt(row["sum_fees"], 2, pct=True), _fmt(row["sum_funding_pnl"], 2, pct=True),
+        ),),
+        note=(
+            "规格书第 5 节：常规调仓永续 0.03%、止损 / 紧急平仓 0.08%。常规调仓指新开仓与趋势衰减平仓——它们同样在下一根 1H open "
+            "以市价成交，按 Maker 费率计是规格书给定的乐观假设（小资金挂限价单可能成交在更差的价位），请研发团队确认。"
+        ),
+    )
+
+
+def concentration_section(audit: dict[str, Any]) -> Section:
+    """单笔 / 单币利润集中度审计小节（阶段五，``run.audit_concentration`` 开启才出现）。"""
+    top, trade = audit["top_symbol"], audit["top_trade"]
+    rows = [
+        ("已平仓合约数 / 交易数", f"{audit['n_symbols']} / {audit['n_trades']}"),
+        ("已平仓累计净损益", _fmt(audit["sum_net_pnl"], 2, pct=True)),
+        ("盈利合约净损益合计 / 亏损合约净损益合计", f"{_fmt(audit['gross_profit'], 2, pct=True)} / {_fmt(audit['gross_loss'], 2, pct=True)}"),
+        ("前 5 个合约占盈利合约净利合计", _fmt(audit["top5_symbols_share_of_gross_profit"], 2, pct=True)),
+        ("前 5 笔交易占全部净利", _fmt(audit["top5_trades_share_of_net"], 2, pct=True)),
+    ]
+    if top:
+        rows[3:3] = [
+            ("净利最大的合约", f"{top['symbol']}（{top['n_trades']} 笔，累计净损益 {_fmt(top['sum_net_pnl'], 2, pct=True)}）"),
+            ("最大单币占全部净利", _fmt(top["share_of_net"], 2, pct=True)),
+            ("最大单币占盈利合约净利合计", _fmt(top["share_of_gross_profit"], 2, pct=True)),
+        ]
+    if trade:
+        listing = ""
+        if trade.get("listing_days") is not None:
+            listing = f"，开仓时距首根 K 线 {trade['listing_days']:.0f} 天"
+        rows.append((
+            "净利最大的单笔",
+            f"{trade['symbol']} {trade['side']} · {_fmt(trade['net_pnl'], 2, pct=True)} · 占全部净利 "
+            f"{_fmt(trade['share_of_net'], 2, pct=True)} · {trade['exit_reason']}{listing}",
+        ))
+    if audit["min_listing_days_at_entry"] is not None:
+        rows.append((
+            "开仓时距首根 K 线天数：最小 / 中位", f"{audit['min_listing_days_at_entry']:.0f} / {_fmt(audit['median_listing_days_at_entry'], 0)}",
+        ))
+    return Section(
+        "利润集中度审计（全部已平仓交易，基准成本档）", ("项目", "取值"), tuple(rows),
+        note=(
+            "占比的分母是全部已平仓净损益（或盈利合约净损益合计）；净损益合计不为正时占比记为 -。"
+            "“开仓时距首根 K 线天数”核对上市门槛：币池要求合约在月初决策时已上市满 180 天。"
+        ),
+    )
+
+
+def phase5_section(p5: dict[str, Any]) -> Section:
+    """连续预测 + 惰性缓冲带的常数与决策点计数（``rules.mode == "continuous"`` 才出现）。"""
+    p, c = p5["params"], p5["counts"]
+
+    def count(key: str) -> str:
+        return str(c.get(key, 0))
+
+    return Section(
+        "阶段五连续预测 + 惰性缓冲带（基准成本档，docs/PHASE5_DUAL_PILLAR_SPEC.md 2.2）",
+        ("项目", "取值"),
+        (
+            ("得分死区 / 线性斜坡", f"{p['dead_zone']:g} / {p['ramp']:g}"),
+            ("效率阻尼（er_20 达到即不阻尼 / 下限）", f"{p['er_scale']:g} / {p['er_floor']:g}"),
+            ("资金费率拥挤阻尼系数", f"{p['fund_damping']:g}"),
+            ("单币年化波动预算 / 年化波动下限", f"{p['coin_vol_target']:g} / {p['vol_floor']:g}"),
+            ("惰性缓冲带（相对 / 绝对）", f"{p['buffer_rel']:g} / {p['buffer_abs']:g}"),
+            ("最小目标权重（低于即清仓）", f"{p['min_target_weight']:g}"),
+            ("灾难止损", f"{p['disaster_k_atr']:g} × ATR"),
+            ("(合约, 决策点) 数 / 其中预测值非零", f"{count('n_decisions')} / {count('n_targets')}"),
+            ("预测值非零但目标权重不足最小权重（空仓，不开）", f"{count('n_below_min_weight')}"),
+            ("被同向冷静期置零 / σ 或 ATR 缺失不下单", f"{count('n_blocked_cooldown')} / {count('n_blocked_no_sigma')}"),
+            (
+                "目标有变但偏差在缓冲带内（不动）",
+                f"{count('n_in_buffer')}（占 {_fmt(p5.get('in_buffer_share'), 1, pct=True)}）",
+            ),
+            ("因策略总杠杆上限缩放的决策点", count("n_scaled_decisions")),
+            ("调仓指令：新开 / 加仓 / 减仓 / 反手 / 清仓",
+             f"{count('n_opens')} / {count('n_increases')} / {count('n_reduces')} / {count('n_flips')} / {count('n_flat_closes')}"),
+            ("到下一决策点仍未成交而作废的指令", str(p5["n_expired_opens"])),
+            ("灾难止损离场的持仓段（占已结束持仓段）",
+             f"{count('n_disaster_stops')}（{_fmt(p5.get('stop_share_of_episodes'), 1, pct=True)}）"),
+            ("缺线强平的持仓段", count("n_stale_closes")),
+        ),
+        note=(
+            "一段持仓（空仓到再次空仓，或反手）记一条交易记录；qty / weight 是这段持仓到达过的峰值。"
+            "缓冲带内的目标变化不成交，是连续模式相对离散突破的主要降换手机制。"
+        ),
+    )
 
 
 def stage2_items(params: CtaParams, has_multipliers: bool = False) -> list[str]:
@@ -1172,8 +1514,9 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
     else:
         data_line = f"`{summary['data']['source']}`，{summary['data']['n_rows']:,} 行，{summary['data']['n_symbols']} 个合约"
     window = summary["window"]
+    phase5 = bool(summary.get("phase5") or summary.get("maker_stress") or summary.get("concentration"))
     header = [
-        f"# {params.run_name} — 阶段四 CTA 样本外基线报告",
+        f"# {params.run_name} — {'阶段五' if phase5 else '阶段四'} CTA 样本外基线报告",
         "",
         f"- run_id：`{params.run_id}`",
         f"- 数据：{data_line}",
@@ -1187,12 +1530,26 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
     if summary.get("stage2"):
         items = stage2_items(params, summary["stage2"]["entry_multipliers"] is not None)
         header.append(f"- Stage 2 已启用：{'；'.join(items)}（明细见文末“Stage 2 规则与诊断”）")
+    if summary.get("phase5"):  # 阶段五的可选项：未启用时抬头与 Stage 1 / Stage 2 相同
+        cont = params.continuous or ContinuousParams()
+        header.append(
+            f"- 阶段五连续模式：得分死区 {cont.dead_zone:g} / 斜坡 {cont.ramp:g}，效率阻尼 {cont.er_floor:g}~1，拥挤阻尼 ×{cont.fund_damping:g}；"
+            f"单币波动预算 {cont.coin_vol_target:.0%}，惰性缓冲带 max({cont.buffer_rel:.0%}·|w|, {cont.buffer_abs:g})，"
+            f"最小目标权重 {cont.min_target_weight:g}，灾难止损 {cont.disaster_k_atr:g}×ATR；上市门槛 {params.universe.min_list_bars // 24} 天"
+        )
+    if summary.get("maker_stress"):
+        header.append(
+            f"- 小资金 Maker 调仓专项档：常规调仓单边 {summary['maker_stress']['fee_one_way']:.3%}，止损 / 缺线强平 "
+            f"{summary['maker_stress']['fee_taker_one_way']:.3%}（另跑一条完整账本）"
+        )
     return markdown_report(header, report_sections(summary, params))
 
 
 __all__ = [
-    "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "REPORT_FILES", "VOL_HISTORY_FILE", "CtaParams", "build_summary", "closed_trades",
-    "config_line", "leg_breakdown", "load_cta_params", "load_entry_multipliers", "make_console", "pool_history", "report_sections",
-    "run_phase4_cta", "save_outputs", "save_report", "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown",
-    "symbol_contributions", "trade_statistics", "yearly_multiples",
+    "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "FILLS_FILE", "REPORT_FILES", "VOL_HISTORY_FILE", "CtaInputs", "CtaParams",
+    "MakerCost", "build_summary", "closed_trades", "concentration_audit", "config_line", "concentration_section", "leg_breakdown",
+    "listing_table", "load_cta_params", "load_entry_multipliers", "make_console", "phase5_summary", "pool_history",
+    "prepare_cta_inputs", "prepare_market", "prepare_pools", "report_sections", "run_phase4_cta", "save_outputs", "save_report",
+    "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown", "symbol_contributions", "trade_statistics",
+    "yearly_multiples",
 ]

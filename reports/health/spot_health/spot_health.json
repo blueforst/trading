@@ -1,0 +1,391 @@
+{
+  "n_rows": 11247335,
+  "n_symbols": 457,
+  "first_ts": "2022-11-01T00:00:00+00:00",
+  "last_ts": "2026-11-30T23:00:00+00:00",
+  "n_duplicate_keys": 0,
+  "n_invalid_price_rows": 0,
+  "n_zero_volume_rows": 474,
+  "grid_hours": 11259930,
+  "missing_rate": 0.0011185682326622093,
+  "n_symbols_missing_gt_5pct": 2,
+  "n_candidate_perps": 651,
+  "n_perps_with_spot": 459,
+  "multiplier_pairs": [
+    {
+      "perp_symbol": "1000BONK/USDT:USDT",
+      "spot_symbol": "BONK/USDT",
+      "multiplier": 1000
+    },
+    {
+      "perp_symbol": "1000FLOKI/USDT:USDT",
+      "spot_symbol": "FLOKI/USDT",
+      "multiplier": 1000
+    },
+    {
+      "perp_symbol": "1000LUNC/USDT:USDT",
+      "spot_symbol": "LUNC/USDT",
+      "multiplier": 1000
+    },
+    {
+      "perp_symbol": "1000PEPE/USDT:USDT",
+      "spot_symbol": "PEPE/USDT",
+      "multiplier": 1000
+    },
+    {
+      "perp_symbol": "1000SHIB/USDT:USDT",
+      "spot_symbol": "SHIB/USDT",
+      "multiplier": 1000
+    },
+    {
+      "perp_symbol": "1000XEC/USDT:USDT",
+      "spot_symbol": "XEC/USDT",
+      "multiplier": 1000
+    }
+  ],
+  "monthly": [
+    {
+      "year": 2022,
+      "month": 11,
+      "rows": 165818,
+      "symbols": 232,
+      "active_rows": 165818
+    },
+    {
+      "year": 2022,
+      "month": 12,
+      "rows": 171773,
+      "symbols": 232,
+      "active_rows": 171770
+    },
+    {
+      "year": 2023,
+      "month": 1,
+      "rows": 172664,
+      "symbols": 233,
+      "active_rows": 172662
+    },
+    {
+      "year": 2023,
+      "month": 2,
+      "rows": 156537,
+      "symbols": 237,
+      "active_rows": 156537
+    },
+    {
+      "year": 2023,
+      "month": 3,
+      "rows": 179266,
+      "symbols": 247,
+      "active_rows": 179019
+    },
+    {
+      "year": 2023,
+      "month": 4,
+      "rows": 177900,
+      "symbols": 248,
+      "active_rows": 177899
+    },
+    {
+      "year": 2023,
+      "month": 5,
+      "rows": 187808,
+      "symbols": 254,
+      "active_rows": 187799
+    },
+    {
+      "year": 2023,
+      "month": 6,
+      "rows": 182912,
+      "symbols": 255,
+      "active_rows": 182901
+    },
+    {
+      "year": 2023,
+      "month": 7,
+      "rows": 190812,
+      "symbols": 258,
+      "active_rows": 190809
+    },
+    {
+      "year": 2023,
+      "month": 8,
+      "rows": 192744,
+      "symbols": 260,
+      "active_rows": 192724
+    },
+    {
+      "year": 2023,
+      "month": 9,
+      "rows": 187616,
+      "symbols": 262,
+      "active_rows": 187611
+    },
+    {
+      "year": 2023,
+      "month": 10,
+      "rows": 195452,
+      "symbols": 264,
+      "active_rows": 195452
+    },
+    {
+      "year": 2023,
+      "month": 11,
+      "rows": 191766,
+      "symbols": 269,
+      "active_rows": 191766
+    },
+    {
+      "year": 2023,
+      "month": 12,
+      "rows": 202020,
+      "symbols": 274,
+      "active_rows": 202020
+    },
+    {
+      "year": 2024,
+      "month": 1,
+      "rows": 205552,
+      "symbols": 279,
+      "active_rows": 205552
+    },
+    {
+      "year": 2024,
+      "month": 2,
+      "rows": 196248,
+      "symbols": 285,
+      "active_rows": 196248
+    },
+    {
+      "year": 2024,
+      "month": 3,
+      "rows": 214100,
+      "symbols": 290,
+      "active_rows": 214100
+    },
+    {
+      "year": 2024,
+      "month": 4,
+      "rows": 212009,
+      "symbols": 297,
+      "active_rows": 212009
+    },
+    {
+      "year": 2024,
+      "month": 5,
+      "rows": 221786,
+      "symbols": 299,
+      "active_rows": 221786
+    },
+    {
+      "year": 2024,
+      "month": 6,
+      "rows": 215580,
+      "symbols": 303,
+      "active_rows": 215580
+    },
+    {
+      "year": 2024,
+      "month": 7,
+      "rows": 221558,
+      "symbols": 303,
+      "active_rows": 221558
+    },
+    {
+      "year": 2024,
+      "month": 8,
+      "rows": 222011,
+      "symbols": 300,
+      "active_rows": 222011
+    },
+    {
+      "year": 2024,
+      "month": 9,
+      "rows": 215172,
+      "symbols": 303,
+      "active_rows": 215172
+    },
+    {
+      "year": 2024,
+      "month": 10,
+      "rows": 226147,
+      "symbols": 306,
+      "active_rows": 226147
+    },
+    {
+      "year": 2024,
+      "month": 11,
+      "rows": 221483,
+      "symbols": 311,
+      "active_rows": 221483
+    },
+    {
+      "year": 2024,
+      "month": 12,
+      "rows": 233186,
+      "symbols": 318,
+      "active_rows": 233186
+    },
+    {
+      "year": 2025,
+      "month": 1,
+      "rows": 237292,
+      "symbols": 324,
+      "active_rows": 237292
+    },
+    {
+      "year": 2025,
+      "month": 2,
+      "rows": 218220,
+      "symbols": 330,
+      "active_rows": 218220
+    },
+    {
+      "year": 2025,
+      "month": 3,
+      "rows": 245142,
+      "symbols": 338,
+      "active_rows": 245142
+    },
+    {
+      "year": 2025,
+      "month": 4,
+      "rows": 241419,
+      "symbols": 343,
+      "active_rows": 241419
+    },
+    {
+      "year": 2025,
+      "month": 5,
+      "rows": 253563,
+      "symbols": 347,
+      "active_rows": 253563
+    },
+    {
+      "year": 2025,
+      "month": 6,
+      "rows": 249896,
+      "symbols": 350,
+      "active_rows": 249896
+    },
+    {
+      "year": 2025,
+      "month": 7,
+      "rows": 259601,
+      "symbols": 355,
+      "active_rows": 259601
+    },
+    {
+      "year": 2025,
+      "month": 8,
+      "rows": 262891,
+      "symbols": 356,
+      "active_rows": 262891
+    },
+    {
+      "year": 2025,
+      "month": 9,
+      "rows": 260631,
+      "symbols": 372,
+      "active_rows": 260631
+    },
+    {
+      "year": 2025,
+      "month": 10,
+      "rows": 279207,
+      "symbols": 380,
+      "active_rows": 279207
+    },
+    {
+      "year": 2025,
+      "month": 11,
+      "rows": 275510,
+      "symbols": 387,
+      "active_rows": 275509
+    },
+    {
+      "year": 2025,
+      "month": 12,
+      "rows": 284625,
+      "symbols": 384,
+      "active_rows": 284625
+    },
+    {
+      "year": 2026,
+      "month": 1,
+      "rows": 285228,
+      "symbols": 386,
+      "active_rows": 285227
+    },
+    {
+      "year": 2026,
+      "month": 2,
+      "rows": 258607,
+      "symbols": 387,
+      "active_rows": 258605
+    },
+    {
+      "year": 2026,
+      "month": 3,
+      "rows": 288247,
+      "symbols": 391,
+      "active_rows": 288241
+    },
+    {
+      "year": 2026,
+      "month": 4,
+      "rows": 274530,
+      "symbols": 392,
+      "active_rows": 274523
+    },
+    {
+      "year": 2026,
+      "month": 5,
+      "rows": 281635,
+      "symbols": 381,
+      "active_rows": 281618
+    },
+    {
+      "year": 2026,
+      "month": 6,
+      "rows": 270862,
+      "symbols": 378,
+      "active_rows": 270844
+    },
+    {
+      "year": 2026,
+      "month": 7,
+      "rows": 278787,
+      "symbols": 376,
+      "active_rows": 278741
+    },
+    {
+      "year": 2026,
+      "month": 8,
+      "rows": 277572,
+      "symbols": 375,
+      "active_rows": 277520
+    },
+    {
+      "year": 2026,
+      "month": 9,
+      "rows": 265905,
+      "symbols": 373,
+      "active_rows": 265900
+    },
+    {
+      "year": 2026,
+      "month": 10,
+      "rows": 274473,
+      "symbols": 370,
+      "active_rows": 274470
+    },
+    {
+      "year": 2026,
+      "month": 11,
+      "rows": 263572,
+      "symbols": 367,
+      "active_rows": 263557
+    }
+  ]
+}

@@ -1,0 +1,724 @@
+"""【支柱 B · 引擎】Delta 中性期现资金费率套利引擎（docs/PHASE5_DUAL_PILLAR_SPEC.md 3.2、第 4 节）。
+
+每个配对 = 现货多头 + 1× 永续空头，按乘数 ``M`` 做严格 1:1 的底层币数对冲：买 ``Q_spot = N / P_spot`` 个币，做空
+``Q_perp = Q_spot / M`` 张永续（``M`` = 一张永续对应的现货计价币数）。价格同涨同跌时方向性损益抵消，净损益只来自
+**基差变化 + 资金费净额 − 四条腿的手续费**。
+
+账本模型（绝对金额账本；现金收支全部经 ``account.post``，权益由 ``account.equity`` 给出）
+----------------------------------------------------------------------------------------
+* **现货腿买入**：从账户现金实扣买币本金 ``N`` 与现货手续费 ``N × fee_spot``——买现货的钱是真的花出去了；
+* **永续腿开空**：不占用本金，只扣开仓手续费 ``N_perp × fee_perp``；持有期间按 ``-Q_perp × (C_perp - P_perp,entry)`` 计浮盈；
+* **平仓**：卖出全部现货回笼 ``Q × P_spot``（扣现货平仓费），买回永续把已实现损益 ``Q_perp × (P_entry - P_exit)`` 入现金
+  （扣永续平仓费）；
+* **资金费**：结算小时**结束前一直持有**的空头入账 ``+Q_perp × C_perp × funding_rate``（正费率收钱、负费率付钱）。
+  在结算小时开盘才建仓的配对不计当小时结算，在结算小时开盘平仓的配对也不计（与分支一的差别见模块末尾「口径说明」）；
+* **权益恒等式**：``Total_Equity = USDT_Cash + Spot_Market_Value + Perp_Unrealized_PnL``，
+  ``Futures_Equity = USDT_Cash + Perp_Unrealized_PnL``（账户里全部永续合约的保证金权益）。
+
+事件顺序（每个小时 ``t``，1H 柱 ``[t, t+1h)``；统一账户按同样的顺序调用这些钩子）
+------------------------------------------------------------------------------------
+0. ``on_hour_begin``：月初刷新当月套利池（掉出池子的已持仓不强平，只是当月不能再新开仓）；
+1. ``on_decided``（每 8 小时，``00:00 / 08:00 / 16:00 UTC``）：用 ``t - 1h`` 那根已闭合 K 线的信号做开平仓决策，排队到开盘成交；
+   持仓：``|basis| > 3%`` → 紧急退出；满 ``min_hold_hours`` 后 ``ann_fund_3d < 0`` 或 ``ann_fund_7d < 0.05`` → 常规退出；
+   空仓且在当月池内：``ann_fund_7d >= 0.15`` 且 ``ann_fund_3d >= 0.15`` 且 ``basis >= -0.001`` → 按 ``ann_fund_7d`` 降序分配；
+2. ``on_open_reduce``（开盘，先减后加）：保证金警戒减半 → 排队的平仓（任一端缺线的配对顺延到之后第一根两腿都有效的 K 线；
+   缺线强平的配对，没有有效 K 线的那条腿按最后有效 ``close`` 成交）；
+3. ``on_open_increase``：排队的新开仓（两腿都要有有效 K 线才成交，到下一个决策点仍未成交则作废）；
+4. ``on_settled``：资金费结算；
+5. ``on_hour_end``：盯市；任一端连续 24 小时缺线 → 排队紧急强平，且该配对当月不再新开仓；
+6. 账户在盘后记一行账本并检查保证金警戒线（``Futures_Equity / Perp_Gross_Notional < 30%`` → 下一小时开盘把全部配对减半，
+   卖出一半现货回笼现金补保证金；仍然不足则再减半）。
+
+成交价与费率
+------------
+* 两腿都在该小时 1H ``open`` 成交；只有一条腿有有效 K 线时（强平 / 减半），另一条腿按它最后有效的 ``close`` 成交并在
+  成交明细里标 ``priced_by = "last_close"``；
+* ``fee_spot = spot_fee_multiple × fee_perp``（规格书锁定 1.25）。常规开平仓用常规费率；紧急退出（期现脱锚、缺线强平）与
+  保证金减半用 Taker 费率 ``fee_perp_taker_one_way``（缺省与常规档相同）。小资金 Maker 专项档见 :data:`MAKER_RATES`。
+
+口径说明（工程侧确定，请研发团队确认）
+--------------------------------------
+1. 决策时刻 ``T`` 读 ``T - 1h`` 那根已闭合 K 线的信号（与分支一“4H 柱闭合才可见、下一根 1H open 成交”同一约定）；
+   决策用的那根 K 线任一端缺线时，本次不对该配对做常规决策（缺线由第 5 步的小时级保护兜底）；
+2. 期现脱锚 ``|basis| > 3%`` 在 8 小时决策点上用 ``T - 1h`` 的基差检查（不受 72 小时最短持仓限制）；缺线保护按**小时**检查；
+3. 结算小时开盘才建仓的配对不计当小时资金费：实盘资金费按结算时点的持仓快照收取，开盘才成交的新仓收不到这一笔
+   （分支一对多空对称地计这一笔；套利空头永远在结算时点建仓，照搬会系统性多收一笔）；
+4. “剩余现货配额充足”按字面执行：剩余配额不足一个目标权重时跳过该配对，不做部分建仓；账户级 ``2.2×`` 期货保证金上限
+   同理，超出可开额度的配对直接跳过；
+5. 缺线强平后的配对，到当月结束前不再新开仓（沿用规格书“缺线 → 当月剔除配对”的精神，没有另设参数）。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from .signals import HOUR, NAN, PairBars, signal_at
+from .universe import next_month
+
+TS = pl.Datetime("ms", "UTC")
+EXIT_SIGNAL, EXIT_BASIS, EXIT_STALE, EXIT_OPEN = "signal_exit", "emergency_basis", "emergency_stale", "open"
+EXIT_REASONS: tuple[str, ...] = (EXIT_SIGNAL, EXIT_BASIS, EXIT_STALE, EXIT_OPEN)
+EXIT_COUNTS: dict[str, str] = {EXIT_SIGNAL: "n_exit_signal", EXIT_BASIS: "n_exit_basis", EXIT_STALE: "n_exit_stale"}  # 平仓原因 → 计数键
+OPEN, CLOSE, HALVE = "open", "close", "halve"
+SPOT, PERP = "spot", "perp"
+BUY, SELL = "buy", "sell"
+# 小资金 Maker 调仓专项档（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）：常规调仓永续 0.03% / 现货 0.075%，紧急平仓 0.08% / 0.10%
+MAKER_RATES: dict[str, float] = {
+    "fee_perp_one_way": 0.0003, "fee_spot_one_way": 0.00075, "fee_perp_taker_one_way": 0.0008, "fee_spot_taker_one_way": 0.0010,
+}
+
+FILL_SCHEMA: dict[str, pl.DataType] = {
+    "time": TS,
+    "perp_symbol": pl.String,
+    "spot_symbol": pl.String,
+    "leg": pl.String,  # spot / perp
+    "action": pl.String,  # open / close / halve
+    "side": pl.String,  # buy / sell
+    "qty": pl.Float64,  # 成交数量（现货 = 币数；永续 = 张数）
+    "price": pl.Float64,
+    "notional": pl.Float64,
+    "fee": pl.Float64,
+    "reason": pl.String,  # 平仓原因；开仓为 null
+    "priced_by": pl.String,  # open / last_close（后者是缺线腿按最后有效 close 成交）
+}
+PAIR_TRADE_SCHEMA: dict[str, pl.DataType] = {
+    "perp_symbol": pl.String,
+    "spot_symbol": pl.String,
+    "multiplier": pl.Int64,
+    "signal_time": TS,  # 产生开仓决策的时刻
+    "entry_time": TS,
+    "entry_spot_price": pl.Float64,
+    "entry_perp_price": pl.Float64,
+    "exit_time": TS,  # 未平仓时为窗口末尾
+    "exit_spot_price": pl.Float64,  # 最后一次减仓的成交价（未平仓时为最后有效 close）
+    "exit_perp_price": pl.Float64,
+    "qty_spot": pl.Float64,  # 建仓数量（现货币数）
+    "notional": pl.Float64,  # 建仓现货本金 = weight × equity_at_entry
+    "perp_notional": pl.Float64,  # 建仓时的空头名义额
+    "weight": pl.Float64,
+    "equity_at_entry": pl.Float64,  # 定仓用的决策时点权益
+    "adv_rank": pl.Int64,  # 开仓决策时在当月套利池里的名次
+    "entry_ann_fund_7d": pl.Float64,
+    "holding_hours": pl.Float64,
+    "exit_reason": pl.String,
+    "n_halvings": pl.Int64,
+    "is_open": pl.Boolean,
+    "spot_pnl": pl.Float64,  # 现货腿已实现损益（未平仓时含浮动）
+    "perp_pnl": pl.Float64,  # 永续空头腿已实现损益（未平仓时含浮动）
+    "funding_pnl": pl.Float64,  # + 为收入
+    "fee_spot_open": pl.Float64,
+    "fee_spot_close": pl.Float64,  # 含减半时卖出一半现货的费用；未平仓时不含期末卖出的费用
+    "fee_perp_open": pl.Float64,
+    "fee_perp_close": pl.Float64,
+    "net_pnl": pl.Float64,  # spot_pnl + perp_pnl + funding_pnl − 四腿费用
+}
+ACCOUNT_LEDGER_SCHEMA: dict[str, pl.DataType] = {
+    "timestamp": TS,
+    # 资产负债表（该小时收盘后）
+    "equity": pl.Float64,
+    "usdt_cash": pl.Float64,
+    "spot_mv": pl.Float64,
+    "perp_upnl": pl.Float64,
+    # 期货保证金
+    "perp_gross_notional": pl.Float64,  # 账户里全部永续合约的名义额
+    "futures_equity": pl.Float64,
+    "margin_ratio": pl.Float64,  # futures_equity / perp_gross_notional；没有永续仓位时为 NaN
+    "margin_guard": pl.Boolean,  # 本小时盘后触发保证金警戒（下一小时开盘把全部配对减半）
+    # Carry 持仓
+    "n_pairs": pl.UInt32,
+    "spot_weight": pl.Float64,  # spot_mv / equity
+    "carry_perp_notional": pl.Float64,
+    "carry_unrealized": pl.Float64,  # 现货浮动 + 永续空头浮动
+    # 以下六列是该小时内的流量（不是累计值）
+    "carry_realized_pnl": pl.Float64,  # 现货腿 + 永续腿的已实现损益（基差盈亏）
+    "carry_fees_spot": pl.Float64,
+    "carry_fees_perp": pl.Float64,
+    "carry_funding_pnl": pl.Float64,
+    "carry_traded": pl.Float64,  # 四条腿的成交额之和
+    "carry_n_halvings": pl.UInt32,  # 本小时发生的保证金减半次数（0 / 1）
+}
+COUNT_KEYS: tuple[str, ...] = (
+    "n_decisions",  # 8H 决策点数
+    "n_entry_signals",  # 满足三道开仓条件的 (配对, 决策点) 数
+    "n_blocked_positions",  # 因同时持仓上限被挡
+    "n_blocked_spot_quota",  # 因现货配额不足被挡
+    "n_blocked_margin",  # 因账户级期货保证金上限被挡
+    "n_blocked_month",  # 因当月缺线强平过被挡
+    "n_expired_opens",  # 到下一个决策点仍未成交而作废的开仓
+    "n_exit_signal", "n_exit_basis", "n_exit_stale",
+    "n_halvings",  # 全程保证金减半次数
+    "margin_guard_hours",  # 盘后处于保证金警戒线以下的小时数
+)
+
+
+# --------------------------------------------------------------------------------------
+# 参数
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CarryRules:
+    """开平仓规则与配额（规格书 3.2 的锁定常数）。"""
+
+    eval_hours: int = 8
+    entry_ann_fund_7d: float = 0.15
+    entry_ann_fund_3d: float = 0.15
+    entry_basis_min: float = -0.0010
+    exit_ann_fund_3d: float = 0.0
+    exit_ann_fund_7d: float = 0.05
+    min_hold_hours: int = 72
+    emergency_basis_abs: float = 0.03
+    stale_hours: int = 24
+    max_positions: int = 5
+    pair_spot_weight: float = 0.12
+    max_total_spot_weight: float = 0.60
+
+    def __post_init__(self) -> None:
+        if self.eval_hours < 1 or 24 % self.eval_hours != 0:
+            raise ValueError("eval_hours 必须能整除 24 小时")
+        if min(self.min_hold_hours, self.stale_hours, self.max_positions) < 1:
+            raise ValueError("min_hold_hours / stale_hours / max_positions 必须 >= 1")
+        if self.pair_spot_weight <= 0 or self.max_total_spot_weight <= 0:
+            raise ValueError("pair_spot_weight 与 max_total_spot_weight 必须 > 0")
+        if self.pair_spot_weight > self.max_total_spot_weight:
+            raise ValueError("pair_spot_weight 不能超过 max_total_spot_weight")
+        if self.emergency_basis_abs <= 0:
+            raise ValueError("emergency_basis_abs 必须 > 0")
+
+
+@dataclass(frozen=True)
+class AccountParams:
+    """账户级资金与保证金闸门（规格书第 4 节）。"""
+
+    initial_equity: float = 1.0
+    max_futures_leverage: float = 2.2
+    margin_ratio_floor: float = 0.30
+
+    def __post_init__(self) -> None:
+        if self.initial_equity <= 0:
+            raise ValueError("initial_equity 必须 > 0")
+        if self.max_futures_leverage <= 0:
+            raise ValueError("max_futures_leverage 必须 > 0")
+        if not 0.0 <= self.margin_ratio_floor < 1.0:
+            raise ValueError("margin_ratio_floor 必须在 [0, 1) 内")
+
+
+@dataclass(frozen=True)
+class CarryCost:
+    """四条腿的费率：常规档现货单边 = ``spot_fee_multiple × fee_perp_one_way``；紧急平仓另用 Taker 费率。
+
+    ``fee_spot_one_way`` / ``fee_spot_taker_one_way`` 给出时直接采用（小资金 Maker 专项档的现货费率与永续费率不再是 1.25 倍关系）。
+    """
+
+    fee_perp_one_way: float = 0.0008
+    spot_fee_multiple: float = 1.25
+    fee_perp_taker_one_way: float | None = None  # None = 与常规档相同
+    fee_spot_one_way: float | None = None  # None = fee_perp_one_way × spot_fee_multiple
+    fee_spot_taker_one_way: float | None = None  # None = perp_taker_one_way × spot_fee_multiple
+
+    def __post_init__(self) -> None:
+        if self.fee_perp_one_way < 0 or self.spot_fee_multiple <= 0:
+            raise ValueError("费率必须 >= 0 且 spot_fee_multiple 必须 > 0")
+        for rate in (self.fee_perp_taker_one_way, self.fee_spot_one_way, self.fee_spot_taker_one_way):
+            if rate is not None and rate < 0:
+                raise ValueError("费率必须 >= 0")
+
+    @property
+    def spot_one_way(self) -> float:
+        return self.fee_perp_one_way * self.spot_fee_multiple if self.fee_spot_one_way is None else self.fee_spot_one_way
+
+    @property
+    def perp_taker_one_way(self) -> float:
+        return self.fee_perp_one_way if self.fee_perp_taker_one_way is None else self.fee_perp_taker_one_way
+
+    @property
+    def spot_taker_one_way(self) -> float:
+        if self.fee_spot_taker_one_way is not None:
+            return self.fee_spot_taker_one_way
+        return self.perp_taker_one_way * self.spot_fee_multiple
+
+    @property
+    def round_trip_one_way_sum(self) -> float:
+        """一进一出四条腿的费率之和（按现货名义近似）：2 × (fee_spot + fee_perp)。"""
+        return 2.0 * (self.spot_one_way + self.fee_perp_one_way)
+
+
+# --------------------------------------------------------------------------------------
+# 账户协议与单支柱账本
+# --------------------------------------------------------------------------------------
+class SpotCashAccount:
+    """单支柱账本（``Y1``）：``USDT_Cash`` + 现货市值 + 本引擎的永续空头浮盈。
+
+    同时是套利引擎看到的账户接口——统一账户（``src/portfolio/``）实现同名方法后即可挂载同一个引擎：
+    ``post``（现金收支）、``equity``（总权益）、``futures_equity``（期货保证金权益）、``new_perp_room``（账户级上限下还能新开的永续名义）。
+    """
+
+    def __init__(self, engine: CarryEngine, params: AccountParams) -> None:
+        self.engine, self.params = engine, params
+        self.usdt_cash = params.initial_equity
+        self.rows: list[dict[str, Any]] = []
+
+    def post(self, amount: float) -> None:
+        self.usdt_cash += amount
+
+    def equity(self) -> float:
+        return self.usdt_cash + self.engine.spot_market_value() + self.engine.perp_unrealized()
+
+    def futures_equity(self) -> float:
+        return self.usdt_cash + self.engine.perp_unrealized()
+
+    def new_perp_room(self) -> float:
+        return perp_room(
+            self.futures_equity(), self.engine.perp_gross_notional(), 0.0, self.params.max_futures_leverage, self.engine.cost,
+            min(self.engine.rules.entry_basis_min, 0.0),
+        )
+
+    def close_hour(self, t: datetime) -> None:
+        """盘后记一行账本（含保证金警戒检查）。"""
+        self.rows.append({"timestamp": t, **settle_hour(self.engine, usdt_cash=self.usdt_cash)})
+
+
+def perp_room(
+    futures_equity: float, carry_gross: float, extra_gross: float, leverage: float, cost: CarryCost, worst_basis: float
+) -> float:
+    """账户级上限 ``2.2 × Futures_Equity`` 下还能新开的**永续名义**（单支柱账本与统一账户共用）。
+
+    新开一个配对会立刻压低期货保证金权益：买现货花掉 ``N`` 的现金（``USDT_Cash`` 减少，现货市值不计入 ``Futures_Equity``），
+    两条腿再各付一笔开仓费。设现货名义 ``N``、永续名义 ``P = N × (1 + basis)``，成交后仍须满足
+    ``已有名义 + P <= leverage × (Futures_Equity − N × (1 + fee_spot) − P × fee_perp)``，即
+
+    ``P × [1 + leverage × fee_perp + leverage × (1 + fee_spot) / (1 + basis)] <= leverage × Futures_Equity − 已有名义``。
+
+    右边的余额除以方括号（``basis`` 取允许的最深贴水，结果偏保守）就是这里返回的额度；``extra_gross`` 是账户里不属于本引擎的
+    永续名义（统一账户的 CTA 腿；单支柱为 0）。只按成交前的权益算额度的话，成交后的名义敞口会超出上限。
+    """
+    divisor = 1.0 + leverage * cost.fee_perp_one_way + leverage * (1.0 + cost.spot_one_way) / (1.0 + worst_basis)
+    return (leverage * futures_equity - carry_gross - extra_gross) / divisor
+
+
+def settle_hour(
+    engine: CarryEngine, *, usdt_cash: float, extra_upnl: float = 0.0, extra_gross: float = 0.0
+) -> dict[str, Any]:
+    """盘后结算：按资产负债表恒等式拼出本小时账本行里 Carry 与账户层面的各列（不含 ``timestamp``），并执行保证金警戒检查。
+
+    ``extra_upnl`` / ``extra_gross`` 是账户里不属于本引擎的永续浮盈与名义额（统一账户的 CTA 腿；单支柱为 0）。
+    ``perp_upnl`` 与 ``perp_gross_notional`` 记的是**全账户**的口径，所以 ``Futures_Equity / Perp_Gross_Notional`` 是账户级保证金率。
+    """
+    params = engine.params
+    spot_mv, upnl, gross = engine.spot_market_value(), engine.perp_unrealized(), engine.perp_gross_notional()
+    perp_upnl, perp_gross = upnl + extra_upnl, gross + extra_gross
+    equity, futures_equity = usdt_cash + spot_mv + perp_upnl, usdt_cash + perp_upnl
+    ratio = futures_equity / perp_gross if perp_gross > 0.0 else NAN
+    guard = perp_gross > 0.0 and ratio < params.margin_ratio_floor
+    if guard:  # 盘后跌破警戒线：下一小时开盘把全部 Carry 配对减半
+        engine.halve_pending = True
+        engine.counts["margin_guard_hours"] += 1
+    return {
+        "equity": equity, "usdt_cash": usdt_cash, "spot_mv": spot_mv, "perp_upnl": perp_upnl,
+        "perp_gross_notional": perp_gross, "futures_equity": futures_equity, "margin_ratio": ratio, "margin_guard": guard,
+        "n_pairs": len(engine.held), "spot_weight": spot_mv / equity if equity > 0.0 else NAN,
+        "carry_perp_notional": gross, "carry_unrealized": engine.unrealized(),
+        "carry_realized_pnl": engine.flow["realized_pnl"], "carry_fees_spot": engine.flow["fee_spot"],
+        "carry_fees_perp": engine.flow["fee_perp"], "carry_funding_pnl": engine.flow["funding_pnl"],
+        "carry_traded": engine.flow["traded"], "carry_n_halvings": engine.flow["n_halvings"],
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 引擎
+# --------------------------------------------------------------------------------------
+@dataclass
+class _Pair:
+    j: int
+    qty_spot: float
+    qty_perp: float
+    signal_time: datetime
+    entry_time: datetime
+    entry_spot_price: float
+    entry_perp_price: float
+    notional: float
+    perp_notional: float
+    weight: float
+    equity_at_entry: float
+    adv_rank: int
+    entry_ann_fund_7d: float
+    last_spot: float
+    last_perp: float
+    realized_spot: float = 0.0
+    realized_perp: float = 0.0
+    funding: float = 0.0
+    fee_spot_open: float = 0.0
+    fee_spot_close: float = 0.0
+    fee_perp_open: float = 0.0
+    fee_perp_close: float = 0.0
+    stale_hours: int = 0
+    n_halvings: int = 0
+    force_close: bool = False
+
+
+@dataclass(frozen=True)
+class _OpenOrder:
+    j: int
+    weight: float
+    equity_at_entry: float
+    signal_time: datetime
+    expire_time: datetime
+    adv_rank: int
+    ann_fund_7d: float
+
+
+@dataclass(frozen=True)
+class CarryResult:
+    start: datetime
+    end: datetime
+    initial_equity: float
+    cost: CarryCost
+    timestamps: pl.Series
+    equity: np.ndarray
+    ledger: pl.DataFrame
+    trades: pl.DataFrame  # 每个配对持仓一段（开仓 → 平仓 / 期末未平仓）
+    fills: pl.DataFrame  # 逐腿成交明细
+    counts: dict[str, int]
+
+    @property
+    def dates(self) -> pl.Series:
+        return self.timestamps.dt.date()
+
+
+class CarryEngine:
+    """套利引擎：只持有配对仓位并通过 ``account`` 记账，自身不保存现金。钩子的调用顺序见模块文档。"""
+
+    def __init__(
+        self, bars: PairBars, pools: dict[datetime, list[str]], rules: CarryRules, params: AccountParams, cost: CarryCost
+    ) -> None:
+        self.bars, self.rules, self.params, self.cost = bars, rules, params, cost
+        self.index = bars.pair_index
+        self.month_stamps = sorted(pools)
+        self.pools = pools
+        self.current_pool: list[int] = []
+        self.pool_ptr = 0
+        self.account: Any = None  # 账户（SpotCashAccount 或统一账户），由 run_carry_backtest / src/portfolio 挂载
+        self.held: dict[int, _Pair] = {}
+        self.pending_opens: list[_OpenOrder] = []
+        self.pending_exits: list[tuple[int, str]] = []
+        self.halve_pending = False
+        self.blocked_until: dict[int, datetime] = {}  # 缺线强平的配对 → 当月结束时刻（之前不再新开仓）
+        self.fill_rows: list[tuple] = []
+        self.trade_rows: list[tuple] = []
+        self.counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
+        self.flow = self._zero_flow()
+
+    # ---- 持仓的市值与名义 ----
+    def spot_market_value(self) -> float:
+        return sum(pos.qty_spot * pos.last_spot for pos in self.held.values())
+
+    def perp_unrealized(self) -> float:
+        return sum(pos.qty_perp * (pos.entry_perp_price - pos.last_perp) for pos in self.held.values())
+
+    def perp_gross_notional(self) -> float:
+        return sum(pos.qty_perp * pos.last_perp for pos in self.held.values())
+
+    def unrealized(self) -> float:
+        """现货腿浮动 + 永续空头浮动。"""
+        return sum(
+            pos.qty_spot * (pos.last_spot - pos.entry_spot_price)
+            + pos.qty_perp * (pos.entry_perp_price - pos.last_perp)
+            for pos in self.held.values()
+        )
+
+    @staticmethod
+    def _zero_flow() -> dict[str, float]:
+        return {"realized_pnl": 0.0, "fee_spot": 0.0, "fee_perp": 0.0, "funding_pnl": 0.0, "traded": 0.0, "n_halvings": 0}
+
+    def _post(self, amount: float) -> None:
+        assert self.account is not None, "套利引擎尚未挂载账户"
+        self.account.post(amount)
+
+    # ---- 钩子 0：小时开始 ----
+    def on_hour_begin(self, t: datetime) -> None:
+        self.flow = self._zero_flow()
+        while self.pool_ptr < len(self.month_stamps) and self.month_stamps[self.pool_ptr] <= t:
+            members = self.pools[self.month_stamps[self.pool_ptr]]
+            self.current_pool = [self.index[s] for s in members if s in self.index]
+            self.pool_ptr += 1
+            self.blocked_until = {j: until for j, until in self.blocked_until.items() if until > t}
+
+    # ---- 钩子 1：决策 ----
+    def _legs_valid(self, j: int, i: int) -> bool:
+        return bool(self.bars.perp_valid[j, i] and self.bars.spot_valid[j, i])
+
+    def _queue_exit(self, j: int, reason: str) -> None:
+        if not any(q == j for q, _ in self.pending_exits):
+            self.pending_exits.append((j, reason))
+            self.counts[EXIT_COUNTS[reason]] += 1
+
+    def on_decided(self, t: datetime, i: int) -> None:
+        if t.hour % self.rules.eval_hours:
+            return
+        self._decide(t, i)
+
+    def _decide(self, t: datetime, i: int) -> None:
+        assert self.account is not None
+        rules, bars = self.rules, self.bars
+        self.counts["n_decisions"] += 1
+        kept = [order for order in self.pending_opens if order.expire_time > t]
+        self.counts["n_expired_opens"] += len(self.pending_opens) - len(kept)
+        self.pending_opens = kept
+        equity = self.account.equity()
+        # (a) 持仓：紧急期现脱锚退出；满最短持仓后的常规退出
+        queued = {j for j, _ in self.pending_exits}
+        for j, pos in list(self.held.items()):
+            if j in queued:
+                continue
+            signal = signal_at(bars, j, i - 1)
+            if signal is None:
+                continue
+            ann7, ann3, basis = signal
+            if abs(basis) > rules.emergency_basis_abs:
+                self._queue_exit(j, EXIT_BASIS)
+            elif (
+                (t - pos.entry_time) >= timedelta(hours=rules.min_hold_hours)
+                and (ann3 < rules.exit_ann_fund_3d or ann7 < rules.exit_ann_fund_7d)
+            ):
+                self._queue_exit(j, EXIT_SIGNAL)
+        if equity <= 0.0:
+            return
+        # (b) 空仓且在当月套利池内：开仓。按 ann_fund_7d 降序分配，受持仓数、现货配额与账户级保证金上限约束
+        room_positions = rules.max_positions - len(self.held) - len(self.pending_opens)
+        spot_room = rules.max_total_spot_weight - self.spot_market_value() / equity
+        perp_room = self.account.new_perp_room()
+        pending = {order.j for order in self.pending_opens}
+        candidates: list[tuple[float, float, int, int]] = []
+        for rank, j in enumerate(self.current_pool, start=1):
+            if j in self.held or j in pending:
+                continue
+            if t < self.blocked_until.get(j, t):  # 当月缺线强平过：不再新开仓
+                self.counts["n_blocked_month"] += 1
+                continue
+            signal = signal_at(bars, j, i - 1)
+            if signal is None:
+                continue
+            ann7, ann3, basis = signal
+            if ann7 >= rules.entry_ann_fund_7d and ann3 >= rules.entry_ann_fund_3d and basis >= rules.entry_basis_min:
+                candidates.append((ann7, basis, rank, j))
+        candidates.sort(key=lambda item: (-item[0], item[2]))
+        for ann7, basis, rank, j in candidates:
+            self.counts["n_entry_signals"] += 1
+            notional = rules.pair_spot_weight * equity
+            if len(self.pending_opens) >= room_positions:
+                self.counts["n_blocked_positions"] += 1
+            elif notional / equity > spot_room:
+                self.counts["n_blocked_spot_quota"] += 1
+            elif notional * (1.0 + basis) > perp_room:
+                self.counts["n_blocked_margin"] += 1
+            else:
+                self.pending_opens.append(
+                    _OpenOrder(j, rules.pair_spot_weight, equity, t, t + timedelta(hours=rules.eval_hours), rank, ann7)
+                )
+                spot_room -= notional / equity
+                perp_room -= notional * (1.0 + basis)
+
+    # ---- 成交 ----
+    def _fill(
+        self, t: datetime, j: int, leg: str, action: str, side: str, qty: float, price: float, notional: float, fee: float,
+        reason: str | None, priced_by: str,
+    ) -> None:
+        pair = self.bars.pairs.row(j, named=True)
+        self.fill_rows.append((
+            t, pair["perp_symbol"], pair["spot_symbol"], leg, action, side, qty, price, notional, fee, reason, priced_by
+        ))
+
+    def _open(self, order: _OpenOrder, t: datetime, i: int) -> None:
+        bars, cost = self.bars, self.cost
+        j = order.j
+        multiplier = float(bars.multipliers[j])
+        ps, pp = float(bars.spot_open[j, i]), float(bars.perp_open[j, i])
+        notional = order.weight * order.equity_at_entry
+        qty_spot = notional / ps
+        qty_perp = qty_spot / multiplier
+        perp_notional = qty_perp * pp
+        fee_spot, fee_perp = notional * cost.spot_one_way, perp_notional * cost.fee_perp_one_way
+        self._post(-(notional + fee_spot + fee_perp))  # 买币本金 + 两条腿的开仓费，实打实从现金里扣
+        self.flow["fee_spot"] += fee_spot
+        self.flow["fee_perp"] += fee_perp
+        self.flow["traded"] += notional + perp_notional
+        self.held[j] = _Pair(
+            j=j, qty_spot=qty_spot, qty_perp=qty_perp, signal_time=order.signal_time, entry_time=t, entry_spot_price=ps,
+            entry_perp_price=pp, notional=notional, perp_notional=perp_notional, weight=order.weight,
+            equity_at_entry=order.equity_at_entry, adv_rank=order.adv_rank, entry_ann_fund_7d=order.ann_fund_7d,
+            last_spot=ps, last_perp=pp, fee_spot_open=fee_spot, fee_perp_open=fee_perp,
+        )
+        self._fill(t, j, SPOT, OPEN, BUY, qty_spot, ps, notional, fee_spot, None, "open")
+        self._fill(t, j, PERP, OPEN, SELL, qty_perp, pp, perp_notional, fee_perp, None, "open")
+
+    def _reduce(self, j: int, t: datetime, i: int, frac: float, *, action: str, reason: str | None) -> None:
+        """两条腿按同一比例减仓：有有效 K 线的腿按 1H open 成交，缺线的腿按最后有效 close 成交。"""
+        bars, cost, pos = self.bars, self.cost, self.held[j]
+        urgent = action != CLOSE or reason == EXIT_BASIS or reason == EXIT_STALE
+        rate_spot = cost.spot_taker_one_way if urgent else cost.spot_one_way
+        rate_perp = cost.perp_taker_one_way if urgent else cost.fee_perp_one_way
+        spot_ok, perp_ok = bool(bars.spot_valid[j, i]), bool(bars.perp_valid[j, i])
+        ps = float(bars.spot_open[j, i]) if spot_ok else pos.last_spot
+        pp = float(bars.perp_open[j, i]) if perp_ok else pos.last_perp
+        qty_spot, qty_perp = pos.qty_spot * frac, pos.qty_perp * frac
+        spot_value = qty_spot * ps
+        realized_spot = qty_spot * (ps - pos.entry_spot_price)
+        realized_perp = qty_perp * (pos.entry_perp_price - pp)
+        fee_spot, fee_perp = spot_value * rate_spot, qty_perp * pp * rate_perp
+        self._post(spot_value + realized_perp - fee_spot - fee_perp)
+        pos.qty_spot -= qty_spot
+        pos.qty_perp -= qty_perp
+        pos.realized_spot += realized_spot
+        pos.realized_perp += realized_perp
+        pos.fee_spot_close += fee_spot
+        pos.fee_perp_close += fee_perp
+        self.flow["realized_pnl"] += realized_spot + realized_perp
+        self.flow["fee_spot"] += fee_spot
+        self.flow["fee_perp"] += fee_perp
+        self.flow["traded"] += spot_value + qty_perp * pp
+        self._fill(t, j, SPOT, action, SELL, qty_spot, ps, spot_value, fee_spot, reason, "open" if spot_ok else "last_close")
+        self._fill(t, j, PERP, action, BUY, qty_perp, pp, qty_perp * pp, fee_perp, reason, "open" if perp_ok else "last_close")
+        if action == HALVE:
+            pos.n_halvings += 1
+            self.counts["n_halvings"] += 1
+            self.flow["n_halvings"] += 1
+            return
+        fees = pos.fee_spot_open + pos.fee_spot_close + pos.fee_perp_open + pos.fee_perp_close
+        spot_pnl, perp_pnl = pos.realized_spot, pos.realized_perp
+        self.trade_rows.append(self._trade_row(pos, t, ps, pp, reason or EXIT_SIGNAL, False, spot_pnl, perp_pnl, pos.funding, fees))
+        del self.held[j]
+        self.pending_exits = [(q, r) for q, r in self.pending_exits if q != j]
+        if reason == EXIT_STALE:  # 缺线强平的配对：当月不再新开仓
+            self.blocked_until[j] = next_month(t)
+
+    def _trade_row(
+        self, pos: _Pair, exit_time: datetime, ps: float, pp: float, reason: str, is_open: bool, spot_pnl: float, perp_pnl: float,
+        funding: float, fees: float,
+    ) -> tuple:
+        pair = self.bars.pairs.row(pos.j, named=True)
+        return (
+            pair["perp_symbol"], pair["spot_symbol"], int(pair["multiplier"]), pos.signal_time, pos.entry_time,
+            pos.entry_spot_price, pos.entry_perp_price, exit_time, ps, pp, pos.notional / pos.entry_spot_price, pos.notional,
+            pos.perp_notional, pos.weight, pos.equity_at_entry, pos.adv_rank, pos.entry_ann_fund_7d,
+            (exit_time - pos.entry_time) / HOUR, reason, pos.n_halvings, is_open, spot_pnl, perp_pnl, funding,
+            pos.fee_spot_open, pos.fee_spot_close, pos.fee_perp_open, pos.fee_perp_close, spot_pnl + perp_pnl + funding - fees,
+        )
+
+    # ---- 钩子 2 / 3：开盘成交（先减后加） ----
+    def on_open_reduce(self, t: datetime, i: int) -> None:
+        if self.halve_pending and self.held:  # 保证金警戒：全部配对减半，卖出一半现货回笼现金补期货保证金
+            for j in list(self.held):
+                self._reduce(j, t, i, 0.5, action=HALVE, reason="margin_halve")
+            self.halve_pending = False
+        for j, reason in list(self.pending_exits):
+            pos = self.held.get(j)
+            if pos is not None and (self._legs_valid(j, i) or pos.force_close):
+                self._reduce(j, t, i, 1.0, action=CLOSE, reason=reason)
+
+    def on_open_increase(self, t: datetime, i: int) -> None:
+        for order in list(self.pending_opens):
+            if self._legs_valid(order.j, i):
+                self._open(order, t, i)
+                self.pending_opens.remove(order)
+
+    # ---- 钩子 4：资金费结算 ----
+    def on_settled(self, t: datetime, i: int) -> None:
+        bars = self.bars
+        for pos in self.held.values():
+            f = bars.funding[pos.j, i]
+            if f != f or f == 0.0 or pos.entry_time >= t:  # 本小时开盘才建仓的配对不计当小时结算
+                continue
+            pnl = pos.qty_perp * float(bars.perp_close[pos.j, i]) * float(f)
+            pos.funding += pnl
+            self._post(pnl)
+            self.flow["funding_pnl"] += pnl
+
+    # ---- 钩子 5：盯市与缺线保护 ----
+    def on_hour_end(self, t: datetime, i: int) -> None:
+        for j, pos in self.held.items():
+            ps, pp = self.bars.spot_close[j, i], self.bars.perp_close[j, i]
+            if ps == ps:
+                pos.last_spot = float(ps)
+            if pp == pp:
+                pos.last_perp = float(pp)
+            if ps == ps and pp == pp:
+                pos.stale_hours = 0
+            else:
+                pos.stale_hours += 1
+                if pos.stale_hours >= self.rules.stale_hours and not pos.force_close:
+                    pos.force_close = True
+                    self._queue_exit(j, EXIT_STALE)
+
+    def finish(self, end_time: datetime) -> None:
+        """窗口结束时仍未平仓的配对按最后有效 close 入表（``is_open``），不计期末卖出与买回的费用。"""
+        for pos in self.held.values():
+            spot_pnl = pos.realized_spot + pos.qty_spot * (pos.last_spot - pos.entry_spot_price)
+            perp_pnl = pos.realized_perp + pos.qty_perp * (pos.entry_perp_price - pos.last_perp)
+            fees = pos.fee_spot_open + pos.fee_spot_close + pos.fee_perp_open + pos.fee_perp_close
+            self.trade_rows.append(
+                self._trade_row(pos, end_time, pos.last_spot, pos.last_perp, EXIT_OPEN, True, spot_pnl, perp_pnl, pos.funding, fees)
+            )
+
+
+def run_carry_backtest(
+    bars: PairBars, pools: dict[datetime, list[str]], rules: CarryRules, params: AccountParams, cost: CarryCost
+) -> CarryResult:
+    """单支柱回放（``Y1``）：在 ``[bars.start, bars.end]`` 的 1H 整点网格上逐小时推进，返回账本、逐配对记录与逐腿成交明细。"""
+    engine = CarryEngine(bars, pools, rules, params, cost)
+    account = SpotCashAccount(engine, params)
+    engine.account = account
+    for i in range(bars.n_hours):
+        t = bars.start + timedelta(hours=i)
+        engine.on_hour_begin(t)
+        engine.on_decided(t, i)
+        engine.on_open_reduce(t, i)
+        engine.on_open_increase(t, i)
+        engine.on_settled(t, i)
+        engine.on_hour_end(t, i)
+        account.close_hour(t)
+    engine.finish(bars.end + HOUR)
+    ledger = pl.DataFrame(account.rows, schema=ACCOUNT_LEDGER_SCHEMA)
+    return CarryResult(
+        start=bars.start, end=bars.end, initial_equity=params.initial_equity, cost=cost,
+        timestamps=ledger["timestamp"] if ledger.height else bars.timestamps,
+        equity=ledger["equity"].to_numpy() if ledger.height else np.full(bars.n_hours, params.initial_equity),
+        ledger=ledger, trades=pl.DataFrame(engine.trade_rows, schema=PAIR_TRADE_SCHEMA, orient="row"),
+        fills=pl.DataFrame(engine.fill_rows, schema=FILL_SCHEMA, orient="row"), counts=dict(engine.counts),
+    )
+
+
+def pair_pnl_breakdown(trades: pl.DataFrame) -> dict[str, Any]:
+    """逐配对记录加总：价格（基差）损益、资金费净额、四腿费用与净损益（初始净值单位；只计已平仓）。"""
+    closed = trades.filter(~pl.col("is_open")) if trades.height else trades
+
+    def total(column: str) -> float:
+        return float(closed[column].sum()) if closed.height else 0.0
+
+    return {
+        "n_trades": closed.height,
+        "sum_spot_pnl": total("spot_pnl"),
+        "sum_perp_pnl": total("perp_pnl"),
+        "sum_basis_pnl": total("spot_pnl") + total("perp_pnl"),
+        "sum_funding_pnl": total("funding_pnl"),
+        "sum_fees_spot": total("fee_spot_open") + total("fee_spot_close"),
+        "sum_fees_perp": total("fee_perp_open") + total("fee_perp_close"),
+        "sum_net_pnl": total("net_pnl"),
+    }
+
+
+def min_margin_ratio(ledger: pl.DataFrame) -> float | None:
+    """全程最低期货保证金率 ``Futures_Equity / Perp_Gross_Notional``（只在有永续仓位的小时上取；从未持仓时为 None）。"""
+    if ledger.height == 0:
+        return None
+    ratios = ledger.filter(pl.col("perp_gross_notional") > 0.0)["margin_ratio"].drop_nulls().to_numpy()
+    ratios = ratios[np.isfinite(ratios)]
+    return float(ratios.min()) if ratios.size else None
+
+
+__all__ = [
+    "ACCOUNT_LEDGER_SCHEMA", "AccountParams", "COUNT_KEYS", "CarryCost", "CarryEngine", "CarryResult", "CarryRules", "EXIT_BASIS",
+    "EXIT_OPEN", "EXIT_REASONS", "EXIT_SIGNAL", "EXIT_STALE", "FILL_SCHEMA", "HOUR", "MAKER_RATES", "NAN", "PAIR_TRADE_SCHEMA",
+    "SpotCashAccount", "min_margin_ratio", "pair_pnl_breakdown", "perp_room", "run_carry_backtest", "settle_hour",
+]
