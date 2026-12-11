@@ -1,0 +1,1903 @@
+{
+  "run_id": "p4_cta_long_short",
+  "run_name": "p4_cta_long_short",
+  "created_at": "2026-12-11T08:25:26.321828+00:00",
+  "smoke": false,
+  "data": {
+    "smoke": false,
+    "source": "E:\\E_workspace\\trading\\data\\panel",
+    "n_rows": 13917317,
+    "n_symbols": 671,
+    "start": "2022-11-01T00:00:00+00:00",
+    "end": "2026-11-30T23:00:00+00:00"
+  },
+  "window": {
+    "panel_start": "2022-11-01T00:00:00+00:00",
+    "panel_end": "2026-11-30T23:00:00+00:00",
+    "oos_start": "2023-12-01T00:00:00+00:00",
+    "oos_end": "2026-11-30T23:00:00+00:00",
+    "n_hours": 26304,
+    "n_days": 1096,
+    "n_months": 36,
+    "n_pool_symbols": 59,
+    "n_pool_rows_outside_judge_mask": 8,
+    "n_months_pool_differs_from_judge_mask": 8
+  },
+  "config_line": "4H · Top 10 · 多空 · 吊灯 3×ATR · 防拥挤关",
+  "cost": {
+    "fee_one_way": 0.0008,
+    "stress_levels": [
+      0.0005,
+      0.0008,
+      0.001,
+      0.0015
+    ],
+    "all_levels": [
+      0.0005,
+      0.0008,
+      0.001,
+      0.0015
+    ]
+  },
+  "metrics": {
+    "n_days": 1096,
+    "total_return": 0.4532424807467521,
+    "ann_return": 0.13256548397851264,
+    "ann_vol": 0.37674210027524513,
+    "sharpe": 0.5135848936890636,
+    "sortino": 0.9791654646434577,
+    "max_drawdown": -0.38090917357126874,
+    "max_drawdown_hourly": -0.3861027018103761,
+    "calmar": 0.34802386809334596,
+    "win_rate": 0.4142335766423358,
+    "realized_btc_beta": -0.050520129751570414,
+    "btc_daily_return_correlation": -0.06278667914041942,
+    "n_btc_days": 1096
+  },
+  "stress": [
+    {
+      "cost_one_way": 0.0005,
+      "n_days": 1096,
+      "total_return": 0.6364841516785109,
+      "ann_return": 0.17825387374489177,
+      "ann_vol": 0.3762552542268411,
+      "sharpe": 0.6188776176725691,
+      "sortino": 1.1859984044033198,
+      "max_drawdown": -0.3648076783695482,
+      "max_drawdown_hourly": -0.3704164959174673,
+      "calmar": 0.48862423768482627,
+      "win_rate": 0.41788321167883213,
+      "realized_btc_beta": -0.050446586648082506,
+      "btc_daily_return_correlation": -0.06277640237432267,
+      "n_btc_days": 1096,
+      "n_trades": 1641
+    },
+    {
+      "cost_one_way": 0.0008,
+      "n_days": 1096,
+      "total_return": 0.4532424807467521,
+      "ann_return": 0.13256548397851264,
+      "ann_vol": 0.37674210027524513,
+      "sharpe": 0.5135848936890636,
+      "sortino": 0.9791654646434577,
+      "max_drawdown": -0.38090917357126874,
+      "max_drawdown_hourly": -0.3861027018103761,
+      "calmar": 0.34802386809334596,
+      "win_rate": 0.4142335766423358,
+      "realized_btc_beta": -0.050520129751570414,
+      "btc_daily_return_correlation": -0.06278667914041942,
+      "n_btc_days": 1096,
+      "n_trades": 1641
+    },
+    {
+      "cost_one_way": 0.001,
+      "n_days": 1096,
+      "total_return": 0.342591037633885,
+      "ann_return": 0.10308505908280252,
+      "ann_vol": 0.3770734316206346,
+      "sharpe": 0.44352230954253946,
+      "sortino": 0.8426968801515997,
+      "max_drawdown": -0.39141995395596785,
+      "max_drawdown_hourly": -0.39634623325553653,
+      "calmar": 0.26336178838342744,
+      "win_rate": 0.4124087591240876,
+      "realized_btc_beta": -0.05056918860952869,
+      "btc_daily_return_correlation": -0.06279242602675025,
+      "n_btc_days": 1096,
+      "n_trades": 1641
+    },
+    {
+      "cost_one_way": 0.0015,
+      "n_days": 1096,
+      "total_return": 0.10132709044397648,
+      "ann_return": 0.03266476537783092,
+      "ann_vol": 0.37792535015922674,
+      "sharpe": 0.26884974566544995,
+      "sortino": 0.5064497954839237,
+      "max_drawdown": -0.41693572259643663,
+      "max_drawdown_hourly": -0.42122623631379885,
+      "calmar": 0.07834484695725635,
+      "win_rate": 0.4096715328467153,
+      "realized_btc_beta": -0.050691941278954475,
+      "btc_daily_return_correlation": -0.06280295948030311,
+      "n_btc_days": 1096,
+      "n_trades": 1641
+    }
+  ],
+  "trades": {
+    "n_trades": 1641,
+    "n_open_end": 2,
+    "win_rate": 0.3534430225472273,
+    "avg_win": 0.010923709696510717,
+    "avg_loss": -0.005533877700272053,
+    "profit_factor": 1.9739702046493894,
+    "expectancy": 0.0002829417330820027,
+    "avg_holding_hours": 59.41864716636197,
+    "median_holding_hours": 48.0,
+    "max_holding_hours": 362.0,
+    "n_exit_stop": 1504,
+    "n_exit_decay": 137,
+    "n_exit_stale": 0,
+    "exit_share_stop": 0.9165143205362584,
+    "exit_share_decay": 0.08348567946374162,
+    "exit_share_stale": 0.0,
+    "one_way_notional_multiple": 197.40167568788502,
+    "monthly_one_way_turnover": 5.483379880219029,
+    "daily_one_way_turnover": 0.18011101796339873,
+    "avg_weight": 0.12053674184623309,
+    "n_crowd_halved": 0,
+    "n_expired_opens": 0,
+    "max_alloc_gross_leverage": 1.5,
+    "max_mtm_gross_leverage": 1.6102881600321017,
+    "avg_gross_leverage": 0.4357810166421632,
+    "avg_n_positions": 3.7084093673965937,
+    "time_in_market": 0.9045772506082725,
+    "sum_price_pnl": 0.8956882385752676,
+    "sum_fees": 0.40917023510934725,
+    "sum_funding_pnl": -0.022210619478353975,
+    "sum_net_pnl": 0.4643073839875664,
+    "open_net_pnl_end": -0.011064903240804861
+  },
+  "legs": {
+    "long": {
+      "n_trades": 777,
+      "n_open_end": 0,
+      "sum_price_pnl": 0.49148015622041885,
+      "sum_funding_pnl": -0.01679941677566354,
+      "sum_fees": 0.2048813523308483,
+      "sum_net_pnl": 0.26979938711390694,
+      "win_rate": 0.31917631917631917,
+      "avg_holding_hours": 57.722007722007724,
+      "avg_weight": 0.12976701668982626,
+      "n_exit_stop": 701,
+      "n_exit_decay": 76,
+      "n_exit_stale": 0
+    },
+    "short": {
+      "n_trades": 864,
+      "n_open_end": 2,
+      "sum_price_pnl": 0.4042080823548489,
+      "sum_funding_pnl": -0.005411202702690429,
+      "sum_fees": 0.20428888277849894,
+      "sum_net_pnl": 0.19450799687365963,
+      "win_rate": 0.38425925925925924,
+      "avg_holding_hours": 60.94444444444444,
+      "avg_weight": 0.11223590440008502,
+      "n_exit_stop": 803,
+      "n_exit_decay": 61,
+      "n_exit_stale": 0
+    }
+  },
+  "yearly": [
+    {
+      "period": "2023-12",
+      "year": 2023,
+      "n_days": 31,
+      "nav": 1.066288140308806,
+      "start_date": "2023-12-01",
+      "end_date": "2023-12-31"
+    },
+    {
+      "period": "2024",
+      "year": 2024,
+      "n_days": 366,
+      "nav": 1.1274353580097534,
+      "start_date": "2024-01-01",
+      "end_date": "2024-12-31"
+    },
+    {
+      "period": "2025",
+      "year": 2025,
+      "n_days": 365,
+      "nav": 1.2469088091469225,
+      "start_date": "2025-01-01",
+      "end_date": "2025-12-31"
+    },
+    {
+      "period": "2026-01~11",
+      "year": 2026,
+      "n_days": 334,
+      "nav": 0.9694762219966389,
+      "start_date": "2026-01-01",
+      "end_date": "2026-11-30"
+    }
+  ],
+  "symbols": [
+    {
+      "symbol": "SOL/USDT:USDT",
+      "n_trades": 168,
+      "n_long": 87,
+      "n_short": 81,
+      "n_exit_stop": 155,
+      "n_exit_decay": 13,
+      "sum_price_pnl": 0.08749420573564101,
+      "sum_funding_pnl": -0.012712949540557222,
+      "sum_fees": 0.04484444087135762,
+      "sum_net_pnl": 0.02993681532372615,
+      "win_rate": 0.34523809523809523,
+      "avg_holding_hours": 61.482142857142854,
+      "avg_weight": 0.12729630858487861
+    },
+    {
+      "symbol": "ETH/USDT:USDT",
+      "n_trades": 160,
+      "n_long": 86,
+      "n_short": 74,
+      "n_exit_stop": 155,
+      "n_exit_decay": 5,
+      "sum_price_pnl": 0.3090750527110627,
+      "sum_funding_pnl": -0.012620276367713736,
+      "sum_fees": 0.05065643008867734,
+      "sum_net_pnl": 0.24579834625467167,
+      "win_rate": 0.35625,
+      "avg_holding_hours": 63.01875,
+      "avg_weight": 0.1567481303116925
+    },
+    {
+      "symbol": "BTC/USDT:USDT",
+      "n_trades": 158,
+      "n_long": 88,
+      "n_short": 70,
+      "n_exit_stop": 149,
+      "n_exit_decay": 9,
+      "sum_price_pnl": 0.2127289446242326,
+      "sum_funding_pnl": -0.010346145368068993,
+      "sum_fees": 0.06804116493698581,
+      "sum_net_pnl": 0.13434163431917784,
+      "win_rate": 0.37341772151898733,
+      "avg_holding_hours": 65.0126582278481,
+      "avg_weight": 0.2080492897254895
+    },
+    {
+      "symbol": "XRP/USDT:USDT",
+      "n_trades": 155,
+      "n_long": 69,
+      "n_short": 86,
+      "n_exit_stop": 141,
+      "n_exit_decay": 14,
+      "sum_price_pnl": -0.0007530046972885384,
+      "sum_funding_pnl": -0.008303948547967854,
+      "sum_fees": 0.05018521968805702,
+      "sum_net_pnl": -0.0592421729333134,
+      "win_rate": 0.2838709677419355,
+      "avg_holding_hours": 49.56774193548387,
+      "avg_weight": 0.15407777642017728
+    },
+    {
+      "symbol": "DOGE/USDT:USDT",
+      "n_trades": 154,
+      "n_long": 68,
+      "n_short": 86,
+      "n_exit_stop": 141,
+      "n_exit_decay": 13,
+      "sum_price_pnl": 0.06246674897005137,
+      "sum_funding_pnl": -0.005598704548005023,
+      "sum_fees": 0.037163015288243534,
+      "sum_net_pnl": 0.0197050291338028,
+      "win_rate": 0.38311688311688313,
+      "avg_holding_hours": 55.493506493506494,
+      "avg_weight": 0.1147964370286042
+    },
+    {
+      "symbol": "BNB/USDT:USDT",
+      "n_trades": 99,
+      "n_long": 46,
+      "n_short": 53,
+      "n_exit_stop": 89,
+      "n_exit_decay": 10,
+      "sum_price_pnl": -0.049910268202934135,
+      "sum_funding_pnl": -0.002885990108408474,
+      "sum_fees": 0.04122445113610422,
+      "sum_net_pnl": -0.09402070944744681,
+      "win_rate": 0.29292929292929293,
+      "avg_holding_hours": 53.07070707070707,
+      "avg_weight": 0.1961083556145042
+    },
+    {
+      "symbol": "1000PEPE/USDT:USDT",
+      "n_trades": 97,
+      "n_long": 37,
+      "n_short": 60,
+      "n_exit_stop": 91,
+      "n_exit_decay": 6,
+      "sum_price_pnl": 0.029304382545982888,
+      "sum_funding_pnl": -0.005497044495728097,
+      "sum_fees": 0.015619462527657467,
+      "sum_net_pnl": 0.008187875522597319,
+      "win_rate": 0.35051546391752575,
+      "avg_holding_hours": 59.27835051546392,
+      "avg_weight": 0.08003368839535589
+    },
+    {
+      "symbol": "SUI/USDT:USDT",
+      "n_trades": 66,
+      "n_long": 35,
+      "n_short": 31,
+      "n_exit_stop": 54,
+      "n_exit_decay": 12,
+      "sum_price_pnl": 0.135638719801229,
+      "sum_funding_pnl": -0.003805139304406607,
+      "sum_fees": 0.010924873873265992,
+      "sum_net_pnl": 0.12090870662355639,
+      "win_rate": 0.3939393939393939,
+      "avg_holding_hours": 62.0,
+      "avg_weight": 0.08298734558810977
+    },
+    {
+      "symbol": "ZEC/USDT:USDT",
+      "n_trades": 59,
+      "n_long": 29,
+      "n_short": 30,
+      "n_exit_stop": 57,
+      "n_exit_decay": 2,
+      "sum_price_pnl": 0.1235377295619174,
+      "sum_funding_pnl": 0.002643429253029699,
+      "sum_fees": 0.011837547454087253,
+      "sum_net_pnl": 0.11434361136085985,
+      "win_rate": 0.3728813559322034,
+      "avg_holding_hours": 56.0,
+      "avg_weight": 0.0812789706335876
+    },
+    {
+      "symbol": "HYPE/USDT:USDT",
+      "n_trades": 53,
+      "n_long": 27,
+      "n_short": 26,
+      "n_exit_stop": 48,
+      "n_exit_decay": 5,
+      "sum_price_pnl": -0.014014632184636599,
+      "sum_funding_pnl": -0.00011275305337638714,
+      "sum_fees": 0.014449755800866996,
+      "sum_net_pnl": -0.028577141038879983,
+      "win_rate": 0.32075471698113206,
+      "avg_holding_hours": 63.471698113207545,
+      "avg_weight": 0.1132665204077279
+    }
+  ],
+  "pools": [
+    {
+      "month_start": "2023-12-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "GAS/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "LINK/USDT:USDT",
+        "AVAX/USDT:USDT",
+        "TIA/USDT:USDT",
+        "TRB/USDT:USDT"
+      ],
+      "adv_usd": [
+        10731499285.791964,
+        5738393932.117007,
+        2621739815.947767,
+        1057762782.5877533,
+        804851329.71684,
+        662326411.8812155,
+        630807492.7715362,
+        594797469.0517,
+        507516404.4039933,
+        441363568.63149333
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-01-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ORDI/USDT:USDT",
+        "AVAX/USDT:USDT",
+        "TRB/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000BONK/USDT:USDT",
+        "ADA/USDT:USDT",
+        "XRP/USDT:USDT"
+      ],
+      "adv_usd": [
+        12619901901.388937,
+        6532151396.248686,
+        3048192283.6966004,
+        1619036145.2972531,
+        1075942141.0087333,
+        709526503.3520567,
+        656508902.7193714,
+        653582198.7077404,
+        638431453.53221,
+        633503711.0653276
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-02-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ORDI/USDT:USDT",
+        "ARB/USDT:USDT",
+        "SUI/USDT:USDT",
+        "PEOPLE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "AVAX/USDT:USDT",
+        "SEI/USDT:USDT"
+      ],
+      "adv_usd": [
+        14085088399.400137,
+        6857514126.888351,
+        2833622418.2377663,
+        881816115.6954668,
+        727495234.761313,
+        634718511.721669,
+        552060730.4353693,
+        527494729.1663259,
+        480036409.07923335,
+        477241758.52841
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-03-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "WLD/USDT:USDT",
+        "XRP/USDT:USDT",
+        "ORDI/USDT:USDT",
+        "LINK/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "FIL/USDT:USDT",
+        "SUI/USDT:USDT"
+      ],
+      "adv_usd": [
+        15787961425.007397,
+        7759840145.870297,
+        2545862551.8297,
+        814218669.18302,
+        591127060.259667,
+        571349267.6332233,
+        545254230.1923883,
+        510385513.16061395,
+        468857939.6096467,
+        444755047.930745
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-04-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "1000SHIB/USDT:USDT",
+        "XRP/USDT:USDT",
+        "WIF/USDT:USDT",
+        "BNB/USDT:USDT",
+        "AVAX/USDT:USDT"
+      ],
+      "adv_usd": [
+        25655034307.97226,
+        11571164196.411867,
+        4902934332.761266,
+        2316624668.578638,
+        2053493884.9622495,
+        1904474127.330141,
+        1244225562.8484435,
+        1227445002.8282006,
+        1041272342.6657113,
+        896240948.1893667
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-05-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "WIF/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "XRP/USDT:USDT",
+        "BCH/USDT:USDT",
+        "ORDI/USDT:USDT"
+      ],
+      "adv_usd": [
+        20079068320.91772,
+        9034541525.614235,
+        3428045837.8973665,
+        1470269435.0231848,
+        881952965.3861759,
+        856463337.7129736,
+        714174814.7374973,
+        700542799.4175147,
+        631352303.4521002,
+        609997411.4577433
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2024-06-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "TRB/USDT:USDT",
+        "WIF/USDT:USDT",
+        "PEOPLE/USDT:USDT",
+        "WLD/USDT:USDT",
+        "BNB/USDT:USDT"
+      ],
+      "adv_usd": [
+        14327657938.344147,
+        8618918608.826931,
+        2435437727.0292664,
+        1697483141.4158874,
+        967586157.6517246,
+        791079239.9245701,
+        776075993.4141936,
+        636127229.6243377,
+        438845671.5141467,
+        419142244.4469933
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2024-07-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "NOT/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "PEOPLE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "WIF/USDT:USDT",
+        "ORDI/USDT:USDT",
+        "DOGE/USDT:USDT"
+      ],
+      "adv_usd": [
+        12214399499.437473,
+        6868276731.712574,
+        1790853985.5718,
+        1365209382.0269144,
+        1047297989.9466424,
+        620568308.7378514,
+        556363827.2725967,
+        549254744.2757083,
+        526743938.1255967,
+        447427420.2782043
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2024-08-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "WIF/USDT:USDT",
+        "WLD/USDT:USDT",
+        "NOT/USDT:USDT",
+        "ZRO/USDT:USDT",
+        "DOGE/USDT:USDT"
+      ],
+      "adv_usd": [
+        16902747654.919878,
+        7847239983.241368,
+        2588899283.1671667,
+        1076895112.613858,
+        783979168.6484647,
+        696732260.1017036,
+        614203950.4926333,
+        518671379.58029586,
+        486111026.26933,
+        472078584.95625263
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-09-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "WIF/USDT:USDT",
+        "XRP/USDT:USDT",
+        "BNB/USDT:USDT",
+        "1000SATS/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "TON/USDT:USDT"
+      ],
+      "adv_usd": [
+        17757592511.849113,
+        8067814402.146576,
+        3288547402.6898336,
+        956008657.618765,
+        683337101.9907693,
+        660604845.7494141,
+        423646170.43991,
+        422735940.5373132,
+        383208450.9664067,
+        360143094.06281936
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2024-10-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "WIF/USDT:USDT",
+        "XRP/USDT:USDT",
+        "REEF/USDT:USDT",
+        "DOGS/USDT:USDT",
+        "BNB/USDT:USDT"
+      ],
+      "adv_usd": [
+        14116034331.928484,
+        6015305868.812268,
+        2288204726.0124,
+        832564423.723436,
+        672802610.2921189,
+        601232054.6622943,
+        437179960.8263673,
+        433138300.8018069,
+        423456596.4131088,
+        384023484.12827003
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2024-11-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "NEIRO/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "WIF/USDT:USDT",
+        "APE/USDT:USDT",
+        "WLD/USDT:USDT"
+      ],
+      "adv_usd": [
+        14816220841.108883,
+        6190321253.468477,
+        2358448214.366667,
+        1389478032.3121715,
+        1045224311.0160434,
+        1044228023.1352707,
+        916866788.4438903,
+        724567156.9659846,
+        539387072.6395967,
+        426321596.55078995
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2024-12-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "NEIRO/USDT:USDT",
+        "ADA/USDT:USDT",
+        "WIF/USDT:USDT"
+      ],
+      "adv_usd": [
+        25576814217.332535,
+        12686778281.348225,
+        6378533124.646756,
+        4334970933.386466,
+        3206684857.4212027,
+        2316849574.697599,
+        1229080961.637854,
+        1079943415.4434686,
+        1073127867.3158468,
+        1018258229.8978217
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2025-01-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "XRP/USDT:USDT",
+        "SOL/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "BNB/USDT:USDT",
+        "ADA/USDT:USDT",
+        "LINK/USDT:USDT"
+      ],
+      "adv_usd": [
+        22027497613.79161,
+        13165383516.144062,
+        5376238286.36121,
+        3573509055.5461335,
+        3524001794.388641,
+        2130976269.49366,
+        1208881183.292804,
+        1042459986.67206,
+        952469790.6251501,
+        920901195.4212123
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-02-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "ADA/USDT:USDT",
+        "ENA/USDT:USDT",
+        "FARTCOIN/USDT:USDT"
+      ],
+      "adv_usd": [
+        20737305996.270123,
+        10498582151.317085,
+        4999203272.955767,
+        3683427163.0713058,
+        2545534326.0453205,
+        1123790656.0112185,
+        1083725744.1145656,
+        798774845.8493934,
+        677313113.17783,
+        636876524.65385
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2025-03-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "TRUMP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "LTC/USDT:USDT"
+      ],
+      "adv_usd": [
+        18034183755.213955,
+        11488528030.434793,
+        3901158658.8443003,
+        2756481792.7694345,
+        1487850792.0448837,
+        1414273865.0983028,
+        897113474.4361876,
+        895992109.8203307,
+        762283712.70452,
+        725422745.1211267
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-04-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "ADA/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "BNB/USDT:USDT",
+        "TRUMP/USDT:USDT"
+      ],
+      "adv_usd": [
+        19878688111.80987,
+        9818083701.201443,
+        3365986286.4372005,
+        2454836188.3476176,
+        1268033157.7334735,
+        1024621719.894308,
+        772185538.3235458,
+        628478098.807736,
+        591674895.2268434,
+        581980191.6901326
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-05-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "SUI/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "FARTCOIN/USDT:USDT",
+        "TRUMP/USDT:USDT",
+        "ADA/USDT:USDT"
+      ],
+      "adv_usd": [
+        19405733842.401123,
+        11124766303.663534,
+        3531946910.519622,
+        1983621221.921558,
+        1025372376.3059319,
+        963167544.6050436,
+        778764229.7150867,
+        762986631.6735108,
+        668555410.8897732,
+        483722690.01970667
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-06-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "MOODENG/USDT:USDT",
+        "TRUMP/USDT:USDT",
+        "ADA/USDT:USDT"
+      ],
+      "adv_usd": [
+        18994504240.279438,
+        16431219254.926544,
+        3622961413.1596413,
+        1591095144.8519392,
+        1590905505.9432783,
+        1447571994.2523324,
+        1201767132.932128,
+        821759905.4681803,
+        786781382.0372903,
+        508860773.2670067
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-07-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "FARTCOIN/USDT:USDT",
+        "WIF/USDT:USDT",
+        "AAVE/USDT:USDT"
+      ],
+      "adv_usd": [
+        15742018735.129229,
+        14935827013.637262,
+        3251278147.894135,
+        1221438795.6954625,
+        1215954498.7770405,
+        926700958.467751,
+        649085215.118932,
+        588520836.6436443,
+        366985227.7776643,
+        358110224.1522333
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-08-01T00:00:00+00:00",
+      "symbols": [
+        "ETH/USDT:USDT",
+        "BTC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "SUI/USDT:USDT",
+        "PENGU/USDT:USDT",
+        "ENA/USDT:USDT",
+        "1000BONK/USDT:USDT"
+      ],
+      "adv_usd": [
+        20173935747.4059,
+        15817786135.492414,
+        4182810153.129108,
+        3415078922.939294,
+        2084981595.188223,
+        1315900123.2129931,
+        996841150.0552983,
+        775334193.3767877,
+        739454227.9652299,
+        721883288.9304737
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-09-01T00:00:00+00:00",
+      "symbols": [
+        "ETH/USDT:USDT",
+        "BTC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "ENA/USDT:USDT",
+        "LINK/USDT:USDT",
+        "ADA/USDT:USDT",
+        "MYX/USDT:USDT",
+        "1000PEPE/USDT:USDT"
+      ],
+      "adv_usd": [
+        26634802514.657333,
+        14247076363.09339,
+        5820496537.091294,
+        2343694560.524769,
+        1710853588.474847,
+        983417720.7282834,
+        935166564.6158041,
+        917199000.5184467,
+        855969792.0561752,
+        812353405.0058026
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-10-01T00:00:00+00:00",
+      "symbols": [
+        "ETH/USDT:USDT",
+        "BTC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "WLFI/USDT:USDT",
+        "MYX/USDT:USDT",
+        "BNB/USDT:USDT",
+        "XPL/USDT:USDT",
+        "AVAX/USDT:USDT"
+      ],
+      "adv_usd": [
+        16518713860.660524,
+        12129495795.065763,
+        5487960464.345757,
+        1974711034.0914803,
+        1487897235.484377,
+        1206392170.4292703,
+        1011607709.32224,
+        888363230.3035867,
+        828780417.6632134,
+        713751161.5215334
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "month_start": "2025-11-01T00:00:00+00:00",
+      "symbols": [
+        "ETH/USDT:USDT",
+        "BTC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "BNB/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "ASTER/USDT:USDT",
+        "COAI/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "XPL/USDT:USDT"
+      ],
+      "adv_usd": [
+        20174663032.539345,
+        18418361560.02493,
+        5755297991.1557045,
+        2481324474.882853,
+        2151310889.4792085,
+        1961415290.8597684,
+        1075566691.8647966,
+        1059780256.1601734,
+        870192763.5917147,
+        655518561.8716133
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2025-12-01T00:00:00+00:00",
+      "symbols": [
+        "ETH/USDT:USDT",
+        "BTC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "ASTER/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "FIL/USDT:USDT"
+      ],
+      "adv_usd": [
+        15915474423.683228,
+        15408389242.104752,
+        3891795530.2790923,
+        2676328045.0985737,
+        1662923075.6396165,
+        1002936542.764454,
+        877866644.3000499,
+        721204769.9162099,
+        461343311.85827595,
+        459710514.15993667
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-01-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "XRP/USDT:USDT",
+        "PIPPIN/USDT:USDT",
+        "BEAT/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "SUI/USDT:USDT"
+      ],
+      "adv_usd": [
+        11946153326.584953,
+        11641410752.275366,
+        2752875739.5824413,
+        1273115611.890179,
+        882393763.3562609,
+        608446397.2571819,
+        559473187.4805526,
+        537197553.2329733,
+        454276056.71226996,
+        345225703.161834
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-02-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "RIVER/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "HYPE/USDT:USDT"
+      ],
+      "adv_usd": [
+        12385760725.936337,
+        11756804521.997772,
+        2856334191.457481,
+        1201736849.0351646,
+        990254164.5406866,
+        764715869.3303686,
+        701248893.6922587,
+        622204378.8636698,
+        478353285.0821033,
+        404666018.2496164
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-03-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "RIVER/USDT:USDT",
+        "1000PEPE/USDT:USDT"
+      ],
+      "adv_usd": [
+        16257981458.217773,
+        13903974389.102394,
+        2948317190.0141964,
+        1480037078.6245642,
+        678745737.0799804,
+        606638926.2066301,
+        564361960.9617583,
+        468016998.18200195,
+        427169937.76697665,
+        414983005.9252425
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-04-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "SIREN/USDT:USDT",
+        "RIVER/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "TAO/USDT:USDT"
+      ],
+      "adv_usd": [
+        13938296075.094297,
+        11096954826.338017,
+        2149326413.5869164,
+        781407415.1900849,
+        597755713.2262176,
+        485303759.936807,
+        438456539.76380336,
+        408811485.8961413,
+        397015110.8001317,
+        385185128.98036027
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-05-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "RAVE/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "1000PEPE/USDT:USDT",
+        "STO/USDT:USDT"
+      ],
+      "adv_usd": [
+        10741677183.773445,
+        9031334281.538355,
+        1710997105.4137833,
+        1070827007.9222924,
+        574467587.8762717,
+        572451754.731534,
+        540960321.0441546,
+        314829916.07482165,
+        310011368.80358344,
+        286272344.40417194
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-06-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "LAB/USDT:USDT",
+        "XRP/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "NEAR/USDT:USDT"
+      ],
+      "adv_usd": [
+        9632821970.084023,
+        7546243500.017898,
+        1677101475.3917065,
+        1195468055.7626328,
+        1000130684.3925607,
+        683400132.3592284,
+        634464421.8216293,
+        558276431.9336537,
+        405753382.17645335,
+        324605128.1522333
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-07-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "WLD/USDT:USDT",
+        "LAB/USDT:USDT",
+        "BNB/USDT:USDT",
+        "DOGE/USDT:USDT"
+      ],
+      "adv_usd": [
+        12802696324.368973,
+        9031253792.215889,
+        1878376919.14643,
+        1312939044.5697114,
+        1281460063.8601813,
+        612853438.6591936,
+        544901123.9728067,
+        521444571.98572534,
+        439322575.5638833,
+        394499183.47453964
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-08-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "BANK/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "XRP/USDT:USDT",
+        "LAB/USDT:USDT",
+        "AKE/USDT:USDT",
+        "DOGE/USDT:USDT"
+      ],
+      "adv_usd": [
+        8569188845.17844,
+        6864617358.003593,
+        1221232842.8472834,
+        510465762.8373713,
+        500963627.70637965,
+        484192764.8535453,
+        431823340.8563386,
+        404955350.352024,
+        260823401.70331347,
+        259091296.05876198
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-09-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "TRUMP/USDT:USDT",
+        "TUT/USDT:USDT"
+      ],
+      "adv_usd": [
+        10156118526.314053,
+        7776107118.765966,
+        1726668284.811736,
+        1036705388.3814842,
+        859547606.1567293,
+        711270692.3548689,
+        381237919.253027,
+        307661402.30139,
+        304136262.15175736,
+        279691193.767018
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-10-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "XRP/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "NEAR/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "UNI/USDT:USDT",
+        "BNB/USDT:USDT"
+      ],
+      "adv_usd": [
+        11450245015.035536,
+        9009256719.512182,
+        2409006446.528542,
+        2096094086.4071474,
+        1272519403.832379,
+        708917041.3773856,
+        575538014.2682333,
+        567749374.4957466,
+        448186635.7920667,
+        410068376.07923
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "month_start": "2026-11-01T00:00:00+00:00",
+      "symbols": [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+        "ZEC/USDT:USDT",
+        "SOL/USDT:USDT",
+        "NEAR/USDT:USDT",
+        "XRP/USDT:USDT",
+        "HYPE/USDT:USDT",
+        "BNB/USDT:USDT",
+        "DOGE/USDT:USDT",
+        "1000PEPE/USDT:USDT"
+      ],
+      "adv_usd": [
+        10762490364.690517,
+        7585958805.707632,
+        1647668069.8753753,
+        1590680841.3498304,
+        703156479.1445668,
+        673534569.4517837,
+        627128922.7447777,
+        357910224.0422867,
+        348329937.98445165,
+        310127810.8966234
+      ],
+      "in_judge_mask": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    }
+  ],
+  "btc_buy_and_hold": {
+    "stress": [
+      {
+        "cost_one_way": 0.0005,
+        "n_days": 1096,
+        "total_return": 0.13925741810498304,
+        "ann_return": 0.044375642159457884,
+        "ann_vol": 0.536745293020868,
+        "sharpe": 0.34820058135811793,
+        "sortino": 0.5240186424071709,
+        "max_drawdown": -0.6191817550965848,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07166820048264476,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.001289920433545705
+      },
+      {
+        "cost_one_way": 0.0008,
+        "n_days": 1096,
+        "total_return": 0.1384834658448555,
+        "ann_return": 0.044139306220368324,
+        "ann_vol": 0.5368422550276745,
+        "sharpe": 0.3478123315117709,
+        "sortino": 0.5234453616222084,
+        "max_drawdown": -0.6192446806419377,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07127926585434932,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.002063872693673128
+      },
+      {
+        "cost_one_way": 0.001,
+        "n_days": 1096,
+        "total_return": 0.13796749767143712,
+        "ann_return": 0.04398168938949554,
+        "ann_vol": 0.5369070094740193,
+        "sharpe": 0.3475534660560924,
+        "sortino": 0.5230629423350257,
+        "max_drawdown": -0.6192866381114657,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07101992305795439,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.00257984086709141
+      },
+      {
+        "cost_one_way": 0.0015,
+        "n_days": 1096,
+        "total_return": 0.13667757723789165,
+        "ann_return": 0.043587438666126355,
+        "ann_vol": 0.5370692916939455,
+        "sharpe": 0.3469061903989324,
+        "sortino": 0.5221060844670661,
+        "max_drawdown": -0.6193915566645714,
+        "max_drawdown_hourly": null,
+        "calmar": 0.07037138010218459,
+        "win_rate": 0.5027372262773723,
+        "realized_btc_beta": null,
+        "btc_daily_return_correlation": null,
+        "n_btc_days": 0,
+        "sum_funding_pnl": -0.439293528552876,
+        "sum_fees": 0.003869761300637115
+      }
+    ],
+    "yearly": [
+      {
+        "period": "2023-12",
+        "year": 2023,
+        "n_days": 31,
+        "nav": 1.1020031156143797,
+        "start_date": "2023-12-01",
+        "end_date": "2023-12-31"
+      },
+      {
+        "period": "2024",
+        "year": 2024,
+        "n_days": 366,
+        "nav": 2.0358656351704796,
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31"
+      },
+      {
+        "period": "2025",
+        "year": 2025,
+        "n_days": 365,
+        "nav": 0.8665117554551356,
+        "start_date": "2025-01-01",
+        "end_date": "2025-12-31"
+      },
+      {
+        "period": "2026-01~11",
+        "year": 2026,
+        "n_days": 334,
+        "nav": 0.5856259797600629,
+        "start_date": "2026-01-01",
+        "end_date": "2026-11-30"
+      }
+    ]
+  },
+  "acceptance": {
+    "sharpe_ge_1.5": false,
+    "max_drawdown_within_20pct": false,
+    "stage2_reference_sharpe_ge_1.0": false,
+    "passed": false
+  },
+  "gates": {
+    "gate_3": false
+  },
+  "elapsed_sec": 48.119109000006574
+}

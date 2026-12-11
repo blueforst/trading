@@ -1,0 +1,64 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段四（路线 B2：Top 10 主流币多周期趋势跟随 CTA 第一阶段纯规则基线）
+# P4-Run3：多空双向趋势 CTA + 资金费率防拥挤减仓——相对 P4-Run1 唯一变量是打开 funding_crowd_guard
+# （docs/PHASE4_CTA_SPEC.md 第 4 节）。全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase4_cta.py --config configs/p4_cta_ls_fguard.yaml --run-id p4_cta_ls_fguard
+# ==============================================================================
+
+run:
+  name: p4_cta_ls_fguard
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、交易表、币池、信号表），不入库
+  reports_dir: reports           # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与阶段一 ~ 三的样本外同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 62          # 仅 --smoke-test：合成面板起点到样本外起点的预热天数
+
+universe:                        # 月度 Top 10 主流币池（规格书第 1 节；各条件口径复用 src/judge/universe.py）
+  min_list_bars: 720             # 上市满 30 天（截至月初前最后一根 K 线的累计 K 线数）
+  adv_window_bars: 720           # 30 天滚动成交额窗口
+  min_adv_usd: 100000000         # 日均成交额下限：1 亿 USDT
+  top_n: 10                      # 在满足条件的合约里按 ADV 降序取前 N
+  missing_window_bars: 168       # 缺线检查窗口（7 天）
+  max_missing_ratio: 0.05        # 窗口内缺失 K 线比例上限
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 严格因果的 4H 聚合与趋势信号（规格书第 2.2 节）
+  bar_hours: 4                   # 4H 柱 [00,04) [04,08) ... [20,24) UTC，柱在 T+4h 闭合
+  min_bars_per_bar: 3            # 4H 柱至少含 3 根有效 1H K 线才保留（缺线严重时跳过）
+  vol_window: 60                 # σ：60 根 4H 对数收益的样本标准差（10 天）
+  atr_window: 14                 # ATR：14 根 4H 真实波幅的简单均值
+  tsmom_lookbacks: [18, 60, 180] # 多尺度 TSMOM：3 天 / 10 天 / 30 天
+  donchian_window: 20            # Donchian 通道：过去 20 根已闭合柱（不含当前柱）
+  entry_score: 0.25              # 开仓动量阈值：多头 S > +0.25，空头 S < -0.25
+  exit_score: 0.0                # 趋势衰减主动平仓：持多 S < 0，持空 S > 0
+  eps: 1.0e-8
+
+rules:                           # 开仓 / 移动止损 / 退出（规格书 2.3）
+  allow_short: true              # P4-Run3：多空双向
+  k_atr: 3.0                     # 吊灯移动止损：3.0 × ATR_14
+  funding_crowd_guard: true      # P4-Run3：开启资金费率防拥挤减仓
+  crowd_long_threshold: 0.0005   # 开新多时 funding_last > +0.05% / 8H → 初始目标仓位 × crowd_multiplier
+  crowd_short_threshold: -0.0003 # 开新空时 funding_last < -0.03% / 8H → 初始目标仓位 × crowd_multiplier
+  crowd_multiplier: 0.5
+
+sizing:                          # ATR 等风险定仓与杠杆约束（规格书 3.1）
+  risk_per_trade: 0.008          # 触发初始止损约亏当前净值的 0.8%
+  max_coin_weight: 0.25          # 单币名义权重上限 25%
+  max_gross_leverage: 1.5        # 组合总名义杠杆上限 1.5×
+  min_alloc_weight: 0.05         # 剩余杠杆额度 < 5% 则跳过该笔开仓
+
+engine:                          # 逐小时事件驱动账本（规格书 3.2）
+  stale_hours: 24                # 持仓合约连续 24 小时无有效 K 线 → 按最后有效 close 强制平仓
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT      # BTC 买入持有参照与 realized BTC beta 的标的
+  periods_per_year: 365          # 日净值序列的年化因子
+
+cost:
+  fee_one_way: 0.0008            # 单边综合摩擦（手续费 + 滑点）
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]   # 每一档独立重跑完整账本
