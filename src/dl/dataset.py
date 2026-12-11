@@ -18,9 +18,15 @@
 * 5 个目标（24H / 8H / 72H 净收益的 RankNorm 标签、未来 24H 对数实现波动率与累计资金费率的截面 RankNorm）里
   有任何一个缺失的样本不参与训练；样本外的可交易合约无论目标是否缺失都会被打分；
 * ``vol`` / ``fund`` 两个辅助回归目标同样做截面 RankNorm（取值 (−1, 1)），使 Huber 损失与其他头在同一量纲上。
+
+阶段三 v2（docs/PHASE3_V2_SPEC.md 1.1）：``sample.target_transform="vol_scaled_net"`` 时三个收益头改为非对称波动率缩放的
+净收益目标（:func:`add_vol_scaled_labels`，截断 [−5, +10]，不做 RankNorm），两个辅助头仍是截面 RankNorm；有效集与 RankNorm
+标签完全相同。两种变换下 :meth:`PanelDataset.gather` 都另外返回 ``net_ret_24h``（24H 净收益 r − F 本身），只供
+``portfolio_pnl`` 损失计算可微组合收益，**不进入任何输入特征**。
 """
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -44,6 +50,8 @@ MAIN_HORIZON = 24  # 主头持有期（= 调仓周期）
 N_TARGETS = 5
 TS_TYPE = pl.Datetime("ms", "UTC")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+TARGET_TRANSFORMS = ("rank_norm", "vol_scaled_net")  # 三个收益头的目标变换
+VOL_SCALED_CLIP = (-5.0, 10.0)  # vol_scaled_net 的截断区间：左端 −5、右端 +10，刻意不对称以保留轧空长尾
 
 # (名称, 下界, 上界)：规格书 2.1 的 10 个通道及其裁剪范围
 CHANNELS: tuple[tuple[str, float, float], ...] = (
@@ -85,6 +93,7 @@ class SampleParams:
     valid_fraction: float = 0.1  # 训练窗尾部作为验证集的截面占比
     valid_gap_hours: int = 72  # 训练段与验证段之间的隔离
     decay_half_life_days: float = 180.0  # 指数时间衰减的半衰期
+    target_transform: str = "rank_norm"  # rank_norm | vol_scaled_net：三个收益头的目标变换（docs/PHASE3_V2_SPEC.md 1.1）
 
     def __post_init__(self) -> None:
         if self.train_stride_hours < 1:
@@ -93,6 +102,8 @@ class SampleParams:
             raise ValueError("valid_fraction 必须在 (0, 1) 内")
         if self.valid_gap_hours < 0 or self.decay_half_life_days <= 0:
             raise ValueError("valid_gap_hours 必须 >= 0 且 decay_half_life_days 必须 > 0")
+        if self.target_transform not in TARGET_TRANSFORMS:
+            raise ValueError(f"target_transform 必须是 {TARGET_TRANSFORMS} 之一，得到 {self.target_transform!r}")
 
 
 def _to_ms(stamp: datetime) -> int:
@@ -225,6 +236,56 @@ def add_future_log_vol(history: pl.DataFrame, hold_hours: int, *, stride_hours: 
 
 
 # --------------------------------------------------------------------------------------
+# 收益头的目标变换
+# --------------------------------------------------------------------------------------
+def add_vol_scaled_labels(
+    frame: pl.DataFrame,
+    label: lb.LabelParams,
+    *,
+    ret_col: str,
+    vol_col: str = "sigma_vol",
+    mask_col: str = "tradable",
+    clip: tuple[float, float] = VOL_SCALED_CLIP,
+) -> pl.DataFrame:
+    """非对称波动率缩放的净收益目标（docs/PHASE3_V2_SPEC.md 1.1），新增列 ``label``::
+
+        y = clip( (ret − median_{U_t}(ret)) / (max(sigma_vol, eps) · sqrt(H)),  −5,  +10 )
+
+    ``ret`` 是裁判层的 ``net_fwd_ret``（r − F），``sigma_vol`` 与 ``eps`` 取裁判层的后视波动率与 :attr:`LabelParams.eps`
+    （与 ``add_rank_labels`` 用的是同一列、同一个 eps），持有期 ``H = label.hold_hours``。
+
+    不做 RankNorm：保留山寨币轧空的右偏肥尾，所以截断区间左端 −5、右端 +10 刻意不对称。
+    有效集与 :func:`src.judge.labels.add_rank_labels` 完全相同——``mask_col`` 为真且目标收益、``sigma_vol`` 有效的样本，
+    其余为 null（缺失值不参与训练）。
+    """
+    if clip[0] >= clip[1]:
+        raise ValueError(f"截断区间必须是 (下界, 上界) 且下界 < 上界，得到 {clip}")
+    eligible = (
+        pl.col(mask_col)
+        & pl.col(ret_col).is_not_null()
+        & pl.col(ret_col).is_finite()
+        & pl.col(vol_col).is_not_null()
+        & pl.col(vol_col).is_finite()
+        & (pl.col(vol_col) >= 0)
+    ).fill_null(False)
+    scale = pl.max_horizontal(pl.col(vol_col), pl.lit(label.eps)) * math.sqrt(label.hold_hours)
+    sub = frame.filter(eligible).with_columns(
+        ((pl.col(ret_col) - pl.col(ret_col).median().over("timestamp")) / scale).alias("_z")
+    )
+    sub = sub.with_columns(label=pl.col("_z").clip(clip[0], clip[1]))
+    return frame.join(sub.select("symbol", "timestamp", "label"), on=["symbol", "timestamp"], how="left")
+
+
+def add_return_labels(frame: pl.DataFrame, label: lb.LabelParams, *, ret_col: str, transform: str) -> pl.DataFrame:
+    """收益头的目标：``rank_norm`` 调裁判层的 :func:`src.judge.labels.add_rank_labels`，``vol_scaled_net`` 调 :func:`add_vol_scaled_labels`。"""
+    if transform == "rank_norm":
+        return lb.add_rank_labels(frame, label, ret_col=ret_col)
+    if transform == "vol_scaled_net":
+        return add_vol_scaled_labels(frame, label, ret_col=ret_col)
+    raise ValueError(f"target_transform 必须是 {TARGET_TRANSFORMS} 之一，得到 {transform!r}")
+
+
+# --------------------------------------------------------------------------------------
 # 切分
 # --------------------------------------------------------------------------------------
 def expanding_folds(months: Sequence[tuple[int, int]], params: SplitParams, *, train_floor: datetime) -> list[sp.Fold]:
@@ -343,12 +404,15 @@ class PanelDataset:
                     "net_fwd_ret": f"net_fwd_ret_{h}h",
                 }
             )
-            grid = lb.add_rank_labels(grid, lab, ret_col=f"net_fwd_ret_{h}h").rename({"label": f"label_{h}h"})
+            # 三个收益头的目标：默认是裁判层的截面 RankNorm；vol_scaled_net 是非对称截断的波动率缩放净收益
+            grid = add_return_labels(
+                grid, lab, ret_col=f"net_fwd_ret_{h}h", transform=sample.target_transform
+            ).rename({"label": f"label_{h}h"})
         grid = grid.join(
             add_future_log_vol(history, MAIN_HORIZON, stride_hours=sample.train_stride_hours), on=["symbol", "timestamp"], how="left"
         )
         grid = grid.with_columns(pl.lit(1.0).alias("_one"))  # vol_col 恒为 1：add_rank_labels 即对原始值做截面 RankNorm
-        grid = lb.add_rank_labels(grid, net_label, ret_col=VOL_COL, vol_col="_one").rename({"label": "vol_24h"})
+        grid = lb.add_rank_labels(grid, net_label, ret_col=VOL_COL, vol_col="_one").rename({"label": "vol_24h"})  # 辅助头保持 RankNorm
         grid = lb.add_rank_labels(grid, net_label, ret_col=f"funding_hold_{MAIN_HORIZON}h", vol_col="_one").rename({"label": "fund_24h"})
         con.print(f"  采样截面上的币池与标签就绪：{grid.height:,} 行（{time.perf_counter() - started:.1f}s）")
 
@@ -478,9 +542,12 @@ class PanelDataset:
 
     # ---- 取批量 ----
     def gather(self, sections: np.ndarray) -> dict[str, np.ndarray]:
-        """一组截面的张量原料：``x [B, N, T, F]``、``mask [B, N]``、``targets [B, N, 5]``、``valid [B, N]``、``macro [B, 4]``。
+        """一组截面的张量原料：``x [B, N, T, F]``、``mask [B, N]``、``targets [B, N, 5]``、``valid [B, N]``、``macro [B, 4]``、
+        ``net_ret_24h [B, N]``。
 
         ``N`` 取这批截面里成员数的最大值；成员不足的截面在尾部补零，``mask`` 为 False。
+        ``net_ret_24h`` 是 24H 资金费率后净收益 r − F 本身（float32），无效 / 缺失 / 填充位置为 0；它只供 ``portfolio_pnl``
+        损失计算可微组合收益，不进入任何输入特征。
         """
         sections = np.atleast_1d(np.asarray(sections, dtype=np.int64))
         counts = np.diff(self.sec_ptr)[sections]
@@ -498,7 +565,12 @@ class PanelDataset:
         valid[batch_index, slot_index] = self.mem_valid[flat]
         targets = np.full((*shape, N_TARGETS), np.nan, dtype=np.float32)
         targets[batch_index, slot_index] = self.mem_targets[flat]
-        return {"x": x, "mask": mask, "targets": targets, "valid": valid, "macro": self.macro[sections]}
+        net_return = np.zeros(shape, dtype=np.float32)
+        net_return[batch_index, slot_index] = np.where(self.mem_valid[flat], self.mem_net_return[flat], 0.0)
+        return {
+            "x": x, "mask": mask, "targets": targets, "valid": valid, "macro": self.macro[sections],
+            "net_ret_24h": np.nan_to_num(net_return, nan=0.0, posinf=0.0, neginf=0.0),
+        }
 
     def sequences(self, end_rows: np.ndarray) -> np.ndarray:
         """以给定末根行号取窗口序列 ``[n, T, F]``（Stage 1 直接按序列采样）。"""
@@ -556,6 +628,7 @@ class PanelDataset:
             "channel_mib": self.store.n_bytes / 2**20,
             "seq_len": int(self.store.seq_len),
             "sample_stride_hours": self.sample.train_stride_hours,
+            "target_transform": self.sample.target_transform,
             "n_sections": self.n_sections,
             "n_members": int(len(self.mem_row)),
             "n_members_valid": int(self.mem_valid.sum()),

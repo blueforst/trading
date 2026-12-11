@@ -16,6 +16,8 @@
     uv run python scripts/run_phase3.py --config configs/p3_stf_pretrain_s1s2.yaml --run-id p3_stf_pretrain_s1s2
     uv run python scripts/run_phase3.py --config configs/p3_stf_pretrain_s1s2.yaml --run-id p3_stf_pretrain_s1s2 --resume   # 中断后续训
     uv run python scripts/run_phase3.py --smoke-test                    # 合成面板 20 币、T=64、2 轮、2 折（不读本地数据）
+    uv run python scripts/run_phase3.py --config configs/p35_stf_pnl_guarded.yaml --run-id p35_stf_pnl_guarded \\
+        --reuse-predictions outputs/p35_stf_pnl_loss                    # 复用另一次运行的样本外预测，只重跑裁判层与报告
 
 退出码：流程跑完即为 0（验收门槛是否达标见终端汇总与 summary.json，不与程序错误混淆）。
 """
@@ -45,6 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", default=None, help="输出子目录名；缺省为 <run_name>_<UTC 时间>")
     parser.add_argument("--smoke-test", action="store_true", help="用合成面板与合成宏观数据跑通全流程（不读取本地数据）")
     parser.add_argument("--resume", action="store_true", help="续训：指纹一致的已完成折读回检查点与样本外预测，不重新训练")
+    parser.add_argument(
+        "--reuse-predictions", default=None, metavar="DIR",
+        help="复用另一次运行的样本外预测（它的 outputs/<run_id>/ 目录）：指纹须与当前配置一致（只有 judge.portfolio / judge.cost "
+             "可以不同），只重跑裁判层回测与报告，不训练",
+    )
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:0（默认 auto：有 CUDA 就用 GPU）")
     parser.add_argument("--no-save", action="store_true", help="只打印汇总，不写入任何文件")
     args = parser.parse_args(argv)
@@ -57,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         save=not args.no_save,
         resume=args.resume,
         device=args.device,
+        reuse_predictions=args.reuse_predictions,
     )
     return 0
 

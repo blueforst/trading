@@ -2,8 +2,9 @@
 
 * **AMP + 梯度累积**：``micro_batch_size`` 个截面为一个 micro-batch，``grad_accum_steps`` 个 micro-batch 累积成一个优化器步；
   损失的归一化分母只依赖目标与权重，所以累积后的梯度与“整批一次算”严格相同；
-* **验证早停**：只用训练窗时间尾部的验证截面（见 :meth:`src.dl.dataset.PanelDataset.fold_split`），按验证集 24H 净收益
-  RankIC 选最优 checkpoint，**绝不接触测试窗**；
+* **验证早停**：只用训练窗时间尾部的验证截面（见 :meth:`src.dl.dataset.PanelDataset.fold_split`），按验证集指标选最优
+  checkpoint，**绝不接触测试窗**。指标由 ``val_metric`` 选择（docs/PHASE3_V2_SPEC.md 1.3）：缺省是 24H 净收益 RankIC；
+  ``ls_net_sharpe`` 是各截面等权 Top-k / Bottom-k 净收益差的夏普比率。两个指标每轮都会记录；
 * **断点续训**：训练本身不落盘，由调用方在每折结束后保存最优权重（见 ``src/phase3.py``）。
 
 早停轮数、学习率等规格书未给定的训练超参一律来自配置文件（``configs/p3_*.yaml`` 的 ``phase3.train``），代码里只有缺省值。
@@ -30,12 +31,16 @@ from .losses import LossParams, loss_normalizers, loss_terms, normalize_terms
 from .model import MAIN_HEAD, STFModel, parameter_groups
 
 AMP_DTYPES: dict[str, torch.dtype | None] = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": None}
+VAL_METRICS = ("rank_ic", "ls_net_sharpe")  # 选最优轮与早停所用的验证集指标
+VAL_METRIC_LABELS: dict[str, str] = {"rank_ic": "净 RankIC", "ls_net_sharpe": "多空净收益夏普"}
+LS_K = 10  # ls_net_sharpe 的 Top-k / Bottom-k（与裁判层组合的 k 相同；规格书给定，不是可调超参）
+SHARPE_STD_FLOOR = 1e-12
 
 
 @dataclass(frozen=True)
 class TrainParams:
     max_epochs: int = 6  # 最多训练的轮数（每轮把训练截面完整过一遍）
-    patience: int = 2  # 验证集 RankIC 连续多少轮没有提升就早停
+    patience: int = 2  # 验证集指标连续多少轮没有提升就早停
     micro_batch_size: int = 8  # 一个 micro-batch 的截面数
     grad_accum_steps: int = 4  # 累积多少个 micro-batch 更新一次（等效 B = 32）
     lr: float = 1e-3
@@ -46,6 +51,7 @@ class TrainParams:
     encoder_lr_mult: float = 0.3  # 载入了 Stage 1 预训练编码器时，编码器学习率 = lr × 该倍率
     valid_batch_size: int = 64  # 验证 / 推理时一个 batch 的截面数
     log_every_steps: int = 100  # 每隔多少个优化器步打印一次训练损失
+    val_metric: str = "rank_ic"  # rank_ic | ls_net_sharpe：选最优轮与早停所用的验证集指标
 
     def __post_init__(self) -> None:
         if min(self.max_epochs, self.patience, self.micro_batch_size, self.grad_accum_steps, self.valid_batch_size) < 1:
@@ -56,19 +62,22 @@ class TrainParams:
             raise ValueError(f"encoder_lr_mult 必须 > 0，amp_dtype 必须是 {tuple(AMP_DTYPES)} 之一")
         if self.log_every_steps < 1:
             raise ValueError("log_every_steps 必须 >= 1")
+        if self.val_metric not in VAL_METRICS:
+            raise ValueError(f"val_metric 必须是 {VAL_METRICS} 之一，得到 {self.val_metric!r}")
 
 
 @dataclass
 class FoldFit:
     """一折 Stage 2 训练的结果。"""
 
-    state: dict[str, torch.Tensor]  # 验证集 RankIC 最优那一轮的权重（CPU 上）
+    state: dict[str, torch.Tensor]  # 验证集指标最优那一轮的权重（CPU 上）
     best_epoch: int
-    best_valid_ic: float
+    best_valid_ic: float  # 最优那一轮的验证集 24H 净收益 RankIC（不论用哪个指标选的最优轮，都如实记录）
     epochs_run: int
-    history: list[dict[str, float]] = field(default_factory=list)  # 每轮的训练损失、验证 RankIC、学习率与耗时
+    history: list[dict[str, float]] = field(default_factory=list)  # 每轮的训练损失、两个验证指标、学习率与耗时
     seconds: float = 0.0
     peak_vram_mib: float = 0.0
+    best_valid_metric: float = float("nan")  # 选最优轮所用的指标（TrainParams.val_metric）在最优那一轮的取值
 
 
 def setup_runtime(device: str, seed: int) -> torch.device:
@@ -153,6 +162,14 @@ def predict(
     return flat, scores
 
 
+def _scored_valid_frame(
+    model: STFModel, dataset: PanelDataset, sections: np.ndarray, *, device: torch.device, batch_size: int, amp_dtype: str | None
+) -> pl.DataFrame:
+    """对验证截面打分，返回目标齐全的成员 ``(timestamp, symbol, net_fwd_ret, score)``。"""
+    flat, scores = predict(model, dataset, sections, device=device, batch_size=batch_size, amp_dtype=amp_dtype)
+    return dataset.valid_frame(sections).with_columns(pl.Series("score", scores[dataset.mem_valid[flat]]))
+
+
 def validation_rank_ic(
     model: STFModel,
     dataset: PanelDataset,
@@ -164,10 +181,65 @@ def validation_rank_ic(
 ) -> float:
     """验证集 24H 净收益 RankIC：逐截面 Spearman 秩相关的均值（用裁判层的 :func:`src.judge.metrics.rank_ic_table` 计算，
     与样本外报告里的净 RankIC 是同一个函数、同一个收益列）。"""
-    flat, scores = predict(model, dataset, sections, device=device, batch_size=batch_size, amp_dtype=amp_dtype)
-    frame = dataset.valid_frame(sections).with_columns(pl.Series("score", scores[dataset.mem_valid[flat]]))
+    frame = _scored_valid_frame(model, dataset, sections, device=device, batch_size=batch_size, amp_dtype=amp_dtype)
     ic = mt.rank_ic_table(frame, target_col=NET_RETURN_COL)["rank_ic"]
     return float(ic.mean()) if ic.len() else float("nan")
+
+
+def long_short_returns(frame: pl.DataFrame, k: int = LS_K, *, score_col: str = "score", target_col: str = NET_RETURN_COL) -> np.ndarray:
+    """逐截面等权 Top-k / Bottom-k 的净收益差 ``R_t = 0.5·mean(Top-k) − 0.5·mean(Bottom-k)``（docs/PHASE3_V2_SPEC.md 1.3）。
+
+    ``k_t = min(k, n // 2)``（``n`` 是该截面的有效币数），有效币不足 4 个的截面跳过；同分按合约名升序，
+    Top-k 与 Bottom-k 不会重叠。
+    """
+    if k < 1:
+        raise ValueError("k 必须 >= 1")
+    ranked = (
+        frame.select("timestamp", "symbol", target_col, score_col)
+        .sort(["timestamp", score_col, "symbol"], descending=[False, True, False])  # 截面内分数降序，同分按合约名升序
+        .with_columns(
+            n=pl.col(score_col).count().over("timestamp"),
+            top=(pl.int_range(pl.len()).over("timestamp") + 1).alias("top"),  # 1 = 分数最高
+        )
+        .with_columns(k=pl.min_horizontal(pl.lit(k), pl.col("n") // 2))
+        .filter(pl.col("n") >= 4)
+        .with_columns(
+            leg=pl.when(pl.col("top") <= pl.col("k"))
+            .then(pl.lit(0.5))
+            .otherwise(pl.when(pl.col("top") > pl.col("n") - pl.col("k")).then(pl.lit(-0.5)).otherwise(None))
+        )
+        .filter(pl.col("leg").is_not_null())
+    )
+    spread = ranked.group_by("timestamp").agg(((pl.col(target_col) * pl.col("leg")).sum() / pl.col("k").first()).alias("_r"))
+    return spread.sort("timestamp")["_r"].to_numpy()
+
+
+def ls_net_sharpe(values: np.ndarray) -> float:
+    """验证集截面序列 ``R_t`` 的夏普比率 ``mean(R) / std(R, ddof=1)``；样本数不足 2 或标准差小于 ``SHARPE_STD_FLOOR`` 时
+    退回 ``mean(R)``（空序列为 NaN）。"""
+    r = np.asarray(values, dtype=float)
+    r = r[np.isfinite(r)]
+    if r.size == 0:
+        return float("nan")
+    if r.size < 2:
+        return float(r.mean())
+    std = float(r.std(ddof=1))
+    return float(r.mean()) if std < SHARPE_STD_FLOOR else float(r.mean()) / std
+
+
+def validation_metrics(
+    model: STFModel,
+    dataset: PanelDataset,
+    sections: np.ndarray,
+    *,
+    device: torch.device,
+    batch_size: int,
+    amp_dtype: str | None,
+) -> dict[str, float]:
+    """验证集的全部可选指标（:data:`VAL_METRICS`），一次推理同时算出：24H 净收益 RankIC 与多空净收益夏普。"""
+    frame = _scored_valid_frame(model, dataset, sections, device=device, batch_size=batch_size, amp_dtype=amp_dtype)
+    ic = mt.rank_ic_table(frame, target_col=NET_RETURN_COL)["rank_ic"]
+    return {"rank_ic": float(ic.mean()) if ic.len() else float("nan"), "ls_net_sharpe": ls_net_sharpe(long_short_returns(frame))}
 
 
 def _micro_batches(raw: dict[str, np.ndarray], size: int) -> Iterator[dict[str, np.ndarray]]:
@@ -189,7 +261,7 @@ def fit_fold(
     pretrained_encoder: bool = False,
     console: Console | None = None,
 ) -> FoldFit:
-    """一折的 Stage 2 训练：按验证集 24H 净收益 RankIC 早停，返回最优那一轮的权重。
+    """一折的 Stage 2 训练：按验证集指标（``train_params.val_metric``）早停，返回最优那一轮的权重。
 
     Args:
         pretrained_encoder: ``model`` 是否已载入 Stage 1 预训练的时序编码器（是则编码器用 ``lr × encoder_lr_mult``）。
@@ -212,8 +284,10 @@ def fit_fold(
     warmup_steps = max(1, int(tp.warmup_ratio * steps_per_epoch * tp.max_epochs))
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_schedule(steps_per_epoch * tp.max_epochs, warmup_steps))
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda" and tp.amp_dtype == "fp16")
+    portfolio = loss_params.mode == "portfolio_pnl"
+    main_term = f"{MAIN_HEAD}.{'pnl' if portfolio else 'ic'}"
 
-    best_ic, best_state, best_epoch, stale = -math.inf, None, 0, 0
+    best_value, best_ic, best_state, best_epoch, stale = -math.inf, float("nan"), None, 0, 0
     history: list[dict[str, float]] = []
     for epoch in range(1, tp.max_epochs + 1):
         model.train()
@@ -233,9 +307,12 @@ def fit_fold(
                 targets = torch.from_numpy(part["targets"]).to(device)
                 valid = torch.from_numpy(part["valid"]).to(device)
                 weight = torch.from_numpy(weight_all[chosen][(i - 1) * tp.micro_batch_size : i * tp.micro_batch_size]).to(device)
+                net_return = torch.from_numpy(part["net_ret_24h"]).to(device)
                 with autocast(device, tp.amp_dtype):
                     outputs = model(torch.from_numpy(part["x"]).to(device, non_blocking=True), valid, torch.from_numpy(part["macro"]).to(device))
-                normalized = normalize_terms(loss_terms(outputs, targets, valid, weight, loss_params), normalizers)
+                normalized = normalize_terms(
+                    loss_terms(outputs, targets, valid, weight, loss_params, net_return=net_return), normalizers
+                )
                 loss = torch.stack(list(normalized.values())).sum()
                 scaler.scale(loss).backward()
                 for key, value in normalized.items():
@@ -254,43 +331,49 @@ def fit_fold(
                 shown = {k: v / step for k, v in sums.items()}
                 con.print(
                     f"      epoch {epoch} step {step}/{steps_per_epoch}  loss {sum(shown.values()):.4f}  "
-                    f"main IC {-shown[f'{MAIN_HEAD}.ic']:.4f}  lr {scheduler.get_last_lr()[0]:.2e}"
+                    f"main {'PnL loss' if portfolio else 'IC'} {-shown[main_term]:.4f}  lr {scheduler.get_last_lr()[0]:.2e}"
                 )
-        valid_ic = validation_rank_ic(
+        scores = validation_metrics(
             model, dataset, split.valid, device=device, batch_size=tp.valid_batch_size, amp_dtype=tp.amp_dtype
         )
+        valid_ic, valid_value = scores["rank_ic"], scores[tp.val_metric]
         n_steps = max(1, steps_per_epoch)
         record: dict[str, float] = {
             "epoch": epoch,
             "train_loss": sum(sums.values()) / n_steps,
             "valid_rank_ic": valid_ic,
+            "valid_metric": valid_value,  # 选最优轮所用的指标（TrainParams.val_metric）
             "lr": float(scheduler.get_last_lr()[0]),
             "seconds": time.perf_counter() - epoch_started,
             "peak_vram_mib": peak_vram_mib(device),
             **{f"train_{key}": value / n_steps for key, value in sums.items()},
         }
         history.append(record)
-        improved = valid_ic > best_ic
+        improved = valid_value > best_value
         if improved:
-            best_ic, best_epoch, stale = valid_ic, epoch, 0
+            best_value, best_ic, best_epoch, stale = valid_value, valid_ic, epoch, 0
             best_state = {key: value.detach().to("cpu").clone() for key, value in model.state_dict().items()}
         else:
             stale += 1
+        star = " *" if improved else ""  # 标出：这一轮在选最优轮所用的指标上刷新了最好成绩
         con.print(
             f"    fold {fold.index} epoch {epoch}/{tp.max_epochs}  train loss {record['train_loss']:.4f}  "
-            f"valid RankIC {valid_ic:.4f}{' *' if improved else ''}  {record['seconds']:.0f}s"
+            f"valid RankIC {valid_ic:.4f}{star if tp.val_metric == 'rank_ic' else ''}  "
+            f"valid LS-Sharpe {scores['ls_net_sharpe']:.4f}{star if tp.val_metric == 'ls_net_sharpe' else ''}"
+            f"  {record['seconds']:.0f}s"
             + (f"  peak VRAM {record['peak_vram_mib']:.0f} MiB" if device.type == "cuda" else "")
         )
         if stale >= tp.patience:
-            con.print(f"    fold {fold.index} 早停：验证集 RankIC 连续 {stale} 轮没有提升")
+            con.print(f"    fold {fold.index} 早停：验证集{VAL_METRIC_LABELS[tp.val_metric]}连续 {stale} 轮没有提升")
             break
     if best_state is None:
-        raise RuntimeError(f"第 {fold.index} 折的验证集 RankIC 始终无法计算（没有可用的验证截面）")
+        raise RuntimeError(f"第 {fold.index} 折的验证集{VAL_METRIC_LABELS[tp.val_metric]}始终无法计算（没有可用的验证截面）")
     model.load_state_dict(best_state)
     return FoldFit(
         state=best_state,
         best_epoch=best_epoch,
         best_valid_ic=float(best_ic),
+        best_valid_metric=float(best_value),
         epochs_run=len(history),
         history=history,
         seconds=time.perf_counter() - started,

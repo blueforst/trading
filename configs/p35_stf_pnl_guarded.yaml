@@ -1,0 +1,128 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段三 v2 P3.5-Run3：P3.5-Run2 + 双空头保护（docs/PHASE3_V2_SPEC.md 第 2、3 节）
+# 相对 P3.5-Run2（p35_stf_pnl_loss.yaml）只有三处不同：run.name 与 judge.portfolio 新增的两个保护开关，其余逐项相同。
+#   short_min_funding: -0.0003   funding_last 低于 -0.03%（8H 费率）的合约不新开空仓
+#   short_max_vol_rank: 0.80     可交易池内 sigma_vol 的截面百分位秩高于 0.80（波动率最高的约 20%）的合约不新开空仓
+# 两个保护都只管“新开空仓”，已持有的空头仍按 exit_k 管理。模型 / 损失 / 训练 / 切分的指纹与 Run 2 完全一致，
+# 所以直接复用 Run 2 的样本外预测，只重跑裁判层的组合、账本与报告（不训练）：
+#   uv run python scripts/run_phase3.py --config configs/p35_stf_pnl_guarded.yaml --run-id p35_stf_pnl_guarded
+#       --reuse-predictions outputs/p35_stf_pnl_loss
+# 本文件不做任何搜参：阈值是规格书事前锁定的。
+# ==============================================================================
+
+run:
+  name: p35_stf_pnl_guarded
+  seed: 42
+  output_dir: outputs            # 全部产物（明细 + 汇总 + 检查点）输出到 outputs/<run_id>/（不入库）
+  reports_dir: reports           # 运行汇总（summary.md / summary.json / config_snapshot.yaml）另存到 reports/<run_id>/，随代码入库
+
+data:
+  panel_dir: data/panel          # 全市场面板（按 year/month 分区的 Parquet）
+  # 面板起点比评估起点早一个月作预热（上市时长、30 日成交额、168 小时窗口都需要历史）。
+  start: "2022-11-01"
+  # 评估（训练 + 样本外回测）起点；首个样本外测试窗 = eval_start + phase3.splitter.train_months（2022-12 + 12 月 = 2023-12）。
+  eval_start: "2022-12-01"
+  # 样本外终点与阶段三 v1、阶段一各实验相同（不随运行日期漂移）。
+  end: "2026-11-30 23:00"
+
+# 宏观状态（docs/PHASE3_STF_SPEC.md 第 1 节）。数据由 scripts/build_macro.py 拉取并落盘，训练时只读本地文件。
+macro:
+  file: data/macro/macro_daily.parquet   # QQQ / DXY / VIX 日线（原始行情 + 清洗后的状态），不入库
+  start: "2022-08-01"                    # 2022-08-01 ~ 面板终点，预留 60 个交易日预热
+  end: null                              # null = 与 data.end 相同（面板终点）
+  tickers: {QQQ: QQQ, DXY: DX-Y.NYB, VIX: "^VIX"}
+  available_hour_utc: 22                 # 交易日 D 的日线仅在 D 22:00:00 UTC 及之后的 1H K 线上可见
+  z_window_days: 60                      # 滚动 Z-Score 的交易日窗口（含当日，ddof=1）
+  z_clip: 5.0                            # Z-Score 裁剪到 ±5
+  proxy: null                            # 拉取用的代理，如 "http://127.0.0.1:7897"；null = 不设置（可用 --proxy 覆盖）
+
+judge:                           # 裁判层口径与阶段一 v2 的 Exp E（p1v2_expE_net_24h_ema.yaml）逐项相同，另加两个空头保护
+  freq_hours: 24                 # 调仓周期 24H：模型在 offset=0 与 offset=12 的 24H 截面上取分
+  hold_hours: 24                 # 主头持有期 = 调仓周期
+  exec_price: open               # t+1 开盘建仓、t+1+24h 开盘平仓
+  universe:
+    min_list_bars: 720
+    adv_window_bars: 720
+    min_adv_usd: 20000000
+    top_n: 60                    # N_max = 60
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  label:
+    vol_window_bars: 168
+    eps: 1.0e-8
+    target_mode: net_funding     # 收益头预测的都是资金费率后净收益 net_fwd_ret（目标变换见 phase3.sample.target_transform）
+  cost:
+    fee_one_way: 0.0008          # 基准单边成本；压力测试 0.05% / 0.10% / 0.15%
+    stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  portfolio:
+    k: 10
+    enter_k: 10
+    exit_k: 20
+    weighting: inv_vol
+    max_abs_weight: 0.10
+    long_gross: 0.5
+    short_gross: 0.5
+    score_ema_alpha: 0.5         # 信号 EMA 平滑，与 Exp E 相同
+    short_min_funding: -0.0003    # 空头保护 1：funding_last（严格截至 t）低于 -0.03% 的合约不新开空仓
+    short_max_vol_rank: 0.80      # 空头保护 2：可交易池内 sigma_vol 百分位秩 > 0.80 的合约不新开空仓
+
+phase3:                          # 时空多任务模型（实验层 src/dl/）
+  offsets: [0, 12]               # 评估相位：同一批 12 折模型在这两个 24H 截面序列上分别取分、分别回测
+  seq_len: 168                   # T = 168 小时
+  n_symbols_max: 60              # N_max
+  aux_horizons: [8, 72]          # 辅助收益头的持有期（主头 24H）
+  splitter:                      # 季度滚动 + 带上限的扩展窗（docs/PHASE3_STF_SPEC.md 2.2）
+    train_months: 12             # 首折训练窗 12 个月，之后每折扩展 3 个月
+    max_train_months: 36         # 最多 36 个月
+    test_months: 3
+    step_months: 3
+    embargo_hours: 72            # 辅助头覆盖未来 72H：训练样本的时间戳 <= test_start − 72h，且标签右端 < test_start
+  sample:
+    train_stride_hours: 6        # 训练窗内每 6 小时取一个截面（v1 为 2；0 % 6 == 0 且 12 % 6 == 0，两个评估相位都在采样网格上）
+    target_transform: vol_scaled_net   # 三个收益头：clip((net_fwd_ret − 截面中位数) / (max(σ_168h, 1e-8)·√h), −5, +10)；
+                                        # 波动率 / 资金费率两个辅助头仍是截面 RankNorm
+    valid_fraction: 0.1          # 训练窗时间尾部 10% 的截面作验证集
+    valid_gap_hours: 72          # 训练段与验证段之间的隔离
+    decay_half_life_days: 180    # 指数时间衰减 w(t) = exp(−ln2 · (train_end − t) / 180 天)
+  model:                         # 网络结构与阶段三 v1 逐项相同，只有 dropout 改动
+    patch_len: 8
+    stride: 4                    # P = (168 − 8) / 4 + 1 = 41 个 Patch
+    d_model: 128
+    n_heads: 4
+    dim_ff: 256
+    dropout: 0.25                # v1 为 0.15
+    n_temporal_layers: 3
+    n_xs_layers: 2
+    film_hidden: 64
+  loss:                          # 相对 P3.5-Run1 的唯一变量：主头的 NegPearsonIC 换成可微 Dollar-Neutral 组合净收益损失（1.2 节）
+    mode: portfolio_pnl          # 主头：−R + 0.05·R² + 0.15·max(0, −R)²（R = 100 × Σ w·clip(r_net, −0.5, +1.0)）+ 0.25 × Huber
+    huber_delta: 1.0
+    net_huber_weight: 0.25       # 主头的 Huber 项系数（Run 1 为 0.5）；8H / 72H 辅助收益头沿用 v1 的 NegPearsonIC + 0.5 × Huber
+    head_weights: [1.0, 0.25, 0.25, 0.20, 0.20]   # 依次为 net_24h / net_8h / net_72h / vol_24h / fund_24h
+    pnl_tau: 0.25                # Softmax 温度
+    pnl_var_weight: 0.05         # 组合收益方差的惩罚系数
+    pnl_downside_weight: 0.15    # 下行半方差 max(0, −R)² 的惩罚系数
+    pnl_ret_clip: [-0.50, 1.00]  # 损失里单币 24H 净收益的数值稳定截断
+  train:                         # Stage 2。micro_batch_size、grad_accum_steps、amp_dtype、encoder_lr_mult 与 v1 相同
+    max_epochs: 12               # v1 为 8
+    patience: 3                  # 验证集 ls_net_sharpe 连续 3 轮没有提升即早停
+    val_metric: ls_net_sharpe    # 验证集各截面等权 Top-10 / Bottom-10 的 24H 净收益差序列的夏普比率（v1 为 rank_ic）
+    micro_batch_size: 8
+    grad_accum_steps: 4          # 等效 B = 32 个截面
+    lr: 2.0e-4                   # v1 为 1.0e-3
+    weight_decay: 0.03           # v1 为 0.01
+    warmup_ratio: 0.1            # 线性预热（占总步数 10%）+ 余弦退火
+    grad_clip: 1.0
+    amp_dtype: fp16              # fp16（RTX 3060）| bf16（L4 / A100）| fp32
+    encoder_lr_mult: 0.3         # 仅当载入了 Stage 1 预训练的编码器时生效
+  pretrain:                      # Stage 1：本阶段关闭（先隔离验证目标函数、Loss 与空头风控，不混入 Stage 1 变量）
+    enabled: false
+    stride_hours: 4
+    epochs: 3
+    mask_ratio: 0.35
+    lr: 1.0e-3
+    weight_decay: 0.01
+    warmup_ratio: 0.1
+    grad_clip: 1.0
+    huber_delta: 1.0
