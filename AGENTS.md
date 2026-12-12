@@ -7,6 +7,8 @@
 
 阶段五 / 六新增的两根独立支柱——**支柱 B · 期现资金费率套利**（`src/carry/`）与**支柱 C · OI 爆仓出清 / 拥挤反转**（`src/oi_rev/`）——同样只依赖共享底座、零搜参，经**统一账户组合层**（`src/portfolio/`）与分支一在同一份现金与保证金池里联合回放。
 
+阶段九新增与纯规则线完全解耦的第 5 条线——**独立 AI 线**（`src/indep_ai/`）：月度成熟 Top-20 币池 + 168h 因果窗口 + 24H 含资金费标签，六组锁定模型（B1 岭回归 / B2 LightGBM / B3 CatBoost + 三档因果 TCN）共用同一套成本感知滞后死区 4H 交易映射与逐小时净仓位账本；全部常数由规格书事前锁定，每组正式实验只跑一次。
+
 路线 A（24H 山寨币横截面多空，阶段一 ~ 阶段三 v2）已于 2026-12-11 正式关闭：全部代码、配置、测试与历史报告保存在带注释的 Git Tag `archive/route-a-final`，主干只在 `archive/route_a_xs/` 留下文档与最终对比矩阵。
 
 **角色边界**：项目研发团队负责金融假说、策略与信号设计、风控标准与验收拍板；**你（Coding Agent）严格承担工程开发、测试编写与代码重构职责**，严禁私自篡改回测口径、修改标签定义或为了“让回测曲线更好看”而在测试集上偷偷调参。
@@ -15,9 +17,10 @@
 
 ## 1. 硬件与环境约定
 
-- **本地主力环境**：AMD 6800H + 64GB RAM + RTX 3060 6GB。纯规则 CTA 全部在本地 CPU 上运行（单场约 1 分钟）。
+- **本地主力环境**：AMD 6800H + 64GB RAM + RTX 3060 6GB。纯规则 CTA 全部在本地 CPU 上运行（单场约 1 分钟）；阶段九的 B1 ~ B3 在 CPU 上单场约 1.5 ~ 2 分钟，三档因果 TCN（3 个种子 × 12 折）在本地 RTX 3060 6GB 上单场分别约 1.4 / 1.4 / 2.2 小时，训练期间整卡显存占用很高（N3 约 5.7 / 6.1 GB），此时不要在这张卡上同时跑测试或别的训练。
 - **云端算力保留**：Colab Ultra（1,000 算力点/月）只留给 AI 分支的重型深度学习与大模型推理；任何未来涉及 PyTorch 的脚本都必须支持 `--smoke-test` 参数，先在本地 3060 6G 上跑通小 Batch 冒烟测试，再上云端。
 - **包管理与核心栈**：优先使用 `uv` 管理虚拟环境与依赖；数据处理强制优先 **Polars + DuckDB + Parquet**，避免用纯 Pandas 对全市场多年 1H 宽表做低效循环。
+- **可选依赖组 `indep_ai`**：`torch`（CUDA 轮子，本机 RTX 3060 6G 可跑三档因果 TCN）与 `catboost` 只放在可选依赖组里（`uv sync --extra indep_ai`）并在函数内惰性导入；核心依赖不得引入它们。阶段九的两个运行入口（`run_phase9_indep_ai.py`、`run_phase9_sample_inventory.py`）都支持 `--smoke-test`（合成面板，只写 `outputs/`，不写 `reports/`）；横向对比入口 `compare_phase9.py` 只读入库汇总。
 
 ---
 
@@ -31,12 +34,13 @@
 | **支柱 B · 期现资金费率套利（阶段五新增，研发团队批准）** | `src/carry/`、`configs/carry/`、`configs/spot.yaml`、`scripts/build_spot.py`、`scripts/run_phase5_carry.py`、`reports/carry/`、`reports/health/spot_health/` | 独立模块：现货 1H 数据接入与面板构建（`data/spot_panel/`）+ Delta 中性期现套利单支柱引擎。只依赖共享底座，不得导入任何策略分支；规则常数只能来自锁定配置。阶段七新增默认 `last_close` 的停牌腿定价口径 `rules.suspended_perp_pricing`（关闭时阶段五已入库实验逐元素不变） |
 | **支柱 C · OI 爆仓出清 / 拥挤反转（阶段六新增，研发团队批准）** | `src/oi_rev/`、`configs/oi_rev/`、`configs/metrics.yaml`、`scripts/build_metrics.py`、`scripts/run_phase6_oirev.py`、`reports/oi_rev/`、`reports/health/metrics_health/` | 独立模块：Binance Vision 永续 5 分钟 metrics 日度归档接入与 1H 面板（`data/metrics_panel/`）+ 月度 Top 20 币池的 4H 反转信号引擎（机制 A 做多爆仓出清、机制 B 做空拥挤过热）。只依赖共享底座，不得导入任何策略分支；规则常数只能来自锁定配置。阶段八新增两个默认关闭且互斥的可选模式：纯大盘择时（`rules.timing_mode: btc_eth_breadth`，默认 `per_coin`：币池内同步出清 ≥ 2 个时只向 BTC / ETH 发开仓指令）与现货承接过滤（`rules.require_spot_absorb`：机制 A 另要求触发柱 `spot_delta_ratio > 0`，读 `data/spot_panel/` 时同样不得导入 `src/carry/`） |
 | **统一账户组合层（阶段五新增，研发团队批准）** | `src/portfolio/`、`configs/portfolio/`、`scripts/run_phase5_portfolio.py`、`scripts/run_phase6_tri_pillar.py`、`scripts/compare_phase5.py`、`scripts/compare_phase6.py`、`scripts/compare_phase7.py`、`scripts/run_phase8_p0_audit.py`、`scripts/compare_phase8.py`、`reports/portfolio/` | 顶层组合账本：在同一份现金与保证金池里逐小时联合回放各支柱（双支柱 / 三支柱），可调用 `src/cta/`、`src/carry/` 与 `src/oi_rev/`（经 AST 静态测试锁定）；横向对比只读已落盘的汇总，不重跑、不调参。阶段七新增默认 `account` 的 `s_vol_source`（`pillar` 时各方向性支柱按自身归因日收益定仓，关闭时阶段五 / 六已入库实验逐元素不变）；阶段八的组合层只在某条腿自己的现货开关打开时才把 `data.spot_panel_dir` 交给该腿（`spot_legs`），并新增 P0 深度体检（资金费结算顺序、事件聚类与逐次剔除重放、纯对照桥接、小时级回撤拆解，`src/portfolio/audit_p0.py`）与微观结构实验的预登记裁决（`src/portfolio/compare_p8.py`） |
+| **独立 AI 线（阶段九新增，研发团队批准）** | `src/indep_ai/`、`configs/indep_ai/`、`scripts/run_phase9_indep_ai.py`、`scripts/run_phase9_sample_inventory.py`、`scripts/compare_phase9.py`、`reports/indep_ai/`、`reports/portfolio/phase9_rule_2x2/` | 独立模块：月度成熟 Top-20 币池、4H 决策时钟、168h 因果窗口（6 通道序列 + 28 维表格特征）、24H 含资金费标签、12 折严格 Purged 滚动切分与样本盘点；六组锁定模型（B1 岭回归 / B2 LightGBM / B3 CatBoost + N1–N3 因果 TCN）共用同一套成本感知滞后死区 4H 交易映射与逐小时净仓位账本（5 档成本完整重放 + 6 相位日频敏感性）。只依赖共享底座，**不得导入或读取任何规则分支 / 组合层的代码、信号、成交或仓位产物**（AST 五分支隔离测试双向锁定）。全部常数只来自锁定配置，**每组正式实验只跑一次**，看到对照窗结果后不得调参、改阈值、换种子或追加实验。唯一的跨分支读取发生在横向对比模块 `compare_p9.py`：只读已入库的 `summary.json` 与配置快照，以及各场纯规则实验本地逐日净值 `outputs/<run_id>/daily_nav.csv` 的基准成本档（入库汇总里没有日收益序列与最差自然月），并逐场与入库汇总交叉核对；不重跑、不重算回测 |
 | **归档区（只读）** | `archive/route_a_xs/` | 只留路线 A 的完整日志、旧规格书与任务书、两份最终对比矩阵。不得在此新增或改写文件来“复活”路线 A，回看代码请用 Tag `archive/route-a-final` |
 
 - **双分支对照铁律**：两个分支必须共用同一份数据面板（`configs/base.yaml`）、同一套锁定裁判口径（`src/judge/` 的指标定义、成本压力测试与 Purged 切分）与同一个样本外窗口做对照；**AI 分支必须在同一成本档、同一窗口上显著跑赢纯规则分支，才允许胜出**，否则以纯规则分支为准。禁止给某一个分支单独更换数据口径、成本假设或评估窗口。
-- **分支隔离**：`src/cta/`、`src/carry/`、`src/meta_ai/`、`src/oi_rev/` 四个策略分支都只能依赖共享底座，彼此不得互相导入；只有 `src/portfolio/` 可以调用 `src/cta/`、`src/carry/` 与 `src/oi_rev/`（`src/portfolio/` 不得导入 `src/meta_ai/`）。任一分支的配置（含数据底座配置 `configs/spot.yaml`、`configs/metrics.yaml`）里不得出现 `macro` 段或任何改写数据口径的键。
+- **分支隔离**：`src/cta/`、`src/carry/`、`src/meta_ai/`、`src/oi_rev/`、`src/indep_ai/` 五个策略分支都只能依赖共享底座，彼此不得互相导入；只有 `src/portfolio/` 可以调用 `src/cta/`、`src/carry/` 与 `src/oi_rev/`（`src/portfolio/` 不得导入 `src/meta_ai/` 与 `src/indep_ai/`）。任一分支的配置（含数据底座配置 `configs/spot.yaml`、`configs/metrics.yaml`）里不得出现 `macro` 段或任何改写数据口径的键。
 - **裁判层与数据层防泄露闸门不随分支降级**：共享底座的任何改动都要过 `tests/test_anti_leakage.py`，各分支另在自己的测试文件里对信号与撮合链路做扰动测试。
-- **窗口标注（阶段八 P0-05）**：样本外窗口 2023-12-01 ~ 2026-11-30 已被阶段四 ~ 七反复检视，自阶段八起在全部报告、对比与进度记录里标注为**「历史研究对照窗」**——该窗口上的任何新实验（含默认关闭的新开关）都只是研究对照，不视为未见样本外的证据；假说的最终裁决须留待 2026-12 之后的新增前向数据。在该窗口上得出的「继续验证」只表示值得进入前向验证，不等于通过验收。单场汇总的 Markdown 抬头自阶段八起自动注明：`run_id` 的阶段号 ≥ 8（形如 `p8_*`、`p9_*` …）且样本外窗口碰到这段区间的正式运行，在「面板读取 / 样本外窗口」一行之后多出「窗口性质」一行（`research_window_note`，各分支与组合层的报告模块各有一份同口径的实现；冒烟不标，汇总 JSON 与任何计算不变）。
+- **窗口标注（阶段八 P0-05）**：样本外窗口 2023-12-01 ~ 2026-11-30 已被阶段四 ~ 七反复检视，自阶段八起在全部报告、对比与进度记录里标注为**「历史研究对照窗」**——该窗口上的任何新实验（含默认关闭的新开关）都只是研究对照，不视为未见样本外的证据；假说的最终裁决须留待 2026-12 之后的新增前向数据。在该窗口上得出的「继续验证」只表示值得进入前向验证，不等于通过验收。单场汇总的 Markdown 抬头自阶段八起自动注明：`run_id` 的阶段号 ≥ 8（形如 `p8_*`、`p9_*` …；阶段九起 `phase9_*` 这类固定目录名同样取阶段号）且样本外窗口碰到这段区间的正式运行，在「面板读取 / 样本外窗口」一行之后多出「窗口性质」一行（`research_window_note`，各分支与组合层的报告模块各有一份同口径的实现；冒烟不标，汇总 JSON 与任何计算不变）。
 
 ---
 
@@ -63,6 +67,7 @@
 - 所有核心逻辑写在 `src/` 下的 `.py` 模块中，脚本入口放在 `scripts/`，超参和路径统一通过 `configs/` 驱动（共享数据底座 `configs/base.yaml`，各分支 `configs/<branch>/*.yaml`），禁止在代码中硬编码绝对路径或密钥。
 - 每次实验运行后，将逐期账本、样本外预测、持仓明细等全部明细输出到 `outputs/<run_id>/`（不入库）。
 - **运行汇总随代码入库**：每次实验运行的汇总（`summary.md`、`summary.json`、`config_snapshot.yaml`）同时写入 `reports/<branch>/<run_id>/`，与代码一起提交、推送；数据面板有变动时，面板与宏观数据的体检汇总（`reports/health/panel_health/`、`reports/health/macro_health/` 下的 `*.md` / `*.json`）同样入库。`reports/` 下**只放汇总文件**，大体积产物一律留在 `outputs/`。
+- **预登记实验只跑一次**：常数由规格书事前锁定的受控实验（阶段八起）严格按任务书顺序、每组只运行一次；看到对照窗结果之后不得调参、改阈值、换种子或追加实验。工程改动若会改变已跑实验的数值，必须先向研发团队说明并获批；对口径有疑问时按「口径说明，请研发团队确认」如实列出，不得自行取舍。
 - 底层历史数据依赖外部已打补丁的 `kline_data` 库（通过 `BinanceVisionDownloader` 拉取），本仓库只读取本地 Parquet，不重复造下载轮子。
 
 ---
@@ -73,7 +78,7 @@
 
 1. **检查 `.gitignore` 防误传大文件与敏感信息**
    - 确认 `data/`、`outputs/`、`logs/`、`*.parquet`、`*.csv`、`*.pkl`、`*.pt`、`*.h5`、`.env`、`.venv/`、`__pycache__/` 等均已被忽略；**严禁将任何原始行情数据、模型大文件或 API 密钥提交到 Git**。
-   - 确认 `reports/` 与 `archive/` 下只有汇总与文档文件（`summary.md` / `summary.json` / `config_snapshot.yaml` / `comparison.md` / `comparison.json` / `panel_health.*` / `macro_health.*` / `*.md`），没有明细或大文件。
+   - 确认 `reports/` 与 `archive/` 下只有汇总与文档文件（`summary.md` / `summary.json` / `config_snapshot.yaml` / `comparison.md` / `comparison.json` / `sample_inventory.md` / `sample_inventory.json` / `panel_health.*` / `macro_health.*` / `*.md`），没有明细或大文件。
 2. **运行全量测试并确认通过**
    - 执行 `pytest -q`（必须包含 `tests/test_anti_leakage.py`），确保所有测试通过；若存在未解决的失败项，不得直接宣称完成，需先修复或在 `PROGRESS.md` 中明确标注阻塞原因。
 3. **更新进度日志与运行汇总**

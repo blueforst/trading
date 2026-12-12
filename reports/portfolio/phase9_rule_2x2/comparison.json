@@ -1,0 +1,727 @@
+{
+  "created_at": "2026-12-12T23:09:27.648167+00:00",
+  "gate_1": "passed",
+  "gate_1_note": "uv run pytest -q → 813 passed",
+  "window": {
+    "panel_start": "2022-11-01T00:00:00+00:00",
+    "panel_end": "2026-11-30T23:00:00+00:00",
+    "oos_start": "2023-12-01T00:00:00+00:00",
+    "oos_end": "2026-11-30T23:00:00+00:00",
+    "n_hours": 26304,
+    "n_days": 1096,
+    "n_months": 36,
+    "n_cta_pool_symbols": 51,
+    "cta_pool_size_min": 10,
+    "n_carry_pairs_traded": 64,
+    "carry_pool_size_min": 12,
+    "carry_pool_size_max": 15,
+    "n_oi_pool_symbols": 199,
+    "oi_pool_size_min": 20,
+    "oi_pool_size_max": 20,
+    "oi_leg_enabled": true
+  },
+  "research_window_note": "历史研究对照窗（P0-05：2023-12 ~ 2026-11 已被前七阶段反复检视，不再视为未见样本外；本报告的结论只是研究对照，假说的最终裁决留待 2026-12 之后的新增前向数据）",
+  "runs": {
+    "T2": {
+      "code": "T2",
+      "run_id": "p6_port_t2_tri_pillar_o2",
+      "vol_source": "account",
+      "params": "T2",
+      "change": "阶段六三支柱基线（s_vol 取账户总权益）",
+      "config_line": "统一账户：离散突破 CTA（Top 10，上市满 180 天，总杠杆上限 0.9×）+ 期现套利（Top 15，最多 5 对 × 9%，现货上限 45%）+ OI 反转（只做多，Top 20，总杠杆上限 0.6×）；账户级永续名义上限 2.2×，保证金率 < 30% 减半 Carry",
+      "window": {
+        "panel_start": "2022-11-01T00:00:00+00:00",
+        "panel_end": "2026-11-30T23:00:00+00:00",
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_hours": 26304,
+        "n_days": 1096,
+        "n_months": 36,
+        "n_cta_pool_symbols": 51,
+        "cta_pool_size_min": 10,
+        "n_carry_pairs_traded": 64,
+        "carry_pool_size_min": 12,
+        "carry_pool_size_max": 15,
+        "n_oi_pool_symbols": 199,
+        "oi_pool_size_min": 20,
+        "oi_pool_size_max": 20,
+        "oi_leg_enabled": true
+      },
+      "metrics": {
+        "sharpe": 0.966553043030678,
+        "ann_return": 0.18958813309170686,
+        "max_drawdown": -0.18145716374785947,
+        "max_drawdown_hourly": -0.20150027121549918,
+        "ann_vol": 0.20014747855147857,
+        "calmar": 1.0448093047191327,
+        "total_return": 0.6842107521272145,
+        "sortino": 1.4524542034368437
+      },
+      "levels": {
+        "0.0500%": {
+          "sharpe": 1.0379060795060011,
+          "ann_return": 0.20657674397231673,
+          "max_drawdown": -0.17864978303590717,
+          "max_drawdown_hourly": -0.19876025781762774,
+          "ann_vol": 0.20003275915840169,
+          "calmar": 1.156322389324125,
+          "total_return": 0.7574714923163248,
+          "sortino": 1.5640219486689564
+        },
+        "0.0800%": {
+          "sharpe": 0.966553043030678,
+          "ann_return": 0.18958813309170686,
+          "max_drawdown": -0.18145716374785947,
+          "max_drawdown_hourly": -0.20150027121549918,
+          "ann_vol": 0.20014747855147857,
+          "calmar": 1.0448093047191327,
+          "total_return": 0.6842107521272145,
+          "sortino": 1.4524542034368437
+        },
+        "0.1000%": {
+          "sharpe": 0.9190164698860843,
+          "ann_return": 0.17839372595994196,
+          "max_drawdown": -0.1833234914316869,
+          "max_drawdown_hourly": -0.2033218103680643,
+          "ann_vol": 0.20022603067777664,
+          "calmar": 0.9731089265579367,
+          "total_return": 0.637067478014691,
+          "sortino": 1.3792907910079495
+        },
+        "0.1500%": {
+          "sharpe": 0.8002984091993125,
+          "ann_return": 0.15086100888284903,
+          "max_drawdown": -0.18797106213456372,
+          "max_drawdown_hourly": -0.2078578365192193,
+          "ann_vol": 0.2004297089287292,
+          "calmar": 0.802575711227569,
+          "total_return": 0.5248805158762924,
+          "sortino": 1.196940505312812
+        },
+        "maker": {
+          "sharpe": 1.0335793170220129,
+          "ann_return": 0.20572739019852815,
+          "max_drawdown": -0.1787303221881742,
+          "max_drawdown_hourly": -0.19883836286460754,
+          "ann_vol": 0.2002271696658217,
+          "calmar": 1.1510491766580626,
+          "total_return": 0.7537592742607286,
+          "sortino": 1.553960846366969
+        }
+      },
+      "pillars": {
+        "cta": {
+          "pnl": 0.4974360841933123,
+          "share": 0.7270217292651148,
+          "risk_contribution": null
+        },
+        "carry": {
+          "pnl": 0.0815765245041176,
+          "share": 0.11922718877260523,
+          "risk_contribution": null
+        },
+        "oi": {
+          "pnl": 0.1051981434297806,
+          "share": 0.15375108196227413,
+          "risk_contribution": null
+        }
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "n_days": 31,
+          "nav": 1.0439311554831998
+        },
+        {
+          "period": "2024",
+          "n_days": 366,
+          "nav": 1.2097412316428675
+        },
+        {
+          "period": "2025",
+          "n_days": 365,
+          "nav": 1.1104330482711995
+        },
+        {
+          "period": "2026-01~11",
+          "n_days": 334,
+          "nav": 1.2009908951786665
+        }
+      ],
+      "worst_month": {
+        "month": "2024-05",
+        "return": -0.07739211154546477
+      },
+      "daily_source": "outputs/p6_port_t2_tri_pillar_o2/daily_nav.csv"
+    },
+    "T2_PSVOL": {
+      "code": "T2_PSVOL",
+      "run_id": "p8_ctrl_t2_pillar_svol",
+      "vol_source": "pillar",
+      "params": "T2",
+      "change": "T2 唯一改动：portfolio.s_vol_source: account → pillar",
+      "config_line": "统一账户：离散突破 CTA（Top 10，上市满 180 天，总杠杆上限 0.9×）+ 期现套利（Top 15，最多 5 对 × 9%，现货上限 45%）+ OI 反转（只做多，Top 20，总杠杆上限 0.6×）；账户级永续名义上限 2.2×，保证金率 < 30% 减半 Carry；各支柱独立波动率定仓（CTA 目标 18%、OI_Rev 目标 12%）",
+      "window": {
+        "panel_start": "2022-11-01T00:00:00+00:00",
+        "panel_end": "2026-11-30T23:00:00+00:00",
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_hours": 26304,
+        "n_days": 1096,
+        "n_months": 36,
+        "n_cta_pool_symbols": 51,
+        "cta_pool_size_min": 10,
+        "n_carry_pairs_traded": 64,
+        "carry_pool_size_min": 12,
+        "carry_pool_size_max": 15,
+        "n_oi_pool_symbols": 131,
+        "oi_pool_size_min": 20,
+        "oi_pool_size_max": 20,
+        "oi_leg_enabled": true
+      },
+      "metrics": {
+        "sharpe": 1.123255361024309,
+        "ann_return": 0.22950212423481964,
+        "max_drawdown": -0.18771763487792092,
+        "max_drawdown_hourly": -0.2076083626849563,
+        "ann_vol": 0.20191545358859847,
+        "calmar": 1.222592242780347,
+        "total_return": 0.8596605742139098,
+        "sortino": 1.71960793151606
+      },
+      "levels": {
+        "0.0500%": {
+          "sharpe": 1.198981170045633,
+          "ann_return": 0.24832409086616858,
+          "max_drawdown": -0.18484024970103297,
+          "max_drawdown_hourly": -0.20480009859374404,
+          "ann_vol": 0.2018238861949739,
+          "calmar": 1.3434524745980196,
+          "total_return": 0.9464621637583046,
+          "sortino": 1.8414115907043977
+        },
+        "0.0800%": {
+          "sharpe": 1.123255361024309,
+          "ann_return": 0.22950212423481964,
+          "max_drawdown": -0.18771763487792092,
+          "max_drawdown_hourly": -0.2076083626849563,
+          "ann_vol": 0.20191545358859847,
+          "calmar": 1.222592242780347,
+          "total_return": 0.8596605742139098,
+          "sortino": 1.71960793151606
+        },
+        "0.1000%": {
+          "sharpe": 1.072788238916255,
+          "ann_return": 0.2171096009149882,
+          "max_drawdown": -0.18963122803072563,
+          "max_drawdown_hourly": -0.2094759832237013,
+          "ann_vol": 0.20197953886012407,
+          "calmar": 1.1449042605989468,
+          "total_return": 0.8039431411446696,
+          "sortino": 1.6399970195888505
+        },
+        "0.1500%": {
+          "sharpe": 0.9466940007810263,
+          "ann_return": 0.18666398383077043,
+          "max_drawdown": -0.1943989510509051,
+          "max_drawdown_hourly": -0.21412915168494973,
+          "ann_vol": 0.20215039140273194,
+          "calmar": 0.9602108592751141,
+          "total_return": 0.6718100124144655,
+          "sortino": 1.44008866794427
+        },
+        "maker": {
+          "sharpe": 1.1971115889444075,
+          "ann_return": 0.24809935280344853,
+          "max_drawdown": -0.18497857794546602,
+          "max_drawdown_hourly": -0.2049346057982896,
+          "ann_vol": 0.20202296688211052,
+          "calmar": 1.3412328906355377,
+          "total_return": 0.9454101179737504,
+          "sortino": 1.835048078652838
+        }
+      },
+      "pillars": {
+        "cta": {
+          "pnl": 0.5058312944617462,
+          "share": 0.5884081573989689,
+          "risk_contribution": 0.8980559959751101
+        },
+        "carry": {
+          "pnl": 0.08210431081084232,
+          "share": 0.0955078239872988,
+          "risk_contribution": -0.0004147977263360298
+        },
+        "oi": {
+          "pnl": 0.27172496894133497,
+          "share": 0.31608401861374824,
+          "risk_contribution": 0.10235880175122578
+        }
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "n_days": 31,
+          "nav": 1.0439311554831998
+        },
+        {
+          "period": "2024",
+          "n_days": 366,
+          "nav": 1.2257631285857717
+        },
+        {
+          "period": "2025",
+          "n_days": 365,
+          "nav": 1.2099528636331705
+        },
+        {
+          "period": "2026-01~11",
+          "n_days": 334,
+          "nav": 1.2011211646830107
+        }
+      ],
+      "worst_month": {
+        "month": "2024-05",
+        "return": -0.07690181675711782
+      },
+      "daily_source": "outputs/p8_ctrl_t2_pillar_svol/daily_nav.csv"
+    },
+    "T3_ASVOL": {
+      "code": "T3_ASVOL",
+      "run_id": "p9_ctrl_t3_acct_svol",
+      "vol_source": "account",
+      "params": "T3",
+      "change": "T3 唯一改动：portfolio.s_vol_source: pillar → account（本轮新增）",
+      "config_line": "统一账户：离散突破 CTA（Top 10，上市满 180 天，总杠杆上限 0.75×）+ 期现套利（Top 15，最多 5 对 × 9%，现货上限 45%）+ OI 反转（只做多，Top 20，总杠杆上限 0.9×）；账户级永续名义上限 2.2×，保证金率 < 30% 减半 Carry",
+      "window": {
+        "panel_start": "2022-11-01T00:00:00+00:00",
+        "panel_end": "2026-11-30T23:00:00+00:00",
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_hours": 26304,
+        "n_days": 1096,
+        "n_months": 36,
+        "n_cta_pool_symbols": 51,
+        "cta_pool_size_min": 10,
+        "n_carry_pairs_traded": 64,
+        "carry_pool_size_min": 12,
+        "carry_pool_size_max": 15,
+        "n_oi_pool_symbols": 131,
+        "oi_pool_size_min": 20,
+        "oi_pool_size_max": 20,
+        "oi_leg_enabled": true
+      },
+      "metrics": {
+        "sharpe": 1.2553149157530037,
+        "ann_return": 0.17887416225688701,
+        "max_drawdown": -0.13257266115877153,
+        "max_drawdown_hourly": -0.14656173124893968,
+        "ann_vol": 0.13870286742031465,
+        "calmar": 1.349253765394842,
+        "total_return": 0.6390724437465722,
+        "sortino": 1.8054538100049515
+      },
+      "levels": {
+        "0.0500%": {
+          "sharpe": 1.3286294698582302,
+          "ann_return": 0.19093722868877294,
+          "max_drawdown": -0.13088702724515933,
+          "max_drawdown_hourly": -0.14490290148616758,
+          "ann_vol": 0.13871632372577022,
+          "calmar": 1.4587941426092286,
+          "total_return": 0.6899526218696685,
+          "sortino": 1.9131051027418524
+        },
+        "0.0800%": {
+          "sharpe": 1.2553149157530037,
+          "ann_return": 0.17887416225688701,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968,
+          "ann_vol": 0.13870286742031465,
+          "calmar": 1.349253765394842,
+          "total_return": 0.6390724437465722,
+          "sortino": 1.8054538100049515
+        },
+        "0.1000%": {
+          "sharpe": 1.206428522101825,
+          "ann_return": 0.17090024932327053,
+          "max_drawdown": -0.1336896549668367,
+          "max_drawdown_hourly": -0.14766096348603885,
+          "ann_vol": 0.138694471405352,
+          "calmar": 1.2783356301253401,
+          "total_return": 0.6060069530376031,
+          "sortino": 1.735735428711895
+        },
+        "0.1500%": {
+          "sharpe": 1.0991922220959673,
+          "ann_return": 0.15350844442911016,
+          "max_drawdown": -0.1364588628995551,
+          "max_drawdown_hourly": -0.15038613881634322,
+          "ann_vol": 0.13859257511372633,
+          "calmar": 1.124943013354178,
+          "total_return": 0.5354378935694595,
+          "sortino": 1.5850920325930506
+        },
+        "maker": {
+          "sharpe": 1.3310534649376222,
+          "ann_return": 0.19148450823698826,
+          "max_drawdown": -0.13085945329335336,
+          "max_drawdown_hourly": -0.14487562909966456,
+          "ann_vol": 0.13882040423187164,
+          "calmar": 1.4632837247740067,
+          "total_return": 0.6922856092992236,
+          "sortino": 1.9141947507924693
+        }
+      },
+      "pillars": {
+        "cta": {
+          "pnl": 0.34584840817143153,
+          "share": 0.5411724626145509,
+          "risk_contribution": null
+        },
+        "carry": {
+          "pnl": 0.08075885925894152,
+          "share": 0.12636886482773602,
+          "risk_contribution": null
+        },
+        "oi": {
+          "pnl": 0.2124651763162015,
+          "share": 0.3324586725577167,
+          "risk_contribution": null
+        }
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "n_days": 31,
+          "nav": 1.0333012899781444
+        },
+        {
+          "period": "2024",
+          "n_days": 366,
+          "nav": 1.1957893075418082
+        },
+        {
+          "period": "2025",
+          "n_days": 365,
+          "nav": 1.2045472333827354
+        },
+        {
+          "period": "2026-01~11",
+          "n_days": 334,
+          "nav": 1.101267130836972
+        }
+      ],
+      "worst_month": {
+        "month": "2024-04",
+        "return": -0.07349591082402684
+      },
+      "daily_source": "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv"
+    },
+    "T3": {
+      "code": "T3",
+      "run_id": "p7_port_t3_rp_base",
+      "vol_source": "pillar",
+      "params": "T3",
+      "change": "阶段七纯风险平价对照（portfolio.s_vol_source: pillar）",
+      "config_line": "统一账户：离散突破 CTA（Top 10，上市满 180 天，总杠杆上限 0.75×）+ 期现套利（Top 15，最多 5 对 × 9%，现货上限 45%）+ OI 反转（只做多，Top 20，总杠杆上限 0.9×）；账户级永续名义上限 2.2×，保证金率 < 30% 减半 Carry；各支柱独立波动率定仓（CTA 目标 10%、OI_Rev 目标 10%）",
+      "window": {
+        "panel_start": "2022-11-01T00:00:00+00:00",
+        "panel_end": "2026-11-30T23:00:00+00:00",
+        "oos_start": "2023-12-01T00:00:00+00:00",
+        "oos_end": "2026-11-30T23:00:00+00:00",
+        "n_hours": 26304,
+        "n_days": 1096,
+        "n_months": 36,
+        "n_cta_pool_symbols": 51,
+        "cta_pool_size_min": 10,
+        "n_carry_pairs_traded": 64,
+        "carry_pool_size_min": 12,
+        "carry_pool_size_max": 15,
+        "n_oi_pool_symbols": 131,
+        "oi_pool_size_min": 20,
+        "oi_pool_size_max": 20,
+        "oi_leg_enabled": true
+      },
+      "metrics": {
+        "sharpe": 1.2256180310582967,
+        "ann_return": 0.18499575966440163,
+        "max_drawdown": -0.1485926842693125,
+        "max_drawdown_hourly": -0.1656200222453672,
+        "ann_vol": 0.14725607292839513,
+        "calmar": 1.2449856503642631,
+        "total_return": 0.6647627613572631,
+        "sortino": 1.7710576755980247
+      },
+      "levels": {
+        "0.0500%": {
+          "sharpe": 1.2995287199087109,
+          "ann_return": 0.19808362303778826,
+          "max_drawdown": -0.146948613152315,
+          "max_drawdown_hourly": -0.16378126387211844,
+          "ann_vol": 0.14734641113378896,
+          "calmar": 1.347978853209529,
+          "total_return": 0.7205861724523728,
+          "sortino": 1.8827033685649244
+        },
+        "0.0800%": {
+          "sharpe": 1.2256180310582967,
+          "ann_return": 0.18499575966440163,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672,
+          "ann_vol": 0.14725607292839513,
+          "calmar": 1.2449856503642631,
+          "total_return": 0.6647627613572631,
+          "sortino": 1.7710576755980247
+        },
+        "0.1000%": {
+          "sharpe": 1.1763010083660055,
+          "ann_return": 0.1763544164883566,
+          "max_drawdown": -0.1496827201767571,
+          "max_drawdown_hourly": -0.16683947762945373,
+          "ann_vol": 0.14719861578546192,
+          "calmar": 1.1781882122405543,
+          "total_return": 0.6285752009288947,
+          "sortino": 1.6984798294216727
+        },
+        "0.1500%": {
+          "sharpe": 1.0507355415461683,
+          "ann_return": 0.1548396270740977,
+          "max_drawdown": -0.15279410313410768,
+          "max_drawdown_hourly": -0.17026470969369356,
+          "ann_vol": 0.1472214186943301,
+          "calmar": 1.0133874534293688,
+          "total_return": 0.5407647205613888,
+          "sortino": 1.5061945232955745
+        },
+        "maker": {
+          "sharpe": 1.30309351689626,
+          "ann_return": 0.1989822857090784,
+          "max_drawdown": -0.1470753787850425,
+          "max_drawdown_hourly": -0.16375276101843816,
+          "ann_vol": 0.14754097768128202,
+          "calmar": 1.3529272360392846,
+          "total_return": 0.7244643693201438,
+          "sortino": 1.8856642911309427
+        }
+      },
+      "pillars": {
+        "cta": {
+          "pnl": 0.3175507454820153,
+          "share": 0.47769033396766064,
+          "risk_contribution": 0.5964482261165622
+        },
+        "carry": {
+          "pnl": 0.08038091020653876,
+          "share": 0.12091668619106011,
+          "risk_contribution": -0.0005372404994751439
+        },
+        "oi": {
+          "pnl": 0.26683110566870694,
+          "share": 0.4013929798412761,
+          "risk_contribution": 0.40408901438291306
+        }
+      },
+      "yearly": [
+        {
+          "period": "2023-12",
+          "n_days": 31,
+          "nav": 1.0332343580086538
+        },
+        {
+          "period": "2024",
+          "n_days": 366,
+          "nav": 1.1585069483850738
+        },
+        {
+          "period": "2025",
+          "n_days": 365,
+          "nav": 1.2489851568762045
+        },
+        {
+          "period": "2026-01~11",
+          "n_days": 334,
+          "nav": 1.1135189013204625
+        }
+      ],
+      "worst_month": {
+        "month": "2024-04",
+        "return": -0.07303522506588911
+      },
+      "daily_source": "outputs/p7_port_t3_rp_base/daily_nav.csv"
+    }
+  },
+  "quad": {
+    "cells": {
+      "sharpe": {
+        "T2": 0.966553043030678,
+        "T2_PSVOL": 1.123255361024309,
+        "T3_ASVOL": 1.2553149157530037,
+        "T3": 1.2256180310582967
+      },
+      "ann_return": {
+        "T2": 0.18958813309170686,
+        "T2_PSVOL": 0.22950212423481964,
+        "T3_ASVOL": 0.17887416225688701,
+        "T3": 0.18499575966440163
+      },
+      "max_drawdown": {
+        "T2": -0.18145716374785947,
+        "T2_PSVOL": -0.18771763487792092,
+        "T3_ASVOL": -0.13257266115877153,
+        "T3": -0.1485926842693125
+      },
+      "max_drawdown_hourly": {
+        "T2": -0.20150027121549918,
+        "T2_PSVOL": -0.2076083626849563,
+        "T3_ASVOL": -0.14656173124893968,
+        "T3": -0.1656200222453672
+      }
+    },
+    "row_diff": {
+      "account": {
+        "sharpe": 0.2887618727223257,
+        "ann_return": -0.010713970834819841,
+        "max_drawdown": 0.04888450258908794,
+        "max_drawdown_hourly": 0.05493853996655951
+      },
+      "pillar": {
+        "sharpe": 0.10236267003398769,
+        "ann_return": -0.04450636457041801,
+        "max_drawdown": 0.03912495060860843,
+        "max_drawdown_hourly": 0.0419883404395891
+      }
+    },
+    "col_diff": {
+      "T2": {
+        "sharpe": 0.156702317993631,
+        "ann_return": 0.03991399114311278,
+        "max_drawdown": -0.006260471130061451,
+        "max_drawdown_hourly": -0.006108091469457122
+      },
+      "T3": {
+        "sharpe": -0.029696884694706993,
+        "ann_return": 0.006121597407514612,
+        "max_drawdown": -0.01602002311054096,
+        "max_drawdown_hourly": -0.01905829099642753
+      }
+    },
+    "interaction": {
+      "sharpe": -0.18639920268833798,
+      "ann_return": -0.03379239373559817,
+      "max_drawdown": -0.009759551980479508,
+      "max_drawdown_hourly": -0.012950199526970407
+    },
+    "main_vol_source": {
+      "sharpe": 0.063502716649462,
+      "ann_return": 0.023017794275313697,
+      "max_drawdown": -0.011140247120301205,
+      "max_drawdown_hourly": -0.012583191232942326
+    },
+    "main_params": {
+      "sharpe": 0.19556227137815668,
+      "ann_return": -0.027610167702618926,
+      "max_drawdown": 0.04400472659884819,
+      "max_drawdown_hourly": 0.048463440203074304
+    }
+  },
+  "config_diffs": {
+    "波动率来源 · account 行：T2_PSVOL 对 T2": {
+      "changed": {},
+      "only_one_side": [
+        "portfolio.s_vol_source"
+      ]
+    },
+    "波动率来源 · pillar 行：T3 对 T3_ASVOL": {
+      "changed": {
+        "portfolio.s_vol_source": [
+          "account",
+          "pillar"
+        ]
+      },
+      "only_one_side": []
+    },
+    "定仓参数组 · T2 列：T3_ASVOL 对 T2": {
+      "changed": {
+        "cta.sizing.max_gross_leverage": [
+          0.9,
+          0.75
+        ],
+        "cta.sizing.risk_per_trade": [
+          0.008,
+          0.005
+        ],
+        "cta.sizing.vol_target_ann": [
+          0.18,
+          0.1
+        ],
+        "oi_rev.sizing.max_gross_leverage": [
+          0.6,
+          0.9
+        ],
+        "oi_rev.sizing.max_single_weight": [
+          0.15,
+          0.18
+        ],
+        "oi_rev.sizing.risk_per_trade": [
+          0.006,
+          0.008
+        ],
+        "oi_rev.sizing.vol_target_ann": [
+          0.12,
+          0.1
+        ]
+      },
+      "only_one_side": [
+        "carry.rules.suspended_perp_pricing",
+        "cta.rules.short_btc_ema_bars",
+        "cta.rules.short_btc_regime_gate",
+        "portfolio.s_vol_source"
+      ]
+    },
+    "定仓参数组 · T3 列：T3 对 T2_PSVOL": {
+      "changed": {
+        "cta.sizing.max_gross_leverage": [
+          0.9,
+          0.75
+        ],
+        "cta.sizing.risk_per_trade": [
+          0.008,
+          0.005
+        ],
+        "cta.sizing.vol_target_ann": [
+          0.18,
+          0.1
+        ],
+        "oi_rev.sizing.max_gross_leverage": [
+          0.6,
+          0.9
+        ],
+        "oi_rev.sizing.max_single_weight": [
+          0.15,
+          0.18
+        ],
+        "oi_rev.sizing.risk_per_trade": [
+          0.006,
+          0.008
+        ],
+        "oi_rev.sizing.vol_target_ann": [
+          0.12,
+          0.1
+        ]
+      },
+      "only_one_side": [
+        "carry.rules.suspended_perp_pricing",
+        "cta.rules.short_btc_ema_bars",
+        "cta.rules.short_btc_regime_gate"
+      ]
+    }
+  },
+  "config_checks": {
+    "波动率来源 · account 行：T2_PSVOL 对 T2": "是（只改了 portfolio.s_vol_source；基线快照早于该键，缺省值即 account）",
+    "波动率来源 · pillar 行：T3 对 T3_ASVOL": "是（只改了 portfolio.s_vol_source）",
+    "定仓参数组 · T2 列：T3_ASVOL 对 T2": "是（两列的定仓差异键相同）",
+    "定仓参数组 · T3 列：T3 对 T2_PSVOL": "是（两列的定仓差异键相同）"
+  },
+  "t3_daily_source": "outputs/p7_port_t3_rp_base/daily_nav.csv"
+}

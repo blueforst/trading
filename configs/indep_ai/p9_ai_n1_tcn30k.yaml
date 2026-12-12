@@ -1,0 +1,99 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段九独立 AI 线 N1：p9_ai_n1_tcn30k
+# 模型：同构共享权重因果 TCN，C = 30（可训练参数 29,971 ≈ 3.0 万），输入 6 通道 × 168h 序列（折内拟合段标准化）。
+# 数据：只读本地 data/panel/（零新下载）；月度成熟 Top-20 币池、4H 决策时钟、168h 因果窗口、24H 含资金费标签、
+#       12 折严格 Purged 滚动切分（拟合起点 2023-05-01），固定 3 个种子 [42, 1024, 2026]。
+# 交易：成本感知滞后死区 4H 映射 + 逐小时净仓位账本 + 5 档成本完整重放 + 6 相位日频敏感性重放。
+# 全部常数是规格书（docs/PHASE9_INDEP_AI_AND_CTRL_SPEC.md）事前锁定的值，本文件不做任何调参；
+# 六份 AI 配置除 run.name 与 model 段之外逐键相同（tests/test_phase9_indep_ai.py 锁定）。
+# 运行：uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p9_ai_n1_tcn30k.yaml --run-id p9_ai_n1_tcn30k
+# ==============================================================================
+
+run:
+  name: p9_ai_n1_tcn30k
+  seeds: [42, 1024, 2026]        # 固定 3 个随机种子
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: data/panel
+  start: "2022-11-01"            # 面板读取起点：留出上市 180 天的币池预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+
+universe:                        # 月度成熟 Top-20（每月初只用月初之前的历史，规格书 2.2）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 12 折严格 Purged 滚动切分（规格书 2.5）
+  fit_start: "2023-05-01"        # 拟合段起点固定
+  oos_start: "2023-12-01"        # 历史研究对照窗（P0-05）
+  oos_end: "2026-11-30 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 12
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点决策
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+
+model:                           # N1 因果 TCN（C = 30）
+  kind: tcn
+  params:
+    channels: 30
+    batch_size: 256              # 训练批次（三档统一）
+    eval_batch_size: 4096
+    max_epochs: 30
+    patience: 6
+    lr: 0.001                    # AdamW(lr=1e-3, weight_decay=1e-2)，梯度裁剪 max_norm=1.0
+    weight_decay: 0.01
+    grad_clip: 1.0
+    t_max: 30                   # CosineAnnealingLR(T_max=30, eta_min=1e-5)
+    eta_min: 0.00001
+    dropout: 0.20
+    huber_delta: 0.05          # HuberLoss(delta=0.05)
+    device: auto               # auto = 有 CUDA 用 GPU，否则回退 CPU
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 0.0020           # 开仓 / 反手门槛 = 双边 16 bps + 4 bps 安全边际
+  exit_thresh: 0.0004            # 持仓维持门槛 = 半边成本
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 4
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
