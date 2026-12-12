@@ -300,7 +300,7 @@ def _write_summary_files(folder: Path, params: PortfolioParams, summary: dict[st
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry 两段分别经各分支的解析器校验）",
         "config": cr.yamlable(cfg),
-        "resolved": {"cta": cr.yamlable(_resolved(params.cta)), "carry": cr.yamlable(asdict(params.carry))},
+        "resolved": {"cta": _resolved(params.cta), "carry": lv.resolved_params(params.carry)},
         "acceptance": summary["acceptance"],
     }
     (folder / "config_snapshot.yaml").write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -309,12 +309,8 @@ def _write_summary_files(folder: Path, params: PortfolioParams, summary: dict[st
 
 
 def _resolved(params: cp.CtaParams) -> dict[str, Any]:
-    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五的可选字段未启用时不写）。"""
-    resolved = cr.yamlable(asdict(params))
-    for key in cp.PHASE5_KEYS:
-        if key in resolved and not resolved[key]:
-            del resolved[key]
-    return resolved
+    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五 / 七的可选字段未启用时不写）。"""
+    return cr.yamlable(cp.prune_optional(cr.yamlable(asdict(params))))
 
 
 def save_outputs(

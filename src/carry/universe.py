@@ -32,7 +32,7 @@ TS = pl.Datetime("ms", "UTC")
 POOL_SCHEMA: dict[str, pl.DataType] = {
     "month_start": TS,
     **PAIR_SCHEMA,
-    "pool_rank": pl.UInt32,  # 合格配对内按 min(ADV_perp, ADV_spot) 降序的名次（即开仓时的分配顺序）；非成员为 null
+    "pool_rank": pl.UInt32,  # 合格配对内按 min(ADV_perp, ADV_spot) 降序的名次（名次 ≤ Top N 才是当月套利池成员，开仓按名次顺序分配）；不合格的配对为 null
     "pair_adv_usd": pl.Float64,  # min(ADV_perp, ADV_spot)
     "adv_perp_usd": pl.Float64,
     "adv_spot_usd": pl.Float64,
@@ -128,7 +128,8 @@ def monthly_universes(
 ) -> pl.DataFrame:
     """窗口 ``[start, end]`` 内每个月初的配对截面（长表，每月每个候选配对一行），列见 :data:`POOL_SCHEMA`。
 
-    第一个月初不晚于 ``start``；每个月都只用自己的截断历史计算。``pool_rank`` 非空即当月套利池成员。
+    第一个月初不晚于 ``start``；每个月都只用自己的截断历史计算。``pool_rank`` 是当月合格配对按 ADV 降序的名次，
+    名次 ≤ ``top_n`` 的才是当月套利池成员（见 :func:`pool_members`）。
     Args:
         perp: 永续面板（``symbol`` / ``timestamp`` / OHLC / ``quote_volume``）。
         spot: 现货面板（``spot_symbol`` / ``timestamp`` / OHLC / ``quote_volume``）。

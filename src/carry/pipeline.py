@@ -137,6 +137,7 @@ class CarryParams:
     account: cb.AccountParams
     cost: CarryCostParams
     audit_concentration: bool  # 是否输出逐配对利润集中度审计
+    audit_by_year: bool = False  # 阶段七：是否输出分年度明细（开仓段数、平均持仓、资金费与费用、现货占用率）
 
     @property
     def n_months(self) -> int:
@@ -223,16 +224,30 @@ def load_carry_params(cfg: dict[str, Any], *, run_id: str | None = None) -> Carr
             **_section(CarryCostParams, cost_mapping), maker=MakerTier(**_section(MakerTier, maker)) if maker else None
         ),
         audit_concentration=bool(run.get("audit_concentration", False)),
+        audit_by_year=bool(run.get("audit_by_year", False)),
     )
 
 
 def config_line(params: CarryParams) -> str:
-    """关键规则摘要，如 ``8H · Top 15 套利池 · 最多 5 对 × 12% · 现货上限 60% · 上市满 180 天``。"""
+    """关键规则摘要，如 ``8H · Top 15 套利池 · 最多 5 对 × 12% · 现货上限 60% · 上市满 180 天``；启用基差锚定定价时另附。"""
     rules = params.rules
-    return (
+    line = (
         f"{rules.eval_hours}H · Top {params.universe.top_n} 套利池 · 最多 {rules.max_positions} 对 × "
         f"{rules.pair_spot_weight:.0%} · 现货上限 {rules.max_total_spot_weight:.0%} · 上市满 {params.universe.min_list_bars // 24} 天"
     )
+    if rules.suspended_perp_pricing != cb.LAST_CLOSE:
+        line += " · 停牌腿基差锚定定价"
+    return line
+
+
+def resolved_params(params: CarryParams) -> dict[str, Any]:
+    """Carry 解析后的全部参数（配置快照的 ``resolved``）：阶段七的可选字段取默认值时不写，阶段五 / 六配置的快照逐字节不变。"""
+    resolved = cr.yamlable(asdict(params))
+    if resolved["rules"]["suspended_perp_pricing"] == cb.LAST_CLOSE:
+        del resolved["rules"]["suspended_perp_pricing"]
+    if not resolved["audit_by_year"]:
+        del resolved["audit_by_year"]
+    return resolved
 
 
 def make_quiet_console() -> Console:
@@ -318,6 +333,34 @@ def carry_statistics(trades: pl.DataFrame, ledger: pl.DataFrame, *, n_months: in
         "one_way_traded_multiple": traded,  # 四条腿成交额 / 成交前一小时权益 之和
         "monthly_one_way_turnover": traded / n_months if n_months else None,
     }
+
+
+def yearly_detail(ledger: pl.DataFrame, trades: pl.DataFrame) -> list[dict[str, Any]]:
+    """分年度明细（阶段七 ``run.audit_by_year``）：按开仓时刻所在年度统计开仓段数与这些配对的平均持仓，另计当年的
+    已平仓段数、资金费率收支、四腿费用与现货占用率（账本的流量列是逐小时流量，按年直接求和；单位为初始净值）。"""
+    if ledger.height == 0:
+        return []
+    frame = ledger.with_columns(_year=pl.col("timestamp").dt.year(), _fees=pl.col("carry_fees_spot") + pl.col("carry_fees_perp"))
+    empty = pl.Series([], dtype=pl.Int32)
+    entry_year = trades["entry_time"].dt.year() if trades.height else empty
+    exit_year = trades["exit_time"].dt.year() if trades.height else empty
+    rows: list[dict[str, Any]] = []
+    for (year,), part in frame.group_by("_year", maintain_order=True):
+        entered = trades.filter(entry_year == year)
+        hours = entered["holding_hours"] if entered.height else pl.Series([], dtype=pl.Float64)
+        rows.append({
+            "year": int(year),
+            "n_hours": int(part.height),  # 该年度在账本里的小时数（跨年度合计时给平均现货占用率做权重）
+            "n_entries": entered.height,
+            "n_exits": trades.filter((exit_year == year) & ~pl.col("is_open")).height,
+            "avg_holding_hours": _mean(hours) if hours.len() else None,
+            "avg_holding_days": _mean(hours / 24.0) if hours.len() else None,
+            "avg_spot_utilization": _mean(part["spot_weight"]),
+            "max_spot_utilization": cr.finite(part["spot_weight"].max()),
+            "sum_funding_pnl": float(part["carry_funding_pnl"].sum()),
+            "sum_fees": float(part["_fees"].sum()),
+        })
+    return rows
 
 
 def pnl_breakdown(trades: pl.DataFrame) -> dict[str, Any]:
@@ -593,6 +636,8 @@ def build_summary(
     }
     if params.audit_concentration:
         summary["concentration"] = concentration_audit(base.result.trades, "perp_symbol", listing=listing)
+    if params.audit_by_year:  # 阶段七的可选项：未启用时键集不变
+        summary["yearly_detail"] = yearly_detail(ledger, base.result.trades)
     return summary
 
 
@@ -602,7 +647,7 @@ def _write_summary_files(folder: Path, params: CarryParams, summary: dict[str, A
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数",
         "config": cr.yamlable(cfg),
-        "resolved": cr.yamlable(asdict(params)),
+        "resolved": resolved_params(params),
         "acceptance": summary["acceptance"],
     }
     (folder / "config_snapshot.yaml").write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -836,10 +881,13 @@ def report_sections(summary: dict[str, Any], params: CarryParams) -> tuple[cr.Se
         note=(
             f"每月只按月初前 30 天历史上 ADV ≥ {params.universe.min_perp_adv_usd / 1e8:g} 亿（永续）/ "
             f"{params.universe.min_spot_adv_usd / 1e8:g} 亿（现货）、永续上市满 {params.universe.min_list_bars // 24} 天、"
-            "缺线率 ≤ 5%、价格比中位数 ∈ [0.85, 1.15] 筛选，取前 15；掉出套利池的已持仓不强平，只是当月不能新开仓。"
+            "缺线率 ≤ 5%、价格比中位数 ∈ [0.85, 1.15] 筛选，取前 "
+            f"{params.universe.top_n}；掉出套利池的已持仓不强平，只是当月不能新开仓。"
         ),
     )
     sections = [performance, stress, trades, account_section, yearly, symbols, pools]
+    if summary.get("yearly_detail"):  # 阶段七的可选项（run.audit_by_year）：未启用时小节与顺序都不变
+        sections.insert(5, by_year_section(summary["yearly_detail"]))
     if summary.get("concentration"):
         sections.append(concentration_section(summary["concentration"], "配对"))
     m = summary["metrics"]
@@ -889,6 +937,26 @@ def yearly_section(summary: dict[str, Any]) -> cr.Section:
     )
 
 
+def by_year_section(detail: list[dict[str, Any]]) -> cr.Section:
+    """分年度明细（阶段七 ``run.audit_by_year``）：开仓段数、平均持仓、资金费率收支、四腿费用与现货占用率。"""
+    return cr.Section(
+        "分年度明细：开仓与持仓、资金费率收支、四腿费用、现货占用率（基准成本档）",
+        ("年度", "开仓段数", "已平仓段数", "开仓配对的平均持仓天数", "资金费率收支", "四腿费用", "平均现货占用率", "最高现货占用率"),
+        tuple(
+            (
+                str(row["year"]), str(row["n_entries"]), str(row["n_exits"]), cr.fmt(row["avg_holding_days"], 1),
+                cr.fmt(row["sum_funding_pnl"], 3, pct=True), cr.fmt(row["sum_fees"], 3, pct=True),
+                cr.fmt(row["avg_spot_utilization"], 2, pct=True), cr.fmt(row["max_spot_utilization"], 2, pct=True),
+            )
+            for row in detail
+        ),
+        note=(
+            "开仓段数与平均持仓按开仓时刻所在年度统计；资金费率收支与四腿费用是该年度逐小时流量的合计，单位为初始净值，"
+            "资金费 + 为收入；现货占用率 = 现货市值 / 总权益，取该年度逐小时的平均与最高。"
+        ),
+    )
+
+
 def concentration_section(audit: dict[str, Any], unit: str, symbol_key: str = "perp_symbol") -> cr.Section:
     """单币（单配对）利润集中度审计小节。"""
     top = audit["top_symbol"]
@@ -935,8 +1003,9 @@ def summary_markdown(summary: dict[str, Any], params: CarryParams) -> str:
             f"现货 {data['n_spot_rows']:,} 行 / {data['n_spot_symbols']} 个现货对"
         )
     window = summary["window"]
+    phase7 = params.rules.suspended_perp_pricing != cb.LAST_CLOSE
     header = [
-        f"# {params.run_name} — 阶段五支柱 B（Delta 中性期现资金费率套利）样本外报告",
+        f"# {params.run_name} — {'阶段七' if phase7 else '阶段五'}支柱 B（Delta 中性期现资金费率套利）样本外报告",
         "",
         f"- run_id：`{params.run_id}`",
         f"- 数据：{data_line}",
@@ -952,9 +1021,9 @@ def summary_markdown(summary: dict[str, Any], params: CarryParams) -> str:
 
 __all__ = [
     "ACCOUNT_KEYS", "CarryCostParams", "CarryInputs", "CarryLevel", "CarryParams", "MakerTier", "PNL_KEYS", "REPORT_FILES",
-    "TOP_ROWS", "TRADE_KEYS", "account_statistics", "build_summary", "carry_statistics", "closed_trades", "concentration_audit",
-    "concentration_section", "config_line", "evaluate_carry", "listing_table", "load_carry_params",
-    "pnl_breakdown", "pool_history", "prepare_carry_inputs", "report_sections", "run_carry_level", "run_carry_levels",
-    "run_phase5_carry", "save_outputs", "save_report", "summary_markdown", "summary_row", "symbol_contributions",
-    "universe_reasons", "yearly_section",
+    "TOP_ROWS", "TRADE_KEYS", "account_statistics", "build_summary", "by_year_section", "carry_statistics", "closed_trades",
+    "concentration_audit", "concentration_section", "config_line", "evaluate_carry", "listing_table", "load_carry_params",
+    "pnl_breakdown", "pool_history", "prepare_carry_inputs", "report_sections", "resolved_params", "run_carry_level",
+    "run_carry_levels", "run_phase5_carry", "save_outputs", "save_report", "summary_markdown", "summary_row", "symbol_contributions",
+    "universe_reasons", "yearly_detail", "yearly_section",
 ]

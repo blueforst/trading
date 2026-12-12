@@ -207,6 +207,30 @@ def stage2_indicators(params: SignalParams = SignalParams()) -> list[pl.Expr]:
     ]
 
 
+SHORT_GATE_COLUMNS: tuple[str, ...] = ("bar_time", "close_time", "btc_close", "btc_ema_slow")
+
+
+def btc_regime(bars: pl.DataFrame, btc_symbol: str, ema_bars: int) -> pl.DataFrame:
+    """参照合约 4H 收盘价的慢速 EMA 体制（阶段七 ``rules.short_btc_regime_gate``，docs/PHASE7_RISK_PARITY_SPEC.md 2.1）。
+
+    输入是 :func:`aggregate_bars` / :func:`add_indicators` 的 4H 柱表（任一均可），输出只含 ``btc_symbol`` 的行：
+    ``btc_ema_slow`` 是保留下来的 4H 柱上 ``close`` 的 ``EMA(span=ema_bars, adjust=False)``，满 ``ema_bars`` 根才有值
+    （与 ``dist_ema20_atr`` 的 EMA20 同一算法，窗口含当前柱）；被整根丢弃的 4H 柱没有行。每根柱的值在 ``close_time`` 才可见。
+    """
+    if ema_bars < 2:
+        raise ValueError("ema_bars 必须 >= 2")
+    return (
+        bars.filter(pl.col("symbol") == btc_symbol)
+        .sort("bar_time")
+        .select(
+            "bar_time",
+            "close_time",
+            pl.col("close").alias("btc_close"),
+            pl.col("close").ewm_mean(span=ema_bars, adjust=False, min_samples=ema_bars).alias("btc_ema_slow"),
+        )
+    )
+
+
 def signal_columns(params: SignalParams = SignalParams()) -> list[str]:
     """完整信号表的列（动量列名随 ``tsmom_lookbacks`` 变化）：Stage 1 的列在前且原位不变，Stage 2 新增列追加在表尾。"""
     momentum = [f"momentum_{k}" for k in params.tsmom_lookbacks]

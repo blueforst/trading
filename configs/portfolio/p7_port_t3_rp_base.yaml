@@ -1,0 +1,180 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段七统一账户三支柱受控实验 T3：p7_port_t3_rp_base（纯风险平价对照）
+# 构成：同一现金与保证金池里联合回放「Carry（Y1：最多 5 对 × 9% = 45% 现货）+ 离散成熟 CTA（C1 规则，目标波动 10%）
+#       + OI 反转 O2（纯多头爆仓出清，目标波动 10%）」，portfolio.s_vol_source: pillar
+#       （docs/PHASE7_RISK_PARITY_SPEC.md 2.3 与第 3 节）。
+# 相对 T2（configs/portfolio/p6_port_t2_tri_pillar_o2.yaml）只差：
+#   1) portfolio 段新增 s_vol_source: pillar（各支柱按自身归因日收益算 s_vol；T2 缺省 account）；
+#   2) CTA 腿 sizing 三项：vol_target_ann 0.18 → 0.10、risk_per_trade 0.008 → 0.005、max_gross_leverage 0.90 → 0.75；
+#   3) OI 腿 sizing 四项：vol_target_ann 0.12 → 0.10、risk_per_trade 0.006 → 0.008、max_single_weight 0.15 → 0.18、
+#      max_gross_leverage 0.60 → 0.90（恢复单支柱 O2 的上限）。carry 段与 T2 逐字相同。
+# 核心检验问题：零策略规则改动、只修复风险预算失衡（阶段六 #3.5），相对 T2 能抬多少夏普、压多少回撤？
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase6_tri_pillar.py --config configs/portfolio/p7_port_t3_rp_base.yaml --run-id p7_port_t3_rp_base
+# ==============================================================================
+
+run:
+  name: p7_port_t3_rp_base
+  seed: 42
+  output_dir: outputs            # 全部明细（账户逐小时账本、三条腿的逐笔记录与成交明细、币池截面、两条腿的 s_vol 历史），不入库
+  reports_dir: reports/portfolio  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 三条腿各自的利润集中度审计
+
+data:                            # 三条腿共用的面板路径与窗口（与 T2 相同）
+  panel_dir: data/panel
+  spot_panel_dir: data/spot_panel
+  metrics_panel_dir: data/metrics_panel  # 永续 metrics 1H 面板（scripts/build_metrics.py）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C3 / Y2 / T4 / T5 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成行情起点到样本外起点的预热天数
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+portfolio:                       # 阶段七：各支柱独立波动率定仓（风险平价）
+  s_vol_source: pillar           # CTA 与 OI_Rev 各按自身归因日收益计算 s_vol（T2 缺省 account：按账户总权益）
+
+cta:                             # CTA 腿 = C1 的规则与币池，定仓改成 10% 目标波动的风险平价常数
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 100000000
+    top_n: 10
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    vol_window: 60
+    atr_window: 14
+    tsmom_lookbacks: [30, 90, 240]
+    donchian_window: 60
+    entry_score: 0.25
+    exit_score: 0.0
+    eps: 1.0e-8
+  rules:                         # 与 C1 逐字相同（大盘门控与 C1 一样关闭；mode 缺省即 discrete）
+    allow_short: true
+    k_atr: 4.0
+    funding_crowd_guard: true
+    crowd_long_threshold: 0.0005
+    crowd_short_threshold: -0.0003
+    crowd_multiplier: 0.0
+    cooldown_bars: 6
+    require_delta_confirm: true
+    min_er_20: 0.20
+    max_extension_atr: 3.5
+    partial_tp_r: null
+    partial_tp_frac: 0.5
+    move_stop_to_be: true
+    short_btc_regime_gate: false # T3 不开大盘门控（T4 才开；这里写出以便对照，取值与缺省相同）
+    short_btc_ema_bars: 120
+  sizing:                        # 风险平价常数：目标波动 10%、单笔风险 0.5%、总杠杆上限 0.75；其余与 C1 相同
+    risk_per_trade: 0.005
+    max_coin_weight: 0.25
+    max_gross_leverage: 0.75
+    min_alloc_weight: 0.05
+    vol_target_ann: 0.10
+    vol_lookback_days: 30
+    vol_min_days: 20
+    vol_scale_min: 0.25
+    vol_scale_max: 1.0
+  engine:
+    stale_hours: 24
+    initial_equity: 1.0          # 三条腿共用的初始净值（与 carry.account.initial_equity 相同）
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+
+carry:                           # Carry 腿 = Y1 的套利池与规则（5 × 9% = 45% 现货），与 T2 逐字相同；停牌腿沿用 Y1 的最后有效收盘价定价
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000
+    min_spot_adv_usd: 20000000
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.0010
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.09
+    max_total_spot_weight: 0.45
+    suspended_perp_pricing: last_close  # Y1 原口径（与缺省相同；T4 / T5 才启用 basis_anchored）
+  account:                       # 账户级资金与保证金闸门（与阶段五 / 六完全一致）
+    initial_equity: 1.0
+    max_futures_leverage: 2.2    # 全账户全部永续名义（Carry 空头 + CTA + OI_Rev）≤ 2.2 × Futures_Equity
+    margin_ratio_floor: 0.30     # 盘后期货保证金率 < 30% → 下一小时开盘把全部 Carry 配对减半（只减半 Carry）
+
+oi_rev:                          # OI 反转腿 = O2（纯多头爆仓出清），定仓改成 10% 目标波动的风险平价常数
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 720
+    max_kline_missing: 0.05
+    max_metrics_missing: 0.10
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    ema_span: 20
+    atr_window: 20
+    oi_ffill_limit: 1
+    z_window: 60
+    z_eps: 1.0e-9
+    rank_window: 180
+    wick_ratio: 0.40
+    wick_eps: 1.0e-12
+    eps: 1.0e-8
+  rules:                         # 与 O2 逐字相同（只做机制 A 做多，机制 B 做空关闭）
+    allow_short: false
+    dist_long: -1.80
+    oi_chg_long: -0.05
+    z_long: -1.50
+    funding_rank_long: 0.40
+    dist_short: 2.00
+    oi_chg_short: 0.08
+    funding_rank_short: 0.85
+    funding_last_short: 0.0001
+    stop_k_atr: 2.5
+    max_hold_bars: 18
+    cooldown_bars: 6
+    max_positions: 6
+  sizing:                        # 风险平价常数：目标波动 10%（与 CTA 1:1）、单笔风险 0.8%、单币上限 18%、总杠杆上限 0.90；其余与 O2 相同
+    risk_per_trade: 0.008
+    max_single_weight: 0.18
+    vol_target_ann: 0.10
+    vol_lookback_days: 20
+    vol_min_days: 20
+    vol_scale_min: 0.5
+    vol_scale_max: 1.5
+    max_gross_leverage: 0.90     # 恢复单支柱 O1 / O2 的上限（T1 / T2 为 0.60）
+  engine:
+    stale_hours: 12
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+
+cost:                            # 三条腿共用：CTA 与 OI_Rev 单边 = 永续单边；Carry 现货单边 = 1.25 × 永续单边
+  fee_perp_one_way: 0.0008
+  spot_fee_multiple: 1.25
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 调仓专项档：三条腿的常规调仓与紧急平仓分别给定
+    perp_one_way: 0.0003         # 常规调仓永续 0.03%（CTA / Carry 永续腿 / OI_Rev）
+    spot_one_way: 0.00075        # 常规调仓 Carry 现货 0.075%
+    perp_taker_one_way: 0.0008   # 紧急平仓永续 0.08%（Taker）
+    spot_taker_one_way: 0.0010   # 紧急平仓 Carry 现货 0.10%（Taker）

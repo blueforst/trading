@@ -68,6 +68,7 @@ SMOKE_OOS_DAYS = 138  # 冒烟模式样本外窗口的天数；合成面板长�
 TOP_SYMBOLS = 10  # 逐币贡献表列出的交易最频繁合约数
 FILLS_FILE = "fills.csv"  # 连续模式（阶段五）另存的逐笔成交明细
 PHASE5_KEYS: tuple[str, ...] = ("continuous", "maker_cost", "audit_concentration")  # 阶段五的可选字段（未启用时不写进配置快照）
+PHASE7_RULE_KEYS: tuple[str, ...] = ("short_btc_regime_gate", "short_btc_ema_bars")  # 阶段七的大盘门控（未启用时不写进配置快照）
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 DETAIL_FILES: tuple[str, ...] = ("hourly_ledger.csv", "daily_nav.csv", "trades.csv", "stop_history.csv", "monthly_pools.csv", "signals_4h.parquet")
 VOL_HISTORY_FILE = "vol_scale_history.csv"  # 启用波动率目标缩放时另存的逐决策点 s_vol(t)
@@ -229,7 +230,23 @@ def config_line(params: CtaParams) -> str:
         line = f"{params.signals.bar_hours}H · Top {params.universe.top_n} · {direction} · 吊灯 {params.rules.k_atr:g}×ATR · {guard}"
     if params.sizing.vol_target_ann is not None:
         line += f" · 目标波动 {params.sizing.vol_target_ann:g}"
+    if params.rules.short_btc_regime_gate:
+        line += f" · 大盘门控做空（EMA{params.rules.short_btc_ema_bars}）"
     return line
+
+
+def prune_optional(resolved: dict[str, Any]) -> dict[str, Any]:
+    """去掉 CTA 解析后参数里未启用的可选字段（配置快照的 ``resolved`` 用）：阶段五的顶层可选字段与阶段七的大盘门控两键。
+
+    默认配置的 ``config_snapshot.yaml`` 因此与阶段四 ~ 六逐字节不变。
+    """
+    for key in PHASE5_KEYS:
+        if key in resolved and not resolved[key]:
+            del resolved[key]
+    if not resolved["rules"]["short_btc_regime_gate"]:
+        for key in PHASE7_RULE_KEYS:
+            del resolved["rules"][key]
+    return resolved
 
 
 def load_entry_multipliers(source: str | Path | pl.DataFrame) -> pl.DataFrame:
@@ -792,6 +809,8 @@ def build_summary(
     }
     if stage2_enabled(params, entry_multipliers):
         summary["stage2"] = stage2_summary(params, base.result, trades, entry_multipliers)
+    if base.result.short_gate is not None:  # 阶段七的大盘门控（开启时才多这一个键）
+        summary["short_gate"] = dict(base.result.short_gate)
     if params.audit_concentration:  # 阶段五的可选项：未启用时键集与 Stage 1 / Stage 2 相同
         summary["concentration"] = concentration_audit(trades, listing=listing)
     if params.rules.mode == "continuous":
@@ -860,10 +879,7 @@ def _yamlable(obj: Any) -> Any:
 def _write_summary_files(folder: Path, params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
     """写运行汇总的三个文件（入库的 ``reports/cta/<run_id>/`` 与本地产物目录共用同一份）。"""
     folder.mkdir(parents=True, exist_ok=True)
-    resolved = _yamlable(asdict(params))
-    for key in PHASE5_KEYS:  # 阶段五的可选字段未启用时不写进快照，Stage 1 / Stage 2 配置的 config_snapshot.yaml 逐字节不变
-        if key in resolved and not resolved[key]:
-            del resolved[key]
+    resolved = prune_optional(_yamlable(asdict(params)))
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数",
         "config": _yamlable(cfg),
@@ -1294,7 +1310,31 @@ def report_sections(summary: dict[str, Any], params: CtaParams) -> tuple[Section
         sections.insert(6, concentration_section(summary["concentration"]))
     if summary.get("phase5"):
         sections.append(phase5_section(summary["phase5"]))
+    if summary.get("short_gate"):  # 阶段七的大盘门控（开启时才多这一节）
+        sections.append(short_gate_section(summary["short_gate"], summary["legs"]["short"]))
     return tuple(sections)
+
+
+def short_gate_section(gate: dict[str, Any], short_leg: dict[str, Any]) -> Section:
+    """大盘体制门控做空的决策点计数（阶段七，``rules.short_btc_regime_gate`` 开启才出现）。"""
+    below = gate["n_below"] / gate["n_decisions"] if gate["n_decisions"] else None
+    return Section(
+        "大盘体制门控做空（基准成本档，docs/PHASE7_RISK_PARITY_SPEC.md 2.1）",
+        ("项目", "取值"),
+        (
+            ("慢速 EMA 的 4H 柱数", str(gate["ema_bars"])),
+            ("4H 决策点：总数 / BTC 收在 EMA 下方", f"{gate['n_decisions']} / {gate['n_below']}（{_fmt(below, 2, pct=True)}）"),
+            ("BTC 当根缺失或均线在预热期的决策点", str(gate["n_missing"])),
+            ("被门控拦下的空头候选开仓数", str(gate["n_blocked"])),
+            ("空头腿已平仓笔数 / 胜率 / 累计净损益", (
+                f"{short_leg['n_trades']} / {_fmt(short_leg['win_rate'], 2, pct=True)} / {_fmt(short_leg['sum_net_pnl'], 2, pct=True)}"
+            )),
+        ),
+        note=(
+            "只在刚闭合的 4H 柱上 BTC 收盘低于其慢速 EMA 时才允许新开空单；已持有的空单不因 BTC 重新站上均线而强平，"
+            "多单逻辑不变。空头腿的完整统计见“多空分腿”。"
+        ),
+    )
 
 
 def maker_section(row: dict[str, Any]) -> Section:
@@ -1515,8 +1555,9 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
         data_line = f"`{summary['data']['source']}`，{summary['data']['n_rows']:,} 行，{summary['data']['n_symbols']} 个合约"
     window = summary["window"]
     phase5 = bool(summary.get("phase5") or summary.get("maker_stress") or summary.get("concentration"))
+    stage = "阶段七" if summary.get("short_gate") else "阶段五" if phase5 else "阶段四"
     header = [
-        f"# {params.run_name} — {'阶段五' if phase5 else '阶段四'} CTA 样本外基线报告",
+        f"# {params.run_name} — {stage} CTA 样本外基线报告",
         "",
         f"- run_id：`{params.run_id}`",
         f"- 数据：{data_line}",
@@ -1537,6 +1578,11 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
             f"单币波动预算 {cont.coin_vol_target:.0%}，惰性缓冲带 max({cont.buffer_rel:.0%}·|w|, {cont.buffer_abs:g})，"
             f"最小目标权重 {cont.min_target_weight:g}，灾难止损 {cont.disaster_k_atr:g}×ATR；上市门槛 {params.universe.min_list_bars // 24} 天"
         )
+    if summary.get("short_gate"):  # 阶段七的可选项：未启用时抬头与之前相同
+        header.append(
+            f"- 阶段七大盘体制门控做空：BTC 4H 收盘低于 EMA{summary['short_gate']['ema_bars']} 时才允许新开空单"
+            "（已持有的空单不强平，多单逻辑不变）"
+        )
     if summary.get("maker_stress"):
         header.append(
             f"- 小资金 Maker 调仓专项档：常规调仓单边 {summary['maker_stress']['fee_one_way']:.3%}，止损 / 缺线强平 "
@@ -1549,7 +1595,7 @@ __all__ = [
     "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "FILLS_FILE", "REPORT_FILES", "VOL_HISTORY_FILE", "CtaInputs", "CtaParams",
     "MakerCost", "build_summary", "closed_trades", "concentration_audit", "config_line", "concentration_section", "leg_breakdown",
     "listing_table", "load_cta_params", "load_entry_multipliers", "make_console", "phase5_summary", "pool_history",
-    "prepare_cta_inputs", "prepare_market", "prepare_pools", "report_sections", "run_phase4_cta", "save_outputs", "save_report",
-    "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown", "symbol_contributions", "trade_statistics",
-    "yearly_multiples",
+    "prepare_cta_inputs", "prepare_market", "prepare_pools", "prune_optional", "report_sections", "run_phase4_cta", "save_outputs",
+    "save_report", "short_gate_section", "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown", "symbol_contributions",
+    "trade_statistics", "yearly_multiples",
 ]

@@ -32,9 +32,16 @@
 成交价与费率
 ------------
 * 两腿都在该小时 1H ``open`` 成交；只有一条腿有有效 K 线时（强平 / 减半），另一条腿按它最后有效的 ``close`` 成交并在
-  成交明细里标 ``priced_by = "last_close"``；
+  成交明细里标 ``priced_by = "last_close"``（阶段七的基差锚定定价见下方「阶段七可选口径」）；
 * ``fee_spot = spot_fee_multiple × fee_perp``（规格书锁定 1.25）。常规开平仓用常规费率；紧急退出（期现脱锚、缺线强平）与
   保证金减半用 Taker 费率 ``fee_perp_taker_one_way``（缺省与常规档相同）。小资金 Maker 专项档见 :data:`MAKER_RATES`。
+
+阶段七可选口径（docs/PHASE7_RISK_PARITY_SPEC.md 2.2；默认 ``"last_close"``，账本与阶段五 / 六逐字节相同）
+----------------------------------------------------------------------------------------------------
+* ``rules.suspended_perp_pricing = "basis_anchored"``：永续腿停牌缺线而现货腿有效时，永续腿的强平价与盯市价不再沿用停牌前的
+  最后有效 ``close``，而是 ``现货价 × M × (1 + 最后有效基差)``（最后有效基差 = 最后一个两腿在同一小时都有效的收盘基差），
+  成交明细里标 ``priced_by = "basis_anchored"``。两条腿都缺线、或建仓后还没有出现过有效基差时，仍按最后有效 ``close``。
+  缺线的小时数照旧按 K 线是否有效计，与定价口径无关。
 
 口径说明（工程侧确定，请研发团队确认）
 --------------------------------------
@@ -66,6 +73,8 @@ EXIT_COUNTS: dict[str, str] = {EXIT_SIGNAL: "n_exit_signal", EXIT_BASIS: "n_exit
 OPEN, CLOSE, HALVE = "open", "close", "halve"
 SPOT, PERP = "spot", "perp"
 BUY, SELL = "buy", "sell"
+SUSPENDED_PRICING: tuple[str, ...] = ("last_close", "basis_anchored")  # 停牌永续腿的定价口径（阶段七；默认 last_close）
+LAST_CLOSE, BASIS_ANCHORED = SUSPENDED_PRICING
 # 小资金 Maker 调仓专项档（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）：常规调仓永续 0.03% / 现货 0.075%，紧急平仓 0.08% / 0.10%
 MAKER_RATES: dict[str, float] = {
     "fee_perp_one_way": 0.0003, "fee_spot_one_way": 0.00075, "fee_perp_taker_one_way": 0.0008, "fee_spot_taker_one_way": 0.0010,
@@ -83,7 +92,7 @@ FILL_SCHEMA: dict[str, pl.DataType] = {
     "notional": pl.Float64,
     "fee": pl.Float64,
     "reason": pl.String,  # 平仓原因；开仓为 null
-    "priced_by": pl.String,  # open / last_close（后者是缺线腿按最后有效 close 成交）
+    "priced_by": pl.String,  # open / last_close（缺线腿按最后有效 close 成交）/ basis_anchored（阶段七：缺线的永续腿按现货价 × M × (1 + 最后有效基差)）
 }
 PAIR_TRADE_SCHEMA: dict[str, pl.DataType] = {
     "perp_symbol": pl.String,
@@ -174,6 +183,7 @@ class CarryRules:
     max_positions: int = 5
     pair_spot_weight: float = 0.12
     max_total_spot_weight: float = 0.60
+    suspended_perp_pricing: str = LAST_CLOSE  # 阶段七：停牌永续腿的定价口径（见模块文档「阶段七可选口径」）
 
     def __post_init__(self) -> None:
         if self.eval_hours < 1 or 24 % self.eval_hours != 0:
@@ -186,6 +196,8 @@ class CarryRules:
             raise ValueError("pair_spot_weight 不能超过 max_total_spot_weight")
         if self.emergency_basis_abs <= 0:
             raise ValueError("emergency_basis_abs 必须 > 0")
+        if self.suspended_perp_pricing not in SUSPENDED_PRICING:
+            raise ValueError(f"suspended_perp_pricing 只能是 {SUSPENDED_PRICING} 之一，得到 {self.suspended_perp_pricing!r}")
 
 
 @dataclass(frozen=True)
@@ -356,6 +368,7 @@ class _Pair:
     stale_hours: int = 0
     n_halvings: int = 0
     force_close: bool = False
+    last_basis: float = NAN  # 最后一次两腿同一小时都有效时的收盘基差（阶段七 basis_anchored 的锚；出现之前为 NaN）
 
 
 @dataclass(frozen=True)
@@ -394,6 +407,7 @@ class CarryEngine:
         self, bars: PairBars, pools: dict[datetime, list[str]], rules: CarryRules, params: AccountParams, cost: CarryCost
     ) -> None:
         self.bars, self.rules, self.params, self.cost = bars, rules, params, cost
+        self.multipliers = bars.multipliers  # 各配对一张永续对应的现货计价币数 M（行情数组构造之后不再改变）
         self.index = bars.pair_index
         self.month_stamps = sorted(pools)
         self.pools = pools
@@ -533,7 +547,7 @@ class CarryEngine:
     def _open(self, order: _OpenOrder, t: datetime, i: int) -> None:
         bars, cost = self.bars, self.cost
         j = order.j
-        multiplier = float(bars.multipliers[j])
+        multiplier = float(self.multipliers[j])
         ps, pp = float(bars.spot_open[j, i]), float(bars.perp_open[j, i])
         notional = order.weight * order.equity_at_entry
         qty_spot = notional / ps
@@ -553,15 +567,24 @@ class CarryEngine:
         self._fill(t, j, SPOT, OPEN, BUY, qty_spot, ps, notional, fee_spot, None, "open")
         self._fill(t, j, PERP, OPEN, SELL, qty_perp, pp, perp_notional, fee_perp, None, "open")
 
+    def _stale_perp_price(self, pos: _Pair, spot_price: float, spot_ok: bool) -> tuple[float, str]:
+        """缺线永续腿的成交 / 盯市价与定价标签：默认是最后有效 ``close``；``basis_anchored`` 且现货腿有效时是 ``现货价 × M × (1 + 最后有效基差)``。"""
+        if spot_ok and self.rules.suspended_perp_pricing == BASIS_ANCHORED and pos.last_basis == pos.last_basis:
+            return spot_price * float(self.multipliers[pos.j]) * (1.0 + pos.last_basis), BASIS_ANCHORED
+        return pos.last_perp, LAST_CLOSE
+
     def _reduce(self, j: int, t: datetime, i: int, frac: float, *, action: str, reason: str | None) -> None:
-        """两条腿按同一比例减仓：有有效 K 线的腿按 1H open 成交，缺线的腿按最后有效 close 成交。"""
+        """两条腿按同一比例减仓：有有效 K 线的腿按 1H open 成交，缺线的腿按最后有效 close（或阶段七的基差锚定价）成交。"""
         bars, cost, pos = self.bars, self.cost, self.held[j]
         urgent = action != CLOSE or reason == EXIT_BASIS or reason == EXIT_STALE
         rate_spot = cost.spot_taker_one_way if urgent else cost.spot_one_way
         rate_perp = cost.perp_taker_one_way if urgent else cost.fee_perp_one_way
         spot_ok, perp_ok = bool(bars.spot_valid[j, i]), bool(bars.perp_valid[j, i])
         ps = float(bars.spot_open[j, i]) if spot_ok else pos.last_spot
-        pp = float(bars.perp_open[j, i]) if perp_ok else pos.last_perp
+        if perp_ok:
+            pp, priced_by = float(bars.perp_open[j, i]), OPEN
+        else:
+            pp, priced_by = self._stale_perp_price(pos, ps, spot_ok)
         qty_spot, qty_perp = pos.qty_spot * frac, pos.qty_perp * frac
         spot_value = qty_spot * ps
         realized_spot = qty_spot * (ps - pos.entry_spot_price)
@@ -579,7 +602,7 @@ class CarryEngine:
         self.flow["fee_perp"] += fee_perp
         self.flow["traded"] += spot_value + qty_perp * pp
         self._fill(t, j, SPOT, action, SELL, qty_spot, ps, spot_value, fee_spot, reason, "open" if spot_ok else "last_close")
-        self._fill(t, j, PERP, action, BUY, qty_perp, pp, qty_perp * pp, fee_perp, reason, "open" if perp_ok else "last_close")
+        self._fill(t, j, PERP, action, BUY, qty_perp, pp, qty_perp * pp, fee_perp, reason, priced_by)
         if action == HALVE:
             pos.n_halvings += 1
             self.counts["n_halvings"] += 1
@@ -637,12 +660,19 @@ class CarryEngine:
 
     # ---- 钩子 5：盯市与缺线保护 ----
     def on_hour_end(self, t: datetime, i: int) -> None:
+        anchored = self.rules.suspended_perp_pricing == BASIS_ANCHORED
         for j, pos in self.held.items():
             ps, pp = self.bars.spot_close[j, i], self.bars.perp_close[j, i]
             if ps == ps:
                 pos.last_spot = float(ps)
             if pp == pp:
                 pos.last_perp = float(pp)
+            elif anchored and ps == ps and pos.last_basis == pos.last_basis:
+                # 阶段七：停牌永续腿盯市在 现货价 × M × (1 + 最后有效基差) 上，而不是停在停牌前的最后有效 close
+                pos.last_perp = float(ps) * float(self.multipliers[j]) * (1.0 + pos.last_basis)
+            basis = self.bars.basis[j, i]
+            if basis == basis:  # 两腿在本小时都有效：记下收盘基差
+                pos.last_basis = float(basis)
             if ps == ps and pp == pp:
                 pos.stale_hours = 0
             else:
@@ -721,4 +751,5 @@ __all__ = [
     "ACCOUNT_LEDGER_SCHEMA", "AccountParams", "COUNT_KEYS", "CarryCost", "CarryEngine", "CarryResult", "CarryRules", "EXIT_BASIS",
     "EXIT_OPEN", "EXIT_REASONS", "EXIT_SIGNAL", "EXIT_STALE", "FILL_SCHEMA", "HOUR", "MAKER_RATES", "NAN", "PAIR_TRADE_SCHEMA",
     "SpotCashAccount", "min_margin_ratio", "pair_pnl_breakdown", "perp_room", "run_carry_backtest", "settle_hour",
+    "SUSPENDED_PRICING",
 ]

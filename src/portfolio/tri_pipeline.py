@@ -43,7 +43,8 @@ from . import tri_pillar as tp
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节）
 MAX_DRAWDOWN_FLOOR = -0.20
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
-TOP_KEYS: tuple[str, ...] = ("run", "data", "cost", "cta", "carry", "oi_rev")
+TOP_KEYS: tuple[str, ...] = ("run", "data", "cost", "cta", "carry", "oi_rev", "portfolio")  # portfolio 段是阶段七新增的（可省略）
+PORTFOLIO_KEYS: tuple[str, ...] = ("s_vol_source",)
 CTA_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "sizing", "engine", "continuous")
 CARRY_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "account")
 OI_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "sizing", "engine")  # OI 腿的 run / data / cost 与另两条腿共用
@@ -74,6 +75,7 @@ class TriParams:
     carry: lv.CarryParams  # Carry 腿（account 即账户级参数；rules 里的现货配额取 9% / 45%；cost 即三条腿共用的成本段）
     oi: ov.OiParams | None  # OI 反转腿；None = 不挂（此时账户退回阶段五的双支柱）
     cta_maker_cost: cp.MakerCost | None = None  # CTA 腿的 Maker 专项档费率（取自 cost.maker 的永续费率）
+    s_vol_source: str = "account"  # 阶段七：CTA 与 OI_Rev 的 s_vol 用账户总权益（默认）还是各支柱自身的归因日收益（"pillar"）
 
     @property
     def n_months(self) -> int:
@@ -104,6 +106,12 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
     carry_section = _check_keys(top.get("carry"), CARRY_SECTION_KEYS, "carry 段")
     oi_section = _check_keys(top.get("oi_rev"), OI_SECTION_KEYS, "oi_rev 段")
     cost = _check_keys(top.get("cost"), ("fee_perp_one_way", "spot_fee_multiple", "stress_levels", "maker"), "cost 段")
+    portfolio = _check_keys(top.get("portfolio"), PORTFOLIO_KEYS, "portfolio 段")
+    s_vol_source = str(portfolio.get("s_vol_source", tp.S_VOL_SOURCES[0]))
+    if s_vol_source not in tp.S_VOL_SOURCES:
+        raise ValueError(f"portfolio.s_vol_source 只能是 {tp.S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
+    if s_vol_source == "pillar" and not oi_section:
+        raise ValueError("portfolio.s_vol_source = 'pillar'（独立波动率定仓）需要配置 oi_rev 段")
     name = str(run.get("name", "p6_tri_pillar"))
     seed = int(run.get("seed", 42))
     output_dir, reports_dir = resolve_path(run.get("output_dir", "outputs")), resolve_path(run.get("reports_dir", "reports/portfolio"))
@@ -160,13 +168,20 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
         carry=carry_params,
         oi=oi_params,
         cta_maker_cost=None if maker is None else cp.MakerCost(fee_one_way=maker.perp_one_way, fee_taker_one_way=maker.perp_taker_one_way),
+        s_vol_source=s_vol_source,
     )
 
 
 def config_line(params: TriParams) -> str:
-    """关键规则摘要：三条腿 + 账户级上限。"""
+    """关键规则摘要：三条腿 + 账户级上限（+ 阶段七的独立波动率定仓）。"""
     cta_line = "连续缓冲带 CTA" if params.cta.rules.mode == "continuous" else "离散突破 CTA"
     rules = params.carry.rules
+    cta_notes = []
+    if not params.cta.rules.allow_short:
+        cta_notes.append("纯多头")
+    if params.cta.rules.short_btc_regime_gate:
+        cta_notes.append(f"BTC 收在 EMA{params.cta.rules.short_btc_ema_bars} 之下才开空单")
+    cta_note = f"，{'，'.join(cta_notes)}" if cta_notes else ""
     if params.oi is None:
         oi_line = "OI 反转腿未挂载"
     else:
@@ -174,11 +189,17 @@ def config_line(params: TriParams) -> str:
             f"OI 反转（{'多空双向' if params.oi.rules.allow_short else '只做多'}，Top {params.oi.universe.top_n}，总杠杆上限 "
             f"{params.oi.sizing.max_gross_leverage:g}×）"
         )
+    pricing = "，停牌腿基差锚定定价" if rules.suspended_perp_pricing != cb.LAST_CLOSE else ""
+    parity = (
+        f"；各支柱独立波动率定仓（CTA 目标 {params.cta.sizing.vol_target_ann:.0%}、OI_Rev 目标 {params.oi.sizing.vol_target_ann:.0%}）"
+        if params.s_vol_source == "pillar" and params.oi is not None else ""
+    )
     return (
         f"统一账户：{cta_line}（Top {params.cta.universe.top_n}，上市满 {params.cta.universe.min_list_bars // 24} 天，"
-        f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×）+ 期现套利（Top {params.carry.universe.top_n}，"
-        f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}）+ {oi_line}；"
+        f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×{cta_note}）+ 期现套利（Top {params.carry.universe.top_n}，"
+        f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}{pricing}）+ {oi_line}；"
         f"账户级永续名义上限 {params.carry.account.max_futures_leverage:g}×，保证金率 < {params.carry.account.margin_ratio_floor:.0%} 减半 Carry"
+        f"{parity}"
     )
 
 
@@ -216,7 +237,7 @@ def run_tri_level(
     carry_params = params.carry
     result = tp.run_tri_pillar(
         cta_inputs, params.cta, carry_inputs, carry_params, carry_cost, oi_inputs, params.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
-        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker,
+        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, s_vol_source=params.s_vol_source,
     )
     metrics = cm.evaluate(
         result.timestamps, result.equity, cta_inputs.btc_ret, initial_equity=carry_params.account.initial_equity,
@@ -357,6 +378,15 @@ def build_summary(
             "carry": lv.concentration_audit(carry_res.trades, "perp_symbol", listing=None if listing is None else listing.rename({"symbol": "perp_symbol"})),
             OI: concentration_oi,
         }
+    if params.s_vol_source == "pillar":  # 阶段七的独立波动率定仓（未启用时键集不变）：各腿的 s_vol 统计与三条腿的波动贡献
+        assert oi_res is not None
+        summary["vol_parity"] = tp.vol_parity_block(
+            ledger, s_vol_source=params.s_vol_source, initial_equity=initial,
+            cta={"history": cta_res.vol_history, "sizing": params.cta.sizing, "avg_weight": cta_stats.get("avg_weight")},
+            oi={"history": oi_res.vol_history, "sizing": params.oi.sizing, "avg_weight": oi_stats.get("avg_weight")},
+        )
+    if cta_res.short_gate is not None:  # 阶段七的大盘门控做空（未开启时键集不变）
+        summary["short_gate"] = cta_res.short_gate
     return summary
 
 
@@ -380,9 +410,11 @@ def yearly_table(result: tp.TriPillarResult, *, initial_equity: float) -> list[d
 
 def _write_summary_files(folder: Path, params: TriParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    resolved = {"cta": cr.yamlable(_resolved(params.cta)), "carry": cr.yamlable(asdict(params.carry))}
+    resolved = {"cta": _resolved(params.cta), "carry": lv.resolved_params(params.carry)}
     if params.oi is not None:
         resolved[OI] = cr.yamlable(asdict(params.oi))
+    if params.s_vol_source != tp.S_VOL_SOURCES[0]:  # 阶段七的独立波动率定仓写进快照；缺省的 account 模式不写
+        resolved["portfolio"] = {"s_vol_source": params.s_vol_source}
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验）",
         "config": cr.yamlable(cfg),
@@ -395,12 +427,8 @@ def _write_summary_files(folder: Path, params: TriParams, summary: dict[str, Any
 
 
 def _resolved(params: cp.CtaParams) -> dict[str, Any]:
-    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五的可选字段未启用时不写）。"""
-    resolved = cr.yamlable(asdict(params))
-    for key in cp.PHASE5_KEYS:
-        if key in resolved and not resolved[key]:
-            del resolved[key]
-    return resolved
+    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五 / 七的可选字段未启用时不写）。"""
+    return cr.yamlable(cp.prune_optional(cr.yamlable(asdict(params))))
 
 
 def save_outputs(
@@ -432,6 +460,8 @@ def save_outputs(
     if oi_res is not None:
         oi_res.trades.write_csv(out_dir / "oi_trades.csv")
         oi_res.vol_history.write_csv(out_dir / "oi_vol_scale_history.csv")
+    if params.s_vol_source == "pillar":  # 阶段七：CTA 腿的 s_vol 历史也落盘，与 oi_vol_scale_history.csv 一起备查
+        cta_res.vol_history.write_csv(out_dir / "cta_vol_scale_history.csv")
     if oi_inputs is not None:
         oi_inputs.universes.write_csv(out_dir / "oi_monthly_pools.csv")
     return out_dir
@@ -737,6 +767,9 @@ def report_sections(summary: dict[str, Any], params: TriParams) -> tuple[cr.Sect
         note="各腿只计已平仓记录。",
     )
     sections = [performance, stress, pillar_section, matrix_section, account_section, yearly, trades]
+    if summary.get("vol_parity"):  # 阶段七的独立波动率定仓（未启用时小节与顺序都不变）
+        sections.insert(5, vol_parity_section(summary["vol_parity"]))
+        sections.append(cta_legs_section(summary))
     if oi_on:
         exits = summary["exits"][OI]
         sections.append(cr.Section(
@@ -774,8 +807,9 @@ def report_sections(summary: dict[str, Any], params: TriParams) -> tuple[cr.Sect
     if summary.get("phase5"):
         sections.append(cp.phase5_section(summary["phase5"]))
     acceptance = summary["acceptance"]
+    spec = "docs/PHASE7_RISK_PARITY_SPEC.md 验收门槛" if summary.get("vol_parity") else "docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节"
     sections.append(cr.Section(
-        "Gate 3 正式判定（基准成本档，docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节）",
+        f"Gate 3 正式判定（基准成本档，{spec}）",
         ("门槛", "结果", "备注"),
         (
             (f"3 年样本外净夏普 ≥ {SHARPE_FLOOR:g}", _passed(acceptance["sharpe_ge_1.5"]), f"净夏普 {cr.fmt(m['sharpe'], 2)}"),
@@ -787,6 +821,69 @@ def report_sections(summary: dict[str, Any], params: TriParams) -> tuple[cr.Sect
         ),
     ))
     return tuple(sections)
+
+
+def vol_parity_section(block: dict[str, Any]) -> cr.Section:
+    """各支柱独立波动率定仓的诊断（阶段七，``portfolio.s_vol_source = "pillar"`` 才出现）。"""
+    cta, oi, carry = block["cta"], block["oi"], block["carry"]
+
+    def pair(value: Any, digits: int = 4, *, pct: bool = False) -> str:
+        return cr.fmt(value, digits, pct=pct)
+
+    return cr.Section(
+        "各支柱独立波动率定仓诊断（基准成本档，docs/PHASE7_RISK_PARITY_SPEC.md 2.3）",
+        ("项目", "CTA 腿", "OI_Rev 腿", "Carry 腿"),
+        (
+            ("目标年化波动 / 回看完整日数", f"{cta['vol_target_ann']:.0%} / {cta['vol_lookback_days']} 天", f"{oi['vol_target_ann']:.0%} / {oi['vol_lookback_days']} 天", "不做波动率定仓"),
+            ("缩放因子 s_vol：决策点数 / 其中预热期", f"{cta['n_decisions']} / {cta['n_decisions_warmup']}", f"{oi['n_decisions']} / {oi['n_decisions_warmup']}", "-"),
+            ("s_vol：平均（预热期之后）", pair(cta["avg_scale_warm"]), pair(oi["avg_scale_warm"]), "-"),
+            ("s_vol：最小 / 最大", f"{pair(cta['min_scale'])} / {pair(cta['max_scale'])}", f"{pair(oi['min_scale'])} / {pair(oi['max_scale'])}", "-"),
+            ("已实现年化波动：预热期后各决策点的平均", pair(cta["avg_realized_vol_ann"], 2, pct=True), pair(oi["avg_realized_vol_ann"], 2, pct=True), "-"),
+            ("已平仓平均权重", pair(cta["avg_weight"], 2, pct=True), pair(oi["avg_weight"], 2, pct=True), "-"),
+            ("自身归因日收益的年化波动", pair(cta["ann_vol"], 2, pct=True), pair(oi["ann_vol"], 2, pct=True), pair(carry["ann_vol"], 2, pct=True)),
+            (
+                "波动贡献占比 cov(r_p, r_total) / var(r_total)",
+                pair(cta["vol_contribution"], 2, pct=True), pair(oi["vol_contribution"], 2, pct=True), pair(carry["vol_contribution"], 2, pct=True),
+            ),
+        ),
+        note=(
+            "各腿的 s_vol 只用本支柱自身归因日收益（当日损益 / 前一日收盘总权益）的最近 N 个完整日，公式与单支柱引擎相同；"
+            "预热期 = 完整日不足 vol_min_days，此时 s_vol 取 1。波动贡献占比的三项之和为 1，已计入支柱之间的相关。"
+        ),
+    )
+
+
+def cta_legs_section(summary: dict[str, Any]) -> cr.Section:
+    """CTA 腿的多空分腿与大盘门控诊断（阶段七的三支柱报告；关闭做空时空头腿各格为 0 / -，门控未开启时没有门控三行）。"""
+    legs, gate = summary["cta_legs"], summary.get("short_gate")
+    rows = [
+        (
+            label, str(leg["n_trades"]), cr.fmt(leg["win_rate"], 2, pct=True), cr.fmt(leg["sum_price_pnl"], 2, pct=True),
+            cr.fmt(leg["sum_funding_pnl"], 2, pct=True), cr.fmt(leg["sum_fees"], 2, pct=True), cr.fmt(leg["sum_net_pnl"], 2, pct=True),
+            cr.fmt(leg["avg_holding_hours"], 1), cr.fmt(leg["avg_weight"], 2, pct=True),
+        )
+        for label, leg in (("分腿 · 多头腿", legs["long"]), ("分腿 · 空头腿", legs["short"]))
+    ]
+    if gate is not None:
+        below = gate["n_below"] / gate["n_decisions"] if gate["n_decisions"] else None
+        rows += [
+            ("门控 · 慢速 EMA 的 4H 柱数", str(gate["ema_bars"]), "-", "-", "-", "-", "-", "-", "-"),
+            ("门控 · 4H 决策点：总数 / BTC 收在 EMA 下方", f"{gate['n_decisions']} / {gate['n_below']}（{cr.fmt(below, 2, pct=True)}）",
+             "-", "-", "-", "-", "-", "-", "-"),
+            ("门控 · BTC 当根缺失或均线在预热期的决策点", str(gate["n_missing"]), "-", "-", "-", "-", "-", "-", "-"),
+            ("门控 · 被拦下的空头候选开仓数", str(gate["n_blocked"]), "-", "-", "-", "-", "-", "-", "-"),
+        ]
+    return cr.Section(
+        "CTA 腿多空分腿与大盘门控（基准成本档，已平仓）",
+        ("项目", "笔数", "胜率", "价格损益", "资金费率收支", "手续费", "净损益", "平均持仓小时", "平均单币权重"),
+        tuple(rows),
+        note=(
+            "只计已平仓的记录，单位为初始净值。大盘门控只在刚闭合的 4H 柱上 BTC 收盘低于其慢速 EMA 时才允许新开空单；"
+            "已持有的空单不因 BTC 重新站上均线而强平，多单逻辑不变。"
+            if gate is not None
+            else "只计已平仓的记录，单位为初始净值。"
+        ),
+    )
 
 
 def stress_row(row: dict[str, Any], label: str | None = None) -> tuple[str, ...]:
@@ -815,8 +912,9 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
             f"metrics {data['n_metrics_rows']:,} 行 / {data['n_metrics_symbols']} 个合约"
         )
     window = summary["window"]
+    phase7 = bool(summary.get("vol_parity"))
     header = [
-        f"# {params.run_name} — 阶段六统一账户三支柱组合样本外报告",
+        f"# {params.run_name} — {'阶段七风险平价' if phase7 else '阶段六'}统一账户三支柱组合样本外报告",
         "",
         f"- run_id：`{params.run_id}`",
         f"- 数据：{data_line}",
@@ -826,6 +924,11 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
         f"- 成本：永续单边 {summary['cost']['fee_perp_one_way']:.3%}（三条腿共用的常规调仓档）/ Carry 现货单边 "
         f"{summary['cost']['fee_spot_one_way']:.3%}（压力测试永续 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
+    if summary.get("vol_parity"):
+        header.append(
+            f"- 阶段七独立波动率定仓：CTA 与 OI_Rev 各按自身归因日收益计算 s_vol（目标波动 "
+            f"{summary['vol_parity']['cta']['vol_target_ann']:.0%} / {summary['vol_parity']['oi']['vol_target_ann']:.0%}），公式与单支柱引擎相同"
+        )
     if summary.get("maker_stress"):
         row = summary["maker_stress"]
         header.append(
@@ -836,7 +939,8 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
 
 
 __all__ = [
-    "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "OI", "OI_SECTION_KEYS", "REPORT_FILES", "TOP_KEYS", "TriLevel",
-    "TriParams", "build_summary", "config_line", "load_tri_params", "prepare_oi_leg", "report_sections", "run_phase6_tri_pillar",
-    "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "stress_row", "summary_markdown", "yearly_table",
+    "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "OI", "OI_SECTION_KEYS", "PORTFOLIO_KEYS", "REPORT_FILES",
+    "TOP_KEYS", "TriLevel", "TriParams", "build_summary", "config_line", "cta_legs_section", "load_tri_params", "prepare_oi_leg",
+    "report_sections", "run_phase6_tri_pillar", "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "stress_row",
+    "summary_markdown", "vol_parity_section", "yearly_table",
 ]

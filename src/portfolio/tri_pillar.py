@@ -32,10 +32,23 @@
   ``open``，先减后加。Carry 的可开额度沿用阶段五公式，不扣 CTA / OI 腿仍在排队的开仓指令（那些指令到 Carry 的下一个决策点
   早已成交或作废），但扣掉两条腿已成交的名义；CTA 与 OI 腿的可开额度都扣掉其它腿已成交与仍在排队的名义；
 * OI 腿自身的总名义杠杆上限 ``max_gross_leverage × s_vol(t)`` 与账户级额度取小。
+
+阶段七：三支柱独立波动率定仓（docs/PHASE7_RISK_PARITY_SPEC.md 2.3；``s_vol_source = "pillar"``）
+--------------------------------------
+默认的 ``"account"`` 模式下，CTA 与 OI_Rev 两条腿的 ``s_vol(t)`` 都按**账户总权益**的日收益计算（公式各自不变），含 CTA 高波动的
+全账户把 OI_Rev 的 ``s_vol`` 一并压低。``"pillar"`` 模式改由账户在每个 UTC 日界（23:00 收盘后）为两条方向性支柱分别记账：
+
+    r_p,d = Pillar_p 当日损益 / 前一日收盘的总权益        （首日的前值取初始净值）
+
+当日损益 = 当日逐小时净流量（已实现 + 资金费 − 费用）之和 + 当日收盘浮动 − 前一日收盘浮动。各腿在每个 4H 决策点通过
+:meth:`TriPillarAccount.pillar_returns` 取到**本支柱**已结束的完整日的日收益序列，再用与自己单支柱引擎完全相同的
+``vol_scale``（最近 ``vol_lookback_days`` 个日收益的样本标准差 × √365，``clip(vol_target_ann / sigma, min, max)``）定仓。
+完整日的判定与引擎一致：不从 00:00 起的头一天不算，窗口的最后一个小时即使不到 23:00 也按日界处理。Carry 腿不做波动率定仓。
 """
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -71,6 +84,9 @@ _PILLAR_FLOWS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "carry": (("carry_realized_pnl", "carry_funding_pnl"), ("carry_fees_spot", "carry_fees_perp"), "carry_unrealized"),
     "oi": (("oi_realized_pnl", "oi_funding_pnl"), ("oi_fees",), "oi_unrealized"),
 }
+S_VOL_SOURCES: tuple[str, ...] = ("account", "pillar")  # s_vol 的日收益来源（阶段七；默认 account = 账户总权益）
+DIRECTIONAL_PILLARS: tuple[str, ...] = ("cta", "oi")  # 做波动率定仓的两条腿（Carry 不做）
+VOL_ANNUALIZATION_DAYS = 365.0  # 与两个引擎的 vol_scale 同一年化口径
 
 
 class TriPillarAccount:
@@ -79,17 +95,63 @@ class TriPillarAccount:
     CTA 引擎是主循环（构造时通过 :meth:`bind_runner` 登记，之后每个小时在固定位置调用六个钩子）；不带 CTA 时由
     :func:`run_tri_pillar` 自己的循环按同样顺序推进。``oi`` 为 ``None`` 即不含 OI 腿：此时每个钩子与每条公式都退回阶段五
     ``UnifiedAccount`` 的原样。
+
+    ``s_vol_source``（阶段七）：``"account"``（默认）时 CTA 与 OI_Rev 各自按账户总权益的日收益算 ``s_vol``，本类不提供
+    :meth:`pillar_returns`（返回 ``None``）；``"pillar"`` 时在每个完整 UTC 日的 23:00 收盘后为两条腿分别记一条归因日收益，
+    引擎在决策点通过 :meth:`pillar_returns` 取用。``n_hours`` 是回放窗口的小时数（判定末日是否完整）。
     """
 
-    def __init__(self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None) -> None:
+    def __init__(
+        self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, *, s_vol_source: str = "account", n_hours: int | None = None
+    ) -> None:
+        if s_vol_source not in S_VOL_SOURCES:
+            raise ValueError(f"s_vol_source 只能是 {S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
         self.carry, self.params, self.oi = carry, params, oi
         self.cta: Any = None  # CTA 引擎（_Runner / ContinuousRunner），由 bind_runner 登记
         self.usdt_cash = params.initial_equity
         self.rows: list[dict[str, Any]] = []
         self.now: datetime | None = None  # 当前小时（on_hour_begin 记下，用来判断排队的开仓指令是否已作废）
+        # 阶段七的独立波动率记账（"account" 模式下 pillar_daily_returns 为 None，下面其余状态全程不被读写）
+        self.s_vol_source = s_vol_source
+        self.n_hours = n_hours
+        self.pillar_daily_returns: dict[str, list[float]] | None = (
+            {pillar: [] for pillar in DIRECTIONAL_PILLARS} if s_vol_source == "pillar" else None  # 不能用 fromkeys：两个键会共用同一个列表
+        )
+        self._pillar_cum: dict[str, float] = dict.fromkeys(DIRECTIONAL_PILLARS, 0.0)  # 累计净流量（已实现 + 资金费 − 费用）
+        self._pillar_prev: dict[str, float] = dict.fromkeys(DIRECTIONAL_PILLARS, 0.0)  # 上一日收盘时的累计损益（含浮动）
+        self._day_close_prev = params.initial_equity  # 上一日收盘的总权益（首日的前值取初始净值）
+        self._day_is_full = False  # 当前自然日是否从 00:00 起完整落在窗口里
 
     def bind_runner(self, runner: Any) -> None:
         self.cta = runner
+
+    # ---- 阶段七：独立波动率 ----
+    def pillar_returns(self, pillar: str) -> list[float] | None:
+        """独立波动率模式下某一方向性支柱（``"cta"`` / ``"oi"``）已结束的完整 UTC 日的归因日收益（时间升序）；账户模式为 ``None``。"""
+        if self.pillar_daily_returns is None:
+            return None
+        return self.pillar_daily_returns[pillar]
+
+    def _book_pillar_day(self, t: datetime, i: int, row: dict[str, Any]) -> None:
+        """独立波动率模式的日界记账：累计各支柱的净流量；每个日界记一条归因日收益。
+
+        完整日的判定与两个单支柱引擎逐步相同：不从 00:00 起的头一天不算；23:00 小时收账，窗口的最后一个小时即使不到 23:00 也按
+        日界处理（当天从 00:00 起才算完整日，否则只更新前值）。
+        """
+        assert self.pillar_daily_returns is not None and self.n_hours is not None
+        if t.hour == 0 or i == 0:
+            self._day_is_full = t.hour == 0
+        for pillar in DIRECTIONAL_PILLARS:
+            inflow, outflow, _ = _PILLAR_FLOWS[pillar]
+            self._pillar_cum[pillar] += sum(row[column] for column in inflow) - sum(row[column] for column in outflow)
+        if not (t.hour == 23 or i + 1 == self.n_hours):
+            return
+        for pillar in DIRECTIONAL_PILLARS:
+            pnl = self._pillar_cum[pillar] + row[_PILLAR_FLOWS[pillar][2]]  # 当日收盘时的累计损益（含浮动）
+            if self._day_is_full:
+                self.pillar_daily_returns[pillar].append((pnl - self._pillar_prev[pillar]) / self._day_close_prev)
+            self._pillar_prev[pillar] = pnl
+        self._day_close_prev = row["equity"]
 
     # ---- 现金与权益 ----
     def post(self, amount: float) -> None:
@@ -204,12 +266,15 @@ class TriPillarAccount:
         self.carry.on_hour_end(t, i)
         if self.oi is not None:
             self.oi.on_hour_end(t, i)
-        self.rows.append({
+        row: dict[str, Any] = {
             "timestamp": t,
             **cb.settle_hour(self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross()),
             **self._cta_columns(),
             **self._oi_columns(),
-        })
+        }
+        self.rows.append(row)
+        if self.pillar_daily_returns is not None:  # 阶段七的独立波动率：日界记账
+            self._book_pillar_day(t, i, row)
 
     def _cta_columns(self) -> dict[str, Any]:
         if self.cta is None:
@@ -295,6 +360,7 @@ def run_tri_pillar(
     oi_cost: float | None = None,
     oi_fee_taker: float | None = None,
     with_cta: bool = True,
+    s_vol_source: str = "account",
 ) -> TriPillarResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放三条腿（不挂 OI 腿即阶段五的双支柱）。
 
@@ -308,7 +374,16 @@ def run_tri_pillar(
         cta_cost / cta_fee_taker: CTA 腿常规调仓 / 紧急平仓的费率。
         oi_cost / oi_fee_taker: OI 腿常规调仓 / 紧急平仓的费率（挂了 OI 腿才用；``fee_taker`` 为 ``None`` 时与常规档相同）。
         with_cta: ``False`` = 不带 CTA 腿（由本函数自己的循环推进钩子）。
+        s_vol_source: CTA 与 OI_Rev 的 ``s_vol`` 用哪条日收益序列（阶段七）——``"account"``（默认，账户总权益）或
+            ``"pillar"``（各支柱自身的归因日收益；需要挂 OI 腿，且只在离散 CTA 模式下实现）。
     """
+    if s_vol_source not in S_VOL_SOURCES:
+        raise ValueError(f"s_vol_source 只能是 {S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
+    if s_vol_source == "pillar":
+        if oi_inputs is None:
+            raise ValueError("独立波动率定仓（s_vol_source = 'pillar'）只用于挂了 OI 腿的三支柱账户")
+        if with_cta and cta_params.rules.mode != "discrete":
+            raise ValueError("独立波动率定仓（s_vol_source = 'pillar'）只在离散 CTA 模式下实现")
     bars = carry_inputs.bars
     for label, other in (("CTA", cta_inputs.bars if with_cta else None), ("OI_Rev", oi_inputs.bars if oi_inputs is not None else None)):
         if other is not None and (other.start != bars.start or other.n_hours != bars.n_hours):
@@ -331,7 +406,7 @@ def run_tri_pillar(
             oi_inputs.bars, oi_inputs.signals, oi_inputs.pools, oi_params.rules, oi_params.sizing, oi_params.engine, oi_cost or 0.0,
             bar_hours=oi_params.signals.bar_hours, fee_taker=oi_fee_taker,
         )
-    account = TriPillarAccount(carry, carry_params.account, oi_engine)
+    account = TriPillarAccount(carry, carry_params.account, oi_engine, s_vol_source=s_vol_source, n_hours=bars.n_hours)
     carry.account = account
     if oi_engine is not None:
         oi_engine.bind_account(account)
@@ -533,8 +608,99 @@ def account_check(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, f
     return {"max_balance_sheet_error": float(balance), "max_attribution_error": float(attribution)}
 
 
+# --------------------------------------------------------------------------------------
+# 阶段七：各支柱的 s_vol 与波动贡献诊断
+# --------------------------------------------------------------------------------------
+def vol_history_from_equity(
+    timestamps: pl.Series, equity: np.ndarray, *, initial_equity: float, bar_hours: int,
+    vol_scale: Callable[[list[float]], tuple[int, float, float]],
+) -> pl.DataFrame:
+    """由账户权益序列离线重算某一腿在 ``"account"`` 模式下的 ``s_vol(t)`` 历史（``cta.VOL_HISTORY_SCHEMA``）。
+
+    记账规则与引擎逐步相同：不从 00:00 起的头一天不算；23:00 小时的收盘权益记一个日收益（首日的前值取初始净值），窗口的最后
+    一个小时即使不到 23:00 也按日界处理（当天从 00:00 起才算）；每个 4H 决策点只用此前已结束的完整日，``vol_scale`` 是该腿
+    自己的缩放函数与定仓参数。用来给 ``"account"`` 模式的已入库实验（如 T2）补算各支柱的 ``s_vol`` 诊断。
+    """
+    hours = timestamps.dt.hour().to_numpy()
+    values = np.asarray(equity, dtype=float)
+    rows: list[tuple] = []
+    daily: list[float] = []
+    day_close_prev, day_is_full = initial_equity, False
+    for i, (hour, close) in enumerate(zip(hours, values, strict=True)):
+        if hour % bar_hours == 0:  # 决策点在小时开始
+            n_days, ann, scale = vol_scale(daily)
+            rows.append((timestamps[i], n_days, ann, scale))
+        if hour == 0 or i == 0:
+            day_is_full = hour == 0
+        if hour == 23 or i + 1 == hours.size:
+            if day_is_full:
+                daily.append(close / day_close_prev - 1.0)
+            day_close_prev = close
+    return pl.DataFrame(rows, schema=cta.VOL_HISTORY_SCHEMA, orient="row")
+
+
+def _leg_vol_block(history: pl.DataFrame | None, sizing: Any, avg_weight: float | None) -> dict[str, Any]:
+    """一条腿的 ``s_vol`` 统计：决策点数、预热期前后的平均缩放因子、已实现波动的平均与平均权重。"""
+    out: dict[str, Any] = {
+        "vol_target_ann": sizing.vol_target_ann, "vol_lookback_days": sizing.vol_lookback_days, "vol_min_days": sizing.vol_min_days,
+        "vol_scale_min": sizing.vol_scale_min, "vol_scale_max": sizing.vol_scale_max, "n_decisions": 0, "n_decisions_warmup": 0,
+        "avg_scale": None, "avg_scale_warm": None, "min_scale": None, "max_scale": None, "avg_realized_vol_ann": None,
+        "avg_weight": avg_weight,
+    }
+    if history is None or history.height == 0 or sizing.vol_target_ann is None:
+        return out
+    warmed = history.filter(pl.col("n_days") >= sizing.vol_min_days)
+    scales = history["scale"]
+    out.update(
+        n_decisions=int(history.height),
+        n_decisions_warmup=int(history.height - warmed.height),
+        avg_scale=float(scales.mean()),
+        avg_scale_warm=float(warmed["scale"].mean()) if warmed.height else None,
+        min_scale=float(scales.min()),
+        max_scale=float(scales.max()),
+        avg_realized_vol_ann=float(warmed["vol_ann"].mean()) if warmed.height else None,
+    )
+    return out
+
+
+def vol_parity_block(
+    ledger: pl.DataFrame, *, s_vol_source: str, initial_equity: float, cta: dict[str, Any], oi: dict[str, Any]
+) -> dict[str, Any]:
+    """阶段七的波动率诊断：CTA / OI_Rev 各自的 ``s_vol`` 统计与平均权重，以及三条腿的独立波动与波动贡献占比。
+
+    ``cta`` / ``oi`` 各给 ``history``（该腿的 ``s_vol`` 历史）、``sizing``（该腿的定仓参数）与 ``avg_weight``（已平仓平均权重）。
+    日收益 ``r_p`` = 支柱当日损益 / 前一日收盘总权益；``ann_vol`` 是它全程的样本标准差 × √365；
+    ``vol_contribution`` = cov(r_p, r_total) / var(r_total)（``r_total`` 是账户日收益），三条腿之和为 1。
+    """
+    legs = {
+        "cta": _leg_vol_block(cta.get("history"), cta["sizing"], cta.get("avg_weight")),
+        "oi": _leg_vol_block(oi.get("history"), oi["sizing"], oi.get("avg_weight")),
+    }
+    risks: dict[str, Any] = {pillar: {"ann_vol": None, "vol_contribution": None} for pillar in PILLARS}
+    n_days = 0
+    if ledger.height:
+        daily = daily_pillar_returns(ledger["timestamp"], ledger["equity"].to_numpy(), ledger, initial_equity=initial_equity)
+        total = daily["equity"].to_numpy()
+        r_total = total / np.r_[initial_equity, total[:-1]] - 1.0
+        variance = float(np.var(r_total))
+        n_days = int(daily.height)
+        for pillar in PILLARS:
+            returns = daily[f"{pillar}_ret"].to_numpy()
+            finite = returns[np.isfinite(returns)]
+            ann = float(np.std(finite, ddof=1)) * math.sqrt(VOL_ANNUALIZATION_DAYS) if finite.size > 1 else None
+            contribution = (
+                float(np.mean((returns - returns.mean()) * (r_total - r_total.mean())) / variance)
+                if finite.size == returns.size and variance > 0.0 else None
+            )
+            risks[pillar] = {"ann_vol": ann, "vol_contribution": contribution}
+    return {
+        "s_vol_source": s_vol_source, "n_days": n_days,
+        "cta": {**legs["cta"], **risks["cta"]}, "carry": risks["carry"], "oi": {**legs["oi"], **risks["oi"]},
+    }
+
+
 __all__ = [
-    "OI_LEDGER_COLUMNS", "PILLAR_LABELS", "PILLARS", "TRI_LEDGER_SCHEMA", "TriPillarAccount", "TriPillarResult", "account_check",
-    "correlation_matrix", "daily_pillar_returns", "pillar_attribution", "pillar_correlation", "pillar_series", "run_tri_pillar",
-    "yearly_pillars",
+    "DIRECTIONAL_PILLARS", "OI_LEDGER_COLUMNS", "PILLAR_LABELS", "PILLARS", "S_VOL_SOURCES", "TRI_LEDGER_SCHEMA", "TriPillarAccount",
+    "TriPillarResult", "account_check", "correlation_matrix", "daily_pillar_returns", "pillar_attribution", "pillar_correlation",
+    "pillar_series", "run_tri_pillar", "vol_history_from_equity", "vol_parity_block", "yearly_pillars",
 ]

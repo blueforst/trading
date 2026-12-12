@@ -1,0 +1,76 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段七支柱 B 受控实验 Y2：p7_carry_y2_broad
+# 构成：宽池、低门槛、高滞回的 Delta 中性期现资金费率套利单支柱（docs/PHASE7_RISK_PARITY_SPEC.md 2.2）。
+# 相对 Y1（configs/carry/p5_carry_y1_baseline.yaml）只改规格书 2.2 列出的常数：
+#   币池：top_n 15 → 30、min_perp_adv_usd 5000 万 → 3000 万、min_spot_adv_usd 2000 万 → 1500 万（上市满 180 天、缺线 ≤ 5%、价格比 [0.85, 1.15] 不变）；
+#   入场：entry_ann_fund_7d / entry_ann_fund_3d 0.15 → 0.08；离场：exit_ann_fund_7d 0.05 → 0.02、exit_ann_fund_3d 0.0 不变；
+#   最短持仓 min_hold_hours 72 → 168；仓位上限 6 对 × 10% = 60%（Y1 为 5 × 12% = 60%）；
+#   停牌腿定价 suspended_perp_pricing: "basis_anchored"（阶段五 #6 口径的落地；Y1 缺省 "last_close"）。
+# 核心检验问题：放宽门槛与币池能否盘活 2025–2026 闲置资金，同时保持低回撤与低费损？
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase5_carry.py --config configs/carry/p7_carry_y2_broad.yaml --run-id p7_carry_y2_broad
+# ==============================================================================
+
+run:
+  name: p7_carry_y2_broad
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、逐配对记录、逐腿成交、日净值、月度套利池），不入库
+  reports_dir: reports/carry      # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 输出逐配对利润集中度审计
+  audit_by_year: true            # 阶段七：输出分年度明细（开仓段数、平均持仓、资金费率收支、四腿费用、现货占用率）
+
+data:
+  perp_panel_dir: data/panel     # 全市场永续面板（按 year/month 分区的 Parquet）
+  spot_panel_dir: data/spot_panel  # 现货 1H 面板（scripts/build_spot.py 构建）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作上市天数与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C3 / T3 ~ T5 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  btc_symbol: BTC/USDT:USDT      # 绩效里的 BTC beta / 相关系数参照
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成行情起点到样本外起点的预热天数
+  periods_per_year: 365
+
+universe:                        # 月度 Top 30 套利池（每个自然月 1 日 00:00 UTC 严格因果刷新）
+  min_list_bars: 4320            # 永续上市满 180 天（不变）
+  adv_window_bars: 720           # 30 天
+  min_perp_adv_usd: 30000000     # Y2：过去 30 天永续日均成交额 ≥ 3000 万（Y1 为 5000 万）
+  min_spot_adv_usd: 15000000     # Y2：过去 30 天现货日均成交额 ≥ 1500 万（Y1 为 2000 万）
+  top_n: 30                      # Y2：Top 30（Y1 为 Top 15）
+  missing_window_bars: 168       # 缺线率窗口：过去 168 小时（不变）
+  max_missing_ratio: 0.05        # 永续与现货缺线率均 ≤ 5%（不变）
+  ratio_min: 0.85                # 价格比 P_perp / (M × P_spot) 的中位数必须落在 [0.85, 1.15]（不变）
+  ratio_max: 1.15
+
+signals:                         # 逐小时资金费率与基差信号（与 Y1 逐字相同）
+  long_window: 168               # 7 天年化费率
+  short_window: 72               # 3 天年化费率
+
+rules:                           # 每 8 小时（00:00 / 08:00 / 16:00 UTC）评估，下一根 1H open 成交
+  eval_hours: 8
+  entry_ann_fund_7d: 0.08        # Y2：7 天年化费率 ≥ +8%（Y1 为 +15%）
+  entry_ann_fund_3d: 0.08        # 且 3 天年化费率 ≥ +8%（Y1 为 +15%）
+  entry_basis_min: -0.0010       # 且基差 ≥ -0.10%（不深贴水，不变）
+  exit_ann_fund_3d: 0.0          # 持仓满 168 小时后：3 天年化转负（不变）
+  exit_ann_fund_7d: 0.02         # 或 7 天年化跌破 +2% → 常规退出（Y1 为 +5%）
+  min_hold_hours: 168            # Y2：最短持仓 7 天（Y1 为 72 小时）
+  emergency_basis_abs: 0.03      # 紧急风控：|基差| > 3%（期现脱锚），不受最短持仓限制（不变）
+  stale_hours: 24                # 任一端连续 24 小时缺线 → 紧急强平（不变）
+  max_positions: 6               # Y2：最多同时持有 6 个配对（Y1 为 5）
+  pair_spot_weight: 0.10         # Y2：单配对目标现货权重 10%（Y1 为 12%）
+  max_total_spot_weight: 0.60    # 最高占用 60% 资金买现货（Y1 相同）
+  suspended_perp_pricing: basis_anchored  # 阶段七：永续腿停牌缺线而现货腿有效时，永续腿按 现货价 × M × (1 + 最后有效基差) 定价
+
+account:
+  initial_equity: 1.0
+  max_futures_leverage: 2.2      # 账户级期货保证金上限：全部永续名义 ≤ 2.2 × Futures_Equity
+  margin_ratio_floor: 0.30       # 盘后期货保证金率 < 30% → 下一小时开盘把全部配对减半
+
+cost:
+  fee_perp_one_way: 0.0008       # 基准档：永续单边 0.08%
+  spot_fee_multiple: 1.25        # 现货单边 = 1.25 × 永续单边（基准档 0.10%），四条腿全部如实扣除
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]  # 压力测试：永续 0.05% / 0.08% / 0.10% / 0.15%，现货联动 1.25×
+  maker:                         # 小资金 Maker 调仓专项档（阶段五规格书第 5 节）：常规调仓与紧急平仓分别给定
+    perp_one_way: 0.0003         # 常规调仓永续 0.03%
+    spot_one_way: 0.00075        # 常规调仓现货 0.075%
+    perp_taker_one_way: 0.0008   # 紧急平仓永续 0.08%（Taker）
+    spot_taker_one_way: 0.0010   # 紧急平仓现货 0.10%（Taker）

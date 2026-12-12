@@ -427,7 +427,8 @@ class OiEngine:
 
     账户协议（统一账户 ``src/portfolio/tri_pillar.py`` 实现同名方法后即可挂载同一个引擎）：``post``（现金收支）、
     ``equity``（定仓用的总权益）、``cash_balance``、``oi_leverage_cap(engine)``（账户级额度折算成的权重上限）。
-    ``account=None`` 时用独立账本。
+    ``account=None`` 时用独立账本。阶段七：账户若另提供 ``pillar_returns(pillar)``，``s_vol(t)`` 改用账户给出的本支柱归因日收益
+    （公式不变；见 :meth:`_vol_returns`）。
     """
 
     def __init__(
@@ -501,6 +502,13 @@ class OiEngine:
 
     def cash_balance(self) -> float:
         return self.account.cash if self._own else self.account.cash_balance()
+
+    def _vol_returns(self) -> list[float]:
+        """``s_vol(t)`` 用的日收益序列：独立账本与 ``"account"`` 模式用自身账本的日收益（统一账户即账户总权益）；
+        独立波动率模式（阶段七，统一账户提供 ``pillar_returns``）用账户给出的本支柱归因日收益，公式不变。"""
+        if hasattr(self.account, "pillar_returns"):
+            return self.account.pillar_returns("oi") or self.daily_returns
+        return self.daily_returns
 
     def _leverage_cap(self) -> float:
         """本腿总名义 / 总权益 的上限：``max_gross_leverage × s_vol``；接入统一账户时再受账户级期货保证金额度约束。"""
@@ -677,7 +685,7 @@ class OiEngine:
         kept = [order for order in self.pending_opens if order.expire_time > t]
         self.n_expired += len(self.pending_opens) - len(kept)
         self.pending_opens = kept
-        n_days, ann, self.scale_now = vol_scale(self.daily_returns, self.sizing)  # 只看 t 之前已结束的完整日
+        n_days, ann, self.scale_now = vol_scale(self._vol_returns(), self.sizing)  # 只看 t 之前已结束的完整日
         self.vol_rows.append((t, n_days, ann, self.scale_now))
         self._manage_positions(t, i)
         self._size_entries(t, i)

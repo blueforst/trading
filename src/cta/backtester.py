@@ -42,6 +42,14 @@ Stage 2 可选规则（docs/PHASE4_STAGE2_SPEC.md 第 1–2 节；默认全部�
   尚未分批止盈时，持多 ``high >= P_tp``（持空 ``low <= P_tp``）按限价 ``P_tp`` 平掉一部分，剩余仓位的止损线单调收紧到保本位。
 * **外部入场权重乘数** ``entry_multipliers``：``(symbol, signal_time, side) -> meta_mult ∈ [0, 1]``。提供时每个候选开仓指令都
   要查表：目标权重再乘以 ``meta_mult``；未查到或 ``meta_mult <= 0`` 则跳过。引擎不关心乘数的来源（分支二经数据文件接入）。
+
+阶段七可选规则（docs/PHASE7_RISK_PARITY_SPEC.md 2.1 / 2.3；默认全部关闭，关闭时账本与阶段四 / 五 / 六逐字节相同）
+----------------------------------------------------------------------------------------------------
+* **大盘体制门控做空** ``short_btc_regime_gate``：开启后只在**刚闭合**的 4H 柱上 ``BTC_close < EMA(BTC_close)`` 时才允许新开空单
+  （慢速 EMA 见 :func:`src.cta.signals.btc_regime`，``short_btc_ema_bars`` 根 4H 柱）；BTC 当根缺失或慢速均线还在预热期（NaN）时
+  不允许新开空单。已持有的空单不因 BTC 重新站上均线而强平，多单逻辑完全不变。只在离散模式下可用。
+* **独立波动率定仓**：统一账户若提供 ``pillar_returns(pillar)``（阶段七 ``s_vol_source = "pillar"``），``s_vol(t)`` 改用账户给出的
+  本支柱归因日收益，公式不变；独立账本与 ``"account"`` 模式仍用自身账本（统一账户即账户总权益）的日收益。
 """
 from __future__ import annotations
 
@@ -54,7 +62,7 @@ import numpy as np
 import polars as pl
 
 from ..judge import metrics as mt
-from .signals import is_valid_bar
+from .signals import btc_regime, is_valid_bar
 
 if TYPE_CHECKING:  # 仅用于类型标注；运行时惰性导入，避免循环导入
     from .continuous import ContinuousParams
@@ -172,10 +180,16 @@ class RuleParams:
     partial_tp_frac: float = 0.5  # 分批止盈平掉的仓位比例
     move_stop_to_be: bool = True  # 分批止盈后把剩余仓位的止损线推到保本位
     mode: str = "discrete"
+    short_btc_regime_gate: bool = False  # 阶段七：BTC 收在慢速 EMA 之下才允许新开空单（默认关闭）
+    short_btc_ema_bars: int = 120  # 慢速 EMA 的 4H 柱数（120 根 = 20 天）
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
             raise ValueError(f"mode 只能是 {MODES} 之一，得到 {self.mode!r}")
+        if self.short_btc_ema_bars < 2:
+            raise ValueError("short_btc_ema_bars 必须 >= 2")
+        if self.short_btc_regime_gate and self.mode != "discrete":
+            raise ValueError("short_btc_regime_gate 只在离散模式（mode = discrete）下实现")
         if self.k_atr <= 0:
             raise ValueError("k_atr 必须 > 0")
         if self.crowd_long_threshold <= 0 or self.crowd_short_threshold >= 0:
@@ -465,6 +479,7 @@ class EngineResult:
     vol_history: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=VOL_HISTORY_SCHEMA))  # 每个 4H 决策点的 s_vol(t)（未开启波动率目标时为空表）
     entry_counts: dict[str, int] | None = None  # 候选开仓数与各道过滤拦截的数量（ENTRY_COUNT_KEYS）
     fills: pl.DataFrame | None = None  # 连续模式（阶段五）的逐笔成交明细；离散模式为 None
+    short_gate: dict[str, Any] | None = None  # 阶段七大盘门控的决策点计数（``short_btc_regime_gate`` 开启时才有，否则为 None）
 
     @property
     def dates(self) -> pl.Series:
@@ -493,6 +508,21 @@ def _index_signals(signals: pl.DataFrame, bars: HourlyBars) -> dict[str, _Symbol
 
 def _side_name(side: int) -> str:
     return LONG if side == 1 else SHORT
+
+
+def _btc_gate_index(signals: pl.DataFrame, btc_symbol: str, ema_bars: int, start: datetime) -> dict[int, tuple[float, float]]:
+    """大盘门控的查表：``{4H 柱闭合时刻相对窗口起点的小时数 -> (BTC 收盘, 慢速 EMA)}``，只保留窗口内及之后闭合的柱。
+
+    均线还在预热期（不足 ``ema_bars`` 根，EMA 为空）的柱记成 NaN：决策点上按“缺失”处理，不放行新空单。
+    """
+    regime = btc_regime(signals, btc_symbol, ema_bars)
+    if regime.height == 0:
+        return {}
+    hours = ((regime["close_time"] - start).dt.total_hours()).cast(pl.Int64).to_numpy()
+    nan = float("nan")
+    closes = regime["btc_close"].fill_null(nan).to_numpy()
+    emas = regime["btc_ema_slow"].fill_null(nan).to_numpy()
+    return {int(h): (float(c), float(e)) for h, c, e in zip(hours, closes, emas, strict=True) if h >= 0}
 
 
 class _Runner:
@@ -553,6 +583,12 @@ class _Runner:
         self.scale_now = 1.0  # 当前 4H 决策点的 s_vol(t)
         self.vol_rows: list[tuple] = []
         self.counts: dict[str, int] = dict.fromkeys(ENTRY_COUNT_KEYS, 0)
+        # 阶段七的大盘门控（默认关闭：这三项状态全程不被读取，账本与阶段四 ~ 六逐字节相同）
+        self.btc_gate: dict[int, tuple[float, float]] | None = None  # {4H 柱闭合时刻的小时下标 -> (BTC 收盘, 慢速 EMA)}
+        self.gate: dict[str, int] = {"n_decisions": 0, "n_below": 0, "n_above": 0, "n_missing": 0}
+        if rules.short_btc_regime_gate:
+            self.btc_gate = _btc_gate_index(signals, engine.btc_symbol, rules.short_btc_ema_bars, bars.start)
+            self.counts["n_blocked_btc_regime"] = 0
 
     # ---- 现金、权益与名义 ----
     def _post(self, amount: float) -> None:
@@ -705,6 +741,10 @@ class _Runner:
             else:
                 continue
             counts["n_candidates"] += 1
+            # ---- 阶段七大盘门控（默认关闭）：BTC 没收在慢速 EMA 之下、当根缺失或均线仍在预热期时，不新开空单 ----
+            if side == -1 and self.btc_gate is not None and self._btc_regime(i) != "below":
+                counts["n_blocked_btc_regime"] += 1
+                continue
             # ---- Stage 2 过滤（默认全关；缺值一律不开仓）----
             if rules.cooldown_bars and t < self.cooldown_until.get((symbol, _side_name(side)), t):
                 counts["n_blocked_cooldown"] += 1
@@ -756,13 +796,31 @@ class _Runner:
         if allocated > 0:  # 只记确有新开仓的决策点：已有持仓 + 本批新开仓的名义杠杆，受 max_gross_leverage 约束
             self.max_alloc_gross = max(self.max_alloc_gross, gross + allocated)
 
+    def _btc_regime(self, i: int) -> str:
+        """时刻 ``i`` 刚闭合的 BTC 4H 柱的体制：``"below"``（收盘低于慢速 EMA，允许新开空单）/ ``"above"`` / ``"missing"``。"""
+        assert self.btc_gate is not None
+        regime = self.btc_gate.get(i)
+        if regime is None or not regime[1] == regime[1]:
+            return "missing"
+        return "below" if regime[0] < regime[1] else "above"
+
+    def _vol_returns(self) -> list[float]:
+        """``s_vol(t)`` 用的日收益序列：独立账本与 ``"account"`` 模式用自身账本的日收益；独立波动率模式（阶段七）用统一账户给出的本支柱归因日收益。"""
+        if self.account is not None and hasattr(self.account, "pillar_returns"):
+            return self.account.pillar_returns("cta") or self.daily_returns
+        return self.daily_returns
+
     def decide(self, t: datetime, i: int) -> None:
         kept = [order for order in self.pending_opens if order.expire_time > t]
         self.n_expired += len(self.pending_opens) - len(kept)
         self.pending_opens = kept
         if self.vol_on:  # s_vol(t) 只看 t 之前已结束的完整日（日收益序列在每个 23:00 小时收账后才追加）
-            n_days, ann, self.scale_now = vol_scale(self.daily_returns, self.sizing)
+            n_days, ann, self.scale_now = vol_scale(self._vol_returns(), self.sizing)
             self.vol_rows.append((t, n_days, ann, self.scale_now))
+        if self.btc_gate is not None:  # 每个 4H 决策点的 BTC 体制（诊断计数）
+            self.gate["n_decisions"] += 1
+            state = self._btc_regime(i)
+            self.gate["n_below" if state == "below" else "n_missing" if state == "missing" else "n_above"] += 1
         self._manage_positions(t, i)
         self._size_entries(t, i)
 
@@ -890,6 +948,8 @@ class _Runner:
             vol_history=pl.DataFrame(self.vol_rows, schema=VOL_HISTORY_SCHEMA, orient="row") if self.vol_on
             else pl.DataFrame(schema=VOL_HISTORY_SCHEMA),
             entry_counts=dict(self.counts),
+            short_gate={"ema_bars": self.rules.short_btc_ema_bars, **self.gate, "n_blocked": self.counts["n_blocked_btc_regime"]}
+            if self.btc_gate is not None else None,
         )
 
 
