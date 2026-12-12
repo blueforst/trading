@@ -41,6 +41,16 @@
 5. **组合波动率缩放**与分支一同一公式：只用决策时点之前已结束的完整 UTC 自然日的日简单收益，取最近 ``vol_lookback_days``
    个的样本标准差（ddof=1）× √365，``s_vol = clip(target_vol / sigma, vol_scale_min, vol_scale_max)``；完整日不足
    ``vol_min_days`` 或波动为 0 时取 1.0。接入统一账户时日收益按账户总权益计算（分支一在统一账户里的同一约定）。
+
+阶段八可选规则（docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.2；默认全部关闭，关闭时账本与阶段六 / 七逐字节相同）
+--------------------------------------
+1. **纯大盘择时** ``rules.timing_mode: btc_eth_breadth``：每个 4H 决策点先数当月币池内**满足机制 A 全部条件**的合约数
+   ``flush_breadth_t``（只看信号，不论是否已持仓、是否在冷静期）；``>= timing_min_breadth``（2）时本决策点不在山寨币上开仓，
+   改为向择时名单 ``timing_symbols``（BTC / ETH）发开仓指令——两个合约各用**自己这根柱**的 ATR20 定仓与硬止损、EMA20 止盈、
+   72h 时间止损、同向冷静期，单币权重上限放宽到 ``timing_max_single_weight``（0.30），总名义杠杆上限不变；不足 2 个时本决策点
+   不开任何仓。逐笔记录的 ``mechanism`` 记 ``"T"``；
+2. **现货承接** ``rules.require_spot_absorb``：机制 A 另要求触发柱上现货 ``spot_delta_ratio > 0``（信号表表尾的可选列，
+   :func:`src.oi_rev.signals.add_spot_delta`）；该柱现货缺失（NaN）一律不触发。币池不变。
 """
 from __future__ import annotations
 
@@ -52,10 +62,16 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from .signals import SPOT_RATIO_COLUMN
 from .universe import is_valid_kline
 
 LONG, SHORT = "long", "short"
 MECH_LONG, MECH_SHORT = "A", "B"  # A = 多头爆仓出清反转；B = 拥挤追多过热回调
+MECH_TIMING = "T"  # 阶段八：大盘择时（同步出清达标后在择时名单上开的多单）
+PER_COIN, BTC_ETH_BREADTH = "per_coin", "btc_eth_breadth"  # rules.timing_mode：逐币机制 A / B（默认）｜纯大盘择时
+TIMING_MODES: tuple[str, ...] = (PER_COIN, BTC_ETH_BREADTH)
+TIMING_SYMBOLS: tuple[str, ...] = ("BTC/USDT:USDT", "ETH/USDT:USDT")  # 择时名单（rules.timing_symbols 的锁定值）
+TIMING_COUNT_KEYS: tuple[str, ...] = ("n_timing_triggers", "max_timing_breadth")  # 只在 btc_eth_breadth 模式下才有的计数键
 EXIT_TP, EXIT_TIME, EXIT_STOP, EXIT_STALE, EXIT_OPEN = "ema20_tp", "time_stop", "hard_stop", "delisted_or_stale", "open"
 EXIT_REASONS: tuple[str, ...] = (EXIT_TP, EXIT_TIME, EXIT_STOP, EXIT_STALE, EXIT_OPEN)
 EXIT_COUNTS: dict[str, str] = {  # 平仓原因 → 计数键
@@ -79,8 +95,8 @@ TRADE_SCHEMA: dict[str, pl.DataType] = {
     "notional": pl.Float64,  # = weight * equity_at_entry（决策时点权益 E_dec）
     "weight": pl.Float64,
     "equity_at_entry": pl.Float64,
-    "pool_rank": pl.Int64,  # 开仓决策时在当月币池里的名次（ADV 降序）
-    "mechanism": pl.String,  # A = 多头爆仓出清反转；B = 拥挤追多过热回调
+    "pool_rank": pl.Int64,  # 开仓决策时在当月币池里的名次（ADV 降序）；阶段八的择时开仓不在币池时记“币池人数 + 择时名单内序号”
+    "mechanism": pl.String,  # A = 多头爆仓出清反转；B = 拥挤追多过热回调；T = 阶段八的大盘择时
     "atr_signal": pl.Float64,  # 信号柱的 ATR20（硬止损距离的基准）
     "atr_pct": pl.Float64,
     "dist_ema20_atr": pl.Float64,
@@ -157,6 +173,11 @@ class OiRules:
     max_hold_bars: int = 18
     cooldown_bars: int = 6
     max_positions: int = 6
+    timing_mode: str = PER_COIN  # 阶段八：per_coin = 逐币机制 A / B；btc_eth_breadth = 纯大盘择时（默认 per_coin）
+    timing_symbols: tuple[str, ...] = TIMING_SYMBOLS  # 择时名单：同步出清达标时在这些合约上开多
+    timing_min_breadth: int = 2  # 当月币池内满足机制 A 的合约数 >= 2 才触发
+    timing_max_single_weight: float = 0.30  # 择时开仓的单币权重上限（O2 的 max_single_weight 放宽到 0.30）
+    require_spot_absorb: bool = False  # 阶段八：机制 A 另要求触发柱的现货 spot_delta_ratio > 0
 
     def __post_init__(self) -> None:
         if self.dist_long >= 0.0 or self.dist_short <= 0.0:
@@ -165,6 +186,16 @@ class OiRules:
             raise ValueError("stop_k_atr 必须 > 0")
         if min(self.max_hold_bars, self.cooldown_bars, self.max_positions) < 1:
             raise ValueError("max_hold_bars / cooldown_bars / max_positions 必须 >= 1")
+        if self.timing_mode not in TIMING_MODES:
+            raise ValueError(f"timing_mode 只能是 {TIMING_MODES} 之一，得到 {self.timing_mode!r}")
+        if not self.timing_symbols or len(set(self.timing_symbols)) != len(self.timing_symbols):
+            raise ValueError("timing_symbols 必须是非空的合约列表，且不能重复")
+        if self.timing_min_breadth < 1:
+            raise ValueError("timing_min_breadth 必须 >= 1")
+        if self.timing_max_single_weight <= 0:
+            raise ValueError("timing_max_single_weight 必须 > 0")
+        if self.timing_mode != PER_COIN and self.require_spot_absorb:
+            raise ValueError("btc_eth_breadth（M1）与 require_spot_absorb（M2）是两场独立实验，不能同时启用")
 
 
 @dataclass(frozen=True)
@@ -321,6 +352,8 @@ def index_signals(signals: pl.DataFrame, bars: OiBars) -> dict[str, _SymbolBars]
         if part["_hour"].n_unique() != part.height:
             raise ValueError(f"{symbol} 的 4H 信号表里存在重复的 close_time")
         values = {name: part[name].cast(pl.Float64).fill_null(float("nan")).to_numpy().astype(float) for name in SIGNAL_VALUE_COLUMNS}
+        if SPOT_RATIO_COLUMN in part.columns:  # 阶段八：给了现货面板的实验才有这一列（NaN = 该柱现货缺失）
+            values[SPOT_RATIO_COLUMN] = part[SPOT_RATIO_COLUMN].cast(pl.Float64).fill_null(float("nan")).to_numpy().astype(float)
         out[symbol] = _SymbolBars(part["_hour"].to_numpy(), values)
     return out
 
@@ -470,6 +503,15 @@ class OiEngine:
         self.flow_fees = 0.0
         self.flow_funding = 0.0
         self.flow_traded = 0.0
+        # 阶段八的两个开关（默认关闭：下面这些状态全程不被读写，账本与阶段六 / 七逐字节相同）
+        self.spot_on = rules.require_spot_absorb
+        if self.spot_on:
+            if SPOT_RATIO_COLUMN not in signals.columns:
+                raise ValueError(f"rules.require_spot_absorb 需要信号表带 {SPOT_RATIO_COLUMN} 列（请配置 data.spot_panel_dir）")
+            self.counts["n_blocked_spot_absorb"] = 0
+            self.counts["n_blocked_spot_missing"] = 0  # 其中该柱现货缺失（无匹配对或 4H 内有效小时不足）而被拦下的
+        if rules.timing_mode != PER_COIN:
+            self.counts.update(dict.fromkeys(TIMING_COUNT_KEYS, 0))
 
     # ---- 持仓的市值与名义 ----
     def unrealized(self) -> float:
@@ -575,7 +617,10 @@ class OiEngine:
         return None
 
     def _long_signal(self, values: dict[str, np.ndarray], b: int) -> bool:
-        """机制 A：超跌偏离 + 杠杆强制出清 + 多头拥挤已释放 + 企稳确认（任一项缺值即不成立）。"""
+        """机制 A：超跌偏离 + 杠杆强制出清 + 多头拥挤已释放 + 企稳确认（任一项缺值即不成立）。
+
+        阶段八的 ``require_spot_absorb`` 不在这里：它是信号之后的一道过滤（:meth:`_size_entries`），机制 A 的计数口径不变。
+        """
         rules = self.rules
         return (
             values["dist_ema20_atr"][b] <= rules.dist_long
@@ -616,31 +661,78 @@ class OiEngine:
             if symbol not in self.pending_exits and (t - pos.entry_time) >= self.rules.max_hold_bars * self.bar_hours * HOUR:
                 self.pending_exits[symbol] = EXIT_TIME
 
-    def _size_entries(self, t: datetime, i: int) -> None:
-        """(c) 当月币池内、空仓的合约上的入场信号：先过同向冷静期，再按 ``|dist_ema20_atr|`` 降序分配名额与杠杆。"""
-        rules, sizing, counts = self.rules, self.sizing, self.counts
-        equity = self.equity()
-        if not self.current_pool or equity <= 0:
-            return
-        candidates: list[tuple[float, int, str, int, dict[str, np.ndarray], int]] = []
-        for rank, symbol in enumerate(self.current_pool, start=1):
+    def _timing_candidates(self, t: datetime, i: int) -> list[tuple[float, int, str, int, dict[str, np.ndarray], int]]:
+        """阶段八 ``btc_eth_breadth``（``rules.timing_mode``）：本决策点的择时候选开仓（见模块文档）。
+
+        ``flush_breadth`` = 当月币池内恰在此刻闭合的 4H 柱满足机制 A 全部条件的合约数（只看信号，不论是否已持仓、是否在冷静期）；
+        不足 ``timing_min_breadth`` 时返回空（本决策点不开任何仓）。达标时择时名单里空仓的合约各生成一个候选，排序名次：在当月币池
+        里的取币池名次，不在的记“币池人数 + 名单内序号”。
+        """
+        rules, counts = self.rules, self.counts
+        breadth = 0
+        for symbol in self.current_pool:
+            if symbol not in self.sig:
+                continue
+            b = self._bar_closing_now(symbol, i)
+            if b is not None and self._long_signal(self.sig[symbol].values, b):
+                breadth += 1
+        counts["max_timing_breadth"] = max(counts["max_timing_breadth"], breadth)
+        if breadth < rules.timing_min_breadth:
+            return []
+        counts["n_timing_triggers"] += 1
+        rank_of = {symbol: rank for rank, symbol in enumerate(self.current_pool, start=1)}
+        out: list[tuple[float, int, str, int, dict[str, np.ndarray], int]] = []
+        for order, symbol in enumerate(rules.timing_symbols, start=1):
             if symbol in self.positions or symbol not in self.sig:
                 continue
             b = self._bar_closing_now(symbol, i)
             if b is None:
                 continue
-            values = self.sig[symbol].values
-            if self._long_signal(values, b):
-                side, mechanism, key = 1, MECH_LONG, "n_signal_long"
-            elif rules.allow_short and self._short_signal(values, b):
-                side, mechanism, key = -1, MECH_SHORT, "n_signal_short"
-            else:
-                continue
-            counts[key] += 1
-            if rules.cooldown_bars and t < self.cooldown_until.get((symbol, _side_name(side)), t):
+            counts["n_signal_long"] += 1
+            if rules.cooldown_bars and t < self.cooldown_until.get((symbol, LONG), t):
                 counts["n_blocked_cooldown"] += 1
                 continue
-            candidates.append((values["dist_ema20_atr"][b], rank, symbol, side, values, b))
+            values = self.sig[symbol].values
+            out.append((values["dist_ema20_atr"][b], rank_of.get(symbol, len(self.current_pool) + order), symbol, 1, values, b))
+        return out
+
+    def _size_entries(self, t: datetime, i: int) -> None:
+        """(c) 当月币池内、空仓的合约上的入场信号：先过同向冷静期，再按 ``|dist_ema20_atr|`` 降序分配名额与杠杆。
+
+        阶段八 ``rules.timing_mode: btc_eth_breadth`` 时候选改由 :meth:`_timing_candidates` 给出（单币上限换成择时上限），其余相同。
+        """
+        rules, sizing, counts = self.rules, self.sizing, self.counts
+        equity = self.equity()
+        if not self.current_pool or equity <= 0:
+            return
+        candidates: list[tuple[float, int, str, int, dict[str, np.ndarray], int]] = []
+        cap_single, mechanism = sizing.max_single_weight, MECH_LONG
+        if rules.timing_mode == BTC_ETH_BREADTH:  # 阶段八：纯大盘择时（默认 per_coin 不走这一支）
+            candidates, cap_single, mechanism = self._timing_candidates(t, i), rules.timing_max_single_weight, MECH_TIMING
+        else:
+            for rank, symbol in enumerate(self.current_pool, start=1):
+                if symbol in self.positions or symbol not in self.sig:
+                    continue
+                b = self._bar_closing_now(symbol, i)
+                if b is None:
+                    continue
+                values = self.sig[symbol].values
+                if self._long_signal(values, b):
+                    side, mechanism, key = 1, MECH_LONG, "n_signal_long"
+                elif rules.allow_short and self._short_signal(values, b):
+                    side, mechanism, key = -1, MECH_SHORT, "n_signal_short"
+                else:
+                    continue
+                counts[key] += 1
+                if self.spot_on and side == 1 and not values[SPOT_RATIO_COLUMN][b] > 0.0:
+                    counts["n_blocked_spot_absorb"] += 1  # 阶段八：机制 A 的现货承接过滤（该柱现货缺失同样不放行）
+                    ratio = values[SPOT_RATIO_COLUMN][b]
+                    counts["n_blocked_spot_missing"] += int(ratio != ratio)
+                    continue
+                if rules.cooldown_bars and t < self.cooldown_until.get((symbol, _side_name(side)), t):
+                    counts["n_blocked_cooldown"] += 1
+                    continue
+                candidates.append((values["dist_ema20_atr"][b], rank, symbol, side, values, b))
         if not candidates:
             return
         candidates.sort(key=lambda item: (-abs(item[0]), item[1]))  # |dist| 降序；并列按币池名次（ADV 降序）
@@ -655,7 +747,7 @@ class OiEngine:
             if not atr_pct > 0.0:  # ATR 为 0 / 缺失时无法按止损距离定仓
                 counts["n_blocked_zero_atr"] += 1
                 continue
-            target = min(sizing.risk_per_trade / (rules.stop_k_atr * atr_pct), sizing.max_single_weight) * self.scale_now
+            target = min(sizing.risk_per_trade / (rules.stop_k_atr * atr_pct), cap_single) * self.scale_now
             avail = cap - gross - allocated
             if avail <= 0.0:
                 counts["n_blocked_leverage"] += 1
@@ -810,8 +902,8 @@ def run_oi_backtest(
 
 
 __all__ = [
-    "COUNT_KEYS", "EXIT_COUNTS", "EXIT_OPEN", "EXIT_REASONS", "EXIT_STALE", "EXIT_STOP", "EXIT_TIME", "EXIT_TP", "HOUR", "LEDGER_SCHEMA",
-    "LONG", "MECH_LONG", "MECH_SHORT", "SHORT", "SIGNAL_VALUE_COLUMNS", "TS", "TRADE_SCHEMA", "URGENT_EXITS", "VOL_HISTORY_SCHEMA",
-    "OiBars", "OiEngine", "OiEngineParams", "OiResult", "OiRules", "OiSizing", "StandaloneAccount", "build_oi_bars", "index_signals",
-    "run_oi_backtest", "vol_scale",
+    "BTC_ETH_BREADTH", "COUNT_KEYS", "EXIT_COUNTS", "EXIT_OPEN", "EXIT_REASONS", "EXIT_STALE", "EXIT_STOP", "EXIT_TIME", "EXIT_TP", "HOUR",
+    "LEDGER_SCHEMA", "LONG", "MECH_LONG", "MECH_SHORT", "MECH_TIMING", "PER_COIN", "SHORT", "SIGNAL_VALUE_COLUMNS", "TIMING_COUNT_KEYS",
+    "TIMING_MODES", "TIMING_SYMBOLS", "TS", "TRADE_SCHEMA", "URGENT_EXITS", "VOL_HISTORY_SCHEMA", "OiBars", "OiEngine", "OiEngineParams",
+    "OiResult", "OiRules", "OiSizing", "StandaloneAccount", "build_oi_bars", "index_signals", "run_oi_backtest", "vol_scale",
 ]

@@ -50,6 +50,12 @@ Stage 2 可选规则（docs/PHASE4_STAGE2_SPEC.md 第 1–2 节；默认全部�
   不允许新开空单。已持有的空单不因 BTC 重新站上均线而强平，多单逻辑完全不变。只在离散模式下可用。
 * **独立波动率定仓**：统一账户若提供 ``pillar_returns(pillar)``（阶段七 ``s_vol_source = "pillar"``），``s_vol(t)`` 改用账户给出的
   本支柱归因日收益，公式不变；独立账本与 ``"account"`` 模式仍用自身账本（统一账户即账户总权益）的日收益。
+
+阶段八可选规则（docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1；默认关闭，关闭时账本与阶段四 ~ 七逐字节相同）
+----------------------------------------------------------------------------------------------------
+* **现货主动订单流确认** ``require_spot_delta_confirm``：信号表表尾带可选列 ``spot_delta_ratio``（:func:`src.cta.signals.add_spot_delta`，
+  刚闭合 4H 柱上的现货 ``(2 · 主动买入成交额 − 成交额) / 成交额``）时，做多另要求它 ``> 0``、做空另要求它 ``< 0``；该柱现货缺失（null）
+  一律不放行。只在离散模式下可用；开关关闭时引擎不读这一列。
 """
 from __future__ import annotations
 
@@ -62,7 +68,7 @@ import numpy as np
 import polars as pl
 
 from ..judge import metrics as mt
-from .signals import btc_regime, is_valid_bar
+from .signals import SPOT_RATIO_COLUMN, btc_regime, is_valid_bar
 
 if TYPE_CHECKING:  # 仅用于类型标注；运行时惰性导入，避免循环导入
     from .continuous import ContinuousParams
@@ -182,6 +188,7 @@ class RuleParams:
     mode: str = "discrete"
     short_btc_regime_gate: bool = False  # 阶段七：BTC 收在慢速 EMA 之下才允许新开空单（默认关闭）
     short_btc_ema_bars: int = 120  # 慢速 EMA 的 4H 柱数（120 根 = 20 天）
+    require_spot_delta_confirm: bool = False  # 阶段八：入场上另要求信号柱的现货主动买卖失衡与方向同号（默认关闭）
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -190,6 +197,8 @@ class RuleParams:
             raise ValueError("short_btc_ema_bars 必须 >= 2")
         if self.short_btc_regime_gate and self.mode != "discrete":
             raise ValueError("short_btc_regime_gate 只在离散模式（mode = discrete）下实现")
+        if self.require_spot_delta_confirm and self.mode != "discrete":
+            raise ValueError("require_spot_delta_confirm 只在离散模式（mode = discrete）下实现")
         if self.k_atr <= 0:
             raise ValueError("k_atr 必须 > 0")
         if self.crowd_long_threshold <= 0 or self.crowd_short_threshold >= 0:
@@ -459,6 +468,7 @@ class _SymbolSignals:
     delta_ratio: np.ndarray
     er_20: np.ndarray
     dist_ema20_atr: np.ndarray
+    spot_delta_ratio: np.ndarray | None = None  # 阶段八：信号柱上的现货主动买卖失衡（信号表带这一列时才有；NaN = 该柱现货缺失）
     k: int = 0
 
 
@@ -502,7 +512,8 @@ def _index_signals(signals: pl.DataFrame, bars: HourlyBars) -> dict[str, _Symbol
             .fill_null(float("nan")).to_numpy().astype(float)
             for name in stage2
         ]
-        out[symbol] = _SymbolSignals(part["_hour"].to_numpy(), *columns)
+        extra = {"spot_delta_ratio": part[SPOT_RATIO_COLUMN].fill_null(float("nan")).to_numpy().astype(float)} if SPOT_RATIO_COLUMN in part.columns else {}
+        out[symbol] = _SymbolSignals(part["_hour"].to_numpy(), *columns, **extra)
     return out
 
 
@@ -589,6 +600,12 @@ class _Runner:
         if rules.short_btc_regime_gate:
             self.btc_gate = _btc_gate_index(signals, engine.btc_symbol, rules.short_btc_ema_bars, bars.start)
             self.counts["n_blocked_btc_regime"] = 0
+        # 阶段八的现货主动订单流确认（默认关闭：这两项状态全程不被读取，账本与阶段四 ~ 七逐字节相同）
+        if rules.require_spot_delta_confirm and SPOT_RATIO_COLUMN not in signals.columns:
+            raise ValueError(f"rules.require_spot_delta_confirm 需要信号表带 {SPOT_RATIO_COLUMN} 列（请配置 data.spot_panel_dir）")
+        self.spot_on = rules.require_spot_delta_confirm
+        if self.spot_on:
+            self.counts["n_blocked_spot"] = 0
 
     # ---- 现金、权益与名义 ----
     def _post(self, amount: float) -> None:
@@ -753,6 +770,11 @@ class _Runner:
                 delta = sg.delta_ratio[b]
                 if not delta == delta or side * delta <= 0.0:
                     counts["n_blocked_delta"] += 1
+                    continue
+            if self.spot_on:  # 阶段八：现货主动买卖失衡须与方向同号（该柱现货缺失时不放行）
+                ratio = sg.spot_delta_ratio[b]
+                if not side * ratio > 0.0:
+                    counts["n_blocked_spot"] += 1
                     continue
             if rules.min_er_20 is not None:
                 er = sg.er_20[b]

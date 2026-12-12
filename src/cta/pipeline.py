@@ -24,6 +24,15 @@ Stage 2（docs/PHASE4_STAGE2_SPEC.md）
 * ``run.audit_concentration: true``：单笔 / 单币利润集中度审计，汇总多出顶层键 ``concentration``；
 * :func:`prepare_cta_inputs` 把“币池 → 信号 → 1H 行情”单独拆出，统一账户组合层（``src/portfolio/``）与这里共用同一份输入。
 
+阶段八（docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1）——全部是可选项，默认关闭时汇总的键集、报告的小节与配置快照逐字节不变
+----------------------------------------------------------------------------------------------------
+* ``data.spot_panel_dir`` + ``universe.require_spot_match: true``：币池只收当月有已验证现货匹配的成熟合约
+  （:func:`src.cta.universe.monthly_spot_matches`），``outputs/`` 另存逐月匹配表 ``spot_matches.csv``；
+* ``rules.require_spot_delta_confirm: true``：入场上另要求信号柱的现货主动买卖失衡与方向同号；被它拦下的候选开仓计入
+  ``stage2.entries.n_blocked_spot``；
+* 只要给了现货面板，汇总就多出顶层键 ``spot_flow``：全部已平仓交易按开仓信号柱分成「现货同向确认组」与「仅永续背离组」
+  （笔数、24 小时前向净收益、止损离场率、胜率、盈亏比）以及前 5% 大盈利交易的保留率（:func:`spot_flow_audit`）。
+
 统计口径
 --------
 * 绩效指标（年化、夏普、回撤、Calmar）都在**日权益序列**（UTC 每日 23:00）上计算，定义与裁判层一致，每年按 365 天年化；
@@ -37,9 +46,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -57,8 +67,10 @@ from ..judge import backtester as bt
 from ..judge import universe as un
 from . import backtester as cta
 from .continuous import ContinuousParams
-from .signals import SignalParams, compute_signals, is_valid_bar
-from .universe import month_starts, monthly_pools, pool_members
+from .signals import SPOT_RATIO_COLUMN, SignalParams, add_spot_delta, compute_signals, is_valid_bar, spot_delta_bars
+from .universe import (
+    SpotMatchParams, allowed_by_month, make_synthetic_spot, month_starts, monthly_pools, monthly_spot_matches, pool_members, read_spot_panel,
+)
 
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE4_CTA_SPEC.md 0）
 STAGE2_SHARPE_FLOOR = 1.0  # Stage 2 立项参考线：纯规则 Stage 1 基线净夏普 ≥ 1.0 且逻辑稳健
@@ -67,8 +79,15 @@ SMOKE_SYMBOLS = 40
 SMOKE_OOS_DAYS = 138  # 冒烟模式样本外窗口的天数；合成面板长度 = 预热天数 + 138 天（Stage 1 / Stage 2 的 62 + 138 = 200 天，不变）
 TOP_SYMBOLS = 10  # 逐币贡献表列出的交易最频繁合约数
 FILLS_FILE = "fills.csv"  # 连续模式（阶段五）另存的逐笔成交明细
+SPOT_MATCH_FILE = "spot_matches.csv"  # 阶段八：启用现货匹配时另存的逐月永续—现货匹配表
 PHASE5_KEYS: tuple[str, ...] = ("continuous", "maker_cost", "audit_concentration")  # 阶段五的可选字段（未启用时不写进配置快照）
 PHASE7_RULE_KEYS: tuple[str, ...] = ("short_btc_regime_gate", "short_btc_ema_bars")  # 阶段七的大盘门控（未启用时不写进配置快照）
+PHASE8_UNIVERSE_KEYS: tuple[str, ...] = ("require_spot_match", "spot_ratio_min", "spot_ratio_max", "spot_ratio_window_bars")  # 阶段八的现货匹配（裁判层不认识，单独摘出）
+SPOT_KEY_RENAME: dict[str, str] = {
+    "require_spot_match": "require", "spot_ratio_min": "ratio_min", "spot_ratio_max": "ratio_max", "spot_ratio_window_bars": "window_bars",
+}  # 配置里的键名 → :class:`SpotMatchParams` 的字段名
+FORWARD_HOURS = 24  # 阶段八分组诊断：开仓后前向收益的持有时长（小时）
+TOP_PROFIT_SHARE = 0.05  # 阶段八分组诊断：按净损益排序的前 5% 大盈利交易
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 DETAIL_FILES: tuple[str, ...] = ("hourly_ledger.csv", "daily_nav.csv", "trades.csv", "stop_history.csv", "monthly_pools.csv", "signals_4h.parquet")
 VOL_HISTORY_FILE = "vol_scale_history.csv"  # 启用波动率目标缩放时另存的逐决策点 s_vol(t)
@@ -127,6 +146,8 @@ class CtaParams:
     continuous: ContinuousParams | None = None  # 阶段五：连续模式的常数（仅 rules.mode == "continuous" 时使用）
     maker_cost: MakerCost | None = None  # 阶段五：小资金 Maker 调仓专项档；None = 不跑
     audit_concentration: bool = False  # 阶段五：是否输出单笔 / 单币利润集中度审计
+    spot_panel_dir: Path | None = None  # 阶段八：现货 1H 面板目录（None = 不读现货，行为与阶段四 ~ 七相同）
+    spot_match: SpotMatchParams = field(default_factory=SpotMatchParams)  # 阶段八：永续—现货匹配口径（require = 币池只收可匹配现货的合约）
 
     @property
     def n_months(self) -> int:
@@ -189,6 +210,13 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
     continuous_mapping = cfg.get("continuous")  # 阶段五：连续模式的常数（缺省即锁定值）
     if rules.mode != "continuous" and continuous_mapping is not None:
         raise ValueError("rules.mode 不是 continuous 时不应出现 continuous 配置段")
+    universe_mapping = dict(cfg.get("universe") or {})
+    spot_mapping = {SPOT_KEY_RENAME[key]: universe_mapping.pop(key) for key in PHASE8_UNIVERSE_KEYS if key in universe_mapping}  # 裁判层不认识这四项
+    spot_mapping.setdefault("require", False)
+    spot_match = SpotMatchParams(**_section(SpotMatchParams, spot_mapping))
+    spot_dir = data.get("spot_panel_dir")
+    if (spot_match.require or rules.require_spot_delta_confirm) and not spot_dir:
+        raise ValueError("universe.require_spot_match 与 rules.require_spot_delta_confirm 需要配置 data.spot_panel_dir")
     cost_mapping, maker = dict(cfg.get("cost") or {}), None
     if "maker" in cost_mapping:  # 阶段五：小资金 Maker 调仓专项档
         maker = cost_mapping.pop("maker")
@@ -204,7 +232,7 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
         oos_start=oos_start,
         oos_end=oos_end,
         smoke_warmup_days=int(data.get("smoke_warmup_days", 62)),
-        universe=un.UniverseParams(**_section(un.UniverseParams, cfg.get("universe"))),
+        universe=un.UniverseParams(**_section(un.UniverseParams, universe_mapping)),
         signals=SignalParams(**_section(SignalParams, cfg.get("signals"))),
         rules=rules,
         sizing=cta.SizingParams(**_section(cta.SizingParams, cfg.get("sizing"))),
@@ -213,6 +241,8 @@ def load_cta_params(cfg: dict[str, Any], *, run_id: str | None = None) -> CtaPar
         continuous=ContinuousParams(**_section(ContinuousParams, continuous_mapping)) if rules.mode == "continuous" else None,
         maker_cost=MakerCost(**_section(MakerCost, maker)) if maker else None,
         audit_concentration=bool(run.get("audit_concentration", False)),
+        spot_panel_dir=resolve_path(spot_dir) if spot_dir else None,
+        spot_match=spot_match,
     )
 
 
@@ -232,13 +262,18 @@ def config_line(params: CtaParams) -> str:
         line += f" · 目标波动 {params.sizing.vol_target_ann:g}"
     if params.rules.short_btc_regime_gate:
         line += f" · 大盘门控做空（EMA{params.rules.short_btc_ema_bars}）"
+    if params.spot_match.require:  # 阶段八（默认关闭时摘要不变）
+        line += " · 现货可匹配币池"
+    if params.rules.require_spot_delta_confirm:
+        line += " · 现货主动订单流确认"
     return line
 
 
 def prune_optional(resolved: dict[str, Any]) -> dict[str, Any]:
-    """去掉 CTA 解析后参数里未启用的可选字段（配置快照的 ``resolved`` 用）：阶段五的顶层可选字段与阶段七的大盘门控两键。
+    """去掉 CTA 解析后参数里未启用的可选字段（配置快照的 ``resolved`` 用）：阶段五的顶层可选字段、阶段七的大盘门控两键与阶段八的
+    现货两项。
 
-    默认配置的 ``config_snapshot.yaml`` 因此与阶段四 ~ 六逐字节不变。
+    默认配置的 ``config_snapshot.yaml`` 因此与阶段四 ~ 七逐字节不变。
     """
     for key in PHASE5_KEYS:
         if key in resolved and not resolved[key]:
@@ -246,6 +281,12 @@ def prune_optional(resolved: dict[str, Any]) -> dict[str, Any]:
     if not resolved["rules"]["short_btc_regime_gate"]:
         for key in PHASE7_RULE_KEYS:
             del resolved["rules"][key]
+    if not resolved["rules"].get("require_spot_delta_confirm", False):
+        resolved["rules"].pop("require_spot_delta_confirm", None)
+    if not resolved.get("spot_match", {}).get("require", False):  # 没有现货面板时 spot_panel_dir 也不写
+        resolved.pop("spot_match", None)
+        if resolved.get("spot_panel_dir") is None:
+            resolved.pop("spot_panel_dir", None)
     return resolved
 
 
@@ -476,19 +517,34 @@ class CtaInputs:
     bars: cta.HourlyBars
     btc_bars: cta.HourlyBars
     btc_ret: pl.DataFrame
+    spot_matches: pl.DataFrame | None = None  # 阶段八：逐月永续—现货匹配表（给了现货面板的实验才有；此时信号表表尾带 spot_delta_ratio）
 
 
-def prepare_pools(panel: pl.DataFrame, params: CtaParams) -> tuple[pl.DataFrame, dict[datetime, list[str]]]:
-    """月度币池截面与 ``month_start -> 当月成员``。"""
-    pools = monthly_pools(panel, params.oos_start, params.oos_end, params.universe)
+def spot_used(params: CtaParams) -> bool:
+    """这份配置是否要用现货面板（阶段八）：币池要求现货匹配，或入场要求现货主动订单流确认。"""
+    return params.spot_match.require or params.rules.require_spot_delta_confirm
+
+
+def prepare_pools(
+    panel: pl.DataFrame, params: CtaParams, *, matches: pl.DataFrame | None = None
+) -> tuple[pl.DataFrame, dict[datetime, list[str]]]:
+    """月度币池截面与 ``month_start -> 当月成员``。``matches``（阶段八）是逐月匹配表，要求现货匹配时只收当月已匹配的合约。"""
+    allowed = allowed_by_month(matches) if matches is not None and params.spot_match.require else None
+    pools = monthly_pools(panel, params.oos_start, params.oos_end, params.universe, allowed=allowed)
     return pools, pool_members(pools)
 
 
 def prepare_market(
-    panel: pl.DataFrame, params: CtaParams, members: dict[datetime, list[str]]
+    panel: pl.DataFrame, params: CtaParams, members: dict[datetime, list[str]], *, spot_bars: pl.DataFrame | None = None,
+    matches: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, cta.HourlyBars, cta.HourlyBars, pl.DataFrame]:
-    """4H 信号表与样本外窗口的 1H 行情：``(signals, 币池成员与参照合约的行情, 参照合约的行情, 参照合约日收益)``。"""
+    """4H 信号表与样本外窗口的 1H 行情：``(signals, 币池成员与参照合约的行情, 参照合约的行情, 参照合约日收益)``。
+
+    ``spot_bars`` / ``matches``（阶段八）都给出时，信号表表尾追加 ``spot_delta_ratio``；缺省时信号表与阶段四 ~ 七相同。
+    """
     signals = compute_signals(panel, params.signals)
+    if spot_bars is not None and matches is not None:
+        signals = add_spot_delta(signals, spot_bars, matches)
     symbols = sorted({*({symbol for group in members.values() for symbol in group}), params.engine.btc_symbol})
     return (
         signals,
@@ -498,9 +554,25 @@ def prepare_market(
     )
 
 
-def prepare_cta_inputs(panel: pl.DataFrame, params: CtaParams, *, console: Console | None = None) -> CtaInputs:
-    """面板 → :class:`CtaInputs`。统一账户组合层（``src/portfolio/``）也走这里，保证与单支柱 CTA 用的是同一份币池与行情。"""
-    pools, members = prepare_pools(panel, params)
+def spot_inputs(panel: pl.DataFrame, spot: pl.DataFrame | None, params: CtaParams) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
+    """阶段八的现货输入：``(现货 4H 失衡表, 逐月匹配表)``；这份配置不用现货时为 ``(None, None)``，要用却没给现货时报错。"""
+    if not spot_used(params):
+        return None, None
+    if spot is None:
+        raise ValueError("这份配置需要现货面板（data.spot_panel_dir / spot）：universe.require_spot_match 或 rules.require_spot_delta_confirm 已启用")
+    matches = monthly_spot_matches(panel, spot, params.oos_start, params.oos_end, params.spot_match)
+    return spot_delta_bars(spot, params.signals), matches
+
+
+def prepare_cta_inputs(
+    panel: pl.DataFrame, params: CtaParams, *, console: Console | None = None, spot: pl.DataFrame | None = None
+) -> CtaInputs:
+    """面板 → :class:`CtaInputs`。统一账户组合层（``src/portfolio/``）也走这里，保证与单支柱 CTA 用的是同一份币池与行情。
+
+    ``spot``（阶段八）是现货 1H 面板（:func:`src.cta.universe.read_spot_panel` 的输出）；配置里没有现货开关时忽略。
+    """
+    spot_bars, matches = spot_inputs(panel, spot, params)
+    pools, members = prepare_pools(panel, params, matches=matches)
     if console is not None:
         sizes = pl.Series([len(group) for group in members.values()], dtype=pl.Int32) if members else pl.Series([], dtype=pl.Int32)
         console.print(
@@ -508,13 +580,122 @@ def prepare_cta_inputs(panel: pl.DataFrame, params: CtaParams, *, console: Conso
             f"窗口内共出现 {pools['symbol'].n_unique() if pools.height else 0} 个合约"
         )
         console.print(f"      {params.signals.bar_hours}H 信号（ATR、TSMOM、Donchian、funding_last）...")
-    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members)
-    return CtaInputs(pools=pools, members=members, signals=signals, bars=bars, btc_bars=btc_bars, btc_ret=btc_ret)
+    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members, spot_bars=spot_bars, matches=matches)
+    return CtaInputs(pools=pools, members=members, signals=signals, bars=bars, btc_bars=btc_bars, btc_ret=btc_ret, spot_matches=matches)
 
 
 def listing_table(panel: pl.DataFrame) -> pl.DataFrame:
     """各合约首根有效 1H K 线的时间 ``(symbol, first_ts)``，供集中度审计计算开仓时距上市天数。"""
     return panel.filter(is_valid_bar()).group_by("symbol").agg(pl.col("timestamp").min().alias("first_ts"))
+
+
+# --------------------------------------------------------------------------------------
+# 阶段八：现货主动订单流的分组诊断（给了现货面板的实验才有）
+# --------------------------------------------------------------------------------------
+def spot_ratio_lookup(signals: pl.DataFrame) -> dict[tuple[str, int], float]:
+    """``(symbol, 闭合时刻的纪元毫秒) -> spot_delta_ratio``：信号表里带现货柱的行。"""
+    frame = signals.filter(pl.col(SPOT_RATIO_COLUMN).is_not_null() & pl.col(SPOT_RATIO_COLUMN).is_not_nan())
+    return {
+        (symbol, cta._epoch_ms(stamp)): float(ratio)
+        for symbol, stamp, ratio in zip(frame["symbol"], frame["close_time"], frame[SPOT_RATIO_COLUMN], strict=True)
+    }
+
+
+def forward_net_return(trade: dict[str, Any], bars: cta.HourlyBars, fee: float) -> float | None:
+    """一笔交易开仓后 ``FORWARD_HOURS``（24）小时内的净收益，占开仓名义的比例（与权重无关）。
+
+    在此之前已平仓的取整笔的已实现净损益；仍持有的按第 24 小时收盘的最后一个有效 ``close`` 盯市，计入这段时间的资金费率收支，
+    并扣掉开仓费与按常规费率 ``fee`` 估算的平仓费。分批止盈过、或 24 小时窗口超出行情范围的记录不计（``None``）。
+    """
+    if trade["partial_tp_hit"]:
+        return None
+    entry = int((trade["entry_time"] - bars.start) / cta.HOUR)
+    last = entry + FORWARD_HOURS - 1  # 开仓那根 K 线算第 1 小时，这一根的收盘距开仓整 24 小时
+    if int((trade["exit_time"] - bars.start) / cta.HOUR) <= last:
+        return trade["net_pnl"] / trade["notional"]
+    if last >= bars.n_hours:
+        return None
+    j = bars.symbol_index[trade["symbol"]]
+    prices, rates = bars.close[j, entry : last + 1], bars.funding[j, entry : last + 1]
+    valid = ~np.isnan(prices)
+    if not valid.any():
+        return None
+    side, qty = (1.0 if trade["side"] == cta.LONG else -1.0), trade["qty"]
+    price = float(prices[valid][-1])
+    settled = valid & ~np.isnan(rates) & (rates != 0.0)  # 与引擎同一口径：有效 K 线上的非零结算才入账
+    funding = float(np.sum(-side * qty * prices[settled] * rates[settled]))
+    return (side * qty * (price - trade["entry_price"]) + funding - trade["fee_open"] - qty * price * fee) / trade["notional"]
+
+
+def _trade_group(items: list[tuple[dict[str, Any], float | None, bool, float | None]]) -> dict[str, Any]:
+    """一组已平仓交易：笔数、24 小时前向净收益的均值、止损离场率、胜率、盈亏比（总盈利 ÷ |总亏损|）与累计净损益。"""
+    nets = [item[0]["net_pnl"] for item in items]
+    forwards = [item[3] for item in items if item[3] is not None]
+    wins, losses = [v for v in nets if v > 0.0], [v for v in nets if v <= 0.0]
+    return {
+        "n_trades": len(items),
+        "avg_forward_net_return": sum(forwards) / len(forwards) if forwards else None,
+        "n_forward": len(forwards),
+        "exit_share_stop": sum(item[0]["exit_reason"] == cta.EXIT_STOP for item in items) / len(items) if items else None,
+        "win_rate": len(wins) / len(nets) if nets else None,
+        "profit_factor": sum(wins) / abs(sum(losses)) if nets and losses and sum(losses) < 0.0 else None,
+        "sum_net_pnl": sum(nets),
+    }
+
+
+def spot_flow_audit(trades: pl.DataFrame, inputs: CtaInputs, params: CtaParams, *, n_blocked_spot: int = 0) -> dict[str, Any]:
+    """阶段八的现货订单流诊断（基准成本档，只计已平仓交易；docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1）。
+
+    每笔交易按**开仓信号柱**分组：现货 ``spot_delta_ratio`` 与方向同号的是「现货同向确认组」，其余（同号不成立、等于 0 或该柱
+    现货缺失）是「仅永续背离组」。另报前 ``TOP_PROFIT_SHARE``（5%，笔数向上取整）大盈利交易里落在确认组的比例——
+    ``require_spot_delta_confirm`` 会拦下背离组，这个比例就是大盈利交易的保留率。
+    """
+    lookup = spot_ratio_lookup(inputs.signals)
+    fee = params.cost.fee_one_way
+    rows: list[tuple[dict[str, Any], float | None, bool, float | None]] = []
+    for trade in closed_trades(trades).iter_rows(named=True):
+        ratio = lookup.get((trade["symbol"], cta._epoch_ms(trade["signal_time"])))
+        confirmed = ratio is not None and (1.0 if trade["side"] == cta.LONG else -1.0) * ratio > 0.0
+        rows.append((trade, ratio, confirmed, forward_net_return(trade, inputs.bars, fee)))
+    rows = [(trade, ratio, confirmed, value if value is not None and math.isfinite(value) else None) for trade, ratio, confirmed, value in rows]
+    confirmed_rows, perp_only_rows = [item for item in rows if item[2]], [item for item in rows if not item[2]]
+    top = sorted(rows, key=lambda item: -item[0]["net_pnl"])[: (math.ceil(TOP_PROFIT_SHARE * len(rows)) if rows else 0)]
+    killed = [item[0]["net_pnl"] for item in top if not item[2]]
+    total_net = sum(item[0]["net_pnl"] for item in rows)
+    sizes = [len(group) for group in inputs.members.values()]
+    matched = inputs.spot_matches.filter(pl.col("matched")) if inputs.spot_matches is not None and inputs.spot_matches.height else None
+    in_pool = pl.col("symbol").is_in(sorted({symbol for group in inputs.members.values() for symbol in group}))
+    window = in_pool & (pl.col("close_time") >= params.oos_start) & (pl.col("close_time") <= params.oos_end)
+    bars = inputs.signals.filter(window)
+    with_spot = bars.filter(pl.col(SPOT_RATIO_COLUMN).is_not_null() & pl.col(SPOT_RATIO_COLUMN).is_not_nan())
+    return {
+        "require_spot_match": params.spot_match.require,
+        "require_spot_delta_confirm": params.rules.require_spot_delta_confirm,
+        "n_blocked_spot": n_blocked_spot,
+        "n_trades": len(rows),
+        "confirmed": _trade_group(confirmed_rows),
+        "perp_only": _trade_group(perp_only_rows),
+        "n_perp_only_missing_spot": sum(1 for item in perp_only_rows if item[1] is None),
+        "top_profit_share": TOP_PROFIT_SHARE,
+        "n_top_profit": len(top),
+        "n_top_profit_confirmed": sum(1 for item in top if item[2]),
+        "top_profit_retention": sum(1 for item in top if item[2]) / len(top) if top else None,
+        "top_profit_killed_net_pnl": sum(killed),
+        "top_profit_killed_share_of_net": sum(killed) / total_net if killed and total_net > 0.0 else None,
+        "pool": {
+            "size_min": min(sizes) if sizes else 0, "size_median": float(np.median(sizes)) if sizes else None, "size_max": max(sizes) if sizes else 0,
+            "n_symbols": len({symbol for group in inputs.members.values() for symbol in group}),
+        },
+        "match": None if matched is None else {
+            "n_pairs": int(matched.height),
+            "n_multiplier_pairs": int((matched["multiplier"] != 1).sum()),
+            "n_symbols": int(matched["symbol"].n_unique()),
+            "ratio_median_min": _finite(matched["ratio_median"].min()) if matched.height else None,
+            "ratio_median_max": _finite(matched["ratio_median"].max()) if matched.height else None,
+        },
+        "signal_bar_coverage": with_spot.height / bars.height if bars.height else None,
+        "n_signal_bars": int(bars.height),
+    }
 
 
 def concentration_audit(trades: pl.DataFrame, *, listing: pl.DataFrame | None = None, top: int = TOP_SYMBOLS) -> dict[str, Any]:
@@ -726,12 +907,14 @@ def _maker_level(
 def build_summary(
     params: CtaParams, pools: pl.DataFrame, levels: dict[float, _LevelResult], data_info: dict[str, Any], elapsed_sec: float,
     entry_multipliers: pl.DataFrame | None = None, *, maker: _LevelResult | None = None, listing: pl.DataFrame | None = None,
+    inputs: CtaInputs | None = None,
 ) -> dict[str, Any]:
     """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。
 
     ``entry_multipliers`` 是外部入场权重乘数表；任何 Stage 2 规则启用时汇总多一个顶层键 ``stage2``，否则键集与 Stage 1 相同。
     阶段五的可选项同理，未启用时键集不变：``maker``（Maker 专项档账本）给出时多一个 ``maker_stress``，
     ``params.audit_concentration`` 时多一个 ``concentration``，``rules.mode == "continuous"`` 时多一个 ``phase5``。
+    ``inputs``（:class:`CtaInputs`）只在启用了阶段八现货开关时需要，给出时多一个顶层键 ``spot_flow``。
     """
     base = levels[params.cost.fee_one_way]
     trades = base.result.trades
@@ -815,6 +998,12 @@ def build_summary(
         summary["concentration"] = concentration_audit(trades, listing=listing)
     if params.rules.mode == "continuous":
         summary["phase5"] = phase5_summary(params, base.result)
+    if spot_used(params):  # 阶段八的现货订单流诊断（未启用时键集不变）
+        if inputs is None:
+            raise ValueError("启用了现货开关的配置需要 CtaInputs（inputs）：分组诊断要读带 spot_delta_ratio 的信号表")
+        summary["spot_flow"] = spot_flow_audit(
+            trades, inputs, params, n_blocked_spot=int((base.result.entry_counts or {}).get("n_blocked_spot", 0))
+        )
     if maker is not None:
         maker_cost = params.maker_cost
         closed = closed_trades(maker.result.trades)
@@ -894,7 +1083,7 @@ def _write_summary_files(folder: Path, params: CtaParams, summary: dict[str, Any
 
 
 def save_outputs(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any], levels: dict[float, _LevelResult],
-                 pools: pl.DataFrame, signals: pl.DataFrame) -> Path:
+                 pools: pl.DataFrame, signals: pl.DataFrame, spot_matches: pl.DataFrame | None = None) -> Path:
     """把汇总与全部明细写入 ``<output_dir>/<run_id>/``（不入库），返回该目录。"""
     base = levels[params.cost.fee_one_way]
     out_dir = params.output_dir / params.run_id
@@ -918,6 +1107,8 @@ def save_outputs(params: CtaParams, summary: dict[str, Any], cfg: dict[str, Any]
     if base.result.vol_history.height:  # 启用波动率目标缩放：另存逐决策点的 s_vol(t)
         base.result.vol_history.write_csv(out_dir / VOL_HISTORY_FILE)
     pools.write_csv(out_dir / "monthly_pools.csv")
+    if spot_matches is not None and spot_matches.height:  # 阶段八：逐月永续—现货匹配表
+        spot_matches.write_csv(out_dir / SPOT_MATCH_FILE)
     members = sorted(set(pools["symbol"].to_list())) if pools.height else []
     (
         signals.filter(
@@ -946,6 +1137,7 @@ def run_phase4_cta(
     console: Console | None = None,
     entry_multipliers: str | Path | pl.DataFrame | None = None,
     write_report: bool = True,
+    spot: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
 
@@ -960,6 +1152,7 @@ def run_phase4_cta(
         entry_multipliers: 外部入场权重乘数表 ``(symbol, signal_time, side, meta_mult)``（Parquet 路径或现成的表，
             :func:`load_entry_multipliers`）；给出后每个候选开仓都查表，未查到或乘数 ≤ 0 的不开仓。
         write_report: 是否把运行汇总写入 ``reports/``（命令行 ``--no-reports`` 关闭；仅用于导出 AI 训练候选池）。
+        spot: 现货 1H 面板（阶段八，测试用）；缺省在配置启用了现货开关时从 ``data.spot_panel_dir`` 读取（冒烟模式用合成现货）。
     """
     con = console or make_console()
     started = time.perf_counter()
@@ -977,15 +1170,27 @@ def run_phase4_cta(
             params, panel_start=first, panel_end=last,
             oos_start=first + timedelta(days=params.smoke_warmup_days), oos_end=last,
         )
+        if spot_used(params) and spot is None:  # 阶段八：合成现货与合成永续一一对应
+            spot = make_synthetic_spot(panel, seed=params.seed)
     elif panel is None:
         con.print("[1/5] 读取面板 ...")
         panel = read_panel(params.panel_dir, start=params.panel_start, end=params.panel_end)
+    if not smoke and spot is None and spot_used(params):  # 阶段八：只有启用了现货开关的实验才读现货面板
+        con.print("      读取现货面板 ...")
+        spot = read_spot_panel(params.spot_panel_dir, start=params.panel_start, end=params.panel_end)
     first, last = panel["timestamp"].min(), panel["timestamp"].max()
     if not (first <= params.oos_start and last >= params.oos_end):
         raise RuntimeError(
             f"面板时间范围 {first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
             f" {params.oos_start:%Y-%m-%d %H:%M} ~ {params.oos_end:%Y-%m-%d %H:%M}（data.start / data.end / data.oos_*）"
         )
+    if spot is not None:
+        spot_first, spot_last = spot["timestamp"].min(), spot["timestamp"].max()
+        if not (spot_first <= params.oos_start and spot_last >= params.oos_end):
+            raise RuntimeError(
+                f"现货面板时间范围 {spot_first:%Y-%m-%d %H:%M} ~ {spot_last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
+                f" {params.oos_start:%Y-%m-%d %H:%M} ~ {params.oos_end:%Y-%m-%d %H:%M}（data.spot_panel_dir）"
+            )
     data_info = {
         "smoke": smoke,
         "source": "synthetic" if smoke else ("调用方传入的内存面板" if passed else str(params.panel_dir)),
@@ -994,6 +1199,11 @@ def run_phase4_cta(
         "start": first.isoformat(),
         "end": last.isoformat(),
     }
+    if spot is not None:  # 阶段八：用了现货面板才多出这三项
+        data_info.update(
+            spot_source="synthetic" if smoke else str(params.spot_panel_dir), n_spot_rows=int(spot.height),
+            n_spot_symbols=int(spot["spot_symbol"].n_unique()),
+        )
     con.print(
         f"[1/5] 面板就绪：{data_info['n_rows']:,} 行，{data_info['n_symbols']} 个合约，"
         f"{first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC" + ("（合成面板）" if smoke else "")
@@ -1003,7 +1213,8 @@ def run_phase4_cta(
     if multipliers is not None:
         con.print(f"[yellow]外部入场权重乘数：{multipliers.height:,} 行；未查到或乘数 ≤ 0 的候选开仓一律跳过。[/yellow]")
     con.print(f"[2/5] 月度 Top {params.universe.top_n} 币池（{params.n_months} 次月初刷新）...")
-    pools, members = prepare_pools(panel, params)
+    spot_bars, matches = spot_inputs(panel, spot, params)
+    pools, members = prepare_pools(panel, params, matches=matches)
     sizes = pl.Series([len(group) for group in members.values()], dtype=pl.Int32) if members else pl.Series([], dtype=pl.Int32)
     outside = int((~pools["in_judge_mask"]).sum()) if pools.height else 0
     con.print(
@@ -1012,7 +1223,7 @@ def run_phase4_cta(
         f"与裁判层“先排名后筛选”掩码不一致的成员行 {outside} 条（带 * 标记）"
     )
     con.print(f"[3/5] {params.signals.bar_hours}H 信号（ATR、TSMOM、Donchian、funding_last）...")
-    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members)
+    signals, bars, btc_bars, btc_ret = prepare_market(panel, params, members, spot_bars=spot_bars, matches=matches)
     if params.maker_cost is not None:
         con.print(
             f"[yellow]小资金 Maker 调仓专项档：常规调仓单边 {params.maker_cost.fee_one_way:.3%}，"
@@ -1023,14 +1234,15 @@ def run_phase4_cta(
     maker = _maker_level(bars, btc_bars, signals, members, btc_ret, params, multiplier_map)
     con.print("[5/5] 汇总完成")
     listing = listing_table(panel) if params.audit_concentration else None
+    inputs = CtaInputs(pools=pools, members=members, signals=signals, bars=bars, btc_bars=btc_bars, btc_ret=btc_ret, spot_matches=matches)
     summary = build_summary(
-        params, pools, levels, data_info, time.perf_counter() - started, multipliers, maker=maker, listing=listing
+        params, pools, levels, data_info, time.perf_counter() - started, multipliers, maker=maker, listing=listing, inputs=inputs
     )
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
     for item in render_summary(summary, params):
         con.print(item)
     if save:
-        out_dir = save_outputs(params, summary, cfg, levels, pools, signals)
+        out_dir = save_outputs(params, summary, cfg, levels, pools, signals, spot_matches=matches)
         report_dir = None if smoke or not write_report else save_report(params, summary, cfg)
         con.print(f"全部产物已写入 {out_dir}（不入库）")
         if report_dir is not None:
@@ -1312,7 +1524,65 @@ def report_sections(summary: dict[str, Any], params: CtaParams) -> tuple[Section
         sections.append(phase5_section(summary["phase5"]))
     if summary.get("short_gate"):  # 阶段七的大盘门控（开启时才多这一节）
         sections.append(short_gate_section(summary["short_gate"], summary["legs"]["short"]))
+    if summary.get("spot_flow"):  # 阶段八的现货主动订单流（给了现货面板才多这一节）
+        sections.append(spot_flow_section(summary["spot_flow"], params))
     return tuple(sections)
+
+
+def spot_flow_section(audit: dict[str, Any], params: CtaParams) -> Section:
+    """阶段八现货主动订单流的分组诊断（``data.spot_panel_dir`` 配置了且启用了现货开关才出现）。"""
+    pool, match = audit["pool"], audit["match"]
+    rows = [
+        ("币池只收当月有已验证现货匹配的合约（universe.require_spot_match）", "开" if audit["require_spot_match"] else "关"),
+        ("入场要求现货主动买卖失衡与方向同号（rules.require_spot_delta_confirm）", "开" if audit["require_spot_delta_confirm"] else "关"),
+        ("被现货确认拦下的候选开仓数", str(audit["n_blocked_spot"])),
+        ("当月币池成员数：最少 / 中位 / 最多", f"{pool['size_min']} / {_fmt(pool['size_median'], 1)} / {pool['size_max']}"),
+        ("价格比校验：窗口（小时）/ 区间", f"{params.spot_match.window_bars} / [{params.spot_match.ratio_min:g}, {params.spot_match.ratio_max:g}]"),
+        ("币池成员的 4H 信号柱里有现货柱的占比", _fmt(audit["signal_bar_coverage"], 2, pct=True)),
+    ]
+    if match is not None:
+        rows += [
+            ("逐月匹配表里已匹配的 (合约, 月) 数 / 其中乘数 ≠ 1 的", f"{match['n_pairs']} / {match['n_multiplier_pairs']}"),
+            ("已匹配合约的逐月价格比中位数：最小 / 最大", f"{_fmt(match['ratio_median_min'], 4)} / {_fmt(match['ratio_median_max'], 4)}"),
+        ]
+
+    def cells(label: str, group: dict[str, Any]) -> tuple[str, ...]:
+        return (
+            label, str(group["n_trades"]), _fmt(group["avg_forward_net_return"], 4, pct=True), _fmt(group["exit_share_stop"], 2, pct=True),
+            _fmt(group["win_rate"], 2, pct=True), _fmt(group["profit_factor"], 2), _fmt(group["sum_net_pnl"], 2, pct=True),
+        )
+
+    groups = Section(
+        "分组：现货同向确认组 vs 仅永续背离组（已平仓，按开仓信号柱的现货失衡分组）",
+        ("分组", "笔数", "24 小时前向净收益（均值，占名义）", "止损离场率", "胜率", "盈亏比", "累计净损益"),
+        (cells("现货同向确认组", audit["confirmed"]), cells("仅永续背离组", audit["perp_only"])),
+        note=(
+            "现货同向确认 = 开仓信号柱上现货 spot_delta_ratio 与方向同号（做多 > 0、做空 < 0）；仅永续背离 = 其余（含等于 0 与"
+            " 该柱现货缺失）。24 小时前向净收益占开仓名义的比例：24 小时内已平仓的取整笔净损益，仍持有的按第 24 小时收盘盯市"
+            "（含资金费率收支、开仓费与估算的平仓费）。"
+        ),
+    )
+    top = Section(
+        "前 5% 大盈利交易的保留率（按净损益降序，笔数向上取整）",
+        ("项目", "取值"),
+        (
+            ("前 5% 的笔数 / 其中落在现货同向确认组", f"{audit['n_top_profit']} / {audit['n_top_profit_confirmed']}"),
+            ("前 5% 大盈利交易保留率", _fmt(audit["top_profit_retention"], 2, pct=True)),
+            (
+                "会被现货确认拦下的大盈利交易：净损益合计 / 占全部已平仓净利",
+                f"{_fmt(audit['top_profit_killed_net_pnl'], 2, pct=True)} / {_fmt(audit['top_profit_killed_share_of_net'], 2, pct=True)}",
+            ),
+            ("仅永续背离组里该柱现货缺失的笔数", str(audit["n_perp_only_missing_spot"])),
+        ),
+    )
+    return Section(
+        "阶段八现货主动订单流（基准成本档，docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1）", ("项目", "取值"), tuple(rows),
+        note=(
+            "spot_delta_ratio 是现货 4H 柱上 (2 × 主动买入成交额 − 成交额) / 成交额，在柱闭合时才可见；永续按闭合时刻所在月份的"
+            "匹配表映射到现货（同名优先，否则去掉 1000 / 1000000 前缀，并经当月初之前 30 天的价格比校验）。"
+        ),
+        subtables=(groups, top),
+    )
 
 
 def short_gate_section(gate: dict[str, Any], short_leg: dict[str, Any]) -> Section:
@@ -1548,6 +1818,31 @@ def _clock(iso: str) -> str:
     return iso.replace("T", " ")[:16]
 
 
+# 阶段八 P0-05：2023-12-01 ~ 2026-11-30 已被前七阶段反复检视，自阶段八起在报告抬头注明它是「历史研究对照窗」
+RESEARCH_WINDOW_START = datetime(2023, 12, 1, tzinfo=UTC)
+RESEARCH_WINDOW_END = datetime(2026, 11, 30, 23, tzinfo=UTC)
+RESEARCH_WINDOW_FROM_PHASE = 8  # run_id 按仓库约定形如 p8_*、p9_* …，取其中的阶段号
+RESEARCH_WINDOW_NOTE = (
+    "历史研究对照窗（P0-05：2023-12 ~ 2026-11 已被前七阶段反复检视，不再视为未见样本外；本报告的结论只是研究对照，"
+    "假说的最终裁决留待 2026-12 之后的新增前向数据）"
+)
+
+
+def research_window_note(summary: dict[str, Any]) -> str | None:
+    """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明。
+
+    冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
+    """
+    if summary.get("smoke"):
+        return None
+    phase = re.match(r"p(\d+)_", str(summary.get("run_id") or ""))
+    if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
+        return None
+    start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
+    end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
+    return RESEARCH_WINDOW_NOTE if start <= RESEARCH_WINDOW_END and end >= RESEARCH_WINDOW_START else None
+
+
 def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
     if summary.get("smoke"):
         data_line = "**合成面板（冒烟测试，指标无实际意义）**"
@@ -1555,7 +1850,7 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
         data_line = f"`{summary['data']['source']}`，{summary['data']['n_rows']:,} 行，{summary['data']['n_symbols']} 个合约"
     window = summary["window"]
     phase5 = bool(summary.get("phase5") or summary.get("maker_stress") or summary.get("concentration"))
-    stage = "阶段七" if summary.get("short_gate") else "阶段五" if phase5 else "阶段四"
+    stage = "阶段八" if summary.get("spot_flow") else "阶段七" if summary.get("short_gate") else "阶段五" if phase5 else "阶段四"
     header = [
         f"# {params.run_name} — {stage} CTA 样本外基线报告",
         "",
@@ -1568,6 +1863,8 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
         f"单笔风险 {params.sizing.risk_per_trade:.1%}，单币上限 {params.sizing.max_coin_weight:.0%}，总杠杆上限 {params.sizing.max_gross_leverage:.2f}×",
         f"- 成本：单边 {summary['cost']['fee_one_way']:.2%}（压力测试 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
+    if note := research_window_note(summary):
+        header.insert(5, f"- 窗口性质：{note}")  # 紧跟「面板读取 / 样本外窗口」一行
     if summary.get("stage2"):
         items = stage2_items(params, summary["stage2"]["entry_multipliers"] is not None)
         header.append(f"- Stage 2 已启用：{'；'.join(items)}（明细见文末“Stage 2 规则与诊断”）")
@@ -1588,14 +1885,24 @@ def summary_markdown(summary: dict[str, Any], params: CtaParams) -> str:
             f"- 小资金 Maker 调仓专项档：常规调仓单边 {summary['maker_stress']['fee_one_way']:.3%}，止损 / 缺线强平 "
             f"{summary['maker_stress']['fee_taker_one_way']:.3%}（另跑一条完整账本）"
         )
+    if summary.get("spot_flow"):  # 阶段八的可选项：未启用时抬头与之前相同
+        flow = summary["spot_flow"]
+        header.append(
+            f"- 阶段八现货主动订单流：币池{'只收' if flow['require_spot_match'] else '不限制'}当月有已验证现货匹配的合约；入场"
+            f"{'要求' if flow['require_spot_delta_confirm'] else '不要求'}现货 4H 主动买卖失衡与方向同号"
+            f"（{summary['data']['n_spot_symbols']} 个现货对，价格比校验 [{params.spot_match.ratio_min:g}, {params.spot_match.ratio_max:g}]）"
+        )
     return markdown_report(header, report_sections(summary, params))
 
 
 __all__ = [
-    "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "FILLS_FILE", "REPORT_FILES", "VOL_HISTORY_FILE", "CtaInputs", "CtaParams",
+    "DETAIL_FILES", "ENTRY_MULTIPLIER_COLUMNS", "FILLS_FILE", "REPORT_FILES", "RESEARCH_WINDOW_END", "RESEARCH_WINDOW_FROM_PHASE",
+    "RESEARCH_WINDOW_NOTE", "RESEARCH_WINDOW_START", "VOL_HISTORY_FILE", "CtaInputs", "CtaParams",
     "MakerCost", "build_summary", "closed_trades", "concentration_audit", "config_line", "concentration_section", "leg_breakdown",
     "listing_table", "load_cta_params", "load_entry_multipliers", "make_console", "phase5_summary", "pool_history",
-    "prepare_cta_inputs", "prepare_market", "prepare_pools", "prune_optional", "report_sections", "run_phase4_cta", "save_outputs",
-    "save_report", "short_gate_section", "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown", "symbol_contributions",
-    "trade_statistics", "yearly_multiples",
+    "prepare_cta_inputs", "prepare_market", "prepare_pools", "prune_optional", "report_sections", "research_window_note",
+    "run_phase4_cta", "save_outputs",
+    "save_report", "short_gate_section", "spot_flow_audit", "spot_flow_section", "spot_inputs", "spot_ratio_lookup", "spot_used",
+    "stage2_enabled", "stage2_items", "stage2_summary", "summary_markdown", "symbol_contributions", "trade_statistics",
+    "yearly_multiples",
 ]

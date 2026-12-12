@@ -9,16 +9,23 @@
 产物分两处：
 * ``outputs/<run_id>/``（不入库）：账户逐小时账本、日净值（各成本档 + Maker 档）、两条腿各自的逐笔记录与成交明细、币池截面；
 * ``reports/portfolio/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
+
+阶段八（CTA 腿的现货开关默认关闭，关闭时读取、账本与汇总文件同阶段五）
+------------------------------------------------------------------------
+``cta.universe.require_spot_match`` / ``cta.rules.require_spot_delta_confirm`` 打开时，CTA 腿才拿到 ``data.spot_panel_dir`` 并用
+自己分支的读取逻辑读现货（Carry 的读取器不取主动买入成交额），汇总多出一个可选键 ``spot_flow``（沿用单支柱报告的小节）。
 """
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 import yaml
 from rich.console import Console
@@ -30,6 +37,7 @@ from ..carry import report as cr
 from ..carry.spot_data import SMOKE_HOURS, make_synthetic_markets, read_spot_panel
 from ..config import UTC, resolve_path
 from ..cta import pipeline as cp
+from ..cta import universe as cu
 from ..data.panel_builder import read_panel
 from . import dual_pillar as dp
 
@@ -88,11 +96,15 @@ def load_portfolio_params(cfg: dict[str, Any], *, run_id: str | None = None) -> 
     cta_section = _check_keys(top.get("cta"), CTA_SECTION_KEYS, "cta 段")
     carry_section = _check_keys(top.get("carry"), CARRY_SECTION_KEYS, "carry 段")
     cost = _check_keys(top.get("cost"), ("fee_perp_one_way", "spot_fee_multiple", "stress_levels", "maker"), "cost 段")
+    # 阶段八：CTA 腿启用了现货开关时才把 data.spot_panel_dir 交给它（没启用时解析结果与阶段五相同）
+    cta_spot = bool(
+        (cta_section.get("universe") or {}).get("require_spot_match") or (cta_section.get("rules") or {}).get("require_spot_delta_confirm")
+    )
     name = str(run.get("name", "p5_portfolio"))
     output_dir, reports_dir = resolve_path(run.get("output_dir", "outputs")), resolve_path(run.get("reports_dir", "reports/portfolio"))
     cta_run = {"name": f"{name}_cta", "seed": int(run.get("seed", 42)), "output_dir": str(output_dir), "reports_dir": str(reports_dir)}
     cta_params = cp.load_cta_params(
-        {"run": cta_run, "data": {key: data[key] for key in DATA_KEYS if key in data and key != "spot_panel_dir"}, **cta_section},
+        {"run": cta_run, "data": {key: data[key] for key in DATA_KEYS if key in data and (cta_spot or key != "spot_panel_dir")}, **cta_section},
         run_id=run_id,
     )
     carry_data = {key: data[key] for key in DATA_KEYS if key in data}
@@ -126,9 +138,14 @@ def config_line(params: PortfolioParams) -> str:
     """关键规则摘要：CTA 模式 + Carry 配额 + 账户级上限。"""
     cta_line = "连续缓冲带 CTA" if params.cta.rules.mode == "continuous" else "离散突破 CTA"
     rules = params.carry.rules
+    cta_note = ""
+    if params.cta.spot_match.require:  # 阶段八（默认关闭时摘要不变）
+        cta_note += "，币池只收可匹配现货的合约"
+    if params.cta.rules.require_spot_delta_confirm:
+        cta_note += "，现货主动订单流同向确认"
     return (
         f"统一账户：{cta_line}（Top {params.cta.universe.top_n}，上市满 {params.cta.universe.min_list_bars // 24} 天，"
-        f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×）+ 期现套利（Top {params.carry.universe.top_n}，"
+        f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×{cta_note}）+ 期现套利（Top {params.carry.universe.top_n}，"
         f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}）；"
         f"账户级永续名义上限 {params.carry.account.max_futures_leverage:g}×，保证金率 < {params.carry.account.margin_ratio_floor:.0%} 减半"
     )
@@ -277,7 +294,19 @@ def build_summary(
             "cta": cp.concentration_audit(cta_res.trades, listing=listing),
             "carry": lv.concentration_audit(carry_res.trades, "perp_symbol", listing=None if listing is None else listing.rename({"symbol": "perp_symbol"})),
         }
+    if cp.spot_used(params.cta):  # 阶段八：CTA 腿的现货主动订单流诊断（没启用现货开关时键集不变）
+        summary["spot_flow"] = cp.spot_flow_audit(
+            cta_res.trades, cta_inputs, params.cta, n_blocked_spot=int((getattr(cta_res, "entry_counts", None) or {}).get("n_blocked_spot", 0)),
+        )
     return summary
+
+
+def synthetic_leg_spot(spot: pl.DataFrame, seed: int) -> pl.DataFrame:
+    """冒烟模式：给 Carry 的合成现货补一列主动买入成交额（占比在 0.3 ~ 0.7 之间随机，约一半的柱现货失衡为正）。"""
+    rng = np.random.default_rng(seed)
+    return spot.with_columns(
+        (pl.col("quote_volume") * pl.Series(rng.uniform(0.3, 0.7, size=spot.height), dtype=pl.Float64)).alias("taker_buy_quote_volume")
+    ).select(cu.SPOT_COLUMNS)
 
 
 def yearly_table(result: dp.UnifiedResult, *, initial_equity: float) -> list[dict[str, Any]]:
@@ -375,6 +404,7 @@ def run_phase5_portfolio(
     con = console or cr.make_console()
     started = time.perf_counter()
     params = load_portfolio_params(cfg, run_id=run_id)
+    cta_spot: pl.DataFrame | None = None  # 阶段八：CTA 腿的现货面板（腿没启用现货开关时保持 None，行为与阶段五相同）
     if smoke:
         if perp is None or spot is None:
             perp, spot = make_synthetic_markets(n_symbols=cp.SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=params.seed)
@@ -385,10 +415,16 @@ def run_phase5_portfolio(
             cta=replace(params.cta, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
             carry=replace(params.carry, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
         )
+        if cp.spot_used(params.cta):
+            cta_spot = synthetic_leg_spot(spot, seed=params.seed)
     elif perp is None or spot is None:
         con.print("[1/6] 读取永续与现货面板 ...")
         perp = read_panel(params.cta.panel_dir, start=params.cta.panel_start, end=params.cta.panel_end)
         spot = read_spot_panel(params.carry.spot_panel_dir, start=params.carry.panel_start, end=params.carry.panel_end, columns=lv.SPOT_COLUMNS)
+    if not smoke and cp.spot_used(params.cta) and cta_spot is None:
+        # 阶段八：CTA 腿用自己分支的读取逻辑取现货（Carry 的读取器不取主动买入成交额）
+        con.print("      读取现货面板（CTA 腿的现货开关）...")
+        cta_spot = cu.read_spot_panel(params.cta.spot_panel_dir, start=params.cta.panel_start, end=params.cta.panel_end)
     if perp is None or spot is None:
         raise RuntimeError("永续面板与现货面板都必须给出")
     first, last = perp["timestamp"].min(), perp["timestamp"].max()
@@ -415,7 +451,7 @@ def run_phase5_portfolio(
     if smoke:
         con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
     con.print(f"[2/6] CTA 腿：月度 Top {params.cta.universe.top_n} 币池、{params.cta.signals.bar_hours}H 信号 ...")
-    cta_inputs = cp.prepare_cta_inputs(perp, params.cta, console=con)
+    cta_inputs = cp.prepare_cta_inputs(perp, params.cta, console=con, spot=cta_spot)
     con.print(f"[3/6] Carry 腿：月度 Top {params.carry.universe.top_n} 套利池（{params.n_months} 次月初刷新）...")
     carry_inputs = lv.prepare_carry_inputs(perp, spot, params.carry, console=con)
     tiers = len(params.carry.cost.all_levels) + (1 if params.cta_maker_cost is not None else 0)
@@ -578,6 +614,8 @@ def report_sections(summary: dict[str, Any], params: PortfolioParams) -> tuple[c
         sections.append(lv.concentration_section(summary["concentration"]["carry"], "配对"))
     if summary.get("phase5"):
         sections.append(cp.phase5_section(summary["phase5"]))
+    if summary.get("spot_flow"):  # 阶段八的可选小节（CTA 腿启用了现货开关才出现，沿用单支柱报告的小节）
+        sections.append(cp.spot_flow_section(summary["spot_flow"], params.cta))
     acceptance = summary["acceptance"]
     sections.append(cr.Section(
         "Gate 3 正式判定（基准成本档，docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）",
@@ -609,6 +647,30 @@ def _clock(iso: str) -> str:
     return iso[:16].replace("T", " ")
 
 
+RESEARCH_WINDOW_START = datetime(2023, 12, 1, tzinfo=UTC)  # 阶段八 P0-05：历史研究对照窗，自阶段八起在报告抬头注明
+RESEARCH_WINDOW_END = datetime(2026, 11, 30, 23, tzinfo=UTC)
+RESEARCH_WINDOW_FROM_PHASE = 8  # run_id 按仓库约定形如 p8_*、p9_* …，取其中的阶段号
+RESEARCH_WINDOW_NOTE = (
+    "历史研究对照窗（P0-05：2023-12 ~ 2026-11 已被前七阶段反复检视，不再视为未见样本外；本报告的结论只是研究对照，"
+    "假说的最终裁决留待 2026-12 之后的新增前向数据）"
+)
+
+
+def research_window_note(summary: dict[str, Any]) -> str | None:
+    """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明。
+
+    冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
+    """
+    if summary.get("smoke"):
+        return None
+    phase = re.match(r"p(\d+)_", str(summary.get("run_id") or ""))
+    if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
+        return None
+    start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
+    end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
+    return RESEARCH_WINDOW_NOTE if start <= RESEARCH_WINDOW_END and end >= RESEARCH_WINDOW_START else None
+
+
 def summary_markdown(summary: dict[str, Any], params: PortfolioParams) -> str:
     data = summary["data"]
     if summary.get("smoke"):
@@ -630,6 +692,8 @@ def summary_markdown(summary: dict[str, Any], params: PortfolioParams) -> str:
         f"- 成本：永续单边 {summary['cost']['fee_perp_one_way']:.3%}（两腿共用的常规调仓档）/ Carry 现货单边 "
         f"{summary['cost']['fee_spot_one_way']:.3%}（压力测试永续 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
+    if note := research_window_note(summary):
+        header.insert(5, f"- 窗口性质：{note}")  # 紧跟「面板读取 / 样本外窗口」一行
     if summary.get("maker_stress"):
         row = summary["maker_stress"]
         header.append(
@@ -641,6 +705,8 @@ def summary_markdown(summary: dict[str, Any], params: PortfolioParams) -> str:
 
 __all__ = [
     "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "PortfolioLevel", "PortfolioParams", "REPORT_FILES",
-    "TOP_KEYS", "build_summary", "config_line", "load_portfolio_params", "report_sections", "run_phase5_portfolio",
-    "run_portfolio_level", "run_portfolio_levels", "save_outputs", "save_report", "stress_row", "summary_markdown", "yearly_table",
+    "RESEARCH_WINDOW_END", "RESEARCH_WINDOW_FROM_PHASE", "RESEARCH_WINDOW_NOTE", "RESEARCH_WINDOW_START",
+    "TOP_KEYS", "build_summary", "config_line", "load_portfolio_params", "report_sections", "research_window_note", "run_phase5_portfolio",
+    "run_portfolio_level", "run_portfolio_levels", "save_outputs", "save_report", "stress_row", "summary_markdown",
+    "synthetic_leg_spot", "yearly_table",
 ]

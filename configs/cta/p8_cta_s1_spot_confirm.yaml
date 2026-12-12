@@ -1,0 +1,93 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段八受控实验 S1：p8_cta_s1_spot_confirm
+# 构成：S0 + 现货主动订单流同向确认——在「可匹配现货的成熟 Top 10」上运行的离散突破 R2 + 180 天成熟币池，
+#       入场时刚闭合 4H 柱的现货 spot_delta_ratio 须与方向同号（docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1，实验组一 #06）。
+# 相对 S0（configs/cta/p8_cta_s0_spot_matched.yaml）唯一改动：rules.require_spot_delta_confirm false → true
+#   （做多额外要求 spot_delta_ratio > 0.0，做空额外要求 < 0.0；现货当根缺失时不放行）；
+#   币池、其余规则、定仓与成本与 S0 逐字相同（tests/test_phase8_audit_micro.py 核对）。
+# 核心检验问题：只认现货同步主动买卖的趋势突破，能否剔除合约杠杆假突破，且不误杀肥尾？
+#   预登记判据：基准 0.08% 档净夏普较 S0 提升 >= +0.10、最大回撤不恶化、前 5% 大盈利交易保留率 >= 75% 为通过；
+#   夏普提升 < +0.05 或前 5% 大盈利被误杀超过 30% 为失败。
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase4_cta.py --config configs/cta/p8_cta_s1_spot_confirm.yaml --run-id p8_cta_s1_spot_confirm
+# ==============================================================================
+
+run:
+  name: p8_cta_s1_spot_confirm
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、交易表、币池、信号表、vol_scale_history.csv、spot_matches.csv），不入库
+  reports_dir: reports/cta       # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 单笔 / 单币利润集中度审计
+
+data:
+  panel_dir: data/panel          # 全市场永续面板（按 year/month 分区的 Parquet）
+  spot_panel_dir: data/spot_panel  # 阶段八：现货 1H 面板（scripts/build_spot.py 构建，只读，不新增下载）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 历史研究对照窗（P0-05：已被前七阶段反复检视，不再视为未见样本外）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成面板起点到样本外起点的预热天数（覆盖 180 天上市门槛）
+
+universe:                        # 月度 Top 10 主流币币池（C1 的四项条件 + 阶段八的现货匹配条件；与 S0 逐字相同）
+  min_list_bars: 4320            # 上市满 180 天
+  adv_window_bars: 720
+  min_adv_usd: 100000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  require_spot_match: true       # 阶段八：只收当月有已验证现货匹配的合约（同名 BASE/USDT 优先，否则去 1000 / 1000000 前缀）
+  spot_ratio_window_bars: 720    # 当月初之前 30 天
+  spot_ratio_min: 0.85           # 逐小时 P_perp / (M × P_spot) 的中位数须落在 [0.85, 1.15]
+  spot_ratio_max: 1.15
+
+signals:                         # 与 C1 逐字相同
+  bar_hours: 4
+  min_bars_per_bar: 3
+  vol_window: 60
+  atr_window: 14
+  tsmom_lookbacks: [30, 90, 240]
+  donchian_window: 60
+  entry_score: 0.25
+  exit_score: 0.0
+  eps: 1.0e-8
+
+rules:                           # 开仓 / 移动止损 / 退出（与 C1 只差 require_spot_delta_confirm；mode 缺省即 discrete）
+  allow_short: true
+  k_atr: 4.0
+  funding_crowd_guard: true
+  crowd_long_threshold: 0.0005
+  crowd_short_threshold: -0.0003
+  crowd_multiplier: 0.0
+  cooldown_bars: 6
+  require_delta_confirm: true    # 永续的主动买卖失衡仍须同号
+  require_spot_delta_confirm: true  # 阶段八：现货 4H 主动买卖失衡也须同号（做多 > 0、做空 < 0；现货当根缺失时不放行）
+  min_er_20: 0.20
+  max_extension_atr: 3.5
+  partial_tp_r: null
+  partial_tp_frac: 0.5
+  move_stop_to_be: true
+
+sizing:                          # 与 C1 逐字相同
+  risk_per_trade: 0.008
+  max_coin_weight: 0.25
+  max_gross_leverage: 1.5
+  min_alloc_weight: 0.05
+  vol_target_ann: 0.18
+  vol_lookback_days: 30
+  vol_min_days: 20
+  vol_scale_min: 0.25
+  vol_scale_max: 1.0
+
+engine:
+  stale_hours: 24
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:
+    fee_one_way: 0.0003
+    fee_taker_one_way: 0.0008

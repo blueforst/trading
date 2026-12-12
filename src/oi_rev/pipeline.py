@@ -16,13 +16,22 @@
 * 逐笔记录只计**已平仓**的（窗口末仍未平仓的按 ``is_open`` 单列，不计平仓费）；净损益
   ``net_pnl = price_pnl - fee_open - fee_exit + funding_pnl``，单位是初始净值；
 * 资金费率收支 ``funding_pnl`` 以 **+ 为收入、- 为付息**；胜率按 ``net_pnl > 0`` 计，盈亏比 = 总盈利 / |总亏损|。
+
+阶段八（两个开关默认关闭，关闭时币池、信号、账本与汇总文件逐字节同阶段六 / 七）
+--------------------------------------------------------------------------------
+* ``rules.timing_mode: btc_eth_breadth``（M1，纯大盘择时）：择时名单 ``timing_symbols`` 的合约另进信号表与行情；
+  汇总多一节 ``timing``（触发次数、最大同步出清广度、择时逐笔统计）。
+* ``rules.require_spot_absorb``（M2，机制 A 加现货主动承接 ``spot_delta_ratio > 0``）：需要 ``data.spot_panel_dir``，
+  永续 → 现货的匹配口径（``universe.spot_ratio_*``）只用于把永续合约映射到同名现货，**不改币池**；信号表表尾追加
+  ``spot_delta_ratio``，另存逐月匹配表 ``spot_matches.csv``，汇总多一节 ``spot_absorb``（拦下的机制 A 信号数等）。
 """
 from __future__ import annotations
 
 import io
 import json
+import re
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,8 +47,10 @@ from . import backtester as ob
 from . import metrics as om
 from . import report as orr
 from .metrics_data import METRICS_COLUMNS, make_synthetic_metrics, read_metrics_panel
-from .signals import OiSignalParams, compute_signals
-from .universe import OiUniverseParams, month_starts, monthly_universes, pool_members
+from .signals import OiSignalParams, add_spot_delta, compute_signals, spot_delta_bars
+from .universe import (
+    OiUniverseParams, SpotMatchParams, make_synthetic_spot, month_starts, monthly_spot_matches, monthly_universes, pool_members, read_spot_panel,
+)
 
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节；判定对象是 T1 / T2）
 MAX_DRAWDOWN_FLOOR = -0.20
@@ -47,6 +58,9 @@ PERP_COLUMNS: tuple[str, ...] = (
     "symbol", "timestamp", "open", "high", "low", "close", "funding_rate", "quote_volume", "taker_buy_quote_volume",
 )
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
+SPOT_MATCH_FILE = "spot_matches.csv"  # 阶段八：给了现货面板时另存的逐月永续—现货匹配表
+SPOT_UNIVERSE_KEYS: tuple[str, ...] = ("spot_ratio_min", "spot_ratio_max", "spot_ratio_window_bars")  # 阶段八的匹配口径（裁判层不认识，单独摘出）
+SPOT_KEY_RENAME: dict[str, str] = {"spot_ratio_min": "ratio_min", "spot_ratio_max": "ratio_max", "spot_ratio_window_bars": "window_bars"}
 TOP_ROWS = 10  # 集中度审计与逐币贡献表列出的行数
 SMOKE_SYMBOLS = 40  # 冒烟模式的合成合约数（与分支一、阶段五的冒烟相同）
 SMOKE_OOS_DAYS = 138  # 冒烟模式样本外窗口的天数
@@ -127,6 +141,8 @@ class OiParams:
     engine: ob.OiEngineParams
     cost: OiCostParams
     audit_concentration: bool  # 是否输出单币利润集中度审计
+    spot_panel_dir: Path | None = None  # 阶段八：现货 1H 面板目录（None = 不读现货，行为与阶段六 / 七相同）
+    spot_match: SpotMatchParams = field(default_factory=SpotMatchParams)  # 阶段八：永续—现货匹配口径（只用于把永续映射到现货，币池不变）
 
     @property
     def n_months(self) -> int:
@@ -189,6 +205,14 @@ def load_oi_params(cfg: dict[str, Any], *, run_id: str | None = None) -> OiParam
         raise ValueError("需要 data.start <= data.oos_start <= data.oos_end <= data.end")
     cost_mapping = dict(get_section(cfg, "cost", default={}) or {})
     maker = cost_mapping.pop("maker", None)
+    universe_mapping = dict(get_section(cfg, "universe", default={}) or {})
+    spot_mapping = {
+        SPOT_KEY_RENAME[key]: universe_mapping.pop(key) for key in SPOT_UNIVERSE_KEYS if key in universe_mapping
+    }  # spot_ratio_min → ratio_min 等（裁判层的 OiUniverseParams 不认识这三项）
+    rules = ob.OiRules(**_section(ob.OiRules, cfg.get("rules")))
+    spot_dir = data.get("spot_panel_dir")
+    if rules.require_spot_absorb and not spot_dir:
+        raise ValueError("rules.require_spot_absorb 需要配置 data.spot_panel_dir")
     name = str(run.get("name", "p6_oirev"))
     return OiParams(
         run_id=run_id or f"{name}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}",
@@ -205,24 +229,46 @@ def load_oi_params(cfg: dict[str, Any], *, run_id: str | None = None) -> OiParam
         smoke_warmup_days=int(data.get("smoke_warmup_days", 200)),
         btc_symbol=str(data.get("btc_symbol", "BTC/USDT:USDT")),
         periods_per_year=int(data.get("periods_per_year", 365)),
-        universe=OiUniverseParams(**_section(OiUniverseParams, cfg.get("universe"))),
+        universe=OiUniverseParams(**_section(OiUniverseParams, universe_mapping)),
         signals=OiSignalParams(**_section(OiSignalParams, cfg.get("signals"))),
-        rules=ob.OiRules(**_section(ob.OiRules, cfg.get("rules"))),
+        rules=rules,
         sizing=ob.OiSizing(**_section(ob.OiSizing, cfg.get("sizing"))),
         engine=ob.OiEngineParams(**_section(ob.OiEngineParams, cfg.get("engine"))),
         cost=OiCostParams(**_section(OiCostParams, cost_mapping), maker=MakerTier(**_section(MakerTier, maker)) if maker else None),
         audit_concentration=bool(run.get("audit_concentration", False)),
+        spot_panel_dir=resolve_path(spot_dir) if spot_dir else None,
+        spot_match=SpotMatchParams(**_section(SpotMatchParams, spot_mapping)),
     )
 
 
 def config_line(params: OiParams) -> str:
     """关键规则摘要，如 ``4H · Top 20 币池 · 多空双向 · 硬止损 2.5×ATR · 最多 6 仓 · 杠杆上限 0.9 · 上市满 180 天``。"""
     rules = params.rules
-    return (
+    line = (
         f"{params.signals.bar_hours}H · Top {params.universe.top_n} 币池 · {'多空双向' if rules.allow_short else '只做多'} · "
         f"硬止损 {rules.stop_k_atr:g}×ATR · 时间止损 {rules.max_hold_bars} 根柱 · 最多 {rules.max_positions} 仓 · "
         f"杠杆上限 {params.sizing.max_gross_leverage:g} · 上市满 {params.universe.min_list_bars // 24} 天"
     )
+    if rules.timing_mode != ob.PER_COIN:  # 阶段八（默认关闭时摘要不变）
+        line += f" · 纯大盘择时（同步出清 ≥ {rules.timing_min_breadth} 个时只买 {' / '.join(s.split('/')[0] for s in rules.timing_symbols)}）"
+    if rules.require_spot_absorb:
+        line += " · 现货主动承接确认"
+    return line
+
+
+def resolved_params(params: OiParams) -> dict[str, Any]:
+    """支柱 C 解析后的全部参数（配置快照的 ``resolved``）：阶段八的可选字段取默认值时不写，阶段六 / 七配置的快照逐字节不变。"""
+    resolved = orr.yamlable(asdict(params))
+    rules = resolved["rules"]
+    if rules["timing_mode"] == ob.PER_COIN:  # 逐币模式：择时的四项常数与大盘门控两键同样不写
+        for key in ("timing_mode", "timing_symbols", "timing_min_breadth", "timing_max_single_weight"):
+            del rules[key]
+    if not rules["require_spot_absorb"]:
+        del rules["require_spot_absorb"]
+    if resolved["spot_panel_dir"] is None:
+        del resolved["spot_panel_dir"]
+        del resolved["spot_match"]
+    return resolved
 
 
 def make_quiet_console() -> Console:
@@ -237,9 +283,10 @@ def make_quiet_console() -> Console:
 class OiInputs:
     universes: pl.DataFrame  # 逐月截面（POOL_SCHEMA）
     pools: dict[datetime, list[str]]  # month_start -> 当月币池成员（ADV 降序）
-    signals: pl.DataFrame  # 币池成员的 4H 信号表（含特征）
+    signals: pl.DataFrame  # 币池成员的 4H 信号表（含特征）；阶段八给了现货面板时表尾另带 spot_delta_ratio
     bars: ob.OiBars  # 样本外窗口内币池成员与参照合约的 1H 行情
     btc_ret: pl.DataFrame
+    spot_matches: pl.DataFrame | None = None  # 阶段八：逐月永续—现货匹配表（给了现货面板的实验才有）
 
     @property
     def n_symbols(self) -> int:
@@ -247,10 +294,24 @@ class OiInputs:
         return len({symbol for group in self.pools.values() for symbol in group})
 
 
+def spot_used(params: OiParams) -> bool:
+    """这份配置是否要用现货面板（阶段八）：机制 A 要求现货主动承接。"""
+    return params.rules.require_spot_absorb
+
+
+def timing_used(params: OiParams) -> bool:
+    """这份配置是否用纯大盘择时（阶段八 ``rules.timing_mode: btc_eth_breadth``；默认逐币模式为 False）。"""
+    return params.rules.timing_mode != ob.PER_COIN
+
+
 def prepare_oi_inputs(
-    perp: pl.DataFrame, metrics: pl.DataFrame, params: OiParams, *, console: Console | None = None
+    perp: pl.DataFrame, metrics: pl.DataFrame, params: OiParams, *, console: Console | None = None, spot: pl.DataFrame | None = None
 ) -> OiInputs:
-    """永续 / metrics 面板 → 月度币池、4H 信号与样本外行情。信号与行情只铺样本外窗口内进过币池的合约。"""
+    """永续 / metrics 面板 → 月度币池、4H 信号与样本外行情。信号与行情只铺样本外窗口内进过币池的合约。
+
+    阶段八：``rules.timing_mode: btc_eth_breadth`` 时择时名单里的合约也要有信号与行情（即使不在当月币池）；
+    ``rules.require_spot_absorb`` 时 ``spot``（现货 1H 面板）必须有，信号表表尾追加 ``spot_delta_ratio``。
+    """
     con = console or make_quiet_console()
     universes = monthly_universes(perp, metrics, params.oos_start, params.oos_end, params.universe)
     pools = pool_members(universes, params.universe.top_n)
@@ -262,12 +323,17 @@ def prepare_oi_inputs(
             f"最多 {max(sizes) if sizes else 0}，窗口内进过币池的合约共 {len(members)} 个"
         )
         con.print(f"      {params.signals.bar_hours}H 信号（EMA20、ATR20、币本位 OI 变化率、资金费率分位、企稳形态）...")
-    wanted = pl.col("symbol").is_in(members)
-    signals = compute_signals(perp.filter(wanted), metrics.filter(wanted), params.signals) if members else pl.DataFrame(schema={})
-    symbols = sorted({*members, params.engine.btc_symbol})
-    bars = ob.build_oi_bars(perp, symbols, params.oos_start, params.oos_end)
+    if spot_used(params) and spot is None:
+        raise ValueError("rules.require_spot_absorb 需要现货面板（data.spot_panel_dir / spot）")
+    matches = monthly_spot_matches(perp, spot, params.oos_start, params.oos_end, params.spot_match) if spot_used(params) else None
+    wanted_symbols = sorted({*members, params.engine.btc_symbol, *(params.rules.timing_symbols if timing_used(params) else ())})
+    wanted = pl.col("symbol").is_in(wanted_symbols)
+    signals = compute_signals(perp.filter(wanted), metrics.filter(wanted), params.signals) if wanted_symbols else pl.DataFrame(schema={})
+    if matches is not None:
+        signals = add_spot_delta(signals, spot_delta_bars(spot, params.signals), matches)
+    bars = ob.build_oi_bars(perp, wanted_symbols, params.oos_start, params.oos_end)
     btc_ret = om.btc_daily_returns(perp, params.engine.btc_symbol, params.oos_start, params.oos_end)
-    return OiInputs(universes=universes, pools=pools, signals=signals, bars=bars, btc_ret=btc_ret)
+    return OiInputs(universes=universes, pools=pools, signals=signals, bars=bars, btc_ret=btc_ret, spot_matches=matches)
 
 
 # --------------------------------------------------------------------------------------
@@ -382,6 +448,47 @@ def pnl_breakdown(trades: pl.DataFrame) -> dict[str, Any]:
         "open_net_pnl_end": total(opened, "net_pnl"),
         "funding_over_gross_pnl": total(closed, "funding_pnl") / gross if gross > 0.0 else None,  # 资金费收支 / 费前损益
     }
+
+
+def timing_audit(trades: pl.DataFrame, result: ob.OiResult, rules: ob.OiRules) -> dict[str, Any]:
+    """阶段八 ``btc_eth_breadth``（M1）的诊断：同步出清广度的触发次数与择时逐笔统计（基准成本档，只计已平仓）。"""
+    timing = closed_trades(trades).filter(pl.col("mechanism") == ob.MECH_TIMING) if trades.height else closed_trades(trades)
+    counts = result.counts
+    n_decisions, n_triggers = counts.get("n_decisions", 0), counts.get("n_timing_triggers", 0)
+    audit: dict[str, Any] = {
+        "mode": rules.timing_mode, "timing_symbols": list(rules.timing_symbols), "min_breadth": rules.timing_min_breadth,
+        "max_single_weight": rules.timing_max_single_weight, "n_decisions": n_decisions, "n_timing_triggers": n_triggers,
+        "trigger_share": n_triggers / n_decisions if n_decisions else None, "max_breadth": counts.get("max_timing_breadth", 0),
+    }
+    audit.update({key: value for key, value in leg_breakdown(timing)["all"].items() if key in LEG_KEYS})
+    groups = timing.group_by("symbol", maintain_order=True) if timing.height else []
+    # group_by 的键是单元组：解包成字符串（否则汇总里的 symbol 会变成列表、报告渲染时报错）
+    audit["by_symbol"] = [
+        {"symbol": str(key[0]), **{key: value for key, value in leg_breakdown(part)["all"].items() if key in LEG_KEYS}} for key, part in groups
+    ]
+    return audit
+
+
+def spot_absorb_audit(result: ob.OiResult, inputs: OiInputs) -> dict[str, Any]:
+    """阶段八 ``require_spot_absorb``（M2）的诊断：机制 A 信号里被现货承接过滤拦下多少（基准成本档）与永续 → 现货匹配情况。"""
+    counts = result.counts
+    n_signal, n_blocked = counts.get("n_signal_long", 0), counts.get("n_blocked_spot_absorb", 0)
+    matches = inputs.spot_matches
+    audit: dict[str, Any] = {
+        "n_signal_long": n_signal, "n_blocked_spot": n_blocked, "n_blocked_spot_missing": counts.get("n_blocked_spot_missing", 0),
+        "blocked_share": n_blocked / n_signal if n_signal else None,
+    }
+    if matches is None or matches.is_empty():
+        audit["match"] = {}
+    else:
+        ratios = matches.filter(pl.col("matched"))["ratio_median"]
+        audit["match"] = {
+            "n_pairs": matches.height, "n_multiplier_pairs": int((matches["multiplier"] != 1).sum()),
+            "n_symbols": int(matches["symbol"].n_unique()), "n_months": int(matches["month_start"].n_unique()),
+            "ratio_median_min": orr.finite(ratios.min()) if ratios.len() else None,
+            "ratio_median_max": orr.finite(ratios.max()) if ratios.len() else None,
+        }
+    return audit
 
 
 def leverage_statistics(result: ob.OiResult) -> dict[str, Any]:
@@ -629,6 +736,10 @@ def build_summary(
     }
     if params.audit_concentration:
         summary["concentration"] = concentration_audit(result.trades, listing=listing)
+    if timing_used(params):  # 阶段八的两个小节只在开关打开时才有
+        summary["timing"] = timing_audit(result.trades, result, params.rules)
+    if params.rules.require_spot_absorb:
+        summary["spot_absorb"] = spot_absorb_audit(result, inputs)
     return summary
 
 
@@ -638,7 +749,7 @@ def _write_summary_files(folder: Path, params: OiParams, summary: dict[str, Any]
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数",
         "config": orr.yamlable(cfg),
-        "resolved": orr.yamlable(asdict(params)),
+        "resolved": orr.yamlable(resolved_params(params)),
         "acceptance": summary["acceptance"],
     }
     (folder / "config_snapshot.yaml").write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -667,6 +778,8 @@ def save_outputs(
     inputs.universes.write_csv(out_dir / "monthly_pools.csv")
     signals = inputs.signals.filter(pl.col("close_time") >= params.oos_start) if inputs.signals.height else inputs.signals
     signals.write_csv(out_dir / "signals_4h.csv")
+    if inputs.spot_matches is not None:  # 阶段八：给了现货面板的实验另存逐月匹配表
+        inputs.spot_matches.write_csv(out_dir / SPOT_MATCH_FILE)
     return out_dir
 
 
@@ -687,6 +800,7 @@ def run_phase6_oirev(
     run_id: str | None = None,
     console: Console | None = None,
     write_report: bool = True,
+    spot: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
 
@@ -699,6 +813,8 @@ def run_phase6_oirev(
         run_id: 输出子目录名；缺省为 ``<run_name>_<UTC 时间>``。
         console: rich 输出对象；缺省新建。
         write_report: 是否把运行汇总写入 ``reports/``（命令行 ``--no-reports`` 关闭）。
+        spot: 现货 1H 面板（阶段八，测试用）；缺省在 ``rules.require_spot_absorb`` 打开时从 ``data.spot_panel_dir`` 读取
+            （冒烟模式用合成现货）。
     """
     con = console or orr.make_console()
     started = time.perf_counter()
@@ -710,6 +826,8 @@ def run_phase6_oirev(
             perp = perp.with_columns((pl.col("quote_volume") * SMOKE_VOLUME_SCALE).alias("quote_volume"))
         if metrics is None:
             metrics = make_synthetic_metrics(perp, seed=params.seed, coupling=SMOKE_METRICS_COUPLING, decay=SMOKE_METRICS_DECAY)
+        if spot_used(params) and spot is None:  # 阶段八：合成现货与合成永续一一对应
+            spot = make_synthetic_spot(perp, seed=params.seed)
         first, last = perp["timestamp"].min(), perp["timestamp"].max()
         params = replace(
             params, panel_start=first, panel_end=last,
@@ -721,12 +839,21 @@ def run_phase6_oirev(
         metrics = read_metrics_panel(params.metrics_panel_dir, start=params.panel_start, end=params.panel_end, columns=METRICS_COLUMNS)
     if perp is None or metrics is None:
         raise RuntimeError("永续面板与 metrics 面板都必须给出")
+    if not smoke and spot is None and spot_used(params):  # 阶段八：只有启用了现货承接的实验才读现货面板
+        spot = read_spot_panel(params.spot_panel_dir, start=params.panel_start, end=params.panel_end)
     first, last = perp["timestamp"].min(), perp["timestamp"].max()
     if not (first <= params.oos_start and last >= params.oos_end):
         raise RuntimeError(
             f"永续面板时间范围 {first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
             f" {params.oos_start:%Y-%m-%d %H:%M} ~ {params.oos_end:%Y-%m-%d %H:%M}（data.start / data.end / data.oos_*）"
         )
+    if spot is not None:
+        spot_first, spot_last = spot["timestamp"].min(), spot["timestamp"].max()
+        if not (spot_first <= params.oos_start and spot_last >= params.oos_end):
+            raise RuntimeError(
+                f"现货面板时间范围 {spot_first:%Y-%m-%d %H:%M} ~ {spot_last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
+                f" {params.oos_start:%Y-%m-%d %H:%M} ~ {params.oos_end:%Y-%m-%d %H:%M}（data.spot_panel_dir）"
+            )
     if params.audit_concentration:
         listing = listing_table(perp)
     data_info = {
@@ -740,6 +867,11 @@ def run_phase6_oirev(
         "start": first.isoformat(),
         "end": last.isoformat(),
     }
+    if spot is not None:  # 阶段八：用了现货面板才多出这三项
+        data_info.update(
+            spot_source="synthetic" if smoke else str(params.spot_panel_dir), n_spot_rows=int(spot.height),
+            n_spot_symbols=int(spot["spot_symbol"].n_unique()),
+        )
     con.print(
         f"[1/5] 面板就绪：永续 {data_info['n_perp_rows']:,} 行 / {data_info['n_perp_symbols']} 个合约，"
         f"metrics {data_info['n_metrics_rows']:,} 行 / {data_info['n_metrics_symbols']} 个合约，"
@@ -748,7 +880,7 @@ def run_phase6_oirev(
     if smoke:
         con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
     con.print(f"[2/5] 月度 Top {params.universe.top_n} 币池（{params.n_months} 次月初刷新）与 4H 信号 ...")
-    inputs = prepare_oi_inputs(perp, metrics, params, console=con)
+    inputs = prepare_oi_inputs(perp, metrics, params, console=con, spot=spot)
     tiers = len(params.cost.all_levels) + (1 if params.cost.maker is not None else 0)
     con.print(f"[3/5] 逐小时账本 × {tiers} 档费率（{params.oos_start:%Y-%m-%d} ~ {params.oos_end:%Y-%m-%d}）...")
     levels, maker = run_oi_levels(inputs, params)
@@ -841,6 +973,9 @@ def report_sections(summary: dict[str, Any], params: OiParams) -> tuple[orr.Sect
         "离场方式拆解（基准成本档，已平仓）", ("离场方式", "笔数", "占比", "净损益", "胜率", "平均持仓小时"), tuple(exit_rows),
         note="占比 = 该种离场的笔数 / 全部已平仓笔数；净损益单位为初始净值。",
     )
+    long_label = (
+        "择时多头腿（同步出清达标后在择时名单上开多）" if timing_used(params) else "多头腿（机制 A 爆仓出清）"
+    )  # 阶段八的纯大盘择时只有择时多单（默认 per_coin 时标签不变）
     leg_section = orr.Section(
         "多空分腿诊断（基准成本档，已平仓）",
         ("腿", "笔数", "胜率", "盈亏比", "价格损益", "资金费率收支", "手续费", "净损益", "止盈 / 时间止损 / 硬止损", "平均持仓小时"),
@@ -852,7 +987,7 @@ def report_sections(summary: dict[str, Any], params: OiParams) -> tuple[orr.Sect
                     orr.fmt(legs[key]["sum_fees"], 2, pct=True), orr.fmt(legs[key]["sum_net_pnl"], 2, pct=True),
                     f"{legs[key]['n_exit_tp']} / {legs[key]['n_exit_time']} / {legs[key]['n_exit_stop']}", orr.fmt(legs[key]["avg_holding_hours"], 1),
                 )
-                for label, key in (("多头腿（机制 A 爆仓出清）", "long"), ("空头腿（机制 B 拥挤过热）", "short"))
+                for label, key in ((long_label, "long"), ("空头腿（机制 B 拥挤过热）", "short"))
             ],
         ),
         note="多头腿 = 机制 A，空头腿 = 机制 B；只做多的配置（allow_short = false）没有空头腿。单位为初始净值。",
@@ -899,6 +1034,10 @@ def report_sections(summary: dict[str, Any], params: OiParams) -> tuple[orr.Sect
         ),
     )
     sections = [performance, stress, trades, exit_section, leg_section, account_section, yearly, symbols, pools]
+    if summary.get("timing"):  # 阶段八：纯大盘择时（btc_eth_breadth 模式才多这一节）
+        sections.append(timing_section(summary["timing"]))
+    if summary.get("spot_absorb"):  # 阶段八：机制 A 的现货承接过滤（开关打开才多这一节）
+        sections.append(spot_absorb_section(summary["spot_absorb"], params))
     if summary.get("concentration"):
         sections.append(concentration_section(summary["concentration"]))
     acceptance = summary["acceptance"]
@@ -950,6 +1089,68 @@ def yearly_section(summary: dict[str, Any]) -> orr.Section:
     )
 
 
+def timing_section(audit: dict[str, Any]) -> orr.Section:
+    """阶段八纯大盘择时（``rules.timing_mode: btc_eth_breadth``）的诊断小节（基准成本档，择时逐笔只计已平仓）。"""
+
+    def pct(value: Any) -> str:
+        return orr.fmt(value, 2, pct=True)
+
+    rows = [
+        ("择时名单 / 触发门槛（当月币池内满足机制 A 的合约数 ≥）", f"{' / '.join(s.split('/')[0] for s in audit['timing_symbols'])} / {audit['min_breadth']}"),
+        ("4H 决策点数 / 其中同步出清广度达标的", f"{audit['n_decisions']} / {audit['n_timing_triggers']}"),
+        ("达标决策点占比", orr.fmt(audit["trigger_share"], 2, pct=True)),
+        ("同步出清广度最大值", str(audit["max_breadth"])),
+        ("择时开仓：已平仓笔数", str(audit["n_trades"])),
+        ("择时开仓：胜率 / 盈亏比 / 平均盈利 ÷ 平均亏损绝对值", f"{pct(audit['win_rate'])} / {orr.fmt(audit['profit_factor'], 2)} / {orr.fmt(audit['payoff_ratio'], 2)}"),
+        ("择时开仓：平均持仓小时", orr.fmt(audit["avg_holding_hours"], 1)),
+        ("择时开仓：离场 止盈 / 时间止损 / 硬止损", f"{audit['n_exit_tp']} / {audit['n_exit_time']} / {audit['n_exit_stop']}"),
+        ("择时开仓：价格损益 / 资金费率收支 / 手续费 / 净损益", f"{pct(audit['sum_price_pnl'])} / {pct(audit['sum_funding_pnl'])} / {pct(audit['sum_fees'])} / {pct(audit['sum_net_pnl'])}"),
+        *[
+            (
+                f"{row['symbol'].split('/')[0]}：笔数 / 胜率 / 净损益 / 其中硬止损",
+                f"{row['n_trades']} / {pct(row['win_rate'])} / {pct(row['sum_net_pnl'])} / {row['n_exit_stop']}",
+            )
+            for row in audit["by_symbol"]
+        ],
+    ]
+    return orr.Section(
+        "阶段八 · 纯大盘择时（同步出清达标后只买择时名单，基准成本档）", ("项目", "取值"), tuple(rows),
+        note=(
+            "同步出清广度 = 当月币池内恰在此刻闭合的 4H 柱满足机制 A 全部条件的合约数（只看信号，不论是否已持仓、是否在冷静期）；"
+            "不足门槛的决策点不在任何合约上开新仓，已持仓照常管理。择时开仓用择时合约自己的 ATR20 定仓与硬止损、EMA20 止盈、72h 时间止损。"
+            "损益单位为初始净值。"
+        ),
+    )
+
+
+def spot_absorb_section(audit: dict[str, Any], params: OiParams) -> orr.Section:
+    """阶段八机制 A 现货承接过滤（``rules.require_spot_absorb``）的诊断小节（基准成本档）。"""
+    match = audit["match"]
+    spec = params.spot_match
+    rows = [
+        ("机制 A 入场信号数（当月币池内空仓的合约上）", str(audit["n_signal_long"])),
+        ("被现货承接过滤拦下的信号数 / 占比", f"{audit['n_blocked_spot']} / {orr.fmt(audit['blocked_share'], 2, pct=True)}"),
+        ("其中该柱现货缺失（无匹配对或 4H 内有效小时不足）", str(audit["n_blocked_spot_missing"])),
+        ("价格比校验：窗口（小时）/ 区间", f"{spec.window_bars} / [{spec.ratio_min:g}, {spec.ratio_max:g}]"),
+    ]
+    if match:
+        rows.append((
+            "永续 → 现货匹配：配对数 / 其中带 1000 倍或 100 万倍乘数 / 涉及合约数 / 月数",
+            f"{match['n_pairs']} / {match['n_multiplier_pairs']} / {match['n_symbols']} / {match['n_months']}",
+        ))
+        rows.append((
+            "已匹配配对的价格比中位数：最小 / 最大",
+            f"{orr.fmt(match['ratio_median_min'], 4)} / {orr.fmt(match['ratio_median_max'], 4)}",
+        ))
+    return orr.Section(
+        "阶段八 · 机制 A 的现货主动承接过滤（基准成本档）", ("项目", "取值"), tuple(rows),
+        note=(
+            "机制 A 通过后另要求信号柱上现货 spot_delta_ratio > 0（现货 4H 柱 (2 × 主动买入成交额 − 成交额) / 成交额，柱闭合时才可见）；"
+            "等于 0、为负或该柱现货缺失都不开仓。永续 → 现货的匹配只用于取现货数据，不改币池。"
+        ),
+    )
+
+
 def concentration_section(audit: dict[str, Any]) -> orr.Section:
     """单币利润集中度审计小节。"""
     top = audit["top_symbol"]
@@ -989,6 +1190,30 @@ def _clock(iso: str) -> str:
     return iso[:16].replace("T", " ")
 
 
+RESEARCH_WINDOW_START = datetime(2023, 12, 1, tzinfo=UTC)  # 阶段八 P0-05：历史研究对照窗，自阶段八起在报告抬头注明
+RESEARCH_WINDOW_END = datetime(2026, 11, 30, 23, tzinfo=UTC)
+RESEARCH_WINDOW_FROM_PHASE = 8  # run_id 按仓库约定形如 p8_*、p9_* …，取其中的阶段号
+RESEARCH_WINDOW_NOTE = (
+    "历史研究对照窗（P0-05：2023-12 ~ 2026-11 已被前七阶段反复检视，不再视为未见样本外；本报告的结论只是研究对照，"
+    "假说的最终裁决留待 2026-12 之后的新增前向数据）"
+)
+
+
+def research_window_note(summary: dict[str, Any]) -> str | None:
+    """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明。
+
+    冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
+    """
+    if summary.get("smoke"):
+        return None
+    phase = re.match(r"p(\d+)_", str(summary.get("run_id") or ""))
+    if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
+        return None
+    start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
+    end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
+    return RESEARCH_WINDOW_NOTE if start <= RESEARCH_WINDOW_END and end >= RESEARCH_WINDOW_START else None
+
+
 def summary_markdown(summary: dict[str, Any], params: OiParams) -> str:
     if summary.get("smoke"):
         data_line = "**合成行情（冒烟测试，指标无实际意义）**"
@@ -998,9 +1223,14 @@ def summary_markdown(summary: dict[str, Any], params: OiParams) -> str:
             f"永续 `{data['source']}` {data['n_perp_rows']:,} 行 / {data['n_perp_symbols']} 个合约，"
             f"metrics `{data['metrics_source']}` {data['n_metrics_rows']:,} 行 / {data['n_metrics_symbols']} 个合约"
         )
+        if "spot_source" in data:  # 阶段八：用了现货面板才多这一句
+            data_line += (
+                f"，现货 `{data['spot_source']}` {data['n_spot_rows']:,} 行 / {data['n_spot_symbols']} 个现货对"
+            )
     window = summary["window"]
+    stage = "阶段八" if summary.get("timing") or summary.get("spot_absorb") else "阶段六"
     header = [
-        f"# {params.run_name} — 阶段六支柱 C（OI 爆仓出清 / 拥挤反转）样本外报告",
+        f"# {params.run_name} — {stage}支柱 C（OI 爆仓出清 / 拥挤反转）样本外报告",
         "",
         f"- run_id：`{params.run_id}`",
         f"- 数据：{data_line}",
@@ -1010,14 +1240,19 @@ def summary_markdown(summary: dict[str, Any], params: OiParams) -> str:
         f"- 成本：永续单边 {summary['cost']['fee_one_way']:.3%}（压力测试 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）"
         "+ 真实资金费率",
     ]
+    if note := research_window_note(summary):
+        header.insert(5, f"- 窗口性质：{note}")  # 紧跟「面板读取 / 样本外窗口」一行
     return orr.markdown_report(header, report_sections(summary, params))
 
 
 __all__ = [
     "CONFIG_KEYS", "EXITS", "EXIT_LABELS", "LEG_KEYS", "LEVERAGE_KEYS", "OiCostParams", "OiInputs", "OiLevel", "OiParams", "PNL_KEYS",
-    "REPORT_FILES", "SMOKE_METRICS_COUPLING", "SMOKE_METRICS_DECAY", "SMOKE_OOS_DAYS", "SMOKE_SYMBOLS", "SMOKE_VOLUME_SCALE", "TOP_ROWS", "TRADE_KEYS", "build_summary",
-    "closed_trades", "concentration_audit", "concentration_section", "config_line", "exit_breakdown", "leg_breakdown",
-    "leverage_statistics", "listing_table", "load_oi_params", "make_quiet_console", "pnl_breakdown", "pool_history",
-    "prepare_oi_inputs", "report_sections", "run_oi_level", "run_oi_levels", "run_phase6_oirev", "save_outputs", "save_report",
-    "summary_markdown", "summary_row", "symbol_contributions", "trade_statistics", "universe_reasons", "yearly_section", "yearly_table",
+    "REPORT_FILES", "RESEARCH_WINDOW_END", "RESEARCH_WINDOW_FROM_PHASE", "RESEARCH_WINDOW_NOTE", "RESEARCH_WINDOW_START",
+    "SMOKE_METRICS_COUPLING", "SMOKE_METRICS_DECAY", "SMOKE_OOS_DAYS", "SMOKE_SYMBOLS", "SMOKE_VOLUME_SCALE", "SPOT_MATCH_FILE",
+    "TOP_ROWS", "TRADE_KEYS", "build_summary", "closed_trades", "concentration_audit", "concentration_section", "config_line", "exit_breakdown",
+    "leg_breakdown", "leverage_statistics", "listing_table", "load_oi_params", "make_quiet_console", "pnl_breakdown", "pool_history",
+    "prepare_oi_inputs", "report_sections", "research_window_note", "resolved_params", "run_oi_level", "run_oi_levels", "run_phase6_oirev",
+    "save_outputs",
+    "save_report", "spot_absorb_audit", "spot_absorb_section", "spot_used", "summary_markdown", "summary_row", "symbol_contributions",
+    "timing_audit", "timing_section", "timing_used", "trade_statistics", "universe_reasons", "yearly_section", "yearly_table",
 ]

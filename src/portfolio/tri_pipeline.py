@@ -14,6 +14,13 @@ OI 腿总杠杆上限 0.60）。
 
 汇总字典沿用阶段五（:mod:`src.portfolio.pipeline`）的全部键，OI 腿的统计挂在 ``trades["oi_rev"]``、``pnl["oi_rev"]``、
 ``legs["oi_rev"]``、``exits``、``leverage`` 等键下，``pillars`` 的归因与相关系数扩成三支柱。
+
+阶段八（腿的现货开关默认关闭，关闭时读取、账本与汇总文件同阶段六 / 七）
+------------------------------------------------------------------------
+CTA 腿的 ``universe.require_spot_match`` / ``rules.require_spot_delta_confirm`` 与 OI 腿的 ``rules.require_spot_absorb`` 打开时，
+该腿才拿到 ``data.spot_panel_dir`` 并用自己分支的读取逻辑读现货（Carry 的读取器不取主动买入成交额）；汇总多出
+``spot_flow`` / ``oi_timing`` / ``oi_spot_absorb`` 三个可选键，各沿用单支柱报告的小节。OI 腿的 ``rules.timing_mode``
+只是规则常数，不需要额外的数据。
 """
 from __future__ import annotations
 
@@ -35,10 +42,13 @@ from ..carry import report as cr
 from ..carry.spot_data import SMOKE_HOURS, make_synthetic_markets, read_spot_panel
 from ..config import UTC, resolve_path
 from ..cta import pipeline as cp
+from ..cta import universe as cu
 from ..data.panel_builder import read_panel
 from ..oi_rev import pipeline as ov
+from ..oi_rev import universe as ou
 from ..oi_rev.metrics_data import METRICS_COLUMNS, make_synthetic_metrics, read_metrics_panel
 from . import tri_pillar as tp
+from .pipeline import research_window_note, synthetic_leg_spot
 
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节）
 MAX_DRAWDOWN_FLOOR = -0.20
@@ -112,13 +122,18 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
         raise ValueError(f"portfolio.s_vol_source 只能是 {tp.S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
     if s_vol_source == "pillar" and not oi_section:
         raise ValueError("portfolio.s_vol_source = 'pillar'（独立波动率定仓）需要配置 oi_rev 段")
+    # 阶段八：CTA / OI 腿启用了现货开关时才把 data.spot_panel_dir 交给该腿（没启用时两腿的解析结果与阶段六 / 七相同）
+    cta_spot = bool(
+        (cta_section.get("universe") or {}).get("require_spot_match") or (cta_section.get("rules") or {}).get("require_spot_delta_confirm")
+    )
+    oi_spot = bool((oi_section.get("rules") or {}).get("require_spot_absorb"))
     name = str(run.get("name", "p6_tri_pillar"))
     seed = int(run.get("seed", 42))
     output_dir, reports_dir = resolve_path(run.get("output_dir", "outputs")), resolve_path(run.get("reports_dir", "reports/portfolio"))
     cta_run = {"name": f"{name}_cta", "seed": seed, "output_dir": str(output_dir), "reports_dir": str(reports_dir)}
+    cta_excluded = ("metrics_panel_dir",) if cta_spot else ("spot_panel_dir", "metrics_panel_dir")
     cta_params = cp.load_cta_params(
-        {"run": cta_run, "data": {key: data[key] for key in DATA_KEYS if key in data and key not in ("spot_panel_dir", "metrics_panel_dir")},
-         **cta_section},
+        {"run": cta_run, "data": {key: data[key] for key in DATA_KEYS if key in data and key not in cta_excluded}, **cta_section},
         run_id=run_id,
     )
     carry_data = {key: data[key] for key in DATA_KEYS if key in data and key != "metrics_panel_dir"}
@@ -128,7 +143,9 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
     )
     oi_params = None
     if oi_section:
-        oi_data = {key: data[key] for key in DATA_KEYS if key in data and key not in ("panel_dir", "spot_panel_dir")}
+        oi_data = {
+            key: data[key] for key in DATA_KEYS if key in data and key not in (("panel_dir",) if oi_spot else ("panel_dir", "spot_panel_dir"))
+        }
         oi_data["perp_panel_dir"] = data.get("panel_dir", "data/panel")
         oi_cost = {"fee_one_way": cost.get("fee_perp_one_way", 0.0008), "stress_levels": cost.get("stress_levels")}
         if cost.get("maker") is not None:
@@ -181,6 +198,10 @@ def config_line(params: TriParams) -> str:
         cta_notes.append("纯多头")
     if params.cta.rules.short_btc_regime_gate:
         cta_notes.append(f"BTC 收在 EMA{params.cta.rules.short_btc_ema_bars} 之下才开空单")
+    if params.cta.spot_match.require:  # 阶段八（默认关闭时摘要不变）
+        cta_notes.append("币池只收可匹配现货的合约")
+    if params.cta.rules.require_spot_delta_confirm:
+        cta_notes.append("现货主动订单流同向确认")
     cta_note = f"，{'，'.join(cta_notes)}" if cta_notes else ""
     if params.oi is None:
         oi_line = "OI 反转腿未挂载"
@@ -189,6 +210,14 @@ def config_line(params: TriParams) -> str:
             f"OI 反转（{'多空双向' if params.oi.rules.allow_short else '只做多'}，Top {params.oi.universe.top_n}，总杠杆上限 "
             f"{params.oi.sizing.max_gross_leverage:g}×）"
         )
+        if ov.timing_used(params.oi):  # 阶段八（默认关闭时摘要不变）
+            oi_line = (
+                f"OI 反转（纯大盘择时，同步出清 ≥ {params.oi.rules.timing_min_breadth} 个时只买 "
+                f"{' / '.join(s.split('/')[0] for s in params.oi.rules.timing_symbols)}，Top {params.oi.universe.top_n} 币池数广度，"
+                f"总杠杆上限 {params.oi.sizing.max_gross_leverage:g}×）"
+            )
+        elif ov.spot_used(params.oi):
+            oi_line = oi_line[:-1] + "，现货主动承接确认）"
     pricing = "，停牌腿基差锚定定价" if rules.suspended_perp_pricing != cb.LAST_CLOSE else ""
     parity = (
         f"；各支柱独立波动率定仓（CTA 目标 {params.cta.sizing.vol_target_ann:.0%}、OI_Rev 目标 {params.oi.sizing.vol_target_ann:.0%}）"
@@ -387,6 +416,15 @@ def build_summary(
         )
     if cta_res.short_gate is not None:  # 阶段七的大盘门控做空（未开启时键集不变）
         summary["short_gate"] = cta_res.short_gate
+    if cp.spot_used(params.cta):  # 阶段八：CTA 腿的现货主动订单流诊断（腿没启用现货开关时键集不变）
+        summary["spot_flow"] = cp.spot_flow_audit(
+            cta_res.trades, cta_inputs, params.cta, n_blocked_spot=int((getattr(cta_res, "entry_counts", None) or {}).get("n_blocked_spot", 0)),
+        )
+    if oi_res is not None and oi_inputs is not None and params.oi is not None:
+        if ov.timing_used(params.oi):  # 阶段八：OI 腿的纯大盘择时诊断
+            summary["oi_timing"] = ov.timing_audit(oi_res.trades, oi_res, params.oi.rules)
+        if ov.spot_used(params.oi):  # 阶段八：OI 腿的现货承接过滤诊断
+            summary["oi_spot_absorb"] = ov.spot_absorb_audit(oi_res, oi_inputs)
     return summary
 
 
@@ -411,8 +449,8 @@ def yearly_table(result: tp.TriPillarResult, *, initial_equity: float) -> list[d
 def _write_summary_files(folder: Path, params: TriParams, summary: dict[str, Any], cfg: dict[str, Any]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     resolved = {"cta": _resolved(params.cta), "carry": lv.resolved_params(params.carry)}
-    if params.oi is not None:
-        resolved[OI] = cr.yamlable(asdict(params.oi))
+    if params.oi is not None:  # 与单支柱 OI 报告同一规则：阶段八的可选字段未启用时不写
+        resolved[OI] = ov.resolved_params(params.oi)
     if params.s_vol_source != tp.S_VOL_SOURCES[0]:  # 阶段七的独立波动率定仓写进快照；缺省的 account 模式不写
         resolved["portfolio"] = {"s_vol_source": params.s_vol_source}
     snapshot = {
@@ -474,15 +512,20 @@ def save_report(params: TriParams, summary: dict[str, Any], cfg: dict[str, Any])
     return folder
 
 
+def spot_legs(params: TriParams) -> tuple[bool, bool]:
+    """(CTA 腿, OI 腿) 是否启用了阶段八的现货开关（都没启用时不读现货、不传 ``spot``，行为与阶段六 / 七相同）。"""
+    return cp.spot_used(params.cta), params.oi is not None and ov.spot_used(params.oi)
+
+
 def prepare_oi_leg(
-    perp: pl.DataFrame, metrics: pl.DataFrame | None, params: TriParams, *, console: Console | None = None
+    perp: pl.DataFrame, metrics: pl.DataFrame | None, params: TriParams, *, console: Console | None = None, spot: pl.DataFrame | None = None
 ) -> ov.OiInputs | None:
-    """OI 腿的币池 / 信号 / 行情（配置里没有 ``oi_rev`` 段即 ``None``）。"""
+    """OI 腿的币池 / 信号 / 行情（配置里没有 ``oi_rev`` 段即 ``None``）；``spot`` 是阶段八的现货面板（``require_spot_absorb`` 用）。"""
     if params.oi is None:
         return None
     if metrics is None:
         raise RuntimeError("配置里有 oi_rev 段，但没有 metrics 面板（data.metrics_panel_dir）")
-    return ov.prepare_oi_inputs(perp, metrics, params.oi, console=console)
+    return ov.prepare_oi_inputs(perp, metrics, params.oi, console=console, spot=spot)
 
 
 def run_phase6_tri_pillar(
@@ -512,6 +555,8 @@ def run_phase6_tri_pillar(
     con = console or cr.make_console()
     started = time.perf_counter()
     params = load_tri_params(cfg, run_id=run_id)
+    cta_spot: pl.DataFrame | None = None  # 阶段八：CTA / OI 腿各自的现货面板（腿没启用现货开关时保持 None）
+    oi_spot: pl.DataFrame | None = None
     if smoke:
         if perp is None or spot is None:
             perp, spot = make_synthetic_markets(n_symbols=cp.SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=params.seed)
@@ -527,6 +572,10 @@ def run_phase6_tri_pillar(
             carry=replace(params.carry, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
             oi=None if params.oi is None else replace(params.oi, panel_start=first, panel_end=last, oos_start=first + warm, oos_end=last),
         )
+        cta_on, oi_on = spot_legs(params)
+        if cta_on or oi_on:  # 阶段八：合成现货补上主动买入成交额后交给启用了现货开关的腿
+            leg_spot = synthetic_leg_spot(spot, seed=params.seed)
+            cta_spot, oi_spot = (leg_spot if cta_on else None), (leg_spot if oi_on else None)
     elif perp is None or spot is None:
         con.print("[1/6] 读取永续与现货面板 ...")
         perp = read_panel(params.cta.panel_dir, start=params.cta.panel_start, end=params.cta.panel_end)
@@ -534,6 +583,15 @@ def run_phase6_tri_pillar(
         if params.oi is not None:
             con.print("      读取 metrics 面板 ...")
             metrics = read_metrics_panel(params.oi.metrics_panel_dir, start=params.oi.panel_start, end=params.oi.panel_end, columns=METRICS_COLUMNS)
+    if not smoke:  # 阶段八：只有启用了现货开关的腿才读现货面板，且用该分支自己的读取逻辑（Carry 的读取器不取主动买入成交额）
+        cta_on, oi_on = spot_legs(params)
+        if cta_on:
+            con.print("      读取现货面板（CTA 腿的现货开关）...")
+            cta_spot = cu.read_spot_panel(params.cta.spot_panel_dir, start=params.cta.panel_start, end=params.cta.panel_end)
+        if oi_on:
+            assert params.oi is not None
+            con.print("      读取现货面板（OI 反转腿的现货承接）...")
+            oi_spot = ou.read_spot_panel(params.oi.spot_panel_dir, start=params.oi.panel_start, end=params.oi.panel_end)
     if perp is None or spot is None:
         raise RuntimeError("永续面板与现货面板都必须给出")
     first, last = perp["timestamp"].min(), perp["timestamp"].max()
@@ -570,13 +628,13 @@ def run_phase6_tri_pillar(
     if smoke:
         con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
     con.print(f"[2/6] CTA 腿：月度 Top {params.cta.universe.top_n} 币池、{params.cta.signals.bar_hours}H 信号 ...")
-    cta_inputs = cp.prepare_cta_inputs(perp, params.cta, console=con)
+    cta_inputs = cp.prepare_cta_inputs(perp, params.cta, console=con, spot=cta_spot)
     con.print(f"[3/6] Carry 腿：月度 Top {params.carry.universe.top_n} 套利池（{params.n_months} 次月初刷新）...")
     carry_inputs = lv.prepare_carry_inputs(perp, spot, params.carry, console=con)
     oi_inputs = None
     if params.oi is not None:
         con.print(f"[3/6] OI 反转腿：月度 Top {params.oi.universe.top_n} 币池、{params.oi.signals.bar_hours}H 信号 ...")
-        oi_inputs = prepare_oi_leg(perp, metrics, params, console=con)
+        oi_inputs = prepare_oi_leg(perp, metrics, params, console=con, spot=oi_spot)
     tiers = len(params.carry.cost.all_levels) + (1 if params.cta_maker_cost is not None else 0)
     con.print(f"[4/6] 统一账户逐小时联合回放 × {tiers} 档费率（{params.carry.oos_start:%Y-%m-%d} ~ {params.carry.oos_end:%Y-%m-%d}）...")
     levels, maker = run_tri_levels(cta_inputs, params, carry_inputs, oi_inputs)
@@ -806,6 +864,12 @@ def report_sections(summary: dict[str, Any], params: TriParams) -> tuple[cr.Sect
             sections.append(ov.concentration_section(summary["concentration"][OI]))
     if summary.get("phase5"):
         sections.append(cp.phase5_section(summary["phase5"]))
+    if summary.get("spot_flow"):  # 阶段八的可选小节（对应的腿启用了现货开关 / 纯大盘择时才出现，沿用各单支柱报告的小节）
+        sections.append(cp.spot_flow_section(summary["spot_flow"], params.cta))
+    if summary.get("oi_timing"):
+        sections.append(ov.timing_section(summary["oi_timing"]))
+    if summary.get("oi_spot_absorb") and params.oi is not None:
+        sections.append(ov.spot_absorb_section(summary["oi_spot_absorb"], params.oi))
     acceptance = summary["acceptance"]
     spec = "docs/PHASE7_RISK_PARITY_SPEC.md 验收门槛" if summary.get("vol_parity") else "docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节"
     sections.append(cr.Section(
@@ -924,6 +988,8 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
         f"- 成本：永续单边 {summary['cost']['fee_perp_one_way']:.3%}（三条腿共用的常规调仓档）/ Carry 现货单边 "
         f"{summary['cost']['fee_spot_one_way']:.3%}（压力测试永续 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
+    if note := research_window_note(summary):
+        header.insert(5, f"- 窗口性质：{note}")  # 紧跟「面板读取 / 样本外窗口」一行
     if summary.get("vol_parity"):
         header.append(
             f"- 阶段七独立波动率定仓：CTA 与 OI_Rev 各按自身归因日收益计算 s_vol（目标波动 "
@@ -941,6 +1007,6 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
 __all__ = [
     "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "OI", "OI_SECTION_KEYS", "PORTFOLIO_KEYS", "REPORT_FILES",
     "TOP_KEYS", "TriLevel", "TriParams", "build_summary", "config_line", "cta_legs_section", "load_tri_params", "prepare_oi_leg",
-    "report_sections", "run_phase6_tri_pillar", "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "stress_row",
-    "summary_markdown", "vol_parity_section", "yearly_table",
+    "report_sections", "run_phase6_tri_pillar", "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "spot_legs",
+    "stress_row", "summary_markdown", "vol_parity_section", "yearly_table",
 ]

@@ -243,3 +243,68 @@ def signal_columns(params: SignalParams = SignalParams()) -> list[str]:
 def compute_signals(panel: pl.DataFrame, params: SignalParams = SignalParams()) -> pl.DataFrame:
     """1H 面板 → 带指标的 4H 信号表（:func:`aggregate_bars` + :func:`add_indicators`）。"""
     return add_indicators(aggregate_bars(panel, params), params)
+
+
+# --------------------------------------------------------------------------------------
+# 阶段八：现货主动买卖失衡（默认关闭；只有配置了现货面板的实验才会给信号表追加这一列）
+# --------------------------------------------------------------------------------------
+SPOT_RATIO_COLUMN = "spot_delta_ratio"  # 信号表表尾的可选列：刚闭合 4H 柱上的现货主动买卖失衡
+SPOT_BAR_COLUMNS: tuple[str, ...] = ("spot_symbol", "close_time", SPOT_RATIO_COLUMN)
+
+
+def is_valid_spot_bar() -> pl.Expr:
+    """有效 1H 现货 K 线：价格四项为正、成交额为正且主动买入成交额非空（缺失按无效处理）。"""
+    return (
+        (pl.col("open") > 0) & (pl.col("high") > 0) & (pl.col("low") > 0) & (pl.col("close") > 0)
+        & (pl.col("quote_volume") > 0) & pl.col("taker_buy_quote_volume").is_not_null()
+    ).fill_null(False)
+
+
+def spot_delta_bars(spot: pl.DataFrame, params: SignalParams = SignalParams()) -> pl.DataFrame:
+    """1H 现货 → 严格因果 4H 柱上的现货主动买卖失衡（docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.1）。
+
+    有效 1H 现货 K 线按 UTC 4H 整点聚合（与永续 4H 柱同一约定：有效 K 线不足 ``min_bars_per_bar`` 的整柱丢弃），
+    ``spot_delta_ratio = (2 · Σ taker_buy_quote_volume − Σ quote_volume) / max(Σ quote_volume, eps)``，取值在 [-1, +1]，
+    在 ``close_time`` 才闭合可见。输出 ``(spot_symbol, close_time, spot_delta_ratio)``，按 ``(spot_symbol, close_time)`` 升序。
+    聚合前先按 ``(spot_symbol, timestamp)`` 排序：浮点求和与行序有关，排序后结果不依赖输入行序（逐位可复现）。
+    """
+    close_time = (pl.col("timestamp").dt.truncate(f"{params.bar_hours}h") + pl.duration(hours=params.bar_hours)).cast(pl.Datetime("ms", "UTC"))
+    return (
+        spot.filter(is_valid_spot_bar())
+        .select("spot_symbol", "timestamp", close_time.alias("close_time"), "quote_volume", "taker_buy_quote_volume")
+        .sort(["spot_symbol", "timestamp"])
+        .group_by("spot_symbol", "close_time", maintain_order=True)
+        .agg(pl.len().cast(pl.Int64).alias("n_bars"), pl.col("quote_volume").sum(), pl.col("taker_buy_quote_volume").sum())
+        .filter(pl.col("n_bars") >= params.min_bars_per_bar)
+        .select(
+            "spot_symbol", "close_time",
+            (
+                (2.0 * pl.col("taker_buy_quote_volume") - pl.col("quote_volume"))
+                / pl.max_horizontal(pl.col("quote_volume"), pl.lit(params.eps))
+            ).alias(SPOT_RATIO_COLUMN),
+        )
+        .sort(["spot_symbol", "close_time"])
+    )
+
+
+def add_spot_delta(signals: pl.DataFrame, spot_bars: pl.DataFrame, matches: pl.DataFrame) -> pl.DataFrame:
+    """给 4H 信号表在**表尾**追加 :data:`SPOT_RATIO_COLUMN`（行序与其余各列不变）。
+
+    每根信号柱按闭合时刻 ``close_time`` 所在自然月的匹配表（:func:`src.cta.universe.monthly_spot_matches`，只用月初之前的历史，
+    严格因果）把永续映射到现货，再按 ``(spot_symbol, close_time)`` 取现货 4H 柱的失衡值；该月没有已验证匹配、或当根现货 4H 柱
+    缺失时为 null（``rules.require_spot_delta_confirm`` 下 null 一律不放行）。
+    """
+    if signals.height == 0:
+        return signals.with_columns(pl.lit(None, dtype=pl.Float64).alias(SPOT_RATIO_COLUMN))
+    key = pl.col("close_time").cast(pl.Datetime("ms", "UTC"))  # 两个面板的时间戳统一成毫秒精度再对齐
+    ratio = (
+        signals.select("symbol", key.alias("close_time")).with_row_index("_row")
+        .with_columns(pl.col("close_time").dt.truncate("1mo").alias("month_start"))
+        .join(
+            matches.filter(pl.col("matched")).select("month_start", "symbol", "spot_symbol"), on=["month_start", "symbol"], how="left",
+        )
+        .drop("month_start")
+        .join(spot_bars.select(key.alias("close_time"), "spot_symbol", SPOT_RATIO_COLUMN), on=["spot_symbol", "close_time"], how="left")
+        .sort("_row")[SPOT_RATIO_COLUMN]
+    )
+    return signals.with_columns(ratio.alias(SPOT_RATIO_COLUMN))

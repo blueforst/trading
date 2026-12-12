@@ -1,0 +1,1340 @@
+{
+  "run_id": "phase8_p0_audit",
+  "created_at": "2026-12-12T11:27:48.788011+00:00",
+  "smoke": false,
+  "window": {
+    "label": "历史研究对照窗（P0-05：2023-12 ~ 2026-11 已被前七阶段反复检视，不再视为未见样本外）",
+    "oos_start": "2023-12-01T00:00:00+00:00",
+    "oos_end": "2026-11-30T23:00:00+00:00",
+    "n_months": 36
+  },
+  "data": {
+    "smoke": false,
+    "n_perp_rows": 13917317,
+    "n_perp_symbols": 671,
+    "n_spot_rows": 11247335,
+    "n_spot_symbols": 457,
+    "n_metrics_rows": 5152617,
+    "panel_start": "2022-11-01T00:00:00+00:00",
+    "panel_end": "2026-11-30T23:00:00+00:00",
+    "has_mark_close": true
+  },
+  "baseline_check": {
+    "C1": {
+      "available": true,
+      "max_abs_diff": 0.0,
+      "failed": []
+    },
+    "O2": {
+      "available": true,
+      "max_abs_diff": 0.0,
+      "failed": []
+    },
+    "T3": {
+      "available": true,
+      "max_abs_diff": 0.0,
+      "failed": []
+    },
+    "M1": {
+      "available": true,
+      "max_abs_diff": 0.0,
+      "failed": []
+    },
+    "M2": {
+      "available": true,
+      "max_abs_diff": 0.0,
+      "failed": []
+    }
+  },
+  "p0_01": {
+    "c1": {
+      "legs": {
+        "cta": {
+          "metrics_a": {
+            "n_days": 1096,
+            "total_return": 0.4084102519313084,
+            "ann_return": 0.12080783603765699,
+            "ann_vol": 0.2006006481417119,
+            "sharpe": 0.6679735068677177,
+            "max_drawdown": -0.1452981260510161,
+            "max_drawdown_hourly": -0.16651659182364809
+          },
+          "b_open": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.4110862033086411,
+              "ann_return": 0.12151657700425567,
+              "ann_vol": 0.20026462017765403,
+              "sharpe": 0.6719203691135227,
+              "max_drawdown": -0.14497487167005718,
+              "max_drawdown_hourly": -0.16618395395730068
+            },
+            "diff_total_return": 0.002675951377332675,
+            "diff_ann_return": 0.0007087409665986755,
+            "diff_sharpe": 0.003946862245804983,
+            "diff_max_drawdown": 0.0003232543809589261,
+            "diff_max_drawdown_hourly": 0.0003326378663474072
+          },
+          "b_mark": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.41111029556773837,
+              "ann_return": 0.12152295390289791,
+              "ann_vol": 0.2002625314350959,
+              "sharpe": 0.6719537200477648,
+              "max_drawdown": -0.14497313121690214,
+              "max_drawdown_hourly": -0.16618212478896255
+            },
+            "diff_total_return": 0.0027000436364299496,
+            "diff_ann_return": 0.0007151178652409218,
+            "diff_sharpe": 0.003980213180047043,
+            "diff_max_drawdown": 0.00032499483411396746,
+            "diff_max_drawdown_hourly": 0.0003344670346855372
+          },
+          "n_trades": 676,
+          "n_trades_with_settlement": 667,
+          "n_payments_a": 9819,
+          "n_payments_b": 9603,
+          "affected": {
+            "n_opened_in_settlement": 349,
+            "n_closed_in_settlement": 133,
+            "n_closed_stop": 113,
+            "n_closed_regular": 20,
+            "n_trades": 400,
+            "n_hours": 378
+          },
+          "sum_funding": {
+            "a": -0.013733129247397908,
+            "b_open": -0.011057177870065252,
+            "b_mark": -0.011033085610967979
+          },
+          "open": {
+            "diff_membership": 0.0021933148255027686,
+            "diff_price": 0.0004826365518298822,
+            "diff_total": 0.0026759513773326558
+          },
+          "mark": {
+            "diff_membership": 0.0021933148255027686,
+            "diff_price": 0.0005067288109271566,
+            "diff_total": 0.002700043636429929
+          },
+          "reconstruction": {
+            "max_abs_error": 1.734723475976807e-18,
+            "n_failed": 0
+          },
+          "skipped": {
+            "n_settlements": 0,
+            "n_trades": 0,
+            "n_own_close": 0,
+            "n_unpriced": 0,
+            "sum_amount": 0.0
+          }
+        }
+      },
+      "valuation": "mark_close"
+    },
+    "o2": {
+      "legs": {
+        "oi": {
+          "metrics_a": {
+            "n_days": 1096,
+            "total_return": 0.20441145380497816,
+            "ann_return": 0.06389897975039815,
+            "ann_vol": 0.08552251207635563,
+            "sharpe": 0.7668449729110306,
+            "max_drawdown": -0.08305625744772693,
+            "max_drawdown_hourly": -0.1018493816396644
+          },
+          "b_open": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.20337672952419172,
+              "ann_return": 0.06359450103851327,
+              "ann_vol": 0.08553901858510428,
+              "sharpe": 0.7633666524913775,
+              "max_drawdown": -0.08314261767143949,
+              "max_drawdown_hourly": -0.10193550322258105
+            },
+            "diff_total_return": -0.0010347242807864365,
+            "diff_ann_return": -0.0003044787118848813,
+            "diff_sharpe": -0.0034783204196531248,
+            "diff_max_drawdown": -8.636022371255603e-05,
+            "diff_max_drawdown_hourly": -8.612158291665395e-05
+          },
+          "b_mark": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.2033771628354284,
+              "ann_return": 0.06359462858152964,
+              "ann_vol": 0.08553903498791299,
+              "sharpe": 0.7633679234612305,
+              "max_drawdown": -0.08314259784427369,
+              "max_drawdown_hourly": -0.1019354812220411
+            },
+            "diff_total_return": -0.001034290969549767,
+            "diff_ann_return": -0.00030435116886851077,
+            "diff_sharpe": -0.003477049449800096,
+            "diff_max_drawdown": -8.634039654675796e-05,
+            "diff_max_drawdown_hourly": -8.609958237670856e-05
+          },
+          "n_trades": 183,
+          "n_trades_with_settlement": 180,
+          "n_payments_a": 1355,
+          "n_payments_b": 1330,
+          "affected": {
+            "n_opened_in_settlement": 111,
+            "n_closed_in_settlement": 86,
+            "n_closed_stop": 4,
+            "n_closed_regular": 82,
+            "n_trades": 128,
+            "n_hours": 124
+          },
+          "sum_funding": {
+            "a": 0.0017458458064128326,
+            "b_open": 0.0007111215256263381,
+            "b_mark": 0.0007115548368630655
+          },
+          "open": {
+            "diff_membership": -0.0010197711731732206,
+            "diff_price": -1.49531076132735e-05,
+            "diff_total": -0.0010347242807864944
+          },
+          "mark": {
+            "diff_membership": -0.0010197711731732206,
+            "diff_price": -1.4519796376546218e-05,
+            "diff_total": -0.001034290969549767
+          },
+          "reconstruction": {
+            "max_abs_error": 5.421010862427522e-20,
+            "n_failed": 0
+          },
+          "skipped": {
+            "n_settlements": 2,
+            "n_trades": 2,
+            "n_own_close": 2,
+            "n_unpriced": 0,
+            "sum_amount": 1.2507131872292756e-05
+          }
+        }
+      },
+      "valuation": "mark_close"
+    },
+    "t3": {
+      "legs": {
+        "cta": {
+          "metrics_a": {
+            "n_days": 1096,
+            "total_return": 0.6647627613572631,
+            "ann_return": 0.18499575966440163,
+            "ann_vol": 0.14725607292839513,
+            "sharpe": 1.2256180310582967,
+            "max_drawdown": -0.1485926842693125,
+            "max_drawdown_hourly": -0.1656200222453672
+          },
+          "b_open": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.6664449792444882,
+              "ann_return": 0.1853944013481723,
+              "ann_vol": 0.1471228371435337,
+              "sharpe": 1.2288845202276975,
+              "max_drawdown": -0.14839691027060498,
+              "max_drawdown_hourly": -0.16542615984949727
+            },
+            "diff_total_return": 0.0016822178872251126,
+            "diff_ann_return": 0.0003986416837706841,
+            "diff_sharpe": 0.0032664891694007547,
+            "diff_max_drawdown": 0.00019577399870751577,
+            "diff_max_drawdown_hourly": 0.00019386239586993703
+          },
+          "b_mark": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.6664605460888433,
+              "ann_return": 0.1853980890299134,
+              "ann_vol": 0.14712199729858141,
+              "sharpe": 1.2289118686462384,
+              "max_drawdown": -0.14839584215919488,
+              "max_drawdown_hourly": -0.165425059561774
+            },
+            "diff_total_return": 0.0016977847315802208,
+            "diff_ann_return": 0.00040232936551176657,
+            "diff_sharpe": 0.0032938375879416615,
+            "diff_max_drawdown": 0.0001968421101176121,
+            "diff_max_drawdown_hourly": 0.0001949626835932028
+          },
+          "n_trades": 669,
+          "n_trades_with_settlement": 660,
+          "n_payments_a": 9713,
+          "n_payments_b": 9499,
+          "affected": {
+            "n_opened_in_settlement": 344,
+            "n_closed_in_settlement": 130,
+            "n_closed_stop": 112,
+            "n_closed_regular": 18,
+            "n_trades": 394,
+            "n_hours": 371
+          },
+          "sum_funding": {
+            "a": -0.00809856931799137,
+            "b_open": -0.0064163514307662255,
+            "b_mark": -0.006400784586411191
+          },
+          "open": {
+            "diff_membership": 0.0013655555724392174,
+            "diff_price": 0.0003166623147859252,
+            "diff_total": 0.0016822178872251438
+          },
+          "mark": {
+            "diff_membership": 0.0013655555724392174,
+            "diff_price": 0.0003322291591409611,
+            "diff_total": 0.0016977847315801783
+          },
+          "reconstruction": {
+            "max_abs_error": 1.734723475976807e-18,
+            "n_failed": 0
+          },
+          "skipped": {
+            "n_settlements": 0,
+            "n_trades": 0,
+            "n_own_close": 0,
+            "n_unpriced": 0,
+            "sum_amount": 0.0
+          }
+        },
+        "oi": {
+          "metrics_a": {
+            "n_days": 1096,
+            "total_return": 0.6647627613572631,
+            "ann_return": 0.18499575966440163,
+            "ann_vol": 0.14725607292839513,
+            "sharpe": 1.2256180310582967,
+            "max_drawdown": -0.1485926842693125,
+            "max_drawdown_hourly": -0.1656200222453672
+          },
+          "b_open": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.663232211497119,
+              "ann_return": 0.1846328258457819,
+              "ann_vol": 0.14730511969524712,
+              "sharpe": 1.2231776955937028,
+              "max_drawdown": -0.14875027208900338,
+              "max_drawdown_hourly": -0.1657747476759851
+            },
+            "diff_total_return": -0.0015305498601441148,
+            "diff_ann_return": -0.0003629338186197373,
+            "diff_sharpe": -0.002440335464593879,
+            "diff_max_drawdown": -0.0001575878196908853,
+            "diff_max_drawdown_hourly": -0.0001547254306178969
+          },
+          "b_mark": {
+            "metrics": {
+              "n_days": 1096,
+              "total_return": 0.6632328227245581,
+              "ann_return": 0.18463297082841268,
+              "ann_vol": 0.1473051238742297,
+              "sharpe": 1.2231784948158213,
+              "max_drawdown": -0.14875025101218997,
+              "max_drawdown_hourly": -0.16577472413745564
+            },
+            "diff_total_return": -0.001529938632705008,
+            "diff_ann_return": -0.0003627888359889475,
+            "diff_sharpe": -0.002439536242475393,
+            "diff_max_drawdown": -0.00015756674287747963,
+            "diff_max_drawdown_hourly": -0.000154701892088438
+          },
+          "n_trades": 183,
+          "n_trades_with_settlement": 180,
+          "n_payments_a": 1355,
+          "n_payments_b": 1330,
+          "affected": {
+            "n_opened_in_settlement": 111,
+            "n_closed_in_settlement": 86,
+            "n_closed_stop": 4,
+            "n_closed_regular": 82,
+            "n_trades": 128,
+            "n_hours": 124
+          },
+          "sum_funding": {
+            "a": 0.002906313809439297,
+            "b_open": 0.0013757639492951237,
+            "b_mark": 0.0013763751767343403
+          },
+          "open": {
+            "diff_membership": -0.0015114067706506135,
+            "diff_price": -1.9143089493559772e-05,
+            "diff_total": -0.0015305498601441733
+          },
+          "mark": {
+            "diff_membership": -0.0015114067706506135,
+            "diff_price": -1.853186205434421e-05,
+            "diff_total": -0.0015299386327049568
+          },
+          "reconstruction": {
+            "max_abs_error": 1.0842021724855044e-19,
+            "n_failed": 0
+          },
+          "skipped": {
+            "n_settlements": 2,
+            "n_trades": 2,
+            "n_own_close": 2,
+            "n_unpriced": 0,
+            "sum_amount": 1.826475088319204e-05
+          }
+        }
+      },
+      "valuation": "mark_close",
+      "account": {
+        "metrics_a": {
+          "n_days": 1096,
+          "total_return": 0.6647627613572631,
+          "ann_return": 0.18499575966440163,
+          "ann_vol": 0.14725607292839513,
+          "sharpe": 1.2256180310582967,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        "b_open": {
+          "metrics": {
+            "n_days": 1096,
+            "total_return": 0.6649144293843441,
+            "ann_return": 0.18503171204039326,
+            "ann_vol": 0.147171742993449,
+            "sharpe": 1.2264439805178886,
+            "max_drawdown": -0.148554391039465,
+            "max_drawdown_hourly": -0.16558078100738993
+          },
+          "diff_total_return": 0.0001516680270809978,
+          "diff_ann_return": 3.595237599163248e-05,
+          "diff_sharpe": 0.0008259494595919126,
+          "diff_max_drawdown": 3.8293229847496946e-05,
+          "diff_max_drawdown_hourly": 3.924123797727219e-05
+        },
+        "b_mark": {
+          "metrics": {
+            "n_days": 1096,
+            "total_return": 0.6649306074561383,
+            "ann_return": 0.18503554686686519,
+            "ann_vol": 0.1471709068178265,
+            "sharpe": 1.2264721278345714,
+            "max_drawdown": -0.1485533008600144,
+            "max_drawdown_hourly": -0.1655796562152082
+          },
+          "diff_total_return": 0.00016784609887521285,
+          "diff_ann_return": 3.978720246355927e-05,
+          "diff_sharpe": 0.0008540967762746821,
+          "diff_max_drawdown": 3.938340929809936e-05,
+          "diff_max_drawdown_hourly": 4.036603015900031e-05
+        }
+      }
+    }
+  },
+  "p0_02": {
+    "o2": {
+      "n_trades": 183,
+      "n_events": 67,
+      "sum_net_pnl": 0.20441145380497974,
+      "top_share": {
+        "top1": {
+          "net_pnl": 0.05838720456346349,
+          "share_of_net": 0.2856356797851858
+        },
+        "top2": {
+          "net_pnl": 0.1022346537252338,
+          "share_of_net": 0.5001415127293773
+        },
+        "top3": {
+          "net_pnl": 0.1417993734479371,
+          "share_of_net": 0.693695831659325
+        },
+        "top5": {
+          "net_pnl": 0.21725691183308454,
+          "share_of_net": 1.0628411852124495
+        },
+        "top10": {
+          "net_pnl": 0.3500425406676244,
+          "share_of_net": 1.712440932989915
+        }
+      },
+      "top10": [
+        {
+          "rank": 1,
+          "event_id": 26,
+          "start": "2025-02-03T04:00:00+00:00",
+          "end": "2025-02-03T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.05838720456346349,
+          "share_of_net": 0.2856356797851858
+        },
+        {
+          "rank": 2,
+          "event_id": 64,
+          "start": "2026-10-08T20:00:00+00:00",
+          "end": "2026-10-09T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.0438474491617703,
+          "share_of_net": 0.2145058329441915
+        },
+        {
+          "rank": 3,
+          "event_id": 13,
+          "start": "2024-07-05T08:00:00+00:00",
+          "end": "2024-07-05T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.039564719722703305,
+          "share_of_net": 0.19355431892994762
+        },
+        {
+          "rank": 4,
+          "event_id": 40,
+          "start": "2025-10-11T00:00:00+00:00",
+          "end": "2025-10-11T00:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.03840831634609383,
+          "share_of_net": 0.1878970851737964
+        },
+        {
+          "rank": 5,
+          "event_id": 10,
+          "start": "2024-06-18T04:00:00+00:00",
+          "end": "2024-06-18T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.0370492220390536,
+          "share_of_net": 0.18124826837932811
+        },
+        {
+          "rank": 6,
+          "event_id": 44,
+          "start": "2025-12-01T20:00:00+00:00",
+          "end": "2025-12-02T00:00:00+00:00",
+          "n_trades": 2,
+          "n_symbols": 2,
+          "n_stop": 0,
+          "net_pnl": 0.035524654457115584,
+          "share_of_net": 0.17378994080736856
+        },
+        {
+          "rank": 7,
+          "event_id": 15,
+          "start": "2024-08-04T20:00:00+00:00",
+          "end": "2024-08-05T08:00:00+00:00",
+          "n_trades": 7,
+          "n_symbols": 7,
+          "n_stop": 1,
+          "net_pnl": 0.03218900460805041,
+          "share_of_net": 0.157471628956568
+        },
+        {
+          "rank": 8,
+          "event_id": 29,
+          "start": "2025-03-11T04:00:00+00:00",
+          "end": "2025-03-11T08:00:00+00:00",
+          "n_trades": 3,
+          "n_symbols": 3,
+          "n_stop": 0,
+          "net_pnl": 0.023567220219327306,
+          "share_of_net": 0.11529305124854591
+        },
+        {
+          "rank": 9,
+          "event_id": 50,
+          "start": "2026-02-06T04:00:00+00:00",
+          "end": "2026-02-06T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.021705084740364314,
+          "share_of_net": 0.1061833098700634
+        },
+        {
+          "rank": 10,
+          "event_id": 3,
+          "start": "2024-01-23T16:00:00+00:00",
+          "end": "2024-01-23T16:00:00+00:00",
+          "n_trades": 5,
+          "n_symbols": 5,
+          "n_stop": 0,
+          "net_pnl": 0.01979966480968228,
+          "share_of_net": 0.09686181689491968
+        }
+      ],
+      "replays": [
+        {
+          "k": 0,
+          "masked_events": [],
+          "n_signals_blocked": 0,
+          "n_trades": 183,
+          "n_events": 67,
+          "n_events_expected": 67,
+          "sum_net_pnl": 0.20441145380497974,
+          "n_days": 1096,
+          "total_return": 0.20441145380497816,
+          "ann_return": 0.06389897975039815,
+          "ann_vol": 0.08552251207635563,
+          "sharpe": 0.7668449729110306,
+          "max_drawdown": -0.08305625744772693,
+          "max_drawdown_hourly": -0.1018493816396644
+        },
+        {
+          "k": 1,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 606,
+          "n_trades": 177,
+          "n_events": 66,
+          "n_events_expected": 66,
+          "sum_net_pnl": 0.13421426630396702,
+          "n_days": 1096,
+          "total_return": 0.1342142663039665,
+          "ann_return": 0.04283372355072723,
+          "ann_vol": 0.07345379878124894,
+          "sharpe": 0.6080567797644856,
+          "max_drawdown": -0.08305625744772693,
+          "max_drawdown_hourly": -0.1018493816396644
+        },
+        {
+          "k": 2,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ],
+            [
+              "2026-10-08T20:00:00+00:00",
+              "2026-10-09T04:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 1534,
+          "n_trades": 171,
+          "n_events": 65,
+          "n_events_expected": 65,
+          "sum_net_pnl": 0.09208233526493026,
+          "n_days": 1096,
+          "total_return": 0.0920823352649287,
+          "ann_return": 0.029769819234752193,
+          "ann_vol": 0.0724952873164317,
+          "sharpe": 0.44123210097799037,
+          "max_drawdown": -0.08305625744772693,
+          "max_drawdown_hourly": -0.1018493816396644
+        },
+        {
+          "k": 3,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ],
+            [
+              "2026-10-08T20:00:00+00:00",
+              "2026-10-09T04:00:00+00:00"
+            ],
+            [
+              "2024-07-05T08:00:00+00:00",
+              "2024-07-05T08:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 2086,
+          "n_trades": 165,
+          "n_events": 64,
+          "n_events_expected": 64,
+          "sum_net_pnl": 0.04936889555403277,
+          "n_days": 1096,
+          "total_return": 0.04936889555403545,
+          "ann_return": 0.01617778715281304,
+          "ann_vol": 0.07032708126522462,
+          "sharpe": 0.2637226730416933,
+          "max_drawdown": -0.08305625744772693,
+          "max_drawdown_hourly": -0.10252611123492172
+        }
+      ]
+    },
+    "t3": {
+      "n_trades": 183,
+      "n_events": 67,
+      "sum_net_pnl": 0.266831105668707,
+      "top_share": {
+        "top1": {
+          "net_pnl": 0.09266372447249505,
+          "share_of_net": 0.34727482105307755
+        },
+        "top2": {
+          "net_pnl": 0.17035040123520362,
+          "share_of_net": 0.6384203251277151
+        },
+        "top3": {
+          "net_pnl": 0.23046992583849074,
+          "share_of_net": 0.8637296062650144
+        },
+        "top5": {
+          "net_pnl": 0.3256076388518303,
+          "share_of_net": 1.2202761669627051
+        },
+        "top10": {
+          "net_pnl": 0.4721196560414571,
+          "share_of_net": 1.7693576423868398
+        }
+      },
+      "top10": [
+        {
+          "rank": 1,
+          "event_id": 26,
+          "start": "2025-02-03T04:00:00+00:00",
+          "end": "2025-02-03T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.09266372447249505,
+          "share_of_net": 0.34727482105307755
+        },
+        {
+          "rank": 2,
+          "event_id": 64,
+          "start": "2026-10-08T20:00:00+00:00",
+          "end": "2026-10-09T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.07768667676270856,
+          "share_of_net": 0.2911455040746375
+        },
+        {
+          "rank": 3,
+          "event_id": 44,
+          "start": "2025-12-01T20:00:00+00:00",
+          "end": "2025-12-02T00:00:00+00:00",
+          "n_trades": 2,
+          "n_symbols": 2,
+          "n_stop": 0,
+          "net_pnl": 0.060119524603287136,
+          "share_of_net": 0.22530928113729937
+        },
+        {
+          "rank": 4,
+          "event_id": 10,
+          "start": "2024-06-18T04:00:00+00:00",
+          "end": "2024-06-18T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.05349099767349041,
+          "share_of_net": 0.20046762366567536
+        },
+        {
+          "rank": 5,
+          "event_id": 40,
+          "start": "2025-10-11T00:00:00+00:00",
+          "end": "2025-10-11T00:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.04164671533984914,
+          "share_of_net": 0.1560789370320153
+        },
+        {
+          "rank": 6,
+          "event_id": 13,
+          "start": "2024-07-05T08:00:00+00:00",
+          "end": "2024-07-05T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.038949009220095664,
+          "share_of_net": 0.14596877347745993
+        },
+        {
+          "rank": 7,
+          "event_id": 15,
+          "start": "2024-08-04T20:00:00+00:00",
+          "end": "2024-08-05T08:00:00+00:00",
+          "n_trades": 7,
+          "n_symbols": 7,
+          "n_stop": 1,
+          "net_pnl": 0.031908051876992825,
+          "share_of_net": 0.11958145508196232
+        },
+        {
+          "rank": 8,
+          "event_id": 50,
+          "start": "2026-02-06T04:00:00+00:00",
+          "end": "2026-02-06T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.026822725521140504,
+          "share_of_net": 0.10052323342857616
+        },
+        {
+          "rank": 9,
+          "event_id": 29,
+          "start": "2025-03-11T04:00:00+00:00",
+          "end": "2025-03-11T08:00:00+00:00",
+          "n_trades": 3,
+          "n_symbols": 3,
+          "n_stop": 0,
+          "net_pnl": 0.02495849290210865,
+          "share_of_net": 0.0935366693458022
+        },
+        {
+          "rank": 10,
+          "event_id": 22,
+          "start": "2024-12-10T00:00:00+00:00",
+          "end": "2024-12-10T00:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 1,
+          "net_pnl": 0.02387373766928918,
+          "share_of_net": 0.0894713440903341
+        }
+      ],
+      "replays": [
+        {
+          "k": 0,
+          "masked_events": [],
+          "n_signals_blocked": 0,
+          "n_trades": 183,
+          "n_events": 67,
+          "n_events_expected": 67,
+          "sum_net_pnl": 0.266831105668707,
+          "n_days": 1096,
+          "total_return": 0.6647627613572631,
+          "ann_return": 0.18499575966440163,
+          "ann_vol": 0.14725607292839513,
+          "sharpe": 1.2256180310582967,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        {
+          "k": 1,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 606,
+          "n_trades": 177,
+          "n_events": 66,
+          "n_events_expected": 66,
+          "sum_net_pnl": 0.16714825619020493,
+          "n_days": 1096,
+          "total_return": 0.549715545746053,
+          "ann_return": 0.15706955722961546,
+          "ann_vol": 0.13480086036927907,
+          "sharpe": 1.1496094080152301,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        {
+          "k": 2,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ],
+            [
+              "2026-10-08T20:00:00+00:00",
+              "2026-10-09T04:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 1534,
+          "n_trades": 171,
+          "n_events": 65,
+          "n_events_expected": 65,
+          "sum_net_pnl": 0.0921197139618101,
+          "n_days": 1096,
+          "total_return": 0.47191894184599015,
+          "ann_return": 0.13739218129851283,
+          "ann_vol": 0.13429838043947565,
+          "sharpe": 1.0256462084224318,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        {
+          "k": 3,
+          "masked_events": [
+            [
+              "2025-02-03T04:00:00+00:00",
+              "2025-02-03T04:00:00+00:00"
+            ],
+            [
+              "2026-10-08T20:00:00+00:00",
+              "2026-10-09T04:00:00+00:00"
+            ],
+            [
+              "2025-12-01T20:00:00+00:00",
+              "2025-12-02T00:00:00+00:00"
+            ]
+          ],
+          "n_signals_blocked": 2374,
+          "n_trades": 169,
+          "n_events": 64,
+          "n_events_expected": 64,
+          "sum_net_pnl": 0.03878091168021645,
+          "n_days": 1096,
+          "total_return": 0.4138585046760772,
+          "ann_return": 0.12224989201533432,
+          "ann_vol": 0.13235205798911678,
+          "sharpe": 0.9375191777180518,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        }
+      ]
+    },
+    "verdict": {
+      "o2_sharpe_leave_top2": 0.44123210097799037,
+      "t3_sharpe_leave_top2": 1.0256462084224318,
+      "o2_below_floor": false,
+      "t3_below_floor": false,
+      "o2_floor": 0.25,
+      "t3_floor": 0.85,
+      "dependent": false,
+      "verdict": "未触发预登记失败判据：剔除 Top-2 后 O2 与 T3 的净夏普都仍在门槛之上"
+    }
+  },
+  "p0_03": {
+    "runs": {
+      "P1": {
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.5495834817374317,
+          "ann_return": 0.15703671848046064,
+          "ann_vol": 0.20082895528997405,
+          "sharpe": 0.8258644239155843,
+          "max_drawdown": -0.13909470856038775,
+          "max_drawdown_hourly": -0.1623607904517964
+        },
+        "pillar_pnl": {
+          "cta": 0.46813763815522413,
+          "carry": 0.08144584358220722,
+          "oi": null
+        }
+      },
+      "P1_09": {
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.5135500510156503,
+          "ann_return": 0.14800607290612766,
+          "ann_vol": 0.1996972624557034,
+          "sharpe": 0.7901892192854523,
+          "max_drawdown": -0.13916866438166864,
+          "max_drawdown_hourly": -0.16236079045179563
+        },
+        "pillar_pnl": {
+          "cta": 0.4320770690705777,
+          "carry": 0.08147298194507493,
+          "oi": null
+        }
+      },
+      "T2": {
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6842107521272145,
+          "ann_return": 0.18958813309170686,
+          "ann_vol": 0.20014747855147857,
+          "sharpe": 0.966553043030678,
+          "max_drawdown": -0.18145716374785947,
+          "max_drawdown_hourly": -0.20150027121549918
+        },
+        "pillar_pnl": {
+          "cta": 0.4974360841933123,
+          "carry": 0.0815765245041176,
+          "oi": 0.1051981434297806
+        }
+      },
+      "T2_PSVOL": {
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.8596605742139098,
+          "ann_return": 0.22950212423481964,
+          "ann_vol": 0.20191545358859847,
+          "sharpe": 1.123255361024309,
+          "max_drawdown": -0.18771763487792092,
+          "max_drawdown_hourly": -0.2076083626849563
+        },
+        "pillar_pnl": {
+          "cta": 0.5058312944617462,
+          "carry": 0.08210431081084232,
+          "oi": 0.27172496894133497
+        }
+      },
+      "T3": {
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6647627613572631,
+          "ann_return": 0.18499575966440163,
+          "ann_vol": 0.14725607292839513,
+          "sharpe": 1.2256180310582967,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        "pillar_pnl": {
+          "cta": 0.3175507454820153,
+          "carry": 0.08038091020653876,
+          "oi": 0.26683110566870694
+        }
+      }
+    },
+    "bridge": [
+      {
+        "from": "P1",
+        "to": "P1_09",
+        "config_changes": [
+          "cta.sizing.max_gross_leverage: 1.0 -> 0.9"
+        ],
+        "diff_sharpe": -0.035675204630132074,
+        "diff_ann_return": -0.009030645574332974,
+        "diff_max_drawdown": -7.395582128089107e-05,
+        "diff_max_drawdown_hourly": 7.771561172376096e-16
+      },
+      {
+        "from": "P1_09",
+        "to": "T2",
+        "config_changes": [
+          "data.metrics_panel_dir: <缺省> -> data/metrics_panel",
+          "oi_rev.engine.btc_symbol: <缺省> -> BTC/USDT:USDT",
+          "oi_rev.engine.initial_equity: <缺省> -> 1.0",
+          "oi_rev.engine.periods_per_year: <缺省> -> 365",
+          "oi_rev.engine.stale_hours: <缺省> -> 12",
+          "oi_rev.rules.allow_short: <缺省> -> False",
+          "oi_rev.rules.cooldown_bars: <缺省> -> 6",
+          "oi_rev.rules.dist_long: <缺省> -> -1.8",
+          "oi_rev.rules.dist_short: <缺省> -> 2.0",
+          "oi_rev.rules.funding_last_short: <缺省> -> 0.0001",
+          "oi_rev.rules.funding_rank_long: <缺省> -> 0.4",
+          "oi_rev.rules.funding_rank_short: <缺省> -> 0.85",
+          "oi_rev.rules.max_hold_bars: <缺省> -> 18",
+          "oi_rev.rules.max_positions: <缺省> -> 6",
+          "oi_rev.rules.oi_chg_long: <缺省> -> -0.05",
+          "oi_rev.rules.oi_chg_short: <缺省> -> 0.08",
+          "oi_rev.rules.stop_k_atr: <缺省> -> 2.5",
+          "oi_rev.rules.z_long: <缺省> -> -1.5",
+          "oi_rev.signals.atr_window: <缺省> -> 20",
+          "oi_rev.signals.bar_hours: <缺省> -> 4",
+          "oi_rev.signals.ema_span: <缺省> -> 20",
+          "oi_rev.signals.eps: <缺省> -> 1e-08",
+          "oi_rev.signals.min_bars_per_bar: <缺省> -> 3",
+          "oi_rev.signals.oi_ffill_limit: <缺省> -> 1",
+          "oi_rev.signals.rank_window: <缺省> -> 180",
+          "oi_rev.signals.wick_eps: <缺省> -> 1e-12",
+          "oi_rev.signals.wick_ratio: <缺省> -> 0.4",
+          "oi_rev.signals.z_eps: <缺省> -> 1e-09",
+          "oi_rev.signals.z_window: <缺省> -> 60",
+          "oi_rev.sizing.max_gross_leverage: <缺省> -> 0.6",
+          "oi_rev.sizing.max_single_weight: <缺省> -> 0.15",
+          "oi_rev.sizing.risk_per_trade: <缺省> -> 0.006",
+          "oi_rev.sizing.vol_lookback_days: <缺省> -> 20",
+          "oi_rev.sizing.vol_min_days: <缺省> -> 20",
+          "oi_rev.sizing.vol_scale_max: <缺省> -> 1.5",
+          "oi_rev.sizing.vol_scale_min: <缺省> -> 0.5",
+          "oi_rev.sizing.vol_target_ann: <缺省> -> 0.12",
+          "oi_rev.universe.adv_window_bars: <缺省> -> 720",
+          "oi_rev.universe.max_kline_missing: <缺省> -> 0.05",
+          "oi_rev.universe.max_metrics_missing: <缺省> -> 0.1",
+          "oi_rev.universe.min_adv_usd: <缺省> -> 50000000",
+          "oi_rev.universe.min_list_bars: <缺省> -> 4320",
+          "oi_rev.universe.missing_window_bars: <缺省> -> 720",
+          "oi_rev.universe.top_n: <缺省> -> 20"
+        ],
+        "diff_sharpe": 0.17636382374522575,
+        "diff_ann_return": 0.041582060185579195,
+        "diff_max_drawdown": -0.042288499366190835,
+        "diff_max_drawdown_hourly": -0.03913948076370355
+      },
+      {
+        "from": "T2",
+        "to": "T2_PSVOL",
+        "config_changes": [
+          "portfolio.s_vol_source: <缺省> -> pillar"
+        ],
+        "diff_sharpe": 0.156702317993631,
+        "diff_ann_return": 0.03991399114311278,
+        "diff_max_drawdown": -0.006260471130061451,
+        "diff_max_drawdown_hourly": -0.006108091469457122
+      },
+      {
+        "from": "T2_PSVOL",
+        "to": "T3",
+        "config_changes": [
+          "carry.rules.suspended_perp_pricing: <缺省> -> last_close",
+          "cta.rules.short_btc_ema_bars: <缺省> -> 120",
+          "cta.rules.short_btc_regime_gate: <缺省> -> False",
+          "cta.sizing.max_gross_leverage: 0.9 -> 0.75",
+          "cta.sizing.risk_per_trade: 0.008 -> 0.005",
+          "cta.sizing.vol_target_ann: 0.18 -> 0.1",
+          "oi_rev.sizing.max_gross_leverage: 0.6 -> 0.9",
+          "oi_rev.sizing.max_single_weight: 0.15 -> 0.18",
+          "oi_rev.sizing.risk_per_trade: 0.006 -> 0.008",
+          "oi_rev.sizing.vol_target_ann: 0.12 -> 0.1"
+        ],
+        "diff_sharpe": 0.10236267003398769,
+        "diff_ann_return": -0.04450636457041801,
+        "diff_max_drawdown": 0.03912495060860843,
+        "diff_max_drawdown_hourly": 0.0419883404395891
+      }
+    ]
+  },
+  "p0_04": {
+    "p1": {
+      "max_drawdown_hourly": -0.1623607904517964,
+      "peak_time": "2026-08-22T04:00:00+00:00",
+      "peak_equity": 1.620619011701761,
+      "trough_time": "2026-11-09T15:00:00+00:00",
+      "trough_equity": 1.357494027940654,
+      "recovery_time": null,
+      "peak_to_trough_hours": 1907,
+      "peak_to_trough_days": 79.45833333333333,
+      "recovery_hours": null,
+      "recovery_days": null,
+      "worst_hour": {
+        "time": "2026-08-22T05:00:00+00:00",
+        "return": -0.036404704733744686
+      },
+      "worst_24h": {
+        "start_time": "2024-03-05T02:00:00+00:00",
+        "end_time": "2024-03-06T01:00:00+00:00",
+        "return": -0.0689659530448643
+      },
+      "max_drawdown_daily": -0.13909470856038775,
+      "pillar_pnl": {
+        "cta": -0.26278105706221755,
+        "carry": -0.0003439266988875207
+      },
+      "equity_change": -0.26312498376110693,
+      "identity_error": 1.887379141862766e-15,
+      "pillar_share": {
+        "cta": 0.9986929150779478,
+        "carry": 0.001307084922045161
+      },
+      "margin_ratio_trough": 1.5036683936193598,
+      "margin_ratio_min_in_drawdown": 1.1751531929823846,
+      "margin_ratio_min_full": 0.41535691071637804,
+      "margin_guard_hours_in_drawdown": 0,
+      "hourly_identity_error": 0.0
+    },
+    "t2": {
+      "max_drawdown_hourly": -0.20150027121549918,
+      "peak_time": "2024-03-05T01:00:00+00:00",
+      "peak_equity": 1.2943596864473745,
+      "trough_time": "2024-06-16T22:00:00+00:00",
+      "trough_equity": 1.03354585857782,
+      "recovery_time": "2024-08-05T06:00:00+00:00",
+      "peak_to_trough_hours": 2493,
+      "peak_to_trough_days": 103.875,
+      "recovery_hours": 1184,
+      "recovery_days": 49.333333333333336,
+      "worst_hour": {
+        "time": "2026-08-22T05:00:00+00:00",
+        "return": -0.036434371521207654
+      },
+      "worst_24h": {
+        "start_time": "2024-03-05T02:00:00+00:00",
+        "end_time": "2024-03-06T01:00:00+00:00",
+        "return": -0.06900025845866797
+      },
+      "max_drawdown_daily": -0.18145716374785947,
+      "pillar_pnl": {
+        "cta": -0.21174668547926825,
+        "carry": 0.032574881664600784,
+        "oi": -0.08164202405488487
+      },
+      "equity_change": -0.2608138278695544,
+      "identity_error": 2.1094237467877974e-15,
+      "pillar_share": {
+        "cta": 0.8118690914853371,
+        "carry": -0.12489706520044272,
+        "oi": 0.3130279737150976
+      },
+      "margin_ratio_trough": 1.5052362803289678,
+      "margin_ratio_min_in_drawdown": 0.45063247564843145,
+      "margin_ratio_min_full": 0.41535691071637804,
+      "margin_guard_hours_in_drawdown": 0,
+      "hourly_identity_error": 0.0
+    },
+    "t3": {
+      "max_drawdown_hourly": -0.1656200222453672,
+      "peak_time": "2024-03-05T01:00:00+00:00",
+      "peak_equity": 1.1967541158648174,
+      "trough_time": "2024-06-18T13:00:00+00:00",
+      "trough_equity": 0.9985476725730515,
+      "recovery_time": "2024-11-12T06:00:00+00:00",
+      "peak_to_trough_hours": 2532,
+      "peak_to_trough_days": 105.5,
+      "recovery_hours": 3521,
+      "recovery_days": 146.70833333333334,
+      "worst_hour": {
+        "time": "2024-04-13T19:00:00+00:00",
+        "return": -0.03576284668246332
+      },
+      "worst_24h": {
+        "start_time": "2024-04-13T00:00:00+00:00",
+        "end_time": "2024-04-13T23:00:00+00:00",
+        "return": -0.05910845726530367
+      },
+      "max_drawdown_daily": -0.1485926842693125,
+      "pillar_pnl": {
+        "cta": -0.10617391187830516,
+        "carry": 0.03235659536973774,
+        "oi": -0.12438912678319915
+      },
+      "equity_change": -0.19820644329176584,
+      "identity_error": 7.216449660063518e-16,
+      "pillar_share": {
+        "cta": 0.5356733621520768,
+        "carry": -0.16324694007100396,
+        "oi": 0.6275735779189308
+      },
+      "margin_ratio_trough": 0.6041575373356628,
+      "margin_ratio_min_in_drawdown": 0.42461211167049867,
+      "margin_ratio_min_full": 0.42461211167049867,
+      "margin_guard_hours_in_drawdown": 0,
+      "hourly_identity_error": 0.0
+    },
+    "t4": {
+      "max_drawdown_hourly": -0.16746014867440995,
+      "peak_time": "2024-03-05T01:00:00+00:00",
+      "peak_equity": 1.2202061820950734,
+      "trough_time": "2024-06-16T22:00:00+00:00",
+      "trough_equity": 1.0158702734279983,
+      "recovery_time": "2024-11-13T15:00:00+00:00",
+      "peak_to_trough_hours": 2493,
+      "peak_to_trough_days": 103.875,
+      "recovery_hours": 3593,
+      "recovery_days": 149.70833333333334,
+      "worst_hour": {
+        "time": "2024-04-13T19:00:00+00:00",
+        "return": -0.03631170592506383
+      },
+      "worst_24h": {
+        "start_time": "2024-04-13T00:00:00+00:00",
+        "end_time": "2024-04-13T23:00:00+00:00",
+        "return": -0.07062410266221719
+      },
+      "max_drawdown_daily": -0.15384410218388234,
+      "pillar_pnl": {
+        "cta": -0.116672638320098,
+        "carry": 0.029233076243817064,
+        "oi": -0.11689634659079237
+      },
+      "equity_change": -0.20433590866707507,
+      "identity_error": 1.7763568394002505e-15,
+      "pillar_share": {
+        "cta": 0.5709845082109037,
+        "carry": -0.14306382287141992,
+        "oi": 0.5720793146605075
+      },
+      "margin_ratio_trough": 0.8312754850772055,
+      "margin_ratio_min_in_drawdown": 0.47094147925291036,
+      "margin_ratio_min_full": 0.2853742303153336,
+      "margin_guard_hours_in_drawdown": 0,
+      "hourly_identity_error": 0.0
+    },
+    "t5": {
+      "max_drawdown_hourly": -0.15742891258793135,
+      "peak_time": "2024-03-05T01:00:00+00:00",
+      "peak_equity": 1.2430680789557988,
+      "trough_time": "2024-06-18T13:00:00+00:00",
+      "trough_equity": 1.0473732230130186,
+      "recovery_time": "2024-11-13T15:00:00+00:00",
+      "peak_to_trough_hours": 2532,
+      "peak_to_trough_days": 105.5,
+      "recovery_hours": 3554,
+      "recovery_days": 148.08333333333334,
+      "worst_hour": {
+        "time": "2024-04-13T19:00:00+00:00",
+        "return": -0.04393917131703373
+      },
+      "worst_24h": {
+        "start_time": "2024-04-13T00:00:00+00:00",
+        "end_time": "2024-04-13T23:00:00+00:00",
+        "return": -0.08388438433534184
+      },
+      "max_drawdown_daily": -0.12391082431706735,
+      "pillar_pnl": {
+        "cta": -0.07948565367331442,
+        "carry": 0.02954532901896973,
+        "oi": -0.14575453128843674
+      },
+      "equity_change": -0.19569485594278024,
+      "identity_error": 1.1934897514720433e-15,
+      "pillar_share": {
+        "cta": 0.4061714003180311,
+        "carry": -0.15097652350968577,
+        "oi": 0.7448051231916607
+      },
+      "margin_ratio_trough": 0.4770777202882741,
+      "margin_ratio_min_in_drawdown": 0.46109414860228454,
+      "margin_ratio_min_full": 0.2984430422260746,
+      "margin_guard_hours_in_drawdown": 0,
+      "hourly_identity_error": 0.0
+    }
+  },
+  "micro_events": {
+    "o2": {
+      "label": "O2",
+      "n_trades": 183,
+      "n_events": 67,
+      "sum_net_pnl": 0.20441145380497974,
+      "top2_share_of_net": 0.5001415127293773,
+      "sharpe": 0.7668449729110306,
+      "max_drawdown": -0.08305625744772693,
+      "max_drawdown_hourly": -0.1018493816396644,
+      "leave_top2": {
+        "n_events": 65,
+        "n_trades": 171,
+        "sharpe": 0.44123210097799037,
+        "max_drawdown": -0.08305625744772693,
+        "max_drawdown_hourly": -0.1018493816396644
+      }
+    },
+    "m1": {
+      "label": "M1",
+      "n_trades": 54,
+      "n_events": 27,
+      "sum_net_pnl": 0.027452775295732975,
+      "top2_share_of_net": 1.6409532945714185,
+      "sharpe": 0.260425585447465,
+      "max_drawdown": -0.030954199410118788,
+      "max_drawdown_hourly": -0.03601105014540451,
+      "leave_top2": {
+        "n_events": 25,
+        "n_trades": 50,
+        "sharpe": -0.15479282692488952,
+        "max_drawdown": -0.055559373231726106,
+        "max_drawdown_hourly": -0.0578489257009106
+      }
+    },
+    "m2": {
+      "label": "M2",
+      "n_trades": 124,
+      "n_events": 45,
+      "sum_net_pnl": 0.0873540987167303,
+      "top2_share_of_net": 1.1291167299200888,
+      "sharpe": 0.44800595330306514,
+      "max_drawdown": -0.07060647340927662,
+      "max_drawdown_hourly": -0.07855154274390663,
+      "leave_top2": {
+        "n_events": 43,
+        "n_trades": 112,
+        "sharpe": -0.045597996226795286,
+        "max_drawdown": -0.08307693022368345,
+        "max_drawdown_hourly": -0.09165878540413042
+      }
+    }
+  },
+  "elapsed_sec": 280.1136669999978
+}

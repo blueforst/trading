@@ -1,0 +1,99 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段八受控实验 M1：p8_oirev_m1_btc_eth_timing
+# 构成：纯大盘择时——每个 4H 决策点先数当月 Top 20 币池内满足机制 A 全部条件的合约数 flush_breadth_t
+#       （只看信号，不论是否已持仓、是否在冷静期）；>= 2 时本决策点不在山寨币上开仓，改为向择时名单
+#       BTC / ETH 发开仓指令（各自用自己这根柱的 ATR20 定仓与硬止损、EMA20 止盈、72h 时间止损、同向冷静期，
+#       单币权重上限 0.30，总名义杠杆上限 0.90 不变）；不足 2 时本决策点不开任何新仓
+#       （docs/PHASE8_AUDIT_AND_MICRO_SPEC.md 2.2，实验组二 #08）。
+# 相对 O2（configs/oi_rev/p6_oirev_o2_long_only.yaml）只多四项规则常数：
+#   rules.timing_mode = btc_eth_breadth、timing_symbols、timing_min_breadth = 2、timing_max_single_weight = 0.30；
+#   币池、机制 A / B 的判定常数、定仓与成本与 O2 逐字相同（tests/test_phase8_audit_micro.py 核对）。
+# 核心检验问题：出清是「大盘级」事件时，把仓位放在 BTC / ETH 上能否保住 O2 的收益来源而避开山寨币的个体风险？
+#   预登记裁决（规格书）：M1 在净夏普与「剔除 Top-2 事件后的夏普」上都追平或超过 O2 → 支柱 C 的本质是大盘去杠杆择时，
+#   后续切换为 BTC/ETH 择时腿。规格书只给了「追平或超过」一种裁决；两项只满足其一记「证据不足」、都不满足记「停止」
+#   是运行前定下的工程口径（见 reports/portfolio/phase8_micro_audit/comparison.md 的口径说明）。
+# 全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 运行：uv run python scripts/run_phase6_oirev.py --config configs/oi_rev/p8_oirev_m1_btc_eth_timing.yaml --run-id p8_oirev_m1_btc_eth_timing
+# ==============================================================================
+
+run:
+  name: p8_oirev_m1_btc_eth_timing
+  seed: 42
+  output_dir: outputs            # 全部明细（逐小时账本、逐笔交易、波动率缩放历史、月度币池、4H 信号表），不入库
+  reports_dir: reports/oi_rev    # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 输出单币利润集中度审计
+
+data:
+  perp_panel_dir: data/panel     # 全市场永续面板（按 year/month 分区的 Parquet）
+  metrics_panel_dir: data/metrics_panel  # 永续 metrics 1H 面板（scripts/build_metrics.py）
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作指标与 30 日 ADV 预热，不计入绩效
+  end: "2026-11-30 23:00:00"     # 面板读取终点（含）
+  oos_start: "2023-12-01"        # 历史研究对照窗（P0-05：已被前七阶段反复检视，不再视为未见样本外）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成面板起点到样本外起点的预热天数（覆盖 180 天上市门槛）
+  btc_symbol: BTC/USDT:USDT      # 绩效里的 BTC beta / 相关系数参照
+  periods_per_year: 365
+
+universe:                        # 月度 Top 20 成熟币币池（与 O2 逐字相同；M1 只用它数同步出清广度，不在币池内开仓）
+  min_list_bars: 4320            # 永续上市满 180 天
+  adv_window_bars: 720           # 30 天
+  min_adv_usd: 50000000          # 过去 30 天日均成交额 ≥ 5000 万
+  top_n: 20
+  missing_window_bars: 720       # 缺线率窗口：过去 720 小时（30 天）
+  max_kline_missing: 0.05        # 1H K 线缺线率 ≤ 5%
+  max_metrics_missing: 0.10      # 1H metrics（oi_contracts > 0）缺线率 ≤ 10%
+
+signals:                         # 4H 因果特征（与 O2 逐字相同；择时名单的合约同样计算）
+  bar_hours: 4
+  min_bars_per_bar: 3
+  ema_span: 20
+  atr_window: 20
+  oi_ffill_limit: 1              # metrics 缺失时最多沿用前一根 4H 柱的值（严禁前向填充超过 1 根 4H 柱）
+  z_window: 60
+  z_eps: 1.0e-9
+  rank_window: 180
+  wick_ratio: 0.40
+  wick_eps: 1.0e-12
+  eps: 1.0e-8
+
+rules:                           # 入场 / 离场 / 风控（与 O2 只差末尾四项阶段八常数）
+  allow_short: false             # 机制 B 的常数保留锁定值（纯大盘择时不开空）
+  dist_long: -1.80               # 机制 A：dist_ema20_atr <= -1.80
+  oi_chg_long: -0.05             #         且 oi_chg_12h <= -5%
+  z_long: -1.50                  #         且 oi_chg_12h_z <= -1.50
+  funding_rank_long: 0.40        #         且 funding_pct_rank_180 <= 0.40
+  dist_short: 2.00               # 机制 B 的常数保留锁定值（allow_short = false 时不参与判定）
+  oi_chg_short: 0.08
+  funding_rank_short: 0.85
+  funding_last_short: 0.0001
+  stop_k_atr: 2.5                # 硬止损：成交价 ∓ 2.5 × 信号柱 ATR20，逐小时 low / high 检查，跳空按更差开盘价
+  max_hold_bars: 18              # 时间止损：持仓满 18 根 4H 柱（72 小时）
+  cooldown_bars: 6               # 硬止损后同币同向冷静 6 根 4H 柱（24 小时）
+  max_positions: 6               # 最多同时持有 6 个仓位（择时名单只有 2 个合约）
+  timing_mode: btc_eth_breadth   # 阶段八：纯大盘择时（O2 缺省即 per_coin）
+  timing_symbols: [BTC/USDT:USDT, ETH/USDT:USDT]  # 同步出清达标后只在这两个合约上开多
+  timing_min_breadth: 2          # 当月币池内满足机制 A 的合约数 >= 2 才触发
+  timing_max_single_weight: 0.30 # 择时开仓的单币权重上限（O2 的 max_single_weight = 0.15 只用于逐币模式）
+
+sizing:                          # 定仓与杠杆（与 O2 逐字相同）
+  risk_per_trade: 0.006          # 单笔风险预算 0.6% 权益
+  max_single_weight: 0.15        # 逐币模式的单币上限（btc_eth_breadth 模式下换用 timing_max_single_weight）
+  vol_target_ann: 0.12           # 因果组合波动率缩放：目标年化波动 12%
+  vol_lookback_days: 20          # 最近 20 个完整日的日收益
+  vol_min_days: 20               # 完整日不足 20 天时缩放因子取 1.0（与 CTA 的 vol_min_days 相同）
+  vol_scale_min: 0.5
+  vol_scale_max: 1.5
+  max_gross_leverage: 0.90       # 总名义杠杆上限（与单支柱 O1 / O2 相同）
+
+engine:                          # （与 O2 逐字相同）
+  stale_hours: 12                # 连续缺失超过 12 根 1H K 线 → 按最后有效收盘价强平
+  initial_equity: 1.0
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+cost:                            # （与 O2 逐字相同）
+  fee_one_way: 0.0008            # 基准档：永续单边 0.08%（常规调仓与紧急平仓同档）
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]  # 压力测试：永续 0.05% / 0.08% / 0.10% / 0.15%
+  maker:                         # 小资金 Maker 调仓专项档（规格书第 5 节）
+    fee_one_way: 0.0003          # 常规调仓（开仓 / 止盈 / 时间止损）永续单边 0.03%
+    fee_taker_one_way: 0.0008    # 硬止损 / 缺线强平等紧急平仓 0.08%（Taker）
