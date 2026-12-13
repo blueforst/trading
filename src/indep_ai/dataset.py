@@ -21,6 +21,14 @@
 （多头在正费率下付息，所以减去资金费）。``t`` 或 ``t + 24h`` 的 K 线无效时标签为 NaN，只从拟合 / 验证样本里剔除；
 **测试段交易回放不因标签缺失剔除标的**。资金费只在结算小时的 K 线有效时计入（与回测引擎同一规则）。
 
+训练目标的口径 ``window.label_mode``（阶段十新增，默认 ``absolute``；docs/PHASE10_AI_R15_SPEC.md 1.1）
+----------------------------------------------------------------------------------------
+* ``absolute``：阶段九原口径，训练与早停直接用 ``y``；
+* ``cs_residual``：在每个 4H 决策时点 ``t`` 内部，对当月币池中全部有有效标签的合约 ``S_t``（``|S_t| >= 2``，否则该时点全部记 NaN）
+  做单时间戳横截面去均值 ``y_res = y - mean(y over S_t)``；训练与早停用截断到 ``±label_clip`` 的残差，样本外诊断（RankIC / RMSE）
+  与逐小时交易账本仍用未截断的真实价格与真实资金费率。残差只由同一时刻 ``t`` 的币池成员算出，绝不跨时间戳汇总。
+  ``SampleTable.y`` 始终是绝对标签，残差放在 ``SampleTable.y_residual``，拟合 / 早停取 :attr:`SampleTable.y_fit`。
+
 12 折严格 Purged 滚动切分
 ------------------------
 每 3 个自然月一折；第 k 折的测试段 ``[T_test, T_end]``，验证段 ``[T_test - 30 天, T_test - 24h]``，拟合段从固定的
@@ -55,6 +63,9 @@ TABLE_FEATURES: tuple[str, ...] = (
     "pos_in_168h",
 )
 N_FEATURES = len(TABLE_FEATURES)
+LABEL_ABSOLUTE, LABEL_RESIDUAL = "absolute", "cs_residual"  # window.label_mode
+LABEL_MODES: tuple[str, ...] = (LABEL_ABSOLUTE, LABEL_RESIDUAL)
+MIN_CS_MEMBERS = 2  # 单时间戳去均值（标签或预测）要求的最少成员数，不足时该时点不参与
 SPLIT_NONE, SPLIT_FIT, SPLIT_VAL, SPLIT_TEST = 0, 1, 2, 3
 SPLIT_NAMES: dict[int, str] = {SPLIT_NONE: "none", SPLIT_FIT: "fit", SPLIT_VAL: "val", SPLIT_TEST: "test"}
 
@@ -81,8 +92,11 @@ class WindowParams:
     table_clip: float = 5.0
     mom_eps: float = 1e-6
     pos_eps: float = 1e-8
+    label_mode: str = LABEL_ABSOLUTE
 
     def __post_init__(self) -> None:
+        if self.label_mode not in LABEL_MODES:
+            raise ValueError(f"label_mode 只能是 {LABEL_MODES} 之一，得到 {self.label_mode!r}")
         if self.window_bars < 2 or not 1 <= self.min_valid_bars <= self.window_bars:
             raise ValueError("需要 window_bars >= 2 且 1 <= min_valid_bars <= window_bars")
         if self.decision_hours < 1 or 24 % self.decision_hours:
@@ -188,10 +202,16 @@ class SampleTable:
     sigma_day: np.ndarray  # [n] 过去 72h 已实现波动折算的日波动（未截断；不合格样本为 NaN）
     seq: np.ndarray  # [n, 6, L] float32：未标准化的原始序列通道（不合格样本全 0）
     tab: np.ndarray  # [n, 28] float64：同源表格特征（不合格样本全 NaN）
+    y_residual: np.ndarray | None = None  # [n] 或 None：cs_residual 标签（单时间戳去均值；absolute 模式为 None）
 
     @property
     def n(self) -> int:
         return int(self.hour_idx.size)
+
+    @property
+    def y_fit(self) -> np.ndarray:
+        """拟合 / 早停用的训练目标：``absolute`` 模式就是 ``y`` 本身，``cs_residual`` 模式是残差标签。"""
+        return self.y if self.y_residual is None else self.y_residual
 
     def time_of(self, row: int) -> datetime:
         return self.start + int(self.hour_idx[row]) * HOUR
@@ -326,10 +346,35 @@ def forward_labels(dense: DensePanel, sym: np.ndarray, hour: np.ndarray, hold_ho
     return np.where(ok, exit_ / entry - 1.0 - funding, np.nan)
 
 
+def residual_labels(hour_idx: np.ndarray, y: np.ndarray, min_members: int = MIN_CS_MEMBERS) -> np.ndarray:
+    """``cs_residual`` 标签（规格书 1.1）：同一决策时点内对全部有效标签去均值，``y_res = y - fsum(y over S_t) / |S_t|``。
+
+    行须按决策时点升序排列（同一时点的合约相邻）。某个时点的有效标签不足 ``min_members`` 个时，该时点全部记 NaN；
+    标签本来缺失（不合格样本、``t`` 或 ``t + 24h`` 缺线）的行同样是 NaN。只用同一时刻 ``t`` 的成员，绝不跨时间戳汇总。
+    """
+    hour_idx, y = np.asarray(hour_idx), np.asarray(y, dtype=np.float64)
+    if hour_idx.ndim != 1 or y.shape != hour_idx.shape:
+        raise ValueError("hour_idx 必须是一维数组，且与 y 同形")
+    if hour_idx.size and np.any(hour_idx[1:] < hour_idx[:-1]):
+        raise ValueError("样本必须按决策时点升序排列（同一时点的合约相邻）")
+    out = np.full(y.shape, np.nan)
+    if not hour_idx.size:
+        return out
+    edges = np.flatnonzero(np.diff(hour_idx)) + 1
+    for start, stop in zip(np.concatenate(([0], edges)), np.concatenate((edges, [hour_idx.size])), strict=True):
+        block = y[start:stop]
+        members = np.flatnonzero(np.isfinite(block))
+        if members.size < min_members:
+            continue
+        mean = math.fsum(block[members]) / members.size
+        out[start + members] = block[members] - mean
+    return out
+
+
 def build_samples(
     dense: DensePanel, pools: dict[datetime, list[str]], first: datetime, last: datetime, params: WindowParams
 ) -> SampleTable:
-    """``[first, last]`` 内全部候选样本的特征、标签与入窗资格。"""
+    """``[first, last]`` 内全部候选样本的特征、标签与入窗资格。``cs_residual`` 模式另算残差标签 ``y_residual``（``y`` 仍是绝对标签）。"""
     sym, hour, month, stamps = candidate_pairs(dense, pools, first, last, params.decision_hours)
     n, length = sym.size, params.window_bars
     full = hour >= length
@@ -347,9 +392,10 @@ def build_samples(
     if rows.size:
         seq[rows], tab[rows], sigma[rows] = window_features(dense, sym[rows], hour[rows], params)
         y[rows] = forward_labels(dense, sym[rows], hour[rows], params.hold_hours)
+    residual = residual_labels(hour, y) if params.label_mode == LABEL_RESIDUAL else None
     return SampleTable(
         symbols=dense.symbols, start=dense.start, month_starts=stamps, symbol_idx=sym.astype(np.int32), hour_idx=hour,
-        month_idx=month, n_valid=n_valid, eligible=eligible, y=y, sigma_day=sigma, seq=seq, tab=tab,
+        month_idx=month, n_valid=n_valid, eligible=eligible, y=y, sigma_day=sigma, seq=seq, tab=tab, y_residual=residual,
     )
 
 
@@ -372,9 +418,9 @@ def split_codes(table: SampleTable, folds: list[Fold]) -> np.ndarray:
 
 
 def split_indices(table: SampleTable, codes: np.ndarray, fold: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """第 ``fold`` 折的 ``(fit, val, test)`` 行下标：拟合 / 验证只收标签有效的入窗样本，测试段收全部入窗样本（标签可缺）。"""
+    """第 ``fold`` 折的 ``(fit, val, test)`` 行下标：拟合 / 验证只收训练目标有效（``y_fit`` 有限）的入窗样本，测试段收全部入窗样本（标签可缺）。"""
     column = codes[:, fold]
-    labeled = table.eligible & np.isfinite(table.y)
+    labeled = table.eligible & np.isfinite(table.y_fit)
     return (
         np.flatnonzero((column == SPLIT_FIT) & labeled),
         np.flatnonzero((column == SPLIT_VAL) & labeled),
@@ -455,7 +501,9 @@ def sample_inventory(
 
     * 币池空位按「分区时点 ∪ 隔离带时点」统计；「24h 跨界隔离」是隔离带 ``(分区末, 下一分区起点)`` 里的全部币种窗口
       （只有拟合 / 验证段有，测试段恒为 0）；
-    * 测试段不因标签缺失剔除标的，「标签缺失」在测试段恒为 0；
+    * 测试段不因标签缺失剔除标的，「标签缺失」在测试段恒为 0；拟合 / 验证段的「实际使用」按训练目标
+      :attr:`SampleTable.y_fit` 是否有效来数（``cs_residual`` 模式下，单时间戳成员不足 2 个的时点整体记「标签缺失」，
+      与 :func:`split_indices` 同一口径）；
     * ``identity_error`` 是恒等式两边的差，按构造恒为 0（不为 0 说明样本表没有覆盖全部决策时点，直接报错）。
 
     ``table`` 须覆盖 ``[fit_start, oos_end]`` 内的全部决策时点。
@@ -483,7 +531,7 @@ def sample_inventory(
         month = np.searchsorted(starts, np.concatenate([grid, gap]), side="right") - 1
         rows = (hour >= first) & (hour <= last)
         eligible = rows & table.eligible
-        used = eligible if keep_unlabeled else eligible & np.isfinite(table.y)
+        used = eligible if keep_unlabeled else eligible & np.isfinite(table.y_fit)
         in_split = month[: grid.size]
         out: dict = {
             "start": low.isoformat(), "end": high.isoformat(), "n_clock": int(grid.size),
@@ -492,7 +540,7 @@ def sample_inventory(
             "pool_slots": int(members[in_split].sum()),
             **{key: int(values[month].sum()) for key, values in shortfall.items()},
             "removed_window_invalid": int((rows & ~table.eligible).sum()),
-            "removed_label_missing": 0 if keep_unlabeled else int((eligible & ~np.isfinite(table.y)).sum()),
+            "removed_label_missing": 0 if keep_unlabeled else int((eligible & ~np.isfinite(table.y_fit)).sum()),
             "n_sections": int(np.unique(hour[used]).size), "n_windows": int(used.sum()),
             "n_purge_clock": int(gap.size),
             "removed_purge": int(((hour >= gap[0]) & (hour <= gap[-1])).sum()) if gap.size else 0,
@@ -535,8 +583,8 @@ def _weighted_pool_avg(rows: list[dict], name: str) -> float | None:
     return slots / clocks if clocks else None
 
 __all__ = [
-    "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS", "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL",
-    "TABLE_FEATURES", "Fold", "FoldParams", "SampleTable", "TableScaler", "WindowParams", "build_folds", "build_samples",
-    "candidate_pairs", "fold_row", "forward_labels", "sample_inventory", "split_codes", "split_indices", "seq_statistics",
-    "standardize_seq", "window_features",
+    "LABEL_ABSOLUTE", "LABEL_MODES", "LABEL_RESIDUAL", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT",
+    "SPLIT_KEYS", "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "Fold", "FoldParams", "SampleTable",
+    "TableScaler", "WindowParams", "build_folds", "build_samples", "candidate_pairs", "fold_row", "forward_labels", "residual_labels",
+    "sample_inventory", "split_codes", "split_indices", "seq_statistics", "standardize_seq", "window_features",
 ]

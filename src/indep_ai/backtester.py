@@ -42,10 +42,29 @@ sqrt(24), 0.01, 0.30)``：
 2. 「维持」= 不发指令：仓位不随行情或权益变化再平衡，下一次调仓只发生在开 / 反手 / 平仓或 ``w_base`` 越出防抖死区时；
 3. 杠杆上限约束的是**决策时点的目标权重之和**；持仓不调仓时，盯市名义杠杆会随行情漂移（另报 ``max_mtm_leverage``）；
 4. 6 相位日频敏感性重放只把决策点限制在每天固定的一个 UTC 小时，其余规则、预测与成本完全不变。
+
+阶段十 Round 1.5 交易映射修复（docs/PHASE10_AI_R15_SPEC.md 1.2 ~ 1.5；4 个开关默认关闭）
+--------------------------------------------------------------------------------------
+开关全关时本模块与阶段九逐字节一致（:attr:`TradingRules.phase10` 为 False，走上面的原代码路径）。任一开关开启后，每个决策点
+的目标权重按固定顺序经 :func:`map_targets` 流水线得到（全纯函数，零参数搜索）：
+
+1. **状态机输出初始目标权重**：``signal_mode: cs_demean`` 先在同一决策时点的币池内对有效预测去均值（成员 ``|V_t| < 2`` 时
+   当期不进入状态机、持仓顺延）；``weight_state_mode: mtm`` 让状态机读入各持仓的真实盯市权重 ``qty × last_price / E_dec``
+   （``target`` 读上一次决策留下的目标权重）；
+2. **净敞口硬约束** ``net_exposure_cap``：净多（净空）超过上限时只把多头（空头）目标等比乘到恰好达标，另一侧不动、不翻转符号；
+3. **组合级因果波动率缩放** ``portfolio_vol_target_ann``：只用截至 ``t`` 已闭合的最近 ``portfolio_vol_lookback_days`` 个自然日
+   （UTC 23:00 日权益）的组合自身日收益，``s_vol = clip(target / (std × sqrt(365)), scale_min, scale_max)``，全部目标权重乘以
+   ``s_vol``（不足 ``min_days`` 天或波动近零时 ``s_vol = 1``）；
+4. **总名义杠杆硬上限**：``Σ |w| > max_gross_leverage`` 时等比缩到上限。
+
+映射开启后目标权重是**被执行**的：状态机给出开 / 反手 / 平 / 调仓的合约与退池合约照常发指令；其余已有持仓（维持，或本期没有
+有效预测）的最终目标权重与当前权重（``mtm``：盯市权重；``target``：状态机目标权重）之差超过 ``rebalance_deadband`` 时发
+``resize``。``decision_hours: 24`` 时主回测每天只在 00:00 UTC 决策一次（6 相位敏感性仍按每天固定的一个 UTC 小时决策）。
 """
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -57,6 +76,17 @@ from ..judge import metrics as mt
 from .universe import DensePanel
 
 OPEN, REVERSE, EXIT, EXIT_POOL, RESIZE, HOLD, STAY = "open", "reverse", "exit", "exit_pool", "resize", "hold", "stay"
+KEPT = "kept"  # 阶段十：本期没有有效预测、也没有退池的已有持仓（权重照账面值进入缩放流水线）
+RAW, CS_DEMEAN = "raw", "cs_demean"  # trading.signal_mode
+TARGET, MTM = "target", "mtm"  # trading.weight_state_mode
+SIGNAL_MODES: tuple[str, ...] = (RAW, CS_DEMEAN)
+WEIGHT_STATE_MODES: tuple[str, ...] = (TARGET, MTM)
+ACTIONS: tuple[str, ...] = (OPEN, REVERSE, EXIT, EXIT_POOL, RESIZE)  # 状态机 / 退池给出、必然发指令的动作
+PHASE10_TRADING_KEYS: tuple[str, ...] = (  # 阶段十新增的 trading 键（默认值 = 阶段九原行为）
+    "signal_mode", "weight_state_mode", "net_exposure_cap", "portfolio_vol_target_ann", "portfolio_vol_lookback_days",
+    "portfolio_vol_min_days", "portfolio_vol_scale_min", "portfolio_vol_scale_max",
+)
+VOL_FLOOR = 1e-8  # 年化已实现波动率不超过它时视为零
 PHASE_HOURS: tuple[int, ...] = (0, 4, 8, 12, 16, 20)
 MAKER = "maker"
 
@@ -76,6 +106,15 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段十 Round 1.5 交易映射修复（默认关闭 = 阶段九原行为，docs/PHASE10_AI_R15_SPEC.md 1.2 ~ 1.5）----
+    signal_mode: str = RAW
+    weight_state_mode: str = TARGET
+    net_exposure_cap: float | None = None
+    portfolio_vol_target_ann: float | None = None
+    portfolio_vol_lookback_days: int = 20
+    portfolio_vol_min_days: int = 15
+    portfolio_vol_scale_min: float = 0.25
+    portfolio_vol_scale_max: float = 1.00
 
     def __post_init__(self) -> None:
         if min(self.entry_thresh, self.exit_thresh, self.rebalance_deadband, self.target_vol_ann, self.n_eff) <= 0:
@@ -88,6 +127,26 @@ class TradingRules:
             raise ValueError("权重上限、杠杆上限与初始权益必须 > 0")
         if self.stale_hours < 1 or self.decision_hours < 1 or 24 % self.decision_hours:
             raise ValueError("stale_hours 必须 >= 1，decision_hours 必须能整除 24 小时")
+        if self.signal_mode not in SIGNAL_MODES:
+            raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
+        if self.weight_state_mode not in WEIGHT_STATE_MODES:
+            raise ValueError(f"weight_state_mode 只能是 {WEIGHT_STATE_MODES} 之一，得到 {self.weight_state_mode!r}")
+        if self.net_exposure_cap is not None and not 0.0 < self.net_exposure_cap <= self.max_gross_leverage:
+            raise ValueError("net_exposure_cap 必须落在 (0, max_gross_leverage] 内或为 null")
+        if self.portfolio_vol_target_ann is not None and self.portfolio_vol_target_ann <= 0:
+            raise ValueError("portfolio_vol_target_ann 必须 > 0 或为 null")
+        if self.portfolio_vol_lookback_days < 1 or not 1 <= self.portfolio_vol_min_days <= self.portfolio_vol_lookback_days:
+            raise ValueError("需要 portfolio_vol_lookback_days >= 1 且 1 <= portfolio_vol_min_days <= portfolio_vol_lookback_days")
+        if not 0.0 < self.portfolio_vol_scale_min <= self.portfolio_vol_scale_max:
+            raise ValueError("需要 0 < portfolio_vol_scale_min <= portfolio_vol_scale_max")
+
+    @property
+    def phase10(self) -> bool:
+        """任一阶段十映射开关开启（预测去均值 / 盯市权重状态 / 净敞口上限 / 组合波动缩放）；全关时走阶段九的原代码路径。"""
+        return (
+            self.signal_mode != RAW or self.weight_state_mode != TARGET or self.net_exposure_cap is not None
+            or self.portfolio_vol_target_ann is not None
+        )
 
 
 @dataclass(frozen=True)
@@ -145,6 +204,111 @@ def leverage_scale(weights: dict[int, float], cap: float) -> float:
     return min(1.0, cap / gross) if gross > 0.0 else 1.0
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十交易映射流水线（纯函数；规格书 1.2、1.4、1.5）
+# --------------------------------------------------------------------------------------
+def gross_and_net(weights: Mapping[int, float]) -> tuple[float, float]:
+    """``(Σ|w|, L − S)``：总名义杠杆与净敞口（多头之和 − 空头之和，与 :func:`cap_net_exposure` 的校验同一算式）。"""
+    longs = [w for w in weights.values() if w > 0.0]
+    shorts = [-w for w in weights.values() if w < 0.0]
+    return math.fsum(abs(w) for w in weights.values()), math.fsum(longs) - math.fsum(shorts)
+
+
+def demean_scores(scores: Mapping[int, float]) -> dict[int, float] | None:
+    """``signal_mode: cs_demean``：同一决策时点内对全部有效预测去均值 ``y - fsum(y over V_t) / |V_t|``。
+
+    成员不足 2 个时返回 None（当期不进入状态机、持仓顺延）。
+    """
+    if len(scores) < 2:
+        return None
+    mean = math.fsum(scores.values()) / len(scores)
+    return {j: value - mean for j, value in scores.items()}
+
+
+def cap_net_exposure(weights: Mapping[int, float], cap: float | None) -> dict[int, float]:
+    """净敞口硬约束（规格书 1.5 第 2 步）：净敞口的绝对值超过 ``cap`` 时，只把超出的那一侧（多头或空头）等比乘到恰好达标，
+    另一侧一个比特都不动，不翻转任何符号；``cap`` 为 None 或未超标时原样返回。"""
+    out = dict(weights)
+    if cap is None:
+        return out
+    longs = [j for j, w in out.items() if w > 0.0]
+    shorts = [j for j, w in out.items() if w < 0.0]
+    long_sum, short_sum = math.fsum(out[j] for j in longs), math.fsum(-out[j] for j in shorts)
+    net = long_sum - short_sum
+    if abs(net) <= cap:
+        return out
+    side, heavy = (longs, long_sum) if net > 0.0 else (shorts, short_sum)
+    light = short_sum if net > 0.0 else long_sum
+    factor = (light + cap) / heavy  # 恒 < 1：重侧缩放后 净敞口 = ±cap
+    for j in side:
+        out[j] *= factor
+    # 浮点尾差：等比缩放后 |L − S| 可能比上限高出 1 ~ 2 个 ulp，把重侧绝对值最大的权重逐 ulp 下调，直到严格不超
+    for _ in range(64):
+        long_sum, short_sum = math.fsum(out[j] for j in longs), math.fsum(-out[j] for j in shorts)
+        if abs(long_sum - short_sum) <= cap:
+            break
+        largest = max(side, key=lambda j: (abs(out[j]), -j))
+        out[largest] = math.nextafter(out[largest], 0.0)
+    return out
+
+
+def fit_gross(weights: Mapping[int, float], cap: float) -> dict[int, float]:
+    """总名义杠杆硬上限（规格书 1.5 第 4 步）：``Σ |w| > cap`` 时全部目标等比缩放，并把浮点尾差逐 ulp 修到严格 ``Σ |w| <= cap``。"""
+    out = dict(weights)
+    gross = gross_and_net(out)[0]
+    if gross <= cap or gross <= 0.0:
+        return out
+    out = {j: w * (cap / gross) for j, w in out.items()}
+    for _ in range(64):
+        if gross_and_net(out)[0] <= cap:
+            break
+        largest = max(out, key=lambda j: (abs(out[j]), -j))
+        out[largest] = math.nextafter(out[largest], 0.0)
+    return out
+
+
+def vol_scale(day_equity: Sequence[float], rules: TradingRules) -> tuple[float, int, float | None]:
+    """组合级因果波动率缩放系数（规格书 1.5 第 3 步）。返回 ``(s_vol, 参与计算的日收益个数, 年化已实现波动率或 None)``。
+
+    ``day_equity`` 是截至上一根已闭合 K 线、各 UTC 自然日 23:00 的权益（升序）；首日收益的前值取初始权益。
+    只取最近 ``portfolio_vol_lookback_days`` 个日收益：不足 ``portfolio_vol_min_days`` 天或年化波动不超过 ``VOL_FLOOR`` 时
+    ``s_vol = 1``；权益序列出现非正或非有限值时波动率没有定义，取最保守的 ``scale_min``。
+    """
+    target = rules.portfolio_vol_target_ann
+    if target is None:
+        return 1.0, 0, None
+    points = np.asarray([rules.initial_equity, *day_equity][-(rules.portfolio_vol_lookback_days + 1):], dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):  # 权益为 0 或非有限值时留给下面的检查按最保守取值
+        returns = points[1:] / points[:-1] - 1.0
+    n_days = int(returns.size)
+    if n_days < rules.portfolio_vol_min_days:
+        return 1.0, n_days, None
+    if not np.all(np.isfinite(points)) or np.any(points <= 0.0):
+        return float(rules.portfolio_vol_scale_min), n_days, None
+    sigma = float(returns.std(ddof=1)) * math.sqrt(float(rules.periods_per_year))
+    if sigma <= VOL_FLOOR:
+        return 1.0, n_days, sigma
+    return float(np.clip(target / sigma, rules.portfolio_vol_scale_min, rules.portfolio_vol_scale_max)), n_days, sigma
+
+
+def map_targets(
+    initial: Mapping[int, float], *, rules: TradingRules, day_equity: Sequence[float]
+) -> tuple[dict[int, float], dict[str, Any]]:
+    """阶段十目标权重流水线（规格书 1.5 第 2 ~ 4 步，固定顺序）：净敞口硬约束 → 组合波动缩放 → 总名义杠杆上限。
+
+    ``initial`` 是状态机（经 ``signal_mode`` 与 ``weight_state_mode``）和退池给出的初始目标权重；返回最终目标权重与一行诊断。
+    """
+    weights = dict(initial)
+    info: dict[str, Any] = dict(zip(("gross_before", "net_before"), gross_and_net(weights), strict=True))
+    weights = cap_net_exposure(weights, rules.net_exposure_cap)
+    scale, n_days, sigma = vol_scale(day_equity, rules)
+    weights = {j: w * scale for j, w in weights.items()}
+    weights = fit_gross(weights, rules.max_gross_leverage)
+    info.update(s_vol=scale, vol_days=n_days, sigma=sigma)
+    info.update(zip(("gross_after", "net_after"), gross_and_net(weights), strict=True))
+    return weights, info
+
+
 @dataclass(frozen=True)
 class Predictions:
     """一份样本外预测表：``(hour_idx, symbol_idx) -> (y_hat, sigma_day)``。"""
@@ -195,6 +359,17 @@ SYMBOL_SCHEMA: dict[str, pl.DataType] = {
     "symbol": pl.String, "price_pnl": pl.Float64, "funding_pnl": pl.Float64, "fees": pl.Float64,
     "unrealized_end": pl.Float64, "net_pnl": pl.Float64,
 }
+TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十映射开启时每个决策点一行（BacktestResult.trace）
+    "hour_idx": pl.Int64,
+    "s_vol": pl.Float64,  # 组合波动缩放系数（不足天数或未开启时为 1）
+    "vol_days": pl.Int32,  # 参与计算 s_vol 的已闭合日收益个数
+    "sigma": pl.Float64,  # 年化已实现波动率（未计算时为 null）
+    "gross_before": pl.Float64,  # 流水线之前的 Σ|初始目标权重|
+    "gross_after": pl.Float64,  # 流水线之后的 Σ|最终目标权重|（即决策时点的目标杠杆）
+    "net_before": pl.Float64,  # 流水线之前的净敞口 Σw
+    "net_after": pl.Float64,  # 流水线之后的净敞口 Σw
+    "n_orders": pl.UInt32,  # 本决策点发出的指令数
+}
 COUNT_KEYS: tuple[str, ...] = (
     "n_decisions", "n_orders", "n_fills", "n_deferred", "n_stale_closes", "n_exit_pool", "n_open_end",
 )
@@ -238,6 +413,7 @@ class BacktestResult:
     identity_error: float
     max_target_leverage: float  # 决策时点 Σ|w_target| 的最大值
     max_mtm_leverage: float  # 盯市 Σ|qty × close| / 权益 的最大值
+    trace: pl.DataFrame | None = None  # 阶段十映射开启时每个决策点一行（TRACE_SCHEMA），否则 None
 
 
 def _apply_fill(pos: _Pos, price: float, target: float) -> float:
@@ -263,6 +439,89 @@ def _unrealized(positions: dict[int, _Pos]) -> float:
     return math.fsum(pos.qty * (pos.last_price - pos.avg_cost) for pos in positions.values() if pos.qty != 0.0)
 
 
+def _book_weights(
+    positions: dict[int, _Pos], pending: dict[int, _Order], equity_dec: float, rules: TradingRules
+) -> tuple[dict[int, float], dict[int, float]]:
+    """``(账面当前权重, 送入状态机的 w_cur)``。
+
+    ``target``：两者都是上一次决策留下的目标权重 ``w_cur``（阶段九口径）；``mtm``：状态机读真实盯市权重
+    ``qty × last_price / E_dec``，指令尚未成交（数量为 0）的合约状态机读到 0，但账面按指令的目标权重计入敞口。
+    """
+    mtm = rules.weight_state_mode == MTM
+    book: dict[int, float] = {}
+    state: dict[int, float] = {}
+    for j, pos in positions.items():
+        if mtm:
+            held = pos.qty != 0.0 and equity_dec > 0.0
+            weight = pos.qty * pos.last_price / equity_dec if held else 0.0
+        else:
+            held = pos.w_cur != 0.0
+            weight = pos.w_cur
+        if held:
+            book[j] = weight
+        if weight != 0.0:
+            state[j] = weight
+    if mtm:
+        for j, order in pending.items():
+            if positions[j].qty == 0.0 and order.weight != 0.0:
+                book.setdefault(j, order.weight)
+    return book, state
+
+
+def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: TradingRules) -> dict[int, tuple[float, float]] | None:
+    """进入状态机的 ``(去均值) 预测, sigma_day)``；``cs_demean`` 下有效预测不足 2 个时返回 None（当期不进入状态机）。"""
+    valid = {j: lookup[(i, j)] for j in current if (i, j) in lookup}
+    if rules.signal_mode == RAW:
+        return valid
+    demeaned = demean_scores({j: hit[0] for j, hit in valid.items()})
+    return None if demeaned is None else {j: (demeaned[j], hit[1]) for j, hit in valid.items()}
+
+
+def _phase10_decision(
+    positions: dict[int, _Pos], pending: dict[int, _Order], current: Sequence[int], lookup: dict, i: int, now: datetime,
+    equity_dec: float, rules: TradingRules, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int],
+) -> tuple[float, tuple]:
+    """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
+
+    ``exits`` 是退池合约的 ``(0, exit_pool)`` 目标。返回 ``(决策时点 Σ|w_target|, 一行诊断)``。
+    """
+    book, state = _book_weights(positions, pending, equity_dec, rules)
+    scores = _decision_scores(lookup, current, i, rules)
+    initial: dict[int, float] = dict.fromkeys(exits, 0.0)
+    kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
+    if equity_dec > 0.0 and scores is not None:
+        for j in current:
+            hit = scores.get(j)
+            if hit is not None:
+                weight, kind = decide_target(state.get(j, 0.0), hit[0], float(base_weight(hit[1], rules)), rules)
+                initial[j], kinds[j] = weight, kind
+    for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
+        if j not in initial:
+            initial[j], kinds[j] = weight, KEPT
+    final, info = map_targets(initial, rules=rules, day_equity=day_equity)
+    n_orders = 0
+    for j in sorted(final):
+        weight, kind = final[j], kinds[j]
+        pos = positions.setdefault(j, _Pos())
+        pos.w_cur = weight
+        if kind == STAY and j in pending:  # 尚未成交的开仓指令：当期信号已不支持开仓 → 撤单
+            pending.pop(j, None)
+        resize = kind in (HOLD, KEPT) and j in book and abs(weight - book[j]) > rules.rebalance_deadband
+        if kind not in (HOLD, STAY, KEPT) or resize:
+            label = RESIZE if resize and kind != RESIZE else kind
+            prior = pending.get(j)
+            repeated = prior is not None and prior.kind == label and label == EXIT_POOL
+            pending[j] = _Order(weight * equity_dec, now, weight, label)  # 同一合约的新指令取代旧指令
+            if not repeated:  # 缺线期间每个决策点重申的同一道退池指令只算一次
+                n_orders += 1
+                if label == EXIT_POOL:
+                    counts["n_exit_pool"] += 1
+    return info["gross_after"], (
+        i, info["s_vol"], info["vol_days"], info["sigma"], info["gross_before"], info["gross_after"], info["net_before"],
+        info["net_after"], n_orders,
+    )
+
+
 def run_backtest(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, cost: CostSpec, *,
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
@@ -272,7 +531,8 @@ def run_backtest(
     Args:
         pools: ``month_start -> 当月币池成员``（:func:`src.indep_ai.universe.monthly_pools`）。
         preds: 样本外预测（只有带有限预测值的 ``(决策时点, 合约)`` 才会进入状态机）。
-        phase_hours: 给出时只在每天这些 UTC 小时做决策（6 相位日频敏感性重放）；缺省在每个 4H 决策点决策。
+        phase_hours: 给出时只在每天这些 UTC 小时做决策（6 相位日频敏感性重放）；缺省在每个 ``decision_hours`` 决策点决策
+            （``decision_hours = 24`` 时主回测每天只在 00:00 UTC 决策一次）。
     """
     lookup = preds.lookup()
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
@@ -282,12 +542,14 @@ def run_backtest(
     pending: dict[int, _Order] = {}
     rows: list[tuple] = []
     fill_rows: list[tuple] = []
+    trace_rows: list[tuple] = []  # 阶段十映射开启时每个决策点一行
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     cash = rules.initial_equity
     current: list[int] = []
     current_set: set[int] = set()
     pointer = 0
     max_target = max_mtm = 0.0
+    day_equity: list[float] = []  # 各 UTC 自然日 23:00 的权益（升序）：组合级波动缩放只读其中已闭合的日子
 
     def book(pos: _Pos, j: int, kind: str, price: float, target_qty: float, rate: float, priced_by: str, weight: float, flows: list[float]) -> None:
         """以 ``price`` 把合约 ``j`` 的净持仓调到 ``target_qty``；成交名义 = 数量变动 × ``price``（计费口径）。"""
@@ -311,38 +573,48 @@ def run_backtest(
             pointer += 1
         flows = [0.0, 0.0, 0.0, 0.0]  # [现金收支, 价格损益, 费用, 成交名义]
         funding_flow = 0.0
-        # 1) 4H 决策点
-        if i % rules.decision_hours == 0 and (phases is None or now.hour in phases):
+        # 1) 决策点：缺省每个 decision_hours 小时一次；decision_hours = 24 时每天只在 00:00 UTC 一次（相位重放按固定小时）
+        if ((now.hour in phases if phases is not None else now.hour == 0) if rules.decision_hours == 24
+                else i % rules.decision_hours == 0 and (phases is None or now.hour in phases)):
             targets: dict[int, tuple[float, str]] = {}
             for j, pos in positions.items():  # 退池：持仓合约不在当月币池 → 目标 0
                 if j not in current_set and (pos.qty != 0.0 or j in pending):
                     targets[j] = (0.0, EXIT_POOL)
             equity_dec = cash + _unrealized(positions)
-            if equity_dec > 0.0:
-                for j in current:  # 币池内有有效预测的合约才进入状态机
-                    hit = lookup.get((i, j))
-                    if hit is not None:
-                        targets[j] = decide_target(positions[j].w_cur if j in positions else 0.0, hit[0], float(base_weight(hit[1], rules)), rules)
-            weights = {j: pos.w_cur for j, pos in positions.items() if pos.w_cur != 0.0 and j not in targets}
-            weights.update({j: w for j, (w, _) in targets.items()})
-            scale = leverage_scale(weights, rules.max_gross_leverage)
-            if scale < 1.0:  # 触及账户杠杆上限：这次本该「维持」的持仓也要调到缩放后的目标
-                targets.update({j: (w * scale, RESIZE) for j, w in weights.items() if j not in targets})
-            max_target = max(max_target, math.fsum(abs(w) for w in weights.values()) * scale)
-            counts["n_decisions"] += 1
-            for j in sorted(targets):
-                weight, kind = targets[j]
-                weight *= scale
-                pos = positions.setdefault(j, _Pos())
-                pos.w_cur = weight
-                if kind not in (HOLD, STAY):  # 维持 / 保持空仓不发指令，仓位原样不动
-                    prior = pending.get(j)
-                    repeated = prior is not None and prior.kind == kind and kind == EXIT_POOL
-                    pending[j] = _Order(weight * equity_dec, now, weight, kind)  # 同一合约的新指令取代旧指令
-                    if not repeated:  # 缺线期间每个决策点重申的同一道退池指令只算一次
-                        counts["n_orders"] += 1
-                        if kind == EXIT_POOL:
-                            counts["n_exit_pool"] += 1
+            if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
+                gross, row = _phase10_decision(
+                    positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts
+                )
+                max_target = max(max_target, gross)
+                counts["n_decisions"] += 1
+                counts["n_orders"] += row[-1]
+                trace_rows.append(row)
+            else:  # 阶段九原映射（开关全关，逐字节不变）
+                if equity_dec > 0.0:
+                    for j in current:  # 币池内有有效预测的合约才进入状态机
+                        hit = lookup.get((i, j))
+                        if hit is not None:
+                            targets[j] = decide_target(positions[j].w_cur if j in positions else 0.0, hit[0], float(base_weight(hit[1], rules)), rules)
+                weights = {j: pos.w_cur for j, pos in positions.items() if pos.w_cur != 0.0 and j not in targets}
+                weights.update({j: w for j, (w, _) in targets.items()})
+                scale = leverage_scale(weights, rules.max_gross_leverage)
+                if scale < 1.0:  # 触及账户杠杆上限：这次本该「维持」的持仓也要调到缩放后的目标
+                    targets.update({j: (w * scale, RESIZE) for j, w in weights.items() if j not in targets})
+                max_target = max(max_target, math.fsum(abs(w) for w in weights.values()) * scale)
+                counts["n_decisions"] += 1
+                for j in sorted(targets):
+                    weight, kind = targets[j]
+                    weight *= scale
+                    pos = positions.setdefault(j, _Pos())
+                    pos.w_cur = weight
+                    if kind not in (HOLD, STAY):  # 维持 / 保持空仓不发指令，仓位原样不动
+                        prior = pending.get(j)
+                        repeated = prior is not None and prior.kind == kind and kind == EXIT_POOL
+                        pending[j] = _Order(weight * equity_dec, now, weight, kind)  # 同一合约的新指令取代旧指令
+                        if not repeated:  # 缺线期间每个决策点重申的同一道退池指令只算一次
+                            counts["n_orders"] += 1
+                            if kind == EXIT_POOL:
+                                counts["n_exit_pool"] += 1
         # 2) 开盘成交：缺线的合约顺延到之后第一根有效 1H open
         for j in sorted(pending):
             if not dense.valid[j, i]:
@@ -387,6 +659,8 @@ def run_backtest(
             (now, equity, cash, unrealized, gross, sum(1 for p in positions.values() if p.qty > 0.0), sum(1 for p in positions.values() if p.qty < 0.0),
              flows[1], funding_flow, flows[2], flows[3])
         )
+        if now.hour == 23:
+            day_equity.append(equity)  # 该自然日 23:00 的权益已闭合，之后的决策点才可以用它
     ledger = pl.DataFrame(rows, schema=LEDGER_SCHEMA, orient="row")
     equity = ledger["equity"].to_numpy()
     symbol_rows = [
@@ -411,6 +685,7 @@ def run_backtest(
         symbols=symbols, equity=equity, timestamps=ledger["timestamp"], counts=dict(counts), pnl=pnl,
         identity_error=abs(float(equity[-1]) - rules.initial_equity - pnl["net"]), max_target_leverage=max_target,
         max_mtm_leverage=max_mtm,
+        trace=pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, orient="row") if rules.phase10 else None,
     )
 
 # --------------------------------------------------------------------------------------
@@ -620,6 +895,14 @@ def evaluate(
         "max_target_leverage": result.max_target_leverage, "max_mtm_leverage": result.max_mtm_leverage,
         "sum_price_pnl": result.pnl["sum_price_pnl"], "sum_funding": result.pnl["sum_funding"], "sum_fees": result.pnl["sum_fees"],
     }
+    if result.trace is not None:  # 阶段十映射：组合波动缩放的分布与约束后的净敞口
+        scaled = result.trace["s_vol"].to_numpy()
+        out["vol_scale"] = {
+            "n_decisions": int(result.trace.height), "n_scaled": int((scaled < 1.0).sum()), "min": float(scaled.min()),
+            "median": float(np.median(scaled)), "mean": float(scaled.mean()),
+        }
+        if result.rules.net_exposure_cap is not None:
+            out["max_net_exposure"] = float(np.abs(result.trace["net_after"].to_numpy()).max(initial=0.0))
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -631,12 +914,16 @@ def replay(
     base_tag: str, start: datetime, end: datetime, btc_ret: dict[date, float], phases: tuple[int, ...] = PHASE_HOURS,
     shock_top_quantile: float = 0.05,
 ) -> dict[str, Any]:
-    """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。"""
+    """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。
+
+    日收益序列缺省只随基准档落盘；阶段十映射开启后每档都带（组合波动缩放让各档账本各有自己的路径，对比报告要在基准档与
+    压力档上分别做区块重采样）。
+    """
     out: dict[str, Any] = {"levels": {}, "phases": {}}
     for tag, cost in levels.items():
         result = run_backtest(dense, pools, preds, rules, cost, start=start, end=end)
         out["levels"][tag] = evaluate(
-            result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag
+            result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag or rules.phase10
         )
         if tag == base_tag:
             out["ledger"] = result.ledger
@@ -649,8 +936,10 @@ def replay(
 
 
 __all__ = [
-    "COUNT_KEYS", "CostSpec", "EXIT", "EXIT_POOL", "FILL_SCHEMA", "HOLD", "LEDGER_SCHEMA", "MAKER", "OPEN", "PERFORMANCE_KEYS",
-    "PHASE_HOURS", "Predictions", "REVERSE", "RESIZE", "STAY", "SYMBOL_SCHEMA", "TradingRules", "BacktestResult",
-    "base_weight", "btc_daily_returns", "concentration", "cost_levels", "daily_equity", "daily_returns", "decide_target",
-    "evaluate", "leverage_scale", "performance", "replay", "run_backtest", "sharpe_of", "shock_days", "yearly_multiples",
+    "ACTIONS", "COUNT_KEYS", "CS_DEMEAN", "CostSpec", "EXIT", "EXIT_POOL", "FILL_SCHEMA", "HOLD", "KEPT", "LEDGER_SCHEMA", "MAKER",
+    "MTM", "OPEN", "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
+    "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
+    "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",
+    "decide_target", "demean_scores", "evaluate", "fit_gross", "gross_and_net", "leverage_scale", "map_targets", "performance",
+    "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale", "yearly_multiples",
 ]

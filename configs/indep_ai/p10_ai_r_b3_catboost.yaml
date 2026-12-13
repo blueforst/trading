@@ -1,0 +1,104 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十独立 AI 线 Round 1.5 Group R（残差标签 + 映射修复）：p10_ai_r_b3_catboost
+# 模型：CatBoost（Huber:delta=0.05，验证段早停 50 轮），输入 28 维同源表格特征（树模型原生处理 NaN）。
+# 标签：横截面残差标签（window.label_mode: cs_residual：单时间戳去均值）——相对 Group M 的唯一改动。
+# 数据：只读本地 data/panel/（零新下载）；月度成熟 Top-20 币池、4H 决策时钟、168h 因果窗口、24H 含资金费标签、
+#       12 折严格 Purged 滚动切分（拟合起点 2023-05-01），固定 3 个种子 [42, 1024, 2026]。
+# 交易：成本感知滞后死区映射 + 逐小时净仓位账本 + 5 档成本完整重放 + 6 相位日频敏感性重放；阶段十 5 项映射修复全开：
+#       24H 决策（每天 00:00 UTC）+ 预测去均值（cs_demean）+ 盯市权重状态（mtm）+ 净敞口上限 0.20 + 组合波动目标 15%。
+# 全部常数是规格书（docs/PHASE10_AI_R15_SPEC.md）事前锁定的值，本文件不做任何调参；除 run.name、model、window.label_mode
+# 与新增的 5 个映射开关外，与阶段九同名配置逐键相同（tests/test_phase10_ai_r15.py 锁定）。
+# 运行：uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p10_ai_r_b3_catboost.yaml --run-id p10_ai_r_b3_catboost
+# ==============================================================================
+
+run:
+  name: p10_ai_r_b3_catboost
+  seeds: [42, 1024, 2026]        # 固定 3 个随机种子
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: data/panel
+  start: "2022-11-01"            # 面板读取起点：留出上市 180 天的币池预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+
+universe:                        # 月度成熟 Top-20（每月初只用月初之前的历史，规格书 2.2）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 12 折严格 Purged 滚动切分（规格书 2.5）
+  fit_start: "2023-05-01"        # 拟合段起点固定
+  oos_start: "2023-12-01"        # 历史研究对照窗（P0-05）
+  oos_end: "2026-11-30 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 12
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点决策
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+  label_mode: cs_residual  # 阶段十新增：absolute = 阶段九原口径；cs_residual = 单时间戳横截面去均值
+
+model:                           # B3 CatBoost
+  kind: catboost
+  params:
+    loss_function: "Huber:delta=0.05"
+    learning_rate: 0.03
+    depth: 5
+    l2_leaf_reg: 10.0
+    subsample: 0.8
+    iterations: 1500
+    early_stopping_rounds: 50
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 0.0020           # 开仓 / 反手门槛 = 双边 16 bps + 4 bps 安全边际
+  exit_thresh: 0.0004            # 持仓维持门槛 = 半边成本
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+  signal_mode: cs_demean         # 阶段十：同一决策时点内对币池有效预测去均值后再进状态机（默认 raw）
+  weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重（默认 target）
+  net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧（默认 null）
+  portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标（默认 null）
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子

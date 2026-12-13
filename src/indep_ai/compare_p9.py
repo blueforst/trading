@@ -6,7 +6,10 @@
 * **Part A** ``reports/portfolio/phase9_rule_2x2/comparison.md`` / ``.json``：T2 / T2_PSVOL / T3_ASVOL / T3 的 2×2 因子表、
   行差 / 列差与交互项 ``(T3 - T3_ASVOL) - (T2_PSVOL - T2)``；``T3_ASVOL`` 是纯对照，不设通过 / 失败判据；
 * **Part B** ``reports/indep_ai/phase9_ai_round1/comparison.md`` / ``.json``：B1–B3 + N1–N3 的同台对照、共同日期区块重采样的
-  净夏普差、与 ``T3`` 的日收益相关系数及 ``T3`` 亏损区间里的同期表现、三条预登记裁决。
+  净夏普差、与 ``T3`` 的日收益相关系数及 ``T3`` 亏损区间里的同期表现、三条预登记裁决；
+* **阶段十 Round 1.5** ``reports/indep_ai/phase10_ai_r15/comparison.md`` / ``.json``（:func:`build_p10_comparison`，入口
+  ``scripts/compare_phase10.py``）：Group M（纯映射修复）对阶段九原版、Group R（残差标签）对 Group M、三条预登记裁决，以及与
+  ``T3_ASVOL`` / ``T3`` 的日收益相关系数、参照区间表现和 50/50 事前等波动拼合诊断。
 
 数据来源与分支隔离的唯一例外
 ----------------------------
@@ -411,6 +414,14 @@ def correlation_matrix(returns: dict[str, np.ndarray]) -> dict[str, dict[str, fl
     return out
 
 
+def _block_sharpes(values: np.ndarray, index: np.ndarray, n_boot: int) -> np.ndarray:
+    """一条日收益序列在每个重采样样本上的净夏普（与 :func:`src.indep_ai.backtester.sharpe_of` 同一公式；样本标准差为 0 的重采样记 NaN）。
+    阶段九的 :func:`block_bootstrap` 与阶段十的 :func:`paired_block_bootstrap` 共用它：两侧各只有 1 个种子时，两者的差值区间逐位相同。"""
+    sample = values[index]
+    std = sample.std(axis=1, ddof=1)
+    return np.divide(sample.mean(axis=1), std, out=np.full(n_boot, np.nan), where=std > 0) * math.sqrt(365.0)
+
+
 def block_bootstrap(
     returns: dict[str, np.ndarray], *, block_days: int = BLOCK_DAYS, n_boot: int = BOOT_B, seed: int = BOOT_SEED,
     confidence: float = BOOT_CONFIDENCE,
@@ -421,15 +432,11 @@ def block_bootstrap(
     n = len(returns[names[0]])
     if n < 2 or any(len(values) != n for values in returns.values()):
         raise ValueError("各条日收益序列长度必须相同且不少于 2")
-    rng = np.random.default_rng(seed)
-    starts = rng.integers(0, n, size=(n_boot, -(-n // block_days)))
-    index = ((starts[:, :, None] + np.arange(block_days)) % n).reshape(n_boot, -1)[:, :n]
+    index = _block_index(n, block_days, n_boot, seed)
     alpha = (1.0 - confidence) / 2.0
     sharpe, level = {}, {}
     for name, values in returns.items():
-        sample = values[index]
-        std = sample.std(axis=1, ddof=1)
-        sharpe[name] = np.divide(sample.mean(axis=1), std, out=np.full(n_boot, np.nan), where=std > 0) * math.sqrt(365.0)  # 与 bt.sharpe_of 同一公式
+        sharpe[name] = _block_sharpes(values, index, n_boot)
         level[name] = {"point": bt.sharpe_of(values), **_interval(sharpe[name], alpha)}
     diffs = {}
     for left, right in combinations(names, 2):
@@ -1010,10 +1017,833 @@ def write_report(report: dict[str, Any], out_dir: Path) -> Path:
     return out_dir / "comparison.md"
 
 
+# ======================================================================================
+# 阶段十 Round 1.5 横向对比（docs/PHASE10_AI_R15_SPEC.md 第 3 节；入口 scripts/compare_phase10.py）
+# ======================================================================================
+# 阶段九的 AST 隔离测试把 ``src/indep_ai`` 的模块集合精确锁死为九个、且要求既有测试零修改，所以阶段十的对比与阶段九的
+# 对比同住本模块（它就是已登记的唯一跨分支只读例外）。两条对比的判定函数互不调用，阶段十只复用上面的读取、对齐、
+# 区块重采样与差值工具；同样不重跑、不重算回测、不调参。
+P10_OUT_DIR = "reports/indep_ai/phase10_ai_r15"
+P10_RUNS: tuple[tuple[str, str], ...] = (  # (代号, run_id)：Group M 纯映射修复 + Group R 残差标签
+    ("M_B1", "p10_ai_m_b1_ridge"), ("M_B2", "p10_ai_m_b2_lgbm"), ("M_B3", "p10_ai_m_b3_catboost"), ("M_N2", "p10_ai_m_n2_tcn100k"),
+    ("R_B2", "p10_ai_r_b2_lgbm"), ("R_B3", "p10_ai_r_b3_catboost"), ("R_N2", "p10_ai_r_n2_tcn100k"),
+)
+P10_ORIGINALS: dict[str, str] = {"M_B1": "B1", "M_B2": "B2", "M_B3": "B3", "M_N2": "N2"}  # Group M 各场对应的阶段九原版
+P10_RESIDUAL_PAIRS: tuple[tuple[str, str, str], ...] = (("B2", "R_B2", "M_B2"), ("B3", "R_B3", "M_B3"), ("N2", "R_N2", "M_N2"))
+P10_RULES: tuple[tuple[str, str], ...] = (("T3_ASVOL", "p9_ctrl_t3_acct_svol"), ("T3", "p7_port_t3_rp_base"))
+RISK_KEYS: tuple[str, ...] = ("max_mtm_leverage", "max_target_leverage", "max_net_exposure")
+MAPPING_BETA_CAP, MAPPING_MDD_FLOOR, MAPPING_B3_SHARPE_FLOOR = 0.15, 0.25, 0.60  # 裁决 1（规格书第 3 节 1）
+R15_VOL_CEILING, R15_LEVERAGE_CEILING = 0.22, 1.30  # 裁决 2 的波动与盯市杠杆上限（夏普 / 回撤 / 种子门槛沿用 VALID_*）
+P10_FOCUS_MONTH = "2024-04"  # 规格书点名的参照月份（T3_ASVOL 的最差自然月）
+BLEND_LOOKBACK, BLEND_MIN_DAYS = 20, 15  # 50/50 事前等波动：与锁定的组合波动缩放同一组回看常数
+PHASE_TAGS: tuple[str, str] = (BASE_TAG, STRESS_TAG)
+PERFORMANCE_CELLS: tuple[tuple[str, str, str], ...] = (  # (键, 组, 标签)
+    ("sharpe", "metrics", "净夏普"), ("ann_return", "metrics", "净年化"), ("ann_vol", "metrics", "年化波动"),
+    ("max_drawdown", "metrics", "日线最大回撤"), ("max_drawdown_hourly", "metrics", "小时级最大回撤"),
+    ("monthly_one_way_turnover", "turnover", "月均单边换手"), ("realized_btc_beta", "metrics", "realized BTC beta"),
+)
+
+
+# --------------------------------------------------------------------------------------
+# 读取
+# --------------------------------------------------------------------------------------
+def _seed_stats(values: Any) -> dict[str, Any]:
+    """一组种子上的 ``{median, min, max, n}``（缺失值不参与；``n`` 是参与计算的种子数）。"""
+    numbers = [float(value) for value in values if value is not None and np.isfinite(value)]
+    if not numbers:
+        return {"median": None, "min": None, "max": None, "n": 0}
+    return {"median": float(np.median(numbers)), "min": min(numbers), "max": max(numbers), "n": len(numbers)}
+
+
+def _risk(model: dict[str, Any], tag: str, key: str, inner: str | None = None) -> dict[str, Any]:
+    """逐种子的风控统计（盯市杠杆 / 目标杠杆 / 净敞口 / 波动缩放）在种子上的中位数与区间。"""
+    blocks = (model["seed_risk"][seed][tag] for seed in model["seeds"])
+    return _seed_stats(block[key] if inner is None else block[key].get(inner) for block in blocks)
+
+
+def flat_stretch(series: dict[str, tuple[list[str], list[float]]]) -> dict[str, dict[str, Any]]:
+    """一份逐种子日收益里的空仓期（只读描述）：样本外窗口开头连续为 0 的天数、首个非零日收益的日期、全窗口日收益为 0 的天数。
+    日收益恰为 0 = 那一天没有持仓也没有成交；预测幅度低于开仓门槛时状态机不开仓，各场实际在市的日子可能不同。"""
+    out: dict[str, dict[str, Any]] = {}
+    for seed, (dates, returns) in series.items():
+        values = np.asarray(returns, dtype=float)
+        nonzero = np.flatnonzero(values != 0.0)
+        first = int(nonzero[0]) if nonzero.size else int(values.size)
+        out[seed] = {
+            "leading_flat_days": first, "first_traded_day": dates[first] if nonzero.size else None,
+            "flat_days": int((values == 0.0).sum()), "n_days": int(values.size),
+        }
+    return out
+
+
+def load_p10_run(code: str, run_id: str, root: Path) -> dict[str, Any]:
+    """一场阶段十运行（或阶段九参照）的入库汇总：:func:`load_ai_run` 的全部内容，外加映射开关、残差标签标记、预测复用来源、
+    逐种子的盯市杠杆 / 目标杠杆 / 净敞口 / 波动缩放，以及每个落盘了日收益的成本档的逐种子序列。"""
+    summary = _read_summary(root / AI_DIR / run_id / "summary.json")
+    run = load_ai_run(code, run_id, root)
+    order, seeds = [str(tag) for tag in summary["cost"]["order"]], [str(seed) for seed in summary["seeds"]]
+    series: dict[str, dict[str, tuple[list[str], list[float]]]] = {}
+    for tag in order:
+        series[tag] = {}
+        for seed in seeds:
+            level = summary["runs"][seed]["levels"][tag]
+            if "daily_returns" not in level:
+                continue
+            returns = np.asarray(level["daily_returns"], dtype=float)
+            if abs(bt.sharpe_of(returns) - float(level["metrics"]["sharpe"])) > 1e-9:  # 入库的日收益必须复现入库净夏普
+                raise ValueError(f"{run_id} 种子 {seed} 的 {tag} 档日收益序列与入库净夏普对不上，不能用于重采样")
+            series[tag][seed] = ([str(day) for day in level["daily_dates"]], [float(value) for value in returns])
+    run.update(
+        mapping=summary.get("mapping"), label_mode=summary.get("label_mode"), stage=summary.get("stage"),
+        reused_predictions_from=summary.get("reused_predictions_from"), series=series, params=summary["model"]["params"],
+        seed_risk={
+            seed: {
+                tag: {**{key: summary["runs"][seed]["levels"][tag].get(key) for key in RISK_KEYS},
+                      "vol_scale": summary["runs"][seed]["levels"][tag].get("vol_scale") or {}}
+                for tag in order
+            }
+            for seed in seeds
+        },
+    )
+    return run
+
+
+def _public(model: dict[str, Any]) -> dict[str, Any]:
+    """进 comparison.json 的部分：不带逐种子日收益序列（大块明细留在入库汇总里）。"""
+    return {key: value for key, value in model.items() if key not in ("daily", "series")}
+
+
+def mapping_changes(models: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Group M 各场相对阶段九原版的逐项变化（任务书第三节第 1 问）：0.08% 与 0.10% 两档的净夏普 / 年化波动 / BTC beta /
+    月均换手 / 日线与小时级最大回撤 / 盯市名义杠杆最高。每项 ``{before, after, delta}``，都是 3 种子中位数（盯市杠杆取
+    各种子最大值的中位数）。"""
+    out: dict[str, dict[str, Any]] = {}
+    for m_code, code in P10_ORIGINALS.items():
+        new, old = models[m_code], originals[code]
+        out[m_code] = {"original": code, "run_id": models[m_code]["run_id"], "original_run_id": originals[code]["run_id"]}
+        for tag in PHASE_TAGS:
+            cells: dict[str, dict[str, Any]] = {}
+            for key, group, _ in PERFORMANCE_CELLS:
+                before, after = _median(old, tag, group, key), _median(new, tag, group, key)
+                cells[key] = {"before": before, "after": after, "delta": _gap(after, before)}
+            before, after = _risk(old, tag, "max_mtm_leverage")["median"], _risk(new, tag, "max_mtm_leverage")["median"]
+            cells["max_mtm_leverage"] = {"before": before, "after": after, "delta": _gap(after, before)}
+            out[m_code][tag] = cells
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# 预登记裁决（规格书第 3 节，运行前锁定；这里只做判定，不含任何可调口径）
+# --------------------------------------------------------------------------------------
+def verdict_mapping_repair(
+    models: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]], *, beta_cap: float = MAPPING_BETA_CAP,
+    mdd_floor: float = MAPPING_MDD_FLOOR, b3_sharpe_floor: float = MAPPING_B3_SHARPE_FLOOR,
+) -> dict[str, Any]:
+    """裁决 1 · 映射修复有效性：``M_N2`` 的 0.08% 中位净夏普由负转正且 ``|realized BTC beta| <= beta_cap``；
+    ``M_B3`` 的 0.10% 中位日线最大回撤不深于 ``mdd_floor``，且 0.08% 中位净夏普 ``>= b3_sharpe_floor``。全部按 3 种子中位数判定。"""
+    n2, n2_old, b3, b3_old = models["M_N2"], originals["N2"], models["M_B3"], originals["B3"]
+    sharpe = _median(n2, BASE_TAG, "metrics", "sharpe")
+    beta = _median(n2, BASE_TAG, "metrics", "realized_btc_beta")
+    mdd, b3_sharpe = _median(b3, STRESS_TAG, "metrics", "max_drawdown"), _median(b3, BASE_TAG, "metrics", "sharpe")
+    checks = {
+        "m_n2_base_sharpe_positive": sharpe is not None and sharpe > 0.0,
+        "m_n2_abs_btc_beta_within_cap": beta is not None and abs(beta) <= beta_cap,
+        "m_b3_stress_daily_mdd": mdd is not None and mdd >= -mdd_floor,
+        "m_b3_base_sharpe": b3_sharpe is not None and b3_sharpe >= b3_sharpe_floor,
+    }
+    return {
+        "passed": all(checks.values()), "checks": checks,
+        "values": {
+            "m_n2_sharpe_base": sharpe, "n2_sharpe_base": _median(n2_old, BASE_TAG, "metrics", "sharpe"),
+            "m_n2_btc_beta": beta, "n2_btc_beta": _median(n2_old, BASE_TAG, "metrics", "realized_btc_beta"), "beta_cap": beta_cap,
+            "m_b3_daily_mdd_stress": mdd, "b3_daily_mdd_stress": _median(b3_old, STRESS_TAG, "metrics", "max_drawdown"),
+            "mdd_floor": mdd_floor, "m_b3_sharpe_base": b3_sharpe, "b3_sharpe_floor": b3_sharpe_floor,
+        },
+    }
+
+
+def verdict_round15_baseline(
+    model: dict[str, Any], *, sharpe_floor: float = VALID_SHARPE_FLOOR, mdd_ceiling: float = VALID_MDD_CEILING,
+    vol_ceiling: float = R15_VOL_CEILING, leverage_ceiling: float = R15_LEVERAGE_CEILING, n_phases: int = len(bt.PHASE_HOURS),
+) -> dict[str, Any]:
+    """裁决 2 · Round 1.5 有效基线（规格书第 3 节 2），七项同时达成：
+
+    * 0.08% 基准档 3 种子中位净夏普 ``>= sharpe_floor``，且至少 2/3 种子为正；
+    * 0.10% 压力档中位净夏普 ``> 0`` 且日线最大回撤不深于 ``mdd_ceiling``；
+    * 6 相位日频敏感性全部相位的中位净夏普为正；
+    * 实际年化波动 ``<= vol_ceiling``、盯市名义杠杆最高 ``<= leverage_ceiling``。这两项是风控目标，按**每一个种子**判定
+      （取 3 个种子的最大值）；``passed_on_seed_medians`` 另给按种子中位数判定的结果，两种口径都落盘。
+    """
+    base, stress = _median(model, BASE_TAG, "metrics", "sharpe"), _median(model, STRESS_TAG, "metrics", "sharpe")
+    mdd = _median(model, STRESS_TAG, "metrics", "max_drawdown")
+    positive = sum(1 for seed in model["seeds"] if (_seed_sharpe(model, seed, BASE_TAG) or 0.0) > 0.0)
+    needed = -(-2 * len(model["seeds"]) // 3)  # 至少 2/3 的种子为正
+    phases = [(model["phases"][hour]["metrics"].get("sharpe") or {}).get("median") for hour in model["phases"]]
+    vol = _seed_stats(model["seed_levels"][seed][BASE_TAG]["ann_vol"] for seed in model["seeds"])
+    leverage = _risk(model, BASE_TAG, "max_mtm_leverage")
+
+    def within(stats: dict[str, Any], ceiling: float, key: str) -> bool:
+        return stats[key] is not None and stats[key] <= ceiling
+
+    checks = {
+        "median_sharpe_base": base is not None and base >= sharpe_floor,
+        "two_thirds_seeds_positive_base": positive >= needed,
+        "median_sharpe_stress_positive": stress is not None and stress > 0.0,
+        "median_daily_mdd_stress": mdd is not None and mdd >= -mdd_ceiling,
+        "all_six_phases_positive": len(phases) == n_phases and all(value is not None and value > 0.0 for value in phases),
+        "ann_vol_within_ceiling_every_seed": within(vol, vol_ceiling, "max"),
+        "mtm_leverage_within_ceiling_every_seed": within(leverage, leverage_ceiling, "max"),
+    }
+    on_medians = {
+        **checks, "ann_vol_within_ceiling_every_seed": within(vol, vol_ceiling, "median"),
+        "mtm_leverage_within_ceiling_every_seed": within(leverage, leverage_ceiling, "median"),
+    }
+    return {
+        "passed": all(checks.values()), "checks": checks, "passed_on_seed_medians": all(on_medians.values()),
+        "values": {
+            "median_sharpe_base": base, "sharpe_floor": sharpe_floor, "median_sharpe_stress": stress, "median_daily_mdd_stress": mdd,
+            "mdd_ceiling": mdd_ceiling, "n_seeds_positive": positive, "n_seeds_needed": needed, "n_seeds": len(model["seeds"]),
+            "phase_medians": phases, "ann_vol": vol, "vol_ceiling": vol_ceiling, "max_mtm_leverage": leverage,
+            "leverage_ceiling": leverage_ceiling,
+        },
+    }
+
+
+# --------------------------------------------------------------------------------------
+# 配对区块重采样、残差标签增益与 50/50 事前等波动拼合
+# --------------------------------------------------------------------------------------
+def _block_index(n: int, block_days: int, n_boot: int, seed: int) -> np.ndarray:
+    """循环区块重采样的下标 ``[n_boot, n]``：每次有放回抽 ``ceil(n / block_days)`` 个连续 ``block_days`` 天的区块（首尾相接），截回 ``n`` 天。"""
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, n, size=(n_boot, -(-n // block_days)))
+    return ((starts[:, :, None] + np.arange(block_days)) % n).reshape(n_boot, -1)[:, :n]
+
+
+def paired_block_bootstrap(
+    left: dict[str, tuple[list[str], list[float]]], right: dict[str, tuple[list[str], list[float]]], *, block_days: int = BLOCK_DAYS,
+    n_boot: int = BOOT_B, seed: int = BOOT_SEED, confidence: float = BOOT_CONFIDENCE,
+) -> dict[str, Any]:
+    """两条策略各若干个种子的日收益共用同一组循环区块：每次重采样对每条序列重算净夏普，再取「左侧种子中位数 − 右侧种子中位数」，
+    置信区间取重采样分布的分位（区块口径与 :func:`block_bootstrap` 相同，统计量换成跨种子中位数之差）。点估计是两条策略各自
+    跨种子中位净夏普之差，与入库汇总的口径一致。"""
+    left_seeds, right_seeds = sorted(left), sorted(right)
+    if not left_seeds or not right_seeds:
+        raise ValueError("两侧都要有至少一个种子的日收益序列")
+    source = {f"left:{s}": left[s] for s in left_seeds}
+    source.update({f"right:{s}": right[s] for s in right_seeds})
+    names = list(source)
+    _, aligned = align_series(source)
+    n, cut = aligned[names[0]].size, len(left_seeds)
+    if n < 2:
+        raise ValueError("各条日收益序列长度必须相同且不少于 2")
+    index = _block_index(n, block_days, n_boot, seed)
+    sharpe = np.vstack([_block_sharpes(aligned[name], index, n_boot) for name in names])  # [序列, 重采样]
+    diff = np.median(sharpe[:cut], axis=0) - np.median(sharpe[cut:], axis=0)
+    bounds = _interval(diff, (1.0 - confidence) / 2.0)
+    left_point = float(np.median([bt.sharpe_of(aligned[name]) for name in names[:cut]]))
+    right_point = float(np.median([bt.sharpe_of(aligned[name]) for name in names[cut:]]))
+    low, high = bounds["ci_low"], bounds["ci_high"]
+    return {
+        "n_days": n, "block_days": block_days, "n_boot": n_boot, "seed": seed, "confidence": confidence, "n_series": len(names),
+        "left_sharpe": left_point, "right_sharpe": right_point, "point": left_point - right_point, "ci_low": low, "ci_high": high,
+        "excludes_zero": low is not None and high is not None and (low > 0.0 or high < 0.0),
+    }
+
+
+def verdict_residual_gain(
+    models: dict[str, dict[str, Any]], pairs: tuple[tuple[str, str, str], ...] = P10_RESIDUAL_PAIRS
+) -> dict[str, Any]:
+    """裁决 3 · 残差标签增益：逐对比较 ``R − M`` 在 0.08% 与 0.10% 的中位净夏普增量，并给 10 天循环区块重采样的 90% 置信区间。
+    规格书没有给这一条的通过阈值，所以只描述：``summary`` 数出点估计为正、区间不含 0 的配对数。"""
+    out: dict[str, Any] = {"pairs": {}, "n_pairs": len(pairs)}
+    for name, r_code, m_code in pairs:
+        left, right = models[r_code], models[m_code]
+        item: dict[str, Any] = {"residual": r_code, "mapping": m_code}
+        for label, tag in (("base", BASE_TAG), ("stress", STRESS_TAG)):
+            before, after = _median(right, tag, "metrics", "sharpe"), _median(left, tag, "metrics", "sharpe")
+            boot = paired_block_bootstrap(left["series"][tag], right["series"][tag]) if left["series"].get(tag) and right["series"].get(tag) else None
+            item[label] = {
+                "tag": tag, "median_sharpe_mapping": before, "median_sharpe_residual": after, "gain": _gap(after, before), "bootstrap": boot,
+                "positive_and_excludes_zero": boot is not None and boot["point"] > 0.0 and boot["excludes_zero"],
+            }
+        out["pairs"][name] = item
+    out["summary"] = {
+        label: {
+            "n_positive": sum(1 for item in out["pairs"].values() if (item[label]["gain"] or 0.0) > 0.0),
+            "n_ci_excluding_zero": sum(1 for item in out["pairs"].values() if item[label]["bootstrap"] and item[label]["bootstrap"]["excludes_zero"]),
+            "n_positive_and_excluding_zero": sum(1 for item in out["pairs"].values() if item[label]["positive_and_excludes_zero"]),
+        }
+        for label in ("base", "stress")
+    }
+    return out
+
+
+def equal_vol_blend(
+    ai: np.ndarray, rule: np.ndarray, *, lookback: int = BLEND_LOOKBACK, min_days: int = BLEND_MIN_DAYS
+) -> dict[str, Any]:
+    """50/50 事前等波动拼合（规格书第 3 节 4 的只读诊断）：第 d 天两条腿的权重由截至 d − 1 的最近 ``lookback`` 个已闭合日的
+    已实现波动按 ``1 / σ`` 归一得到（两条腿事前等风险）；已闭合日不足 ``lookback`` 天时用上全部已闭合日；不足 ``min_days`` 天、
+    或某条腿的波动近零时按资金 50 / 50。"""
+    ai, rule = np.asarray(ai, dtype=float), np.asarray(rule, dtype=float)
+    if ai.ndim != 1 or ai.shape != rule.shape:
+        raise ValueError("两条腿的日收益必须是一维等长序列（已对齐到共同日期）")
+    weight = np.full(ai.size, 0.5)
+    for day in range(min_days, ai.size):
+        first = max(0, day - lookback)  # 已闭合日不足 lookback 天时用上全部已闭合日（至少 min_days 天）
+        sigma_ai, sigma_rule = ai[first:day].std(ddof=1), rule[first:day].std(ddof=1)
+        if sigma_ai > bt.VOL_FLOOR and sigma_rule > bt.VOL_FLOOR:
+            weight[day] = (1.0 / sigma_ai) / (1.0 / sigma_ai + 1.0 / sigma_rule)
+    return {"returns": weight * ai + (1.0 - weight) * rule, "weight_ai": weight, "lookback": lookback, "min_days": min_days}
+
+
+def _nav_metrics(returns: np.ndarray, dates: list[str]) -> dict[str, Any]:
+    """一条日收益序列的绩效（净值 = Π(1 + r)，锁定裁判层的指标定义；小时级回撤这里按日净值计算）。"""
+    nav = np.cumprod(1.0 + np.asarray(returns, dtype=float))
+    metrics = bt.performance(
+        [datetime.fromisoformat(day).date() for day in dates], nav, hourly_equity=nav, btc_ret={}, initial_equity=1.0, periods_per_year=365
+    )
+    return {key: metrics[key] for key in ("total_return", "ann_return", "ann_vol", "sharpe", "max_drawdown")}
+
+
+# --------------------------------------------------------------------------------------
+# 与现役纯规则基准的互补性（只读诊断，规格书第 3 节 4）
+# --------------------------------------------------------------------------------------
+def rule_context(
+    dates: list[str], returns: dict[str, np.ndarray], code: str, daily: dict[str, Any], focus_month: str | None = None
+) -> dict[str, Any]:
+    """某条纯规则序列的亏损日、最差自然月、日线最大回撤区间（点名月份不是最差月时另列一行）里各条序列的同期表现。"""
+    months = _month_returns(daily["dates"], daily["nav"])
+    worst = min(months, key=months.get)
+    peak, trough, depth = _drawdown_episode(daily["nav"])
+    first, last = daily["dates"][peak], daily["dates"][trough]
+    masks = {
+        f"{code} 亏损日（日收益 < 0）": np.array([value < 0 for value in returns[code]]),
+        f"{code} 最差自然月 {worst}": np.array([day[:7] == worst for day in dates]),
+        f"{code} 最大回撤区间 {first} → {last}": np.array([first < day <= last for day in dates]),
+    }
+    if focus_month and focus_month != worst:
+        masks[f"{focus_month}（规格书点名的月份）"] = np.array([day[:7] == focus_month for day in dates])
+    out: dict[str, Any] = {
+        "code": code, "worst_month": worst, "worst_month_return": months[worst],
+        "drawdown": {"peak_date": first, "trough_date": last, "depth": depth}, "intervals": {},
+    }
+    for label, mask in masks.items():
+        rows: dict[str, Any] = {}
+        for name, values in returns.items():
+            picked = values[mask]
+            rows[name] = (
+                None if picked.size == 0
+                else {
+                    "mean_return": float(picked.mean()), "cum_return": float(np.prod(1.0 + picked) - 1.0),
+                    "positive_share": float((picked > 0).mean()), "flat": bool(np.all(picked == 0.0)),  # flat = 这段日子里没有盈亏
+                }
+            )
+        out["intervals"][label] = {"n_days": int(mask.sum()), "contiguous": "亏损日" not in label, "series": rows}
+    return out
+
+
+def complementarity(
+    models: dict[str, dict[str, Any]], rules: dict[str, dict[str, Any]], *, passed: list[str]
+) -> dict[str, Any]:
+    """七场模型（中位种子、基准档）与 ``T3_ASVOL`` / ``T3`` 的日收益相关系数、``T3_ASVOL`` 参照区间里的同期表现、各模型对
+    ``T3_ASVOL`` 的净夏普差（共同日期区块重采样区间），以及通过有效基线的模型的 50/50 事前等波动拼合。缺 ``T3_ASVOL`` 的
+    本地逐日净值时相关各格为 None。"""
+    anchor = P10_RULES[0][0]
+    if rules[anchor]["daily"] is None:
+        return {"source": None, "correlation": None, "seed_correlation": None, "context": None, "bootstrap": None, "blend": [], "n_days": None}
+    series = {code: model["daily"][model["median_seed"]] for code, model in models.items()}
+    for code, _ in P10_RULES:
+        if rules[code]["daily"] is not None:
+            series[code] = (rules[code]["daily"]["dates"], _daily_returns(rules[code]["daily"]["nav"]).tolist())
+    dates, returns = align_series(series)
+    seed_corr = {}
+    for code, model in models.items():
+        values = {}
+        for seed in model["seeds"]:
+            _, pair = align_series({code: model["daily"][seed], anchor: series[anchor]})
+            values[seed] = float(np.corrcoef(pair[code], pair[anchor])[0, 1])
+        seed_corr[code] = {"min": float(np.min(list(values.values()))), "max": float(np.max(list(values.values()))), "seeds": values}
+    boot = block_bootstrap(returns)
+    blend = []
+    for code in passed:
+        result = equal_vol_blend(returns[code], returns[anchor])
+        weights = result["weight_ai"]
+        blend.append({
+            "code": code, "seed": models[code]["median_seed"], "lookback": result["lookback"], "min_days": result["min_days"],
+            "blend": _nav_metrics(result["returns"], dates), "ai": _nav_metrics(returns[code], dates), "rule": _nav_metrics(returns[anchor], dates),
+            "weight_ai_mean": float(weights.mean()), "weight_ai_min": float(weights.min()), "weight_ai_max": float(weights.max()),
+        })
+    return {
+        "source": rules[anchor]["daily_source"], "n_days": len(dates), "names": list(returns), "correlation": correlation_matrix(returns),
+        "seed_correlation": seed_corr, "context": rule_context(dates, returns, anchor, rules[anchor]["daily"], P10_FOCUS_MONTH),
+        "bootstrap": {"levels": boot["levels"], "diffs": {code: boot["diffs"][f"{code}|{anchor}"] for code in models}}, "blend": blend,
+    }
+
+
+def check_p10_runs(models: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]]) -> None:
+    """受控实验的自洽核对：七场的交易映射开关必须逐键相同；Group R 相对 Group M 只多出 ``label_mode: cs_residual``；
+    阶段九参照不得带阶段十的键。对不上直接报错（配置没有按登记的方式跑）。"""
+    mappings = {json.dumps(model["mapping"], sort_keys=True) for model in models.values()}
+    if len(mappings) != 1 or None in mappings:
+        raise ValueError("七场阶段十运行的交易映射开关不一致（或缺少 mapping 段），不是同一套映射下的受控实验")
+    for code, model in models.items():
+        residual = code.startswith("R_")
+        if (model["label_mode"] == "cs_residual") != residual or (not residual and model["label_mode"] is not None):
+            raise ValueError(f"{code} 的标签口径 {model['label_mode']!r} 与所在组别不符（Group R = cs_residual，Group M = absolute）")
+        if residual:  # Group R 没有阶段九原版：它的对照是同一模型的 Group M（下面单独核对）
+            continue
+        original = originals[P10_ORIGINALS[code]]
+        if original["mapping"] is not None or original["label_mode"] is not None:
+            raise ValueError(f"阶段九参照 {original['run_id']} 带着阶段十的开关，不能当作原版")
+        if original["params"] != model["params"] or original["kind"] != model["kind"]:
+            raise ValueError(f"{code} 与阶段九参照 {original['run_id']} 的模型配置不同，不能当作「只改映射」的对照")
+    for _name, r_code, m_code in P10_RESIDUAL_PAIRS:
+        left, right = models[r_code], models[m_code]
+        if left["params"] != right["params"] or left["kind"] != right["kind"]:
+            raise ValueError(f"{r_code} 与 {m_code} 的模型配置不同，不能当作「只改标签」的对照")
+
+
+# --------------------------------------------------------------------------------------
+# 组装
+# --------------------------------------------------------------------------------------
+def _mapping_text(mapping: dict[str, Any]) -> str:
+    return (
+        f"{mapping['decision_hours']}H 决策（每天 00:00 UTC）、预测去均值（{mapping['signal_mode']}）、"
+        f"状态机读{'盯市权重' if mapping['weight_state_mode'] == bt.MTM else '目标权重'}（{mapping['weight_state_mode']}）、"
+        f"净敞口上限 {mapping['net_exposure_cap']:.2f}、组合波动目标 {mapping['portfolio_vol_target_ann']:.0%}"
+        f"（{mapping['portfolio_vol_lookback_days']} 日回看 / 至少 {mapping['portfolio_vol_min_days']} 日 / "
+        f"缩放 [{mapping['portfolio_vol_scale_min']:g}, {mapping['portfolio_vol_scale_max']:.2f}]）"
+    )
+
+
+def build_p10_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown", gate_1_note: str = "") -> dict[str, Any]:
+    """只读已入库的汇总，生成阶段十 Round 1.5 的对比报告；返回 ``{"markdown", "data"}``，落盘用 :func:`write_report`。
+
+    数据来源：七场阶段十运行与阶段九参照 ``B1 / B2 / B3 / N2`` 的入库汇总（日收益序列就在汇总里）；``T3_ASVOL`` 与 ``T3`` 的
+    指标取自各自的入库汇总，日收益取自本地逐日净值 ``outputs/<run_id>/daily_nav.csv``（不入库的明细，已与入库汇总交叉核对）。
+    不重跑、不重训、不调参；三条裁决只按规格书第 3 节的原文判定。
+    """
+    if gate_1 not in GATE_1_STATUSES:
+        raise ValueError(f"gate_1 只能是 {GATE_1_STATUSES}，收到 {gate_1!r}")
+    root = Path(root)
+    created = datetime.now(tz=UTC).isoformat()
+    models = {code: load_p10_run(code, run_id, root) for code, run_id in P10_RUNS}
+    originals = {code: load_p10_run(code, run_id, root) for code, run_id in AI_RUNS if code in P10_ORIGINALS.values()}
+    rule_runs = {run.code: run for run in RULE_RUNS}
+    rules = {code: load_rule_run(rule_runs[code], root) for code, _ in P10_RULES}
+    check_p10_runs(models, originals)
+    windows = {
+        (_clock(run["window"]["oos_start"]), _clock(run["window"]["oos_end"]), run["window"]["n_days"])
+        for run in (*models.values(), *originals.values(), *rules.values())
+    }
+    if len(windows) != 1:
+        raise ValueError(f"阶段十七场、阶段九参照与纯规则两场的样本外窗口不一致，不能同台对比：{sorted(windows)}")
+    if len({tuple(run["seeds"]) for run in (*models.values(), *originals.values())}) != 1:
+        raise ValueError("七场阶段十运行与阶段九参照的种子不相同，不能按同号种子比较")
+    window = dict(rules[P10_RULES[0][0]]["window"])
+    note = research_window_note({"run_id": "p10_compare", "smoke": False, "window": {"oos_start": window["oos_start"], "oos_end": window["oos_end"]}})
+    codes = list(models)
+    baseline = {code: verdict_round15_baseline(model) for code, model in models.items()}
+    passed = [code for code, item in baseline.items() if item["passed"]]
+    verdicts: dict[str, Any] = {
+        "mapping_repair": verdict_mapping_repair(models, originals),
+        "valid_baseline": {"models": baseline, "passed": passed, "n_passed": len(passed)},
+        "residual_gain": verdict_residual_gain(models),
+    }
+    data: dict[str, Any] = {
+        "created_at": created, "gate_1": gate_1, "gate_1_note": gate_1_note, "window": window, "research_window_note": note,
+        "codes": codes, "groups": {"M": [code for code in codes if code.startswith("M_")], "R": [code for code in codes if code.startswith("R_")]},
+        "mapping": models[codes[0]]["mapping"], "runs": {code: _public(model) for code, model in models.items()},
+        "originals": {code: _public(model) for code, model in originals.items()},
+        "rules": {code: {key: value for key, value in run.items() if key != "daily"} for code, run in rules.items()},
+        "mapping_vs_phase9": mapping_changes(models, originals), "verdicts": verdicts,
+        "flat_stretch": {code: flat_stretch(model["series"][BASE_TAG]) for code, model in {**models, **originals}.items()},
+        "strongest": max(codes, key=lambda code: _median(models[code], BASE_TAG, "metrics", "sharpe") or -math.inf),
+        "complementarity": complementarity(models, rules, passed=passed),
+        "thresholds": {
+            "mapping_repair": {"beta_cap": MAPPING_BETA_CAP, "mdd_floor": MAPPING_MDD_FLOOR, "m_b3_sharpe_floor": MAPPING_B3_SHARPE_FLOOR},
+            "valid_baseline": {
+                "sharpe_floor": VALID_SHARPE_FLOOR, "mdd_ceiling": VALID_MDD_CEILING, "vol_ceiling": R15_VOL_CEILING,
+                "leverage_ceiling": R15_LEVERAGE_CEILING,
+            },
+            "bootstrap": {"block_days": BLOCK_DAYS, "n_boot": BOOT_B, "seed": BOOT_SEED, "confidence": BOOT_CONFIDENCE},
+            "blend": {"lookback": BLEND_LOOKBACK, "min_days": BLEND_MIN_DAYS},
+        },
+    }
+    header = [
+        "# 阶段十独立 AI 线 Round 1.5：交易映射修复 + 横截面残差标签对照（Group M / Group R）与预登记裁决", "",
+        *( [f"- 窗口性质：{RESEARCH_WINDOW_NOTE}"] if note else [] ),
+        f"- 样本外窗口：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天；七场 AI 运行、阶段九参照与纯规则 "
+        "`T3_ASVOL` / `T3` 同窗）",
+        f"- 生成时间：{created}",
+        f"- Gate 1（工程与因果硬门槛）：{_gate_text(gate_1, gate_1_note)}",
+        "- 数据来源：七场阶段十运行与阶段九参照 `B1` / `B2` / `B3` / `N2` 取自已入库的运行汇总 `reports/indep_ai/<run_id>/summary.json`"
+        "（日收益序列就在汇总里）；`T3_ASVOL` / `T3` 的指标取自其入库汇总，日收益取自本地逐日净值 `outputs/<run_id>/daily_nav.csv`"
+        "（不入库的明细，已与入库汇总的天数、期末净值交叉核对）。本报告不重跑、不重训、不调参。",
+        f"- 交易映射（七场相同）：{_mapping_text(data['mapping'])}；Group M 用绝对收益标签，Group R 用单时间戳横截面残差标签"
+        "（相对 Group M 的唯一改动）",
+        "- 口径：每格是 3 个固定种子 [42, 1024, 2026] 的中位数 [min, max]（逐项指标在 3 个种子上取中位数与最小 / 最大值）；"
+        "基准成本档为永续单边 0.08% + 真实资金费率；净夏普在日权益序列上按 365 天年化。预登记裁决只按规格书第 3 节的原文判定，"
+        "不含任何可调口径。",
+    ]
+    return {"markdown": p10_markdown(data, header), "data": data}
+
+
+# --------------------------------------------------------------------------------------
+# 报告
+# --------------------------------------------------------------------------------------
+def _risk_span(model: dict[str, Any], tag: str, key: str, digits: int = 3) -> str:
+    return span(_risk(model, tag, key), lambda value: fmt(value, digits))
+
+
+def _p10_performance_sections(data: dict[str, Any]) -> list[Block]:
+    runs, originals, codes = data["runs"], data["originals"], data["codes"]
+    every = [*codes, *originals]  # 七场阶段十运行 + 四场阶段九参照（同一张表里标「阶段九」）
+    names = [f"种子 {seed}" for seed in runs[codes[0]]["seeds"]]
+
+    def name(code: str) -> str:
+        return f"`{code}`" if code in runs else f"`{code}`（阶段九）"
+
+    def model_of(code: str) -> dict[str, Any]:
+        return runs[code] if code in runs else originals[code]
+
+    def leverage(model: dict[str, Any], tag: str) -> str:
+        return _risk_span(model, tag, "max_mtm_leverage")
+
+    sections: list[Block] = [(
+        "一页对照（基准成本档：永续单边 0.08% + 真实资金费率；每格：3 种子中位数 [min, max]）",
+        "「盯市名义杠杆最高」= 逐小时 Σ|持仓 × 最新价| / 权益 的最大值在 3 个种子上的中位数 [min, max]；RankIC 取全部样本外拼接的真实标签。",
+        ["模型", "run_id", "RankIC", "净夏普", "净年化", "年化波动", "日线最大回撤", "小时级最大回撤", "realized BTC beta", "月均单边换手",
+         "盯市名义杠杆最高"],
+        [
+            [name(code), f"`{model_of(code)['run_id']}`", span(model_of(code)["diagnostics"].get("mean_rank_ic"), _four),
+             _cell(model_of(code), BASE_TAG, "metrics", "sharpe", _two), _cell(model_of(code), BASE_TAG, "metrics", "ann_return", pct),
+             _cell(model_of(code), BASE_TAG, "metrics", "ann_vol", pct), _cell(model_of(code), BASE_TAG, "metrics", "max_drawdown", pct),
+             _cell(model_of(code), BASE_TAG, "metrics", "max_drawdown_hourly", pct),
+             _cell(model_of(code), BASE_TAG, "metrics", "realized_btc_beta", lambda value: fmt(value, 3)),
+             _cell(model_of(code), BASE_TAG, "turnover", "monthly_one_way_turnover", pct), leverage(model_of(code), BASE_TAG)]
+            for code in every
+        ],
+    )]
+    sections.append((
+        "0.08% 基准档与 0.10% 压力档（每格：3 种子中位数 [min, max]）",
+        "换手、回撤与盯市杠杆在各成本档各自独立重放的账本上计算（组合波动缩放让各档账本各有自己的路径）。",
+        ["模型", "档位", "净夏普", "净年化", "月均单边换手", "日线最大回撤", "小时级最大回撤", "realized BTC beta", "盯市名义杠杆最高",
+         "净夏普为正的种子"],
+        [
+            [name(code), LEVEL_LABELS[tag], _cell(model_of(code), tag, "metrics", "sharpe", _two), _cell(model_of(code), tag, "metrics", "ann_return", pct),
+             _cell(model_of(code), tag, "turnover", "monthly_one_way_turnover", pct), _cell(model_of(code), tag, "metrics", "max_drawdown", pct),
+             _cell(model_of(code), tag, "metrics", "max_drawdown_hourly", pct),
+             _cell(model_of(code), tag, "metrics", "realized_btc_beta", lambda value: fmt(value, 3)), leverage(model_of(code), tag),
+             f"{_positive_seeds(model_of(code), tag)} / {len(model_of(code)['seeds'])}"]
+            for code in every for tag in PHASE_TAGS
+        ],
+    ))
+    changes = data["mapping_vs_phase9"]
+
+    def arrow(cell: dict[str, Any], render) -> str:
+        if cell["before"] is None and cell["after"] is None:
+            return DASH
+        return f"{render(cell['before'])} → {render(cell['after'])}（{_signed(cell['delta'], render)}）"
+
+    cells = (  # (档, 标签, 键, 文字, 渲染)：任务书第三节第 1 问点名的指标
+        (BASE_TAG, "0.08%", "sharpe", "净夏普", _two), (BASE_TAG, "0.08%", "ann_vol", "年化波动", pct),
+        (BASE_TAG, "0.08%", "realized_btc_beta", "realized BTC beta", lambda value: fmt(value, 3)),
+        (BASE_TAG, "0.08%", "max_mtm_leverage", "盯市名义杠杆最高", lambda value: fmt(value, 3)),
+        (STRESS_TAG, "0.10%", "sharpe", "净夏普", _two), (STRESS_TAG, "0.10%", "monthly_one_way_turnover", "月均单边换手", pct),
+        (STRESS_TAG, "0.10%", "max_drawdown", "日线最大回撤", pct), (STRESS_TAG, "0.10%", "max_drawdown_hourly", "小时级最大回撤", pct),
+    )
+    sections.append((
+        "映射修复前后：Group M 对阶段九原版（每格：阶段九原版 → Group M（变化）；都是 3 种子中位数）",
+        "交易映射是两组之间唯一的差别：阶段九原版是 4H 决策、预测不去均值、状态机读目标权重、没有净敞口上限与组合波动缩放。",
+        ["指标", *(f"`{m_code}` 对 `{code}`" for m_code, code in P10_ORIGINALS.items())],
+        [[f"{label} {text}", *(arrow(changes[m_code][tag][key], render) for m_code in P10_ORIGINALS)] for tag, label, key, text, render in cells],
+    ))
+    sections.append((
+        "逐种子净夏普（固定 3 个种子 [42, 1024, 2026]；B1 / M_B1 岭回归是解析解，三个种子结果相同）",
+        "",
+        ["模型", *names, "中位种子", "为正的种子（0.08%）", "为正的种子（0.10%）"],
+        [
+            [name(code), *(fmt(_seed_sharpe(model_of(code), seed, BASE_TAG), 2) for seed in model_of(code)["seeds"]),
+             model_of(code)["median_seed"], f"{_positive_seeds(model_of(code), BASE_TAG)} / {len(model_of(code)['seeds'])}",
+             f"{_positive_seeds(model_of(code), STRESS_TAG)} / {len(model_of(code)['seeds'])}"]
+            for code in every
+        ],
+    ))
+    sections.append((
+        "成本压力（5 档净夏普；每格：3 种子中位数 [min, max]）",
+        "四档永续单边 0.05% / 0.08% / 0.10% / 0.15% 另加小资金 Maker 专项档（常规调仓 0.03%、缺线强平 0.08%），各档都已扣除真实资金费率。",
+        ["模型", *(LEVEL_LABELS[tag] for tag, _ in LEVELS)],
+        [[name(code), *(_cell(model_of(code), tag, "metrics", "sharpe", _two) for tag, _ in LEVELS)] for code in every],
+    ))
+    hours = list(runs[codes[0]]["phases"])
+    rows = []
+    for code in every:
+        model = model_of(code)
+        medians = [(model["phases"][hour]["metrics"].get("sharpe") or {}).get("median") for hour in hours]
+        known = [value for value in medians if not _blank(value)]
+        rows.append(
+            [name(code), *(span(model["phases"][hour]["metrics"].get("sharpe"), _two) for hour in hours),
+             fmt(max(known) - min(known), 2) if known else DASH, fmt(min(known), 2) if known else DASH,
+             "是" if known and len(known) == len(hours) and min(known) > 0 else "否"]
+        )
+    sections.append((
+        "6 相位日频敏感性（基准成本档；同一份样本外预测，每天只在一个固定的 UTC 小时决策；每格：3 种子中位数 [min, max]）",
+        "阶段十的主回测就是 00:00 相位（每天只在 00:00 UTC 决策）；中位极差 = 6 个相位中位净夏普的最大值 − 最小值。",
+        ["模型", *(f"{int(hour):02d}:00" for hour in hours), "中位极差", "全相位中位最小值", "6 相位全正"], rows,
+    ))
+    sections.append((
+        "预测诊断（全部样本外拼接；每格：3 种子中位数 [min, max]）",
+        "Group R 的模型学的是残差标签：「RankIC（残差）」按单时间戳排序与对绝对收益的 RankIC 逐位相等，「RMSE（残差）」才是它的训练目标上的误差。",
+        ["模型", "RankIC", "RankIC（残差）", "ICIR", "IC t 统计量", "RMSE（绝对标签）", "RMSE（残差标签）"],
+        [
+            [name(code), span(model["diagnostics"].get("mean_rank_ic"), _four),
+             span(model["diagnostics"].get("mean_rank_ic_residual"), _four) if "mean_rank_ic_residual" in model["diagnostics"] else DASH,
+             span(model["diagnostics"].get("icir"), _two), span(model["diagnostics"].get("ic_t_stat"), _two),
+             span(model["diagnostics"].get("rmse"), pct),
+             span(model["diagnostics"].get("rmse_residual"), pct) if "rmse_residual" in model["diagnostics"] else DASH]
+            for code, model in ((code, model_of(code)) for code in every)
+        ],
+    ))
+    sections.append((
+        "分年度净值倍数（基准成本档；每格：3 种子中位数 [min, max]）",
+        "",
+        ["模型", *PERIODS],
+        [[name(code), *(span(next((row["nav"] for row in model_of(code)["yearly"] if row["period"] == period), None), mult) for period in PERIODS)]
+         for code in every],
+    ))
+    flat = data["flat_stretch"]
+
+    def flat_cell(code: str, seed: str) -> str:
+        item = flat[code][seed]
+        if item["first_traded_day"] is None:
+            return f"全窗口空仓（{item['n_days']} 天）"
+        return f"{item['first_traded_day'][:10]}（开头空仓 {item['leading_flat_days']} 天 / 全窗口 {item['flat_days']} 天）"
+
+    sections.append((
+        "空仓期（基准成本档；日收益恰为 0 的日子 = 当天没有持仓也没有成交）",
+        "每格：首个非零日收益的日子（括号里是样本外窗口开头连续空仓的天数 / 全窗口日收益为 0 的天数）。预测幅度低于开仓门槛时状态机"
+        "不开仓，所以同一段样本外窗口里各场实际在市的天数可能不同——比较回撤、换手与两条标签的净夏普差时要连同这张表一起看。",
+        ["模型", *names], [[name(code), *(flat_cell(code, seed) for seed in runs[codes[0]]["seeds"])] for code in every],
+    ))
+    return sections
+
+
+def _mark(ok: bool) -> str:
+    return "达成" if ok else "未达成"
+
+
+def _p10_verdict_sections(data: dict[str, Any]) -> list[Block]:
+    codes, verdicts, limits = data["codes"], data["verdicts"], data["thresholds"]
+    repair, values, checks = verdicts["mapping_repair"], verdicts["mapping_repair"]["values"], verdicts["mapping_repair"]["checks"]
+    beta_cap, mdd_floor = limits["mapping_repair"]["beta_cap"], limits["mapping_repair"]["mdd_floor"]
+    b3_floor = limits["mapping_repair"]["m_b3_sharpe_floor"]
+    sections: list[Block] = [(
+        "预登记裁决 1：映射修复有效性（Group M 对阶段九原版）",
+        f"**总体：{'有效' if repair['passed'] else '未完全有效'}**——四项同时达成记为有效；夏普、beta 与回撤都是 3 种子中位数。",
+        ["条件", "取值（阶段九原版 → Group M）", "门槛", "判定"],
+        [
+            ["`M_N2` 的 0.08% 中位净夏普由负转正", f"`N2` {fmt(values['n2_sharpe_base'], 2)} → `M_N2` {fmt(values['m_n2_sharpe_base'], 2)}", "> 0",
+             _mark(checks["m_n2_base_sharpe_positive"])],
+            ["`M_N2` 的 realized BTC beta 绝对值", f"`N2` {fmt(values['n2_btc_beta'], 3)} → `M_N2` {fmt(values['m_n2_btc_beta'], 3)}",
+             f"≤ {beta_cap:.2f}", _mark(checks["m_n2_abs_btc_beta_within_cap"])],
+            ["`M_B3` 的 0.10% 中位日线最大回撤", f"`B3` {pct(values['b3_daily_mdd_stress'])} → `M_B3` {pct(values['m_b3_daily_mdd_stress'])}",
+             f"不深于 {pct(mdd_floor, 0)}", _mark(checks["m_b3_stress_daily_mdd"])],
+            ["`M_B3` 的 0.08% 中位净夏普", fmt(values["m_b3_sharpe_base"], 2), f"≥ {b3_floor:.2f}", _mark(checks["m_b3_base_sharpe"])],
+        ],
+    )]
+    baseline, valid = verdicts["valid_baseline"], limits["valid_baseline"]
+    rows = []
+    for code in codes:
+        item = baseline["models"][code]
+        v, c = item["values"], item["checks"]
+        phases = [value for value in v["phase_medians"] if not _blank(value)]
+        verdict = "**成立**" if item["passed"] else "不成立"
+        if not item["passed"] and item["passed_on_seed_medians"]:
+            verdict += "（波动与杠杆若按种子中位数判定则成立）"
+        rows.append(
+            [f"`{code}`",
+             f"{fmt(v['median_sharpe_base'], 2)}（{_mark(c['median_sharpe_base'])}）",
+             f"{v['n_seeds_positive']} / {v['n_seeds']}（{_mark(c['two_thirds_seeds_positive_base'])}）",
+             f"{fmt(v['median_sharpe_stress'], 2)}（{_mark(c['median_sharpe_stress_positive'])}）",
+             f"{pct(v['median_daily_mdd_stress'])}（{_mark(c['median_daily_mdd_stress'])}）",
+             f"{fmt(min(phases), 2) if phases else DASH}（{_mark(c['all_six_phases_positive'])}）",
+             f"{pct(v['ann_vol']['median'])} / {pct(v['ann_vol']['max']) if not _blank(v['ann_vol']['max']) else DASH}"
+             f"（{_mark(c['ann_vol_within_ceiling_every_seed'])}）",
+             f"{fmt(v['max_mtm_leverage']['median'], 2)}x / {fmt(v['max_mtm_leverage']['max'], 2)}x"
+             f"（{_mark(c['mtm_leverage_within_ceiling_every_seed'])}）", verdict]
+        )
+    passed = baseline["passed"]
+    sections.append((
+        "预登记裁决 2：Round 1.5 有效基线（七场中至少 1 场七项全部达成）",
+        f"门槛：0.08% 中位净夏普 ≥ {valid['sharpe_floor']:.2f} 且至少 2/3 种子为正；0.10% 中位净夏普 > 0 且日线最大回撤不深于 "
+        f"{valid['mdd_ceiling']:.0%}；6 相位全部为正；年化波动 ≤ {valid['vol_ceiling']:.0%}、盯市名义杠杆最高 ≤ {valid['leverage_ceiling']:.2f}x。"
+        f"年化波动与盯市杠杆两格写的是「3 种子中位数 / 3 个种子里的最大值」，按最大值（每一个种子）判定。"
+        f"**总体：{'成立' if passed else '不成立'}（{baseline['n_passed']} / {len(codes)} 场全部达成"
+        f"{'：' + '、'.join(f'`{code}`' for code in passed) if passed else ''}）**",
+        ["模型", "0.08% 中位净夏普", "为正的种子（0.08%）", "0.10% 中位净夏普", "0.10% 日线最大回撤", "6 相位中位净夏普的最小值",
+         "年化波动：中位 / 最大", "盯市名义杠杆最高：中位 / 最大", "判定"], rows,
+    ))
+    gain = verdicts["residual_gain"]
+    rows = []
+    for item in gain["pairs"].values():
+        for label, text in (("base", "0.08%"), ("stress", "0.10%")):
+            block, boot = item[label], item[label]["bootstrap"]
+            rows.append(
+                [f"`{item['residual']}` 对 `{item['mapping']}`", text, fmt(block["median_sharpe_mapping"], 2), fmt(block["median_sharpe_residual"], 2),
+                 _signed(block["gain"], _two), f"[{_signed(boot['ci_low'], _two)}, {_signed(boot['ci_high'], _two)}]" if boot else DASH,
+                 ("是" if boot["excludes_zero"] else "否") if boot else DASH]
+            )
+    summary = gain["summary"]
+    sections.append((
+        f"预登记裁决 3：残差标签增益（Group R 对 Group M；净夏普差与 {BOOT_CONFIDENCE:.0%} 区块重采样区间）",
+        f"规格书没有给这一条的通过阈值，只描述。中位净夏普增量 = R 的 3 种子中位数 − M 的 3 种子中位数；区间来自 R 与 M 各 3 个种子的日收益"
+        f"共用同一组 {BLOCK_DAYS} 天循环区块（B = {BOOT_B}，种子 {BOOT_SEED}），每次重采样取「R 的种子中位数 − M 的种子中位数」。"
+        f"0.08% 档：点估计为正 {summary['base']['n_positive']} / {gain['n_pairs']}、区间不含 0 {summary['base']['n_ci_excluding_zero']} / {gain['n_pairs']}；"
+        f"0.10% 档：点估计为正 {summary['stress']['n_positive']} / {gain['n_pairs']}、区间不含 0 {summary['stress']['n_ci_excluding_zero']} / {gain['n_pairs']}。",
+        ["对照（R 对 M）", "档位", "M 中位净夏普", "R 中位净夏普", "增量（R − M）", "增量的 90% 置信区间", "区间不含 0"], rows,
+    ))
+    return sections
+
+
+def _p10_context_sections(data: dict[str, Any]) -> list[Block]:
+    codes, comp = data["codes"], data["complementarity"]
+    anchor = P10_RULES[0][0]
+    if comp["correlation"] is None:
+        return [
+            (
+                "与现役最优纯规则 T3_ASVOL 的相关性、参照区间表现与 50/50 拼合",
+                "缺少 T3_ASVOL 的本地逐日净值（不入库的明细），本节各格记 -；三条预登记裁决不受影响。", ["项目"], [[DASH]],
+            )
+        ]
+    names, levels = comp["names"], comp["bootstrap"]["levels"]
+    sections: list[Block] = [(
+        f"日收益相关系数矩阵（基准成本档；七场模型取中位种子；共同日期 {comp['n_days']} 天）",
+        "最右一列是各模型三个种子各自与 T3_ASVOL 的相关系数区间 [min, max]；对角线记 -。",
+        ["序列", *names, "与 T3_ASVOL 的相关系数：三个种子 [min, max]"],
+        [
+            [f"`{name}`", *(fmt(comp["correlation"][name][other], 3) for other in names),
+             f"[{fmt(comp['seed_correlation'][name]['min'], 3)}, {fmt(comp['seed_correlation'][name]['max'], 3)}]" if name in codes else DASH]
+            for name in names
+        ],
+    )]
+    anchor_sharpe = levels[anchor]["point"]
+    sections.append((
+        "同窗同成本对照现役最优纯规则 T3_ASVOL（双分支对照铁律的事实陈述，不构成验收）",
+        f"铁律要求 AI 分支在同一成本档、同一窗口上显著跑赢纯规则分支才算胜出，否则以纯规则分支为准；T3_ASVOL 的净夏普 "
+        f"{fmt(anchor_sharpe, 2)} 取自共同日期上的本地逐日净值。下表只陈述事实，是否「显著」由研发团队裁定。",
+        ["模型", "净夏普（0.08%）", "T3_ASVOL 净夏普（0.08%）", "净夏普差（模型 − T3_ASVOL）", "净夏普差的 90% 置信区间", "点估计跑赢 T3_ASVOL",
+         "差值区间不含 0"],
+        [
+            [f"`{code}`", fmt(levels[code]["point"], 2), fmt(anchor_sharpe, 2), _signed(item["point"], _two),
+             f"[{_signed(item['ci_low'], _two)}, {_signed(item['ci_high'], _two)}]", "跑赢" if item["point"] > 0 else "未跑赢",
+             "是" if item["excludes_zero"] else "否"]
+            for code, item in comp["bootstrap"]["diffs"].items()
+        ],
+    ))
+    context, drawdown = comp["context"], comp["context"]["drawdown"]
+    sections.append((
+        "T3_ASVOL 的参照区间（基准成本档的本地逐日净值）",
+        "",
+        ["项目", "取值"],
+        [
+            ["T3_ASVOL 最差自然月", f"{context['worst_month']}（{pct(context['worst_month_return'])}）"],
+            ["T3_ASVOL 日线最大回撤区间", f"{drawdown['peak_date']}（峰）→ {drawdown['trough_date']}（谷），深度 {pct(drawdown['depth'])}"],
+        ],
+    ))
+    for label, block in context["intervals"].items():
+        contiguous = block.get("contiguous", True)
+        rows = []
+        for name in names:
+            stats = block["series"][name]
+            if stats is None:
+                rows.append([f"`{name}`", *(3 * [DASH])])
+            elif stats.get("flat", False):  # 这段日子里没有盈亏：谈不上复利收益，也谈不上为正的天数
+                rows.append([f"`{name}`", pct(stats["mean_return"]), "空仓", DASH])
+            elif not contiguous:
+                rows.append([f"`{name}`", pct(stats["mean_return"]), DASH, pct(stats["positive_share"])])
+            else:
+                rows.append([f"`{name}`", pct(stats["mean_return"]), pct(stats["cum_return"]), pct(stats["positive_share"])])
+        sections.append(
+            (
+                f"{label}：各序列的同期表现（共 {block['n_days']} 天）",
+                ("区间复利收益 = Π(1 + 日收益) − 1；为正的天数占比只在该区间的日子里计算。" if contiguous
+                 else "这些日子不连续，不计算复利收益，只给平均日收益与为正的天数占比。")
+                + "七场模型都是各自的中位种子（基准档）；`T3_ASVOL` 一行是参照；「空仓」= 这段日子里没有盈亏。",
+                ["序列", "平均日收益", "区间复利收益", "为正的天数占比"], rows,
+            )
+        )
+    blend, blend_cfg = comp["blend"], data["thresholds"]["blend"]
+    if not blend:
+        sections.append(("50/50 事前等波动拼合诊断（只读）", "没有模型通过「有效基线成立」，按规格书第 3 节 4 不给出拼合诊断。", ["项目"], [[DASH]]))
+        return sections
+    sections.append((
+        "50/50 事前等波动拼合诊断（只读；仅对通过「有效基线」的模型给出）",
+        f"**这不是真实统一账户账本**，只作阶段十一统一账户联合回放的立项依据：两条腿各自的基准档账本按日净值拼接，第 d 天的权重只用"
+        f"截至 d − 1 的最近 {blend_cfg['lookback']} 个已闭合日的已实现波动按 1 / σ 归一（不足 {blend_cfg['min_days']} 天或某条腿波动近零时"
+        "按资金 50 / 50），不计两层之间的调仓成本，也不考虑保证金共用与腿间风控联动。",
+        ["模型（中位种子）", "AI 净夏普", "T3_ASVOL 净夏普", "拼合净夏普", "拼合净年化", "拼合年化波动", "拼合日线最大回撤", "日收益相关系数",
+         "AI 腿平均权重（最小 ~ 最大）"],
+        [
+            [
+                f"`{item['code']}`（种子 {item['seed']}）", fmt(item["ai"]["sharpe"], 2), fmt(item["rule"]["sharpe"], 2),
+                fmt(item["blend"]["sharpe"], 2), pct(item["blend"]["ann_return"]), pct(item["blend"]["ann_vol"]),
+                pct(item["blend"]["max_drawdown"]), fmt(comp["correlation"][item["code"]][anchor], 3),
+                f"{pct(item['weight_ai_mean'], 1)}（{pct(item['weight_ai_min'], 1)} ~ {pct(item['weight_ai_max'], 1)}）",
+            ]
+            for item in blend
+        ],
+    ))
+    return sections
+
+
+P10_NOTES: tuple[str, ...] = (
+    "裁决 2 的「年化波动 ≤ 22%、盯市名义杠杆最高 ≤ 1.30×」是风控目标，按每一个种子判定（取 3 个种子的最大值）；其余各项按 3 种子"
+    "中位数（为正的种子数按种子逐个数）。若这两项改按种子中位数判定，结果见 comparison.json 里的 passed_on_seed_medians。",
+    "裁决 3 的置信区间：R 与 M 各 3 个种子的该档日收益共用同一组 10 天循环区块（B = 1000，种子 42），每次重采样对每条序列重算净夏普后取"
+    "「R 的种子中位数 − M 的种子中位数」；点估计是两边各自跨种子中位净夏普之差。规格书没有给这一条的通过阈值。",
+    "「映射修复前后」里的盯市名义杠杆最高，是各个种子「逐小时 Σ abs(持仓 × 最新价) / 权益 的最大值」在 3 个种子上的中位数；"
+    "B1 / M_B1 岭回归是解析解，三个种子结果相同，区间退化成一个点。",
+    "相关系数与 50/50 拼合用各模型基准档中位种子的日收益；T3_ASVOL / T3 的日收益取自本地逐日净值（不入库的明细）。",
+)
+
+
+def _p10_note_section(data: dict[str, Any]) -> Block:
+    reused = [code for code in data["codes"] if data["runs"][code].get("reused_predictions_from")]
+    trained = [code for code in data["codes"] if not data["runs"][code].get("reused_predictions_from")]
+    if reused:
+        reuse_note = (
+            f"样本外预测的来源：{', '.join(f'`{code}`' for code in reused)} 复用源运行已入库的样本外预测（data / universe / folds / window / "
+            "model / seeds 六段配置逐键一致、预测文件完整，本场没有重新训练，逐折训练诊断照抄源运行，来源目录见各自的 summary.json）；"
+            f"{', '.join(f'`{code}`' for code in trained)} 都是本场重新训练。"
+        )
+    else:
+        reuse_note = "七场的样本外预测都是本场重新训练得到的，没有使用 --reuse-preds。"
+    notes = (*P10_NOTES, reuse_note)
+    return ("口径说明（工程侧确定，请研发团队确认）", "", ["#", "说明"], [[str(k + 1), text] for k, text in enumerate(notes)])
+
+
+def p10_markdown(data: dict[str, Any], header: list[str]) -> str:
+    lines = list(header)
+    blocks = _p10_performance_sections(data) + _p10_verdict_sections(data) + _p10_context_sections(data) + [_p10_note_section(data)]
+    for title, note, table_header, rows in blocks:
+        lines += ["", f"## {title}", ""]
+        if note:
+            lines += [note, ""]
+        lines.append(md_table(table_header, rows))
+    lines.append("")
+    return "\n".join(lines)
+
+
 __all__ = [
     "AI_OUT_DIR", "AI_RUNS", "RULE_OUT_DIR", "RULE_RUNS", "align_series", "block_bootstrap", "build_comparison", "config_diff", "correlation_matrix",
     "load_ai_run", "load_rule_run", "next_step", "rule_markdown", "rule_quad", "t3_context", "verdict_capacity", "verdict_n2_expansion",
     "verdict_valid_baseline", "write_report",
+    # 阶段十 Round 1.5
+    "MAPPING_BETA_CAP", "MAPPING_B3_SHARPE_FLOOR", "MAPPING_MDD_FLOOR", "P10_FOCUS_MONTH", "P10_ORIGINALS", "P10_OUT_DIR",
+    "P10_RESIDUAL_PAIRS", "P10_RULES", "P10_RUNS", "R15_LEVERAGE_CEILING", "R15_VOL_CEILING", "build_p10_comparison", "check_p10_runs",
+    "complementarity", "equal_vol_blend", "flat_stretch", "load_p10_run", "mapping_changes", "p10_markdown", "paired_block_bootstrap", "rule_context",
+    "verdict_mapping_repair", "verdict_residual_gain", "verdict_round15_baseline",
 ]
 
 
