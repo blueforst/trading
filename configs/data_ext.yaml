@@ -1,0 +1,43 @@
+# ==============================================================================
+# crypto_xs_quant — 数据扩展底座配置（configs/data_ext.yaml）
+# 独立数据工程线（src/data_ext/）以 0 元预算采集 Binance 官方归档与公开接口的历史数据，落盘到 data_ext/（不入库）。
+# 这里只有数据接入、资源上限、时间范围与落盘路径，不含任何策略参数；时间一律 UTC。
+# 出现不认识的键一律报错（防止借数据配置改写口径）。命令行覆盖：--root / --proxy / --workers / --main-repo-root。
+# ==============================================================================
+
+run:
+  reports_dir: reports                # 汇总报告写到 <reports_dir>/data_ext/，随代码入库
+
+window:
+  start: "2020-01-01"                 # 历史覆盖起点（含）：各数据集向前追溯到实际最早可得日期
+  end: null                           # 历史覆盖终点（含）；null = 上一个完整自然月的最后一天
+  core_start: "2022-11-01"            # 核心完整窗起点：下载排序时先于更早的扩展窗
+
+network:
+  proxy: null                         # 如 "http://127.0.0.1:7897"；null = 直连（可用 --proxy 覆盖）
+  timeout_sec: 60
+  max_attempts: 6                     # 单个请求的最大尝试次数（含首次）
+  rate_per_sec: 30.0                  # 归档源（data.binance.vision + 归档桶列举）每秒请求上限
+  rest_rate_per_sec: 10.0             # REST（fapi.binance.com / api.binance.com）每秒请求上限
+  funding_rate_per_sec: 1.5           # REST 资金费率历史单独限速（该接口配额比 K 线紧，取 500 次 / 5 分钟以内）
+  backoff_base_sec: 1.0               # 指数退避：base * 2^attempt 的 0.5 ~ 1.5 倍抖动
+  backoff_cap_sec: 60.0
+
+resources:
+  workers: 4                          # 同一数据源并发下载路数（硬上限 4）
+  cpu_threads: 4                      # 解压与 Parquet 转换的线程上限（硬上限 4）
+  min_free_gb: 100                    # 数据盘剩余空间低于 100 GB 或总容量的 20% 时自动暂停下载
+  min_free_frac: 0.20
+
+checksum:
+  # 每个归档的完整性校验分三层：zip 自带的 CRC32（读取成员时校验）+ 大小与桶里记录一致 + MD5 与桶里 ETag 一致（都来自列举，不额外发请求）。
+  # 下面的策略决定是否再逐个取 .CHECKSUM 文件核对 sha256：always = 每个都取；sample = 按 sample_frac 确定性抽样核对；never = 不取。
+  monthly: sample                     # 月度归档
+  daily: sample                       # 日度归档（metrics）
+  sample_frac: 0.02
+
+storage:
+  root: data_ext                      # 落盘根目录（不入库）；按仓库根目录解析，可用 --root 或环境变量 DATA_EXT_ROOT 覆盖
+
+reference:
+  main_repo_root: .                   # 只读参照：主仓库现有 data/（审计现有面板用），可用 --main-repo-root 覆盖
