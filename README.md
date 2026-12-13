@@ -4,6 +4,7 @@ Binance U 本位永续合约主流币 CTA 与多分支量化系统：**纯规则
 
 - 工程铁律与提交规范：[`AGENTS.md`](AGENTS.md)
 - 阶段十规格与任务书（独立 AI 线 Round 1.5：交易映射修复 Group M + 横截面残差标签对照 Group R + 三条预登记裁决）：[`docs/PHASE10_AI_R15_SPEC.md`](docs/PHASE10_AI_R15_SPEC.md) / [`docs/TASK_BRIEF_PHASE10.md`](docs/TASK_BRIEF_PHASE10.md)
+- 阶段十一规格与任务书（纯规则线 P0 审计 + 独立 AI 线双路归因：`R_B2` 预测集成 × 资金费过滤 2×2、`R_N3` 对 `R_N2`、7 项 AI 有效基线与逐组结论）：[`docs/PHASE11_DUAL_LINE_AUDIT_SPEC.md`](docs/PHASE11_DUAL_LINE_AUDIT_SPEC.md) / [`docs/TASK_BRIEF_PHASE11.md`](docs/TASK_BRIEF_PHASE11.md)
 - 阶段九规格与任务书（独立 AI 线首轮：12 折样本盘点 + B1 / B2 / B3 / N1 / N2 / N3 六组锁定模型 + 纯对照 T3_ASVOL 的 2×2 归因）：[`docs/PHASE9_INDEP_AI_AND_CTRL_SPEC.md`](docs/PHASE9_INDEP_AI_AND_CTRL_SPEC.md) / [`docs/TASK_BRIEF_PHASE9.md`](docs/TASK_BRIEF_PHASE9.md)
 - 阶段八规格与任务书（P0 深度体检 + 微观结构受控实验 #06 现货订单流 S0 / S1、#08 去杠杆冲击后的择时 M1 / 选币 M2，外加纯对照 P1_09 / T2_PSVOL）：[`docs/PHASE8_AUDIT_AND_MICRO_SPEC.md`](docs/PHASE8_AUDIT_AND_MICRO_SPEC.md) / [`docs/TASK_BRIEF_PHASE8.md`](docs/TASK_BRIEF_PHASE8.md)
 - 阶段七规格与任务书（风险平价三支柱精修：大盘体制门控做空 C3、宽池期现套利 Y2、独立波动率定仓 T3 / T4 / T5）：[`docs/PHASE7_RISK_PARITY_SPEC.md`](docs/PHASE7_RISK_PARITY_SPEC.md) / [`docs/TASK_BRIEF_PHASE7.md`](docs/TASK_BRIEF_PHASE7.md)
@@ -28,7 +29,7 @@ configs/
   carry/               支柱 B：期现套利锁定配置（阶段五 p5_carry_y1_baseline；阶段七 p7_carry_y2_broad 宽池低门槛高滞回）
   oi_rev/              支柱 C：OI 爆仓出清 / 拥挤反转锁定配置（p6_oirev_o1_baseline 多空双向 / p6_oirev_o2_long_only 纯多头；阶段八：p8_oirev_m1_btc_eth_timing / p8_oirev_m2_spot_absorb）
   portfolio/           统一账户组合层配置（阶段五 p5_port_p1_carry_c1 / p5_port_p2_carry_c2 双支柱；阶段六 p6_port_t1_tri_pillar_o1 / p6_port_t2_tri_pillar_o2 三支柱；阶段七 p7_port_t3_rp_base / p7_port_t4_rp_full / p7_port_t5_rp_long_cta 风险平价三支柱；阶段八纯对照 p8_ctrl_p1_cta09 / p8_ctrl_t2_pillar_svol；阶段九纯对照 p9_ctrl_t3_acct_svol；同时声明各条腿的参数）
-  indep_ai/            独立 AI 线锁定配置（阶段九 p9_ai_b1_ridge / p9_ai_b2_lgbm / p9_ai_b3_catboost / p9_ai_n1_tcn30k / p9_ai_n2_tcn100k / p9_ai_n3_tcn300k；六份只在 run.name 与 model 段不同；阶段十 p10_ai_m_b1_ridge / p10_ai_m_b2_lgbm / p10_ai_m_b3_catboost / p10_ai_m_n2_tcn100k 与 p10_ai_r_b2_lgbm / p10_ai_r_b3_catboost / p10_ai_r_n2_tcn100k 共七份，除 run.name、window.label_mode 与 5 个映射开关外与阶段九同名配置逐键相同）
+  indep_ai/            独立 AI 线锁定配置（阶段九 p9_ai_b1_ridge / p9_ai_b2_lgbm / p9_ai_b3_catboost / p9_ai_n1_tcn30k / p9_ai_n2_tcn100k / p9_ai_n3_tcn300k；六份只在 run.name 与 model 段不同；阶段十 p10_ai_m_b1_ridge / p10_ai_m_b2_lgbm / p10_ai_m_b3_catboost / p10_ai_m_n2_tcn100k 与 p10_ai_r_b2_lgbm / p10_ai_r_b3_catboost / p10_ai_r_n2_tcn100k 共七份，除 run.name、window.label_mode 与 5 个映射开关外与阶段九同名配置逐键相同；阶段十一 p11_ai_rb2_seeds_ext / p11_ai_a0_rb2_ctrl / p11_ai_a1_rb2_ens / p11_ai_a2_rb2_fund / p11_ai_a3_rb2_ens_fund / p11_ai_r_n3_tcn300k 共六份，除 run.name 与 run.seeds / run.ensemble_groups / trading.funding_filter_24h_cap（R_N3 只多改 model.params.channels）外与各自的阶段十父配置逐键相同）
 src/
   config.py            共享配置加载
   data/                共享数据底座：数据接入（ingest）、面板构建（panel_builder）、宏观日线（macro）、合成数据（synthetic）
@@ -37,8 +38,8 @@ src/
   meta_ai/             分支二：因果前向 2 态高斯 HMM（hmm）、16 个因果特征（features）、Purged Walk-Forward + LightGBM（train）、端到端编排（pipeline）
   carry/               支柱 B：现货数据接入与面板（spot_data）、月度套利池（universe）、年化资金费率与基差（signals）、Delta 中性引擎与账户（backtester，停牌腿可选基差锚定定价）、编排（pipeline / metrics / report）；只依赖共享底座
   oi_rev/              支柱 C：metrics 归档下载 / 聚合 / 体检（metrics_data）、月度 Top 20 币池（universe）、4H 特征与两套入场机制（signals）、逐小时账本（backtester，阶段八可选「纯大盘择时」或「现货承接过滤」两种互斥模式）、编排（pipeline / metrics / report）；只依赖共享底座，读 data/spot_panel/ 时不导入 carry
-  portfolio/           统一账户组合层：同一份现金与保证金池里联合回放各支柱（dual_pillar 双支柱、tri_pillar 三支柱，可按各支柱自身的归因日收益定仓）、编排（pipeline / tri_pipeline）、横向对比（compare_p5 / compare_p6 / compare_p7 / compare_p8）、阶段八 P0 深度体检（audit_p0）；只有这一层可以调用 cta、carry 与 oi_rev，不得导入 meta_ai 与 indep_ai
-  indep_ai/            独立 AI 线：稠密面板与月度成熟 Top-20 币池（universe）、168h 因果窗口特征与 24H 含资金费标签（阶段十可改用单时间戳横截面残差标签）、12 折 Purged 切分与样本盘点（dataset）、岭回归 / LightGBM / CatBoost（models_tree）与因果 TCN（models_tcn，torch 惰性导入）、成本感知滞后死区交易映射与逐小时净仓位账本（backtester；阶段十的 4 个映射开关默认关闭）、编排与 3 种子汇总（pipeline / report；阶段十的 --reuse-preds 预测复用校验）、横向对比（compare_p9，阶段九与阶段十两张，只读入库汇总与本地逐日净值）；只依赖共享底座，不导入也不读取任何规则分支与组合层的代码、信号、成交或仓位产物
+  portfolio/           统一账户组合层：同一份现金与保证金池里联合回放各支柱（dual_pillar 双支柱、tri_pillar 三支柱，可按各支柱自身的归因日收益定仓）、编排（pipeline / tri_pipeline）、横向对比（compare_p5 / compare_p6 / compare_p7 / compare_p8）、阶段八 P0 深度体检（audit_p0）、阶段十一 `T3_ASVOL` 的 P0 审计（audit_p11）；只有这一层可以调用 cta、carry 与 oi_rev，不得导入 meta_ai 与 indep_ai
+  indep_ai/            独立 AI 线：稠密面板与月度成熟 Top-20 币池（universe）、168h 因果窗口特征与 24H 含资金费标签（阶段十可改用单时间戳横截面残差标签）、12 折 Purged 切分与样本盘点（dataset）、岭回归 / LightGBM / CatBoost（models_tree）与因果 TCN（models_tcn，torch 惰性导入）、成本感知滞后死区交易映射与逐小时净仓位账本（backtester；阶段十的 4 个映射开关与阶段十一的资金费过滤、原始预测等权集成开关都默认关闭）、编排与 3 种子汇总（pipeline / report；阶段十的 --reuse-preds 预测复用校验）、横向对比（compare_p9，阶段九 / 阶段十 / 阶段十一三张，只读入库汇总与本地逐日净值）；只依赖共享底座，不导入也不读取任何规则分支与组合层的代码、信号、成交或仓位产物
 scripts/
   build_panel.py       构建全市场 1H 面板（可选 --ingest 先拉取 / 增量更新）
   build_spot.py        拉取候选主流币 Binance Spot 1H 归档并构建现货面板（可选 --smoke-test 离线冒烟）
@@ -58,11 +59,13 @@ scripts/
   run_phase8_p0_audit.py   阶段八 P0 深度体检（资金费结算顺序、事件聚类与逐次剔除重放、纯对照桥接、小时级回撤拆解；支持 --smoke-test）
   compare_phase8.py        阶段八微观结构实验对照与预登记裁决（S0 / S1 / M1 / M2 + 纯对照 P1_09 / T2_PSVOL，只读入库汇总与 P0 体检汇总）
   run_phase9_sample_inventory.py  阶段九 12 折样本盘点入口（只读本地 data/panel/；支持 --smoke-test）
-  run_phase9_indep_ai.py  阶段九独立 AI 线入口：一组模型 × 3 个固定种子 × 12 折滚动训练 + 5 档成本完整重放（支持 --smoke-test；阶段十起支持 --reuse-preds 复用某次运行已校验的样本外预测并跳过训练）
+  run_phase9_indep_ai.py  阶段九独立 AI 线入口：一组模型 × 3 个固定种子 × 12 折滚动训练 + 5 档成本完整重放（支持 --smoke-test；阶段十起支持 --reuse-preds 复用某次运行已校验的样本外预测并跳过训练；阶段十一起支持多源 --reuse-preds、只读诊断 --read-only-diagnostics 与强制空仓的只读重放 --flat-window-replay）
   compare_phase9.py       阶段九横向对比（纯规则 2×2 归因 + 独立 AI 线六模型对照与预登记裁决，只读入库汇总与本地逐日净值）
   compare_phase10.py      阶段十横向对比（Group M / Group R 七场 + 阶段九参照 + 纯规则 T3_ASVOL / T3 的互补性，只读入库汇总与本地逐日净值）
-tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、期现套利、统一账户账务、连续缓冲带、metrics 数据底座与支柱 C、三支柱账务、对比报告、阶段七风险平价（门控 / 停牌定价 / 独立波动率定仓 / 已入库汇总逐字节回归）、阶段八（P0 体检手算、现货订单流、大盘择时与现货承接、零前视、预登记裁决、已入库汇总逐字节回归）、阶段九（AST 五分支隔离、12 折 Purged 边界与未来扰动、TCN 参数量与因果性、净仓位账本手算、对比与预登记裁决、已入库汇总逐字节回归）、阶段十（默认关闭零回归黄金值、残差标签与 4 个映射开关的手算与未来扰动、--reuse-preds 两道闸、三条预登记裁决与配对区块重采样、已入库汇总逐字节回归）
-reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、carry/<run_id>/、oi_rev/<run_id>/、portfolio/<run_id>/、indep_ai/<run_id>/；横向对比在 cta/phase4_cta_baseline/、cta/phase4_stage2_dual_branch/、portfolio/phase5_dual_pillar/、portfolio/phase6_tri_pillar/、portfolio/phase7_risk_parity/、portfolio/phase8_micro_audit/；P0 深度体检在 portfolio/phase8_p0_audit/；阶段九的纯规则 2×2 在 portfolio/phase9_rule_2x2/、AI 线首轮对照在 indep_ai/phase9_ai_round1/、12 折样本盘点在 indep_ai/phase9_sample_inventory/；阶段十 Round 1.5 的对照与裁决在 indep_ai/phase10_ai_r15/；health/ 下是面板、现货面板、metrics 面板与宏观数据体检
+  run_phase11_rule_audit.py 阶段十一任务一：现役最优纯规则 T3_ASVOL 的 P0 深度审计（5 档基准复现核对、OI 事件屏蔽的完整统一账户重放、CTA / Carry 利润来源；支持 --smoke-test）
+  compare_phase11.py      阶段十一横向对比（R_B2 预测集成 × 资金费过滤 2×2、R_N3 对 R_N2、7 项 AI 有效基线与逐组结论、三项只读诊断，只读入库汇总与本地明细）
+tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、期现套利、统一账户账务、连续缓冲带、metrics 数据底座与支柱 C、三支柱账务、对比报告、阶段七风险平价（门控 / 停牌定价 / 独立波动率定仓 / 已入库汇总逐字节回归）、阶段八（P0 体检手算、现货订单流、大盘择时与现货承接、零前视、预登记裁决、已入库汇总逐字节回归）、阶段九（AST 五分支隔离、12 折 Purged 边界与未来扰动、TCN 参数量与因果性、净仓位账本手算、对比与预登记裁决、已入库汇总逐字节回归）、阶段十（默认关闭零回归黄金值、残差标签与 4 个映射开关的手算与未来扰动、--reuse-preds 两道闸、三条预登记裁决与配对区块重采样、已入库汇总逐字节回归）、阶段十一（默认关闭零回归黄金值、资金费过滤的因果与符号、原始预测等权集成、多源 --reuse-preds、规则审计冒烟、对比在伪造入库树上的手算对照与拒绝路径、已入库汇总逐字节回归）
+reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、carry/<run_id>/、oi_rev/<run_id>/、portfolio/<run_id>/、indep_ai/<run_id>/；横向对比在 cta/phase4_cta_baseline/、cta/phase4_stage2_dual_branch/、portfolio/phase5_dual_pillar/、portfolio/phase6_tri_pillar/、portfolio/phase7_risk_parity/、portfolio/phase8_micro_audit/；P0 深度体检在 portfolio/phase8_p0_audit/；阶段九的纯规则 2×2 在 portfolio/phase9_rule_2x2/、AI 线首轮对照在 indep_ai/phase9_ai_round1/、12 折样本盘点在 indep_ai/phase9_sample_inventory/；阶段十 Round 1.5 的对照与裁决在 indep_ai/phase10_ai_r15/；阶段十一的 T3_ASVOL P0 审计在 portfolio/phase11_t3_asvol_audit/、双路归因的对比与逐组结论在 indep_ai/phase11_dual_audit/；health/ 下是面板、现货面板、metrics 面板与宏观数据体检
 archive/route_a_xs/    路线 A 只读归档：完整日志、旧规格书与任务书、两份最终对比矩阵
 docs/                  现行规格书与任务书
 data/ outputs/         本地数据与实验明细（不入库）
@@ -303,3 +306,34 @@ uv run python scripts/compare_phase10.py --gate-1 passed --gate-1-note "uv run p
 
 - 运行汇总写入 `reports/indep_ai/<run_id>/`（七场），对比与裁决写入 `reports/indep_ai/phase10_ai_r15/comparison.md` / `.json`（七场与阶段九四场参照的同台对照、映射修复前后、空仓期、三条预登记裁决、与 `T3_ASVOL` / `T3` 的日收益相关系数与参照区间表现；只有模型通过有效基线时才给出 50/50 事前等波动拼合诊断），都随代码入库；明细在 `outputs/<run_id>/`，不入库。
 - 结果（只是历史研究对照窗上的研究对照）：映射修复把年化波动从 36% ~ 63% 压到 13% ~ 17%、盯市名义杠杆最高从 1.5 ~ 2.9 倍压到 1.1 ~ 1.3 倍、月均换手降到约 1/2 ~ 1/5、回撤明显变浅，但树模型三组的净夏普同步下降（`B3` 0.64 → `M_B3` 0.09），TCN 由 -0.76 回到 -0.47、仍为负；残差标签三场的净夏普都高于对应的 Group M（+0.23 / +0.24 / +0.73），不过区块重采样的 90% 区间都含 0；预登记裁决为「映射修复未完全有效、Round 1.5 有效基线不成立（0 / 7 场）」。数字、通读时才修掉的问题与等待研发团队确认的口径见 [`PROGRESS.md`](PROGRESS.md)。
+
+## Phase 11：纯规则线 P0 审计（`T3_ASVOL`）+ 独立 AI 线双路归因（`R_B2` 预测集成 × 资金费过滤 2×2、`R_N3` 对 `R_N2`）
+
+阶段十一**不下载任何新数据**（只读本地 `data/panel/`、`data/spot_panel/`、`data/metrics_panel/` 与已落盘的样本外预测），零搜参。样本外窗口 2023-12-01 ~ 2026-11-30 仍是 P0-05 的**「历史研究对照窗」**：审计汇总、单场汇总与对比汇总的抬头都注明，结论只是研究对照。
+
+- **任务一 · `T3_ASVOL` P0 深度审计**（`scripts/run_phase11_rule_audit.py` → `reports/portfolio/phase11_t3_asvol_audit/`）：5 档成本的基准复现核对、规格书「应约」参考值核对、OI 事件聚类与逐次剔除的完整统一账户重放（自身窗口与共用阶段八 `T3` 窗口；被屏蔽时段内仍有开仓或账务恒等式不成立即报错）、研究警戒参考、CTA / Carry 的利润来源。
+- **2 个默认关闭的开关**（全关 = 阶段十原行为；基线提交上的 51 个黄金值由当前代码逐个复现）：`trading.funding_filter_24h_cap`（开仓决策时点之前 24h 的方向资金费负担达到阈值时空仓新开被拦截、反手降级为只平旧仓；只作开仓风控，不改训练标签）与 `run.ensemble_groups`（`run.seeds` 分成互不重叠的几组，各组把原始预测等权平均后再送去均值与状态机，每组只有一条账本）。`A0` ~ `A3` 是「预测集成 × 资金费过滤」的 2×2；`R_N3` 只把 `R_N2` 的因果 TCN 通道从 56 加到 96。
+- **只读诊断与只读附录**（命令行开关，不写进任何配置；不改正式账本、不进入任何裁决与计分）：`--read-only-diagnostics`、`--flat-window-replay 起日/止日`、多源 `--reuse-preds DIR[,DIR...]`。`A1` / `A3` 的重复是 3 个集成组，与单模型种子分栏计分（类比评价）。
+- 每场正式实验只跑一次；逐组「继续 / 证据不足 / 停止」的映射规则在看结果之前写进 `src/indep_ai/compare_p9.py`。
+
+```bash
+# 冒烟（合成行情 / 合成面板，无需本地数据，只写 outputs/；AI 线需要 uv sync --extra indep_ai）
+uv run python scripts/run_phase11_rule_audit.py --smoke-test
+uv run python scripts/run_phase9_indep_ai.py --smoke-test --config configs/indep_ai/p11_ai_a3_rb2_ens_fund.yaml
+
+# 正式（严格按顺序，每步只跑一次；耗时为本机实测）
+uv run python scripts/run_phase11_rule_audit.py                                         # 任务一审计，约 3 分钟
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_rb2_seeds_ext.yaml   # R_B2 新增 6 个种子的预测生成，约 2.7 分钟（不单独计分）
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_a0_rb2_ctrl.yaml --reuse-preds outputs/p10_ai_r_b2_lgbm --read-only-diagnostics --flat-window-replay 2026-08-19/2026-08-22   # A0，约 1.3 分钟
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_a1_rb2_ens.yaml --reuse-preds outputs/p10_ai_r_b2_lgbm,outputs/p11_ai_rb2_seeds_ext --read-only-diagnostics --flat-window-replay 2026-08-19/2026-08-22   # A1，约 1.4 分钟
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_a2_rb2_fund.yaml --reuse-preds outputs/p10_ai_r_b2_lgbm --read-only-diagnostics --flat-window-replay 2026-08-19/2026-08-22   # A2，约 1.3 分钟
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_a3_rb2_ens_fund.yaml --reuse-preds outputs/p10_ai_r_b2_lgbm,outputs/p11_ai_rb2_seeds_ext --read-only-diagnostics --flat-window-replay 2026-08-19/2026-08-22   # A3，约 1.4 分钟
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p10_ai_r_n2_tcn100k.yaml --run-id p11_diag_r_n2_appendix --reuse-preds outputs/p10_ai_r_n2_tcn100k --flat-window-replay 2026-08-19/2026-08-22 --no-reports   # R_N2 的只读附录重放，约 1.3 分钟（不写 reports/）
+uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p11_ai_r_n3_tcn300k.yaml --read-only-diagnostics --flat-window-replay 2026-08-19/2026-08-22   # R_N3，约 2 小时 35 分（RTX 3060 6GB 单卡独占；训练期间不要在这张卡上跑别的任务）
+
+# 横向对比与逐组结论：只读入库汇总与本地明细，不重跑、不调参
+uv run python scripts/compare_phase11.py --gate-1 passed --gate-1-note "uv run pytest -q → <测试数> passed"
+```
+
+- 运行汇总写入 `reports/portfolio/phase11_t3_asvol_audit/`（审计）与 `reports/indep_ai/<run_id>/`（阶段十一的五场 AI 运行；`R_N2` 沿用阶段十的入库汇总，它的只读附录重放只留在 `outputs/`），对比与逐组结论写入 `reports/indep_ai/phase11_dual_audit/comparison.md` / `.json`，都随代码入库；明细在 `outputs/<run_id>/`，不入库。
+- 结果（只是历史研究对照窗上的研究对照）：`T3_ASVOL` 去掉自身最大的 1 / 2 / 3 个 OI 事件后净夏普 1.26 → 1.15 / 1.05 / 0.97（共用阶段八 `T3` 窗口下 1.07 / 0.99），没有跌破研究警戒参考；OI_Rev 的净利有 88% 来自前 3 个事件，CTA 的净利集中在前 5 大币种，Carry 近两年基本不开仓。AI 侧：预测集成把 3 个重复的净夏普极差由 0.59 收窄到 0.51、最差重复由 0.14 抬到 0.38（中位净夏普 0.48 → 0.61，增量的区间跨 0）；资金费过滤让三个种子的净损益都上升（+8.08% / +8.80% / +4.49%），资金费拖累来自 ≥ 8 bps 的尾部持仓而不是日常持仓；`A3` 的叠加交互不显著（两组配对区间都跨 0）；7 项 AI 有效基线 3 / 6 组成立（`A1` / `A2` / `A3` 继续，`A0` / `R_N2` / `R_N3` 只差夏普一项、证据不足，基准档中位净夏普 0.48 / 0.26 / 0.34）；`R_N3` 不保留（0.10% 档净夏普没有提高、RankIC 没有提高）；AI 的收益高度集中在少数冲击日。数字、通读时才修掉的问题与等待研发团队确认的口径见 [`PROGRESS.md`](PROGRESS.md)。

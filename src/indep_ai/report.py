@@ -203,12 +203,20 @@ def _level_stats(aggregate: dict[str, Any], tag: str, group: str, key: str) -> d
     return ((aggregate.get("levels") or {}).get(tag) or {}).get(group, {}).get(key)
 
 
+def _units(summary: dict[str, Any]) -> tuple[str, int]:
+    """汇总里重复单元的名称与个数：单模型运行是「种子」，阶段十一的集成运行是「集成组」（g1 / g2 …）。"""
+    return ("集成组" if summary.get("ensemble") else "种子"), len(summary["runs"])
+
+
 def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
-    """单场汇总的全部小节（终端表格与 Markdown 共用）。"""
+    """单场汇总的全部小节（终端表格与 Markdown 共用）。阶段十一的新小节只在汇总带有对应的键时出现。"""
     base = summary["cost"]["base_tag"]
     aggregate, runs = summary["aggregate"], summary["runs"]
     seed = summary["median_seed"]
     base_run = runs[str(seed)]["levels"][base]
+    unit, count = _units(summary)
+    mid = f"中位{unit} {seed}"
+    spread = f"{count} {unit}中位数 [min, max]"
     sections: list[Section] = []
     rows = [(label, RENDER[kind](base_run["metrics"][key]), span(_level_stats(aggregate, base, "metrics", key), RENDER[kind]))
             for key, label, kind in (*METRIC_ROWS, ("n_days", "交易日数", "int"), ("realized_btc_beta", "realized BTC beta", "num3"),
@@ -218,13 +226,13 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
                  span(_level_stats(aggregate, base, "turnover", "monthly_one_way_turnover"), pct)))
     rows += _mapping_rows(summary, base_run)
     sections.append(Section(
-        f"样本外表现（统一交易映射，基准成本档 + 真实资金费率；第 2 列是中位种子 {seed} 自己的取值，第 3 列是 3 个种子的中位数与 [min, max]）",
-        ("指标", f"中位种子 {seed}", "3 种子中位数 [min, max]"), tuple(rows),
+        f"样本外表现（统一交易映射，基准成本档 + 真实资金费率；第 2 列是{mid} 自己的取值，第 3 列是 {count} 个{unit}的中位数与 [min, max]）",
+        ("指标", mid, spread), tuple(rows),
         note="净夏普在日权益序列（UTC 每日 23:00）上按 365 天年化；小时级最大回撤按逐小时权益（含初始权益点）计算。"
         "换手 = 成交的订单名义（单边，初始净值单位）/ 月数。",
     ))
     sections.append(Section(
-        "成本压力测试（每档都完整独立重放一条账本；每格：3 种子中位数 [min, max]）",
+        f"成本压力测试（每档都完整独立重放一条账本；每格：{spread}）",
         ("档位", "永续单边", "缺线强平", "净夏普", "净年化", "日线最大回撤", "小时级最大回撤", "月均单边换手", "Σ费用"),
         tuple(
             (LEVEL_LABELS.get(tag, tag), pct(summary["cost"]["levels"][tag]["fee_one_way"], 4), pct(summary["cost"]["levels"][tag]["taker_one_way"], 4),
@@ -249,7 +257,7 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
         note=_phase_note(summary),
     ))
     sections.append(Section(
-        "分年度净值倍数（基准成本档；每格：3 种子中位数 [min, max]）",
+        f"分年度净值倍数（基准成本档；每格：{spread}）",
         ("区间", "天数", "净值倍数"), tuple(
             (row["period"], str(row["n_days"]), span(row["nav"], mult)) for row in aggregate["yearly"]
         ),
@@ -257,8 +265,8 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     diagnostics = aggregate["diagnostics"]
     global_ic = runs[str(seed)]["diagnostics"]["global"]
     sections.append(Section(
-        "预测诊断（全部样本外拼接，未截断的真实标签；第 2 列是中位种子，第 3 列是 3 种子中位数 [min, max]）",
-        ("指标", f"中位种子 {seed}", "3 种子中位数 [min, max]"), tuple([
+        f"预测诊断（全部样本外拼接，未截断的真实标签；第 2 列是中位{unit}，第 3 列是 {count} {unit}中位数 [min, max]）",
+        ("指标", mid, spread), tuple([
             ("4H 截面数（至少 1 个标签与预测都有效的配对）", str(global_ic["n_sections"]), "-"),
             ("其中 IC 有定义的截面数（截面内有差异）", str(global_ic["rank_ic"]["n_periods"]), "-"),
             ("RankIC（逐截面 Spearman 的均值）", fmt(global_ic["rank_ic"]["mean_rank_ic"], 4), span(diagnostics["mean_rank_ic"], lambda v: fmt(v, 4))),
@@ -271,10 +279,10 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     ))
     sections.extend(_fold_sections(summary))
     sections.append(Section(
-        "单币集中度与冲击日（基准成本档；第 2 列是中位种子，第 3 列是 3 种子中位数 [min, max]）",
-        ("指标", f"中位种子 {seed}", "3 种子中位数 [min, max]"), (
+        f"单币集中度与冲击日（基准成本档；第 2 列是中位{unit}，第 3 列是 {count} {unit}中位数 [min, max]）",
+        ("指标", mid, spread), (
             ("有过盈亏的合约数", str(base_run["concentration"]["n_symbols"]), "-"),
-            ("净损益为正的种子数（右侧的占比只在这些种子上计算）", f"{_positive_net(runs, base)} / {len(runs)}", "-"),
+            (f"净损益为正的{unit}数（右侧的占比只在这些{unit}上计算）", f"{_positive_net(runs, base)} / {len(runs)}", "-"),
             ("Top-1 贡献币种 / 占全部净损益", _top_coin(base_run, 1), span(_level_stats(aggregate, base, "concentration", "top1_share_of_net"), pct)),
             ("Top-3 贡献币种 / 占全部净损益", _top_coin(base_run, 3), span(_level_stats(aggregate, base, "concentration", "top3_share_of_net"), pct)),
             ("冲击日门槛（日收益 95% 分位）", pct(base_run["shock"]["threshold_return"], 2), "-"),
@@ -285,7 +293,7 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
         "净损益合计不为正时占比记 -。",
     ))
     sections.append(Section(
-        "账本核对与执行统计（基准成本档；3 个种子的范围）",
+        f"账本核对与执行统计（基准成本档；{count} 个{unit}的范围）",
         ("项目", "取值"), (
             ("期末净值 − 初始净值 − (Σ价格损益 + Σ资金费 − Σ费用 + 期末浮动) 的最大绝对误差", _max_text(runs, "identity_error", tag=base)),
             (f"{(summary.get('mapping') or {}).get('decision_hours', 4)}H 决策点数 / 发出指令 / 成交",
@@ -297,7 +305,171 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
         note="发出指令包含两类最终没有成交的指令：缺线顺延期间被同一合约的新指令取代，以及持仓因缺线超过 24h 被强平后作废的指令；"
         "成交只计指令成交，缺线强平另计。",
     ))
+    sections.extend(_phase11_sections(summary, unit, count))
     return tuple(sections)
+
+
+def _median_of(values: list[float]) -> float:
+    ordered = sorted(values)
+    n = len(ordered)
+    return ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+
+
+def _spread(values: list[Any], render) -> str:
+    """阶段十一小节的 ``中位 [最小, 最大]``：各重复单元先各自加总、再跨重复单元取中位数（缺失的单元不参与，全部缺失记 -）。"""
+    known = [float(value) for value in values if not blank(value)]
+    if not known:
+        return DASH
+    return f"{render(_median_of(known))} [{render(min(known))}, {render(max(known))}]"
+
+
+def _signed(value: float) -> str:
+    """带符号的净值单位金额。"""
+    return f"{value:+.4f}"
+
+
+def _count(values: list[Any]) -> str:
+    """整数计数：各重复单元相同时只写一个数，否则写最小 ~ 最大。"""
+    known = sorted({int(value) for value in values})
+    return str(known[0]) if len(known) == 1 else f"{known[0]} ~ {known[-1]}"
+
+
+def _phase11_sections(summary: dict[str, Any], unit: str, count: int) -> list[Section]:
+    """阶段十一的三类新小节，只在汇总带有对应的键时出现（阶段九 / 阶段十的汇总没有这些键，渲染逐字节不变）。
+
+    1. 资金费过滤专项对账（``trading.funding_filter_24h_cap`` 开启）：每条被拦截指令的 24h 反事实损益，按方向拆分；
+    2. 持仓段按历史 24h 方向资金费负担分桶的归因（只读诊断 ``read_only``）；
+    3. 集成组成员表（``run.ensemble_groups`` 声明时）。
+    """
+    base, runs = summary["cost"]["base_tag"], summary["runs"]
+    units = [str(that) for that in summary["seeds"]]
+    levels = [runs[that]["levels"][base] for that in units]
+    spread = f"{count} {unit}中位数 [min, max]"
+    sections: list[Section] = []
+    if any("funding_filter" in level for level in levels):
+        filters = [level.get("funding_filter") or {} for level in levels]
+        parts = [f.get("reconciliation") for f in filters]
+        n_triggers = [int(f.get("n_blocked_open", 0)) + int(f.get("n_degraded_reverse", 0)) for f in filters]
+        tested = any(n_triggers)  # 全期触发 0 次 = 无有效检验（规格书 2.3.4：禁止事后下调阈值重跑）
+
+        def cell(part: str, key: str, render) -> str:
+            return _spread([p[part][key] if p and key in p[part] else None for p in parts], render)
+
+        def count_row(label: str, key: str) -> tuple[str, str, str, str]:
+            return (label, *(cell(part, key, lambda v: fmt(v, 0)) for part in ("long", "short", "total")))
+
+        money = (
+            ("受影响名义（初始净值单位）", "affected_notional", lambda v: fmt(v, 4)),
+            ("少成交的开仓名义 / 月", "foregone_notional_monthly", lambda v: fmt(v, 4)),
+            ("反事实价格损益", "price_pnl", _signed),
+            ("反事实资金费净收支（+ 为收入）", "funding_pnl", _signed),
+            ("反事实手续费（一进一出，+ 为支出）", "fees", _signed),
+            ("反事实期末浮动", "unrealized_end", _signed),
+            ("反事实净损益（价格 + 资金费 − 手续费 + 期末浮动）", "net_pnl", _signed),
+        )
+        rows = [
+            ("决策窗口内有缺线小时槽、沿用原决策的候选数", DASH, DASH, _count([f.get("n_missing_fallback", 0) for f in filters])),
+            ("其中负担本已越过阈值的候选数", DASH, DASH, _count([f.get("n_missing_would_block", 0) for f in filters])),
+            count_row("空仓新开被拦截的次数", "n_blocked_open"),
+            count_row("反手降级为只平旧仓的次数", "n_degraded_reverse"),
+            *(
+                (label, cell("long", key, render), cell("short", key, render), cell("total", key, render)) if tested else (label, DASH, DASH, DASH)
+                for label, key, render in money
+            ),
+        ]
+        block = summary["funding_filter"]
+        sections.append(Section(
+            f"资金费过滤专项对账（历史 {block['window_hours']}h 方向资金费负担 ≥ {block['cap']:.4%} 时：空仓新开被拦截、反手只平旧仓；"
+            f"基准成本档；每格：{spread}{'' if tested else '；全期触发 0 次：无有效检验'}）",
+            ("项目", "做多", "做空", "合计"), tuple(rows),
+            note="阈值在全部成本档上相同（过滤只看资金费，不看手续费）；被拦截的空仓新开连同它待成交的开仓指令一并撤销。"
+            f"反事实 = 假设被拦截的新腿照常成交：在窗口内第一根有效 K 线的开盘价建仓，持有 {block['hold_hours']} 小时后在开盘价了结"
+            "（了结价无效或越出面板时按最后有效收盘价挂着、计「期末浮动」），期间按真实结算付资金费、手续费一进一出两笔；"
+            "窗口内始终没有有效 K 线的指令不会成交（各损益为 0）。反事实净损益为正 = 过滤放弃了收益，为负 = 过滤避开了亏损；"
+            "它只衡量被拦截指令自己的 24h 损益，过滤开关前后两条账本的总差异见横向对比。"
+            "各分量在同一个重复单元内可加（价格 + 资金费 − 手续费 + 期末浮动 = 净损益），表里的中位数跨重复单元取、未必可加。"
+            + ("" if tested else "全期没有任何一条指令越过阈值，过滤未被有效检验；按规格书不得事后下调阈值重跑。"),
+        ))
+    holders = [level["funding_buckets"] for level in levels if "funding_buckets" in level]
+    if holders:
+
+        def column(key: str, k: int | None = None) -> list[float | None]:
+            """各重复单元在第 ``k`` 档上的取值（``k`` 为 None = 全部持仓段的合计）；平均持仓小时在合计时按段数加权。"""
+            out: list[float | None] = []
+            for table in holders:
+                parts = table["buckets"] if k is None else [table["buckets"][k]]
+                n = sum(part["n_episodes"] for part in parts)
+                if key == "n_episodes":
+                    out.append(float(n))
+                elif key == "avg_holding_hours":
+                    out.append(
+                        math.fsum((part["avg_holding_hours"] or 0.0) * part["n_episodes"] for part in parts) / n if n else None  # 空档位没有均值
+                    )
+                else:
+                    out.append(math.fsum(part[key] for part in parts))
+            return out
+
+        columns = (
+            ("avg_holding_hours", "平均持仓小时", lambda v: fmt(v, 1)), ("price_pnl", "Σ价格损益", _signed), ("funding_pnl", "Σ资金费", _signed),
+            ("fees", "Σ手续费", lambda v: fmt(v, 4)), ("unrealized_end", "期末浮动", _signed), ("net_pnl", "Σ净损益", _signed),
+        )
+        rows = []
+        for k, label in enumerate(holders[0]["labels"]):
+            count = column("n_episodes", k)
+            rows.append((
+                label, _spread(count, lambda v: fmt(v, 0)),
+                _spread([c / n if n else None for c, n in zip(count, column("n_episodes"), strict=True)], lambda v: pct(v, 1)),
+                *(_spread(column(key, k), render) for key, _, render in columns),
+            ))
+        rows.append((
+            "合计", _spread(column("n_episodes"), lambda v: fmt(v, 0)),
+            _spread([1.0 if n else None for n in column("n_episodes")], lambda v: pct(v, 1)),
+            *(_spread(column(key), render) for key, _, render in columns),
+        ))
+        sections.append(Section(
+            f"持仓段按历史 {holders[0]['hours']}h 方向资金费负担分桶的归因（只读诊断；基准成本档；每格：{spread}）",
+            (f"历史 {holders[0]['hours']}h 方向资金费负担", "持仓段数", "段数占比", *(name for _, name, _ in columns)),
+            tuple(rows),
+            note="持仓段 = 同一合约从净持仓由 0 变为非 0（新开仓或反手新腿）到回到 0 的连续区间（期间的同向调仓并进同一段）；"
+            "归属档位 = 建仓所在决策时点之前 24h（不含该时点）该合约已结算资金费率之和 × 段方向，负值（收息一方）落在第一档。"
+            f"回看窗口内有缺线小时槽的持仓段：{_count([t['n_missing'] for t in holders])} 段（照常分桶，负担只按已有的费率求和）。"
+            "各分量在同一个重复单元内可加（价格 + 资金费 − 手续费 + 期末浮动 = 净损益），表里的中位数跨重复单元取、未必可加；本表只读，不改任何交易。",
+        ))
+    if summary.get("ensemble"):
+        rows = []
+        for group in summary["ensemble"]["groups"]:
+            run = runs[group["id"]]
+            rows.append((
+                group["id"], " / ".join(str(m["seed"]) for m in group["members"]),
+                _spread([m["rank_ic"] for m in group["members"]], lambda v: fmt(v, 4)), fmt(run["diagnostics"]["global"]["rank_ic"]["mean_rank_ic"], 4),
+                " / ".join(sorted({m["source"] or "本场训练" for m in group["members"]})),
+            ))
+        sections.append(Section(
+            "集成组（原始预测等权平均后再做横截面去均值与状态机；每组一条账本）",
+            ("集成组", "成员种子", "成员 RankIC 中位 [min, max]", "集成 RankIC", "预测来源"), tuple(rows),
+            note="成员 RankIC = 各成员种子单独的样本外 RankIC；集成 RankIC = 等权平均后的预测在同一批样本外截面上的 RankIC。"
+            "集成重复组的计分与原始单模型的 3 种子计分分开列出，不替换原计分。",
+        ))
+    if appendix := summary.get("flat_window_replay"):
+        rows = tuple(
+            (
+                str(that), f"{float(tag.rstrip('%')) / 100:.2%}", fmt(level["metrics"]["sharpe"], 2),
+                fmt(runs[str(that)]["levels"][tag]["metrics"]["sharpe"], 2),
+                pct(level["metrics"]["total_return"]), pct(runs[str(that)]["levels"][tag]["metrics"]["total_return"]),
+                pct(level["metrics"]["ann_vol"]), pct(level["metrics"]["max_drawdown"]), fmt(level["max_gross_inside"], 4),
+            )
+            for that in summary["seeds"] for tag, level in appendix["repetitions"][str(that)]["levels"].items()
+        )
+        sections.append(Section(
+            "只读附录：窗口内强制空仓的完整重放（"
+            + "、".join(f"{start[:10]} ~ {end[:10]}" for start, end in appendix["windows"]) + "；窗口来自诊断命令行，不是规则）",
+            (unit, "成本档", "强制空仓后净夏普", "原账本净夏普", "强制空仓后净收益", "原账本净收益", "强制空仓后年化波动",
+             "强制空仓后日线最大回撤", "窗口内最大持仓名义"), rows,
+            note="窗口之内每个决策点都强制空仓（全部持仓平掉、不建任何新仓），窗口之外一切照旧，其后的仓位、权益路径与组合波动缩放都随"
+            "重放自然演变；这是规格书 4.3.4 的「完整重放」，与把这几天从日收益序列里删掉的「删日重算」是两回事（后者见横向对比）。"
+            "本表只读：不改正式账本，不进入任何裁决与计分；窗口不写在任何配置或策略规则里。",
+        ))
+    return sections
 
 
 def _phase_stats(aggregate: dict[str, Any], hour: str, key: str) -> dict[str, Any] | None:
@@ -305,12 +477,14 @@ def _phase_stats(aggregate: dict[str, Any], hour: str, key: str) -> dict[str, An
 
 
 def _phase_note(summary: dict[str, Any]) -> str:
+    unit, count = _units(summary)
+    spread = f"每格：{count} {unit}中位数 [min, max]。"
     if (summary.get("mapping") or {}).get("decision_hours") == 24:
         return (
-            "每格：3 种子中位数 [min, max]。主回测每天只在 00:00 UTC 决策一次（即 00:00 相位），本表把这一个决策时点平移到每天固定的"
+            f"{spread}主回测每天只在 00:00 UTC 决策一次（即 00:00 相位），本表把这一个决策时点平移到每天固定的"
             "另一个 UTC 小时；各相位的净夏普差异越大，结果对决策时点的选择越敏感。"
         )
-    return "每格：3 种子中位数 [min, max]。4H 决策共 6 个相位，相邻相位的净夏普差异越大，结果对决策时点的重叠方式越敏感。"
+    return f"{spread}4H 决策共 6 个相位，相邻相位的净夏普差异越大，结果对决策时点的重叠方式越敏感。"
 
 
 def _residual_rows(global_ic: dict[str, Any], diagnostics: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -356,7 +530,7 @@ def _mapping_rows(summary: dict[str, Any], base_run: dict[str, Any]) -> list[tup
         rows.append((
             f"组合波动缩放 s_vol：最小 / 中位 / 均值；缩放生效（s_vol < 1）的决策点占比（目标 {mapping['portfolio_vol_target_ann']:.0%}）",
             middle,
-            span(_level_stats(aggregate, summary["cost"]["base_tag"], "risk", "s_vol_min"), lambda value: fmt(value, 4)) + "（各种子 s_vol 的最小值）",
+            span(_level_stats(aggregate, summary["cost"]["base_tag"], "risk", "s_vol_min"), lambda value: fmt(value, 4)) + f"（各{_units(summary)[0]} s_vol 的最小值）",
         ))
     return rows
 
@@ -396,50 +570,63 @@ def _count_text(runs: dict[str, Any], keys: tuple[str, ...], *, tag: str) -> str
     return " / ".join(cells)
 
 def _fold_sections(summary: dict[str, Any]) -> list[Section]:
+    unit, count = _units(summary)
     seed, runs = summary["median_seed"], summary["runs"]
-    fold_ic = {row["fold"]: row for row in runs[str(seed)]["diagnostics"]["folds"]}
-    training = {row["fold"]: row for row in runs[str(seed)]["training"]["folds"]}
-    residual = any("rank_ic_residual" in row for row in fold_ic.values())  # cs_residual：另报对残差标签的 IC / RMSE
     epochs = summary["model"]["epoch_label"]  # TCN 记训练轮次，树模型记早停后的提升迭代数
+    ensemble = summary.get("ensemble")
+    # 逐折诊断列的对象：单模型运行是中位种子；集成运行是每一个集成组（等权平均后的预测，没有自己的训练折）
+    ic_runs = [(str(seed), runs[str(seed)])] if not ensemble else [(g["id"], runs[g["id"]]) for g in ensemble["groups"]]
+    fold_ic = [(name, {row["fold"]: row for row in run["diagnostics"]["folds"]}) for name, run in ic_runs]
+    residual = any("rank_ic_residual" in row for _, rows in fold_ic for row in rows.values())  # cs_residual：另报对残差标签的 IC / RMSE
+    # 训练诊断的对象：单模型运行是全部种子；集成运行是各组的全部成员种子
+    trained = [(str(that), runs[str(that)]["training"]["folds"]) for that in summary["seeds"]]
+    if ensemble:
+        trained = [(f"{g['id']} · {that}", folds) for g in ensemble["groups"] for that, folds in runs[g["id"]]["training"]["members"].items()]
+    losses = any("train_loss" in row for _, folds in trained for row in folds)  # 阶段十一只读诊断：TCN 另记最佳轮上的训练损失
+    training = {} if ensemble else {row["fold"]: row for row in runs[str(seed)]["training"]["folds"]}  # 集成组没有自己的训练折
+    lead = ("折", "集成组 · 折")[bool(ensemble)]
     sections = [Section(
-        f"逐折诊断（中位种子 {seed}；样本外，未截断标签）",
-        ("折", "测试窗口", "样本数", "RankIC", *(("RankIC（残差）", "RMSE（绝对）", "RMSE（残差）") if residual else ("RMSE",)),
-         f"最佳{epochs}", f"跑满{epochs}数", "验证损失", "训练耗时（秒）", "显存峰值（MB）"),
+        f"逐折诊断（中位{unit} {seed}；样本外，未截断标签）" if not ensemble else "逐折诊断（各集成组等权平均后的预测；样本外，未截断标签）",
+        (lead, "测试窗口", "样本数", "RankIC", *(("RankIC（残差）", "RMSE（绝对）", "RMSE（残差）") if residual else ("RMSE",)),
+         *((f"最佳{epochs}", f"跑满{epochs}数", "验证损失", *(("训练损失",) if losses else ()), "训练耗时（秒）", "显存峰值（MB）") if training else ())),
         tuple(
-            (str(k), f"{clock(fold['test_start'])[:10]} ~ {clock(fold['test_end'])[:10]}", str(fold_ic[k]["n"]),
-             fmt(fold_ic[k]["rank_ic"], 4), *_fold_error_cells(fold_ic[k]),
-             fmt(training[k]["best_epoch"], 0), fmt(training[k]["n_epochs"], 0),
-             fmt(training[k]["val_loss"], 6), fmt(training[k]["seconds"], 1), fmt(training[k]["peak_gpu_mb"], 0))
-            for k, fold in enumerate(summary["folds"])
+            (str(k) if not ensemble else f"{name} · {k}", f"{clock(fold['test_start'])[:10]} ~ {clock(fold['test_end'])[:10]}", str(rows[k]["n"]),
+             fmt(rows[k]["rank_ic"], 4), *_fold_error_cells(rows[k]),
+             *((fmt(training[k]["best_epoch"], 0), fmt(training[k]["n_epochs"], 0), fmt(training[k]["val_loss"], 6),
+                *((fmt(training[k]["train_loss"], 6),) if losses else ()), fmt(training[k]["seconds"], 1), fmt(training[k]["peak_gpu_mb"], 0))
+               if training else ()))
+            for name, rows in fold_ic for k, fold in enumerate(summary["folds"])
         ),
         note="样本数 = 标签与预测都有效的测试币种窗口数（测试段不因标签缺失剔除标的，所以可能少于样本盘点里的测试币种窗口数）。",
     )]
+    if any(row["best_epoch"] is None for _, folds in trained for row in folds):  # B1 岭回归是解析解：没有早停，不出这一节
+        return sections
     rows = []
-    for that in summary["seeds"]:
-        folds = runs[str(that)]["training"]["folds"]
-        if any(row["best_epoch"] is None for row in folds):  # B1 岭回归是解析解：没有早停，不出这一节
-            return sections
+    for name, folds in trained:
         best = [int(row["best_epoch"]) for row in folds]
         first = sum(1 for value in best if value == 1)
-        ordered = sorted(best)
-        middle = ordered[len(ordered) // 2] if len(ordered) % 2 else (ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
+        middle = _median_of(best)
         rows.append((
-            str(that), " ".join(str(value) for value in best), f"{first} / {len(best)}（{pct(first / len(best), 0)}）", fmt(middle, 1),
+            name, " ".join(str(value) for value in best), f"{first} / {len(best)}（{pct(first / len(best), 0)}）", fmt(middle, 1),
             fmt(np.mean([row["n_epochs"] for row in folds]), 1), fmt(sum(row["seconds"] for row in folds), 1),
             fmt(max((row["peak_gpu_mb"] or 0.0) for row in folds), 0), fmt(max((row["peak_rss_mb"] or 0.0) for row in folds), 0),
+            *((fmt(_median_of([row["train_loss"] for row in folds]), 6), fmt(_median_of([row["val_loss"] for row in folds]), 6)) if losses else ()),
         ))
     sections.append(Section(
-        f"过拟合与容量诊断（全部种子 × 折；{epochs}）",
-        ("种子", f"逐折最佳{epochs}", f"第 1 个{epochs}即最优的折数", f"最佳{epochs}中位数", f"平均跑过的{epochs}数",
-         "训练耗时合计（秒）", "显存峰值（MB）", "进程内存峰值（MB）"), tuple(rows),
+        f"过拟合与容量诊断（全部{unit} × 折；{epochs}）",
+        (("种子", "集成组 · 种子")[bool(ensemble)], f"逐折最佳{epochs}", f"第 1 个{epochs}即最优的折数", f"最佳{epochs}中位数", f"平均跑过的{epochs}数",
+         "训练耗时合计（秒）", "显存峰值（MB）", "进程内存峰值（MB）",
+         *((f"最佳{epochs}上的训练损失（逐折中位数）", f"最佳{epochs}上的验证损失（逐折中位数）") if losses else ())), tuple(rows),
         note=f"「第 1 个{epochs}即最优」= 验证损失在第一个{epochs}就最低、之后再未改善的折数；超过半数说明容量相对样本过剩。"
-        "进程内存峰值是整场运行以来的峰值常驻内存（单调不减）。",
+        "进程内存峰值是整场运行以来的峰值常驻内存（单调不减）。"
+        + (f"训练 / 验证损失 = 各折最佳{epochs}上的训练集 / 验证集损失（阶段十一只读诊断）。" if losses else ""),
     ))
     return sections
 
 
 def summary_header(summary: dict[str, Any]) -> list[str]:
-    """单场汇总 Markdown 的抬头（含 P0-05「窗口性质」一行；阶段十的运行另标阶段、标签口径与预测复用来源）。"""
+    """单场汇总 Markdown 的抬头（含 P0-05「窗口性质」一行；阶段十的运行另标阶段、标签口径与预测复用来源；阶段十一的运行另标
+    资金费过滤、预测集成与只读诊断）。"""
     data, window = summary["data"], summary["window"]
     if summary.get("smoke"):
         data_line = "**合成行情（冒烟测试，指标无实际意义）**"
@@ -459,6 +646,18 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
         )
     if note := research_window_note(summary):
         extra.insert(0, f"- 窗口性质：{note}")
+    if block := summary.get("funding_filter"):
+        extra.append(
+            f"- 资金费过滤：开仓决策时点之前 {block['window_hours']}h（不含该时点）的方向资金费负担 ≥ {block['cap']:.4%} 时，空仓新开被拦截、"
+            "反手降级为只平旧仓（阈值在全部成本档上相同；只作开仓风控，不改训练标签，账本仍按真实结算计费）"
+        )
+    if block := summary.get("ensemble"):
+        extra.append(
+            f"- 预测集成：{block['n_groups']} 组不重叠的成员种子各自把**原始预测**等权平均后再做横截面去均值、进状态机，每组一条账本"
+            "（集成组的计分与原始单模型的种子计分分开列出，不互相替换）"
+        )
+    if summary.get("read_only_diagnostics"):
+        extra.append("- 只读诊断：持仓段按历史资金费负担分桶的归因（只读，不改任何交易；TCN 另记最佳轮上的逐折训练损失）")
     return [
         f"# {summary['run_name']} — {summary.get('stage') or STAGE_P9}样本外报告（{summary['model']['label']}）",
         "",

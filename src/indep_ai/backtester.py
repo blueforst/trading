@@ -60,6 +60,29 @@ sqrt(24), 0.01, 0.30)``：
 映射开启后目标权重是**被执行**的：状态机给出开 / 反手 / 平 / 调仓的合约与退池合约照常发指令；其余已有持仓（维持，或本期没有
 有效预测）的最终目标权重与当前权重（``mtm``：盯市权重；``target``：状态机目标权重）之差超过 ``rebalance_deadband`` 时发
 ``resize``。``decision_hours: 24`` 时主回测每天只在 00:00 UTC 决策一次（6 相位敏感性仍按每天固定的一个 UTC 小时决策）。
+
+阶段十一：历史 24 小时方向资金费负担过滤（docs/PHASE11_DUAL_LINE_AUDIT_SPEC.md 2.3；开关默认关闭）
+------------------------------------------------------------------------------------------------------
+``funding_filter_24h_cap`` 为 ``None``（默认）时本模块的一切输出与阶段九 / 阶段十逐字节相同，也不多出任何键。给出上限后，
+在每个决策时点 ``t``、对状态机刚给出**开仓**或**反手**的合约，按它的新方向 ``d``（做多 +1 / 做空 −1）计算::
+
+    burden(t, s, d) = d × Σ_{τ ∈ [t − 24h, t)} funding_rate(τ, s)
+
+窗口严格不含 ``t`` 时刻本身（8 小时结算制下是前一日 00:00 / 08:00 / 16:00 UTC 三次已结算费率；非结算小时为 0）。
+``burden >= cap`` 时：空仓新开仓被拦截（保持空仓，尚未成交的开仓指令撤销）；反手降级为**只平旧仓**、不建新反向仓位；
+缺线顺延至今仍未成交的建腿指令（空仓开仓、与现持仓方向相反的反手）在每个决策点按同一口径重新复核（:func:`pending_entry_blocks`），
+达到阈值的同样撤销 / 降级；
+平仓、同向调仓、退池平仓、缺线强平都不受影响。窗口里有 K 线无效的小时槽（资金费率缺失）时沿用原决策不拦截，只计数。
+过滤发生在状态机之后、账户级约束（净敞口上限 → 组合波动缩放 → 总名义杠杆上限）之前；阈值在全部成本档保持不变，
+不修改训练标签，也不从预测分数里扣减历史费率，账本仍按真实结算计费。
+
+本模块另有一组**只读**事后诊断（不改任何交易，全部是纯函数）：:func:`position_episodes` 把成交明细切成「持仓段」
+（每段从一次开仓或反手新腿开始，到该合约回到空仓或再次反手为止），:func:`funding_bucket_attribution` 按开仓决策时刻的
+历史资金费负担给持仓段分桶，:func:`filter_counterfactual` 给被过滤拦截的开仓 / 反手新腿算一笔反事实的 24 小时损益。
+
+``run_backtest(..., flat_windows=...)`` 是规格书 4.3.4「完整重放」附录专用的诊断入口：落在给定小时窗口 ``[起, 止)`` 内的每个
+决策点都强制空仓（全部持仓发平仓指令、不建任何新仓），窗口之外一切照旧。它缺省为空、**配置里没有对应的键**，只能由诊断命令行
+传入窗口——任何日期都进不了策略规则；正式账本（:func:`replay`）从不经过它。
 """
 from __future__ import annotations
 
@@ -86,6 +109,11 @@ PHASE10_TRADING_KEYS: tuple[str, ...] = (  # 阶段十新增的 trading 键（�
     "signal_mode", "weight_state_mode", "net_exposure_cap", "portfolio_vol_target_ann", "portfolio_vol_lookback_days",
     "portfolio_vol_min_days", "portfolio_vol_scale_min", "portfolio_vol_scale_max",
 )
+PHASE11_TRADING_KEYS: tuple[str, ...] = ("funding_filter_24h_cap",)  # 阶段十一新增的 trading 键（默认值 = 关闭）
+FUNDING_FILTER_HOURS = 24  # 历史方向资金费负担的回看窗口 [t − 24h, t)
+BLOCK_OPEN, DEGRADE_REVERSE = "block_open", "degrade_reverse"  # 资金费过滤的两种动作（逐笔事件表）
+FUNDING_BUCKET_EDGES: tuple[float, ...] = (0.0003, 0.0006, 0.0008)  # 只读诊断：历史 24h 方向负担分桶的边界 <3 / [3, 6) / [6, 8) / >= 8 bps
+FUNDING_BUCKET_LABELS: tuple[str, ...] = ("< 3 bps", "[3, 6) bps", "[6, 8) bps", ">= 8 bps")
 VOL_FLOOR = 1e-8  # 年化已实现波动率不超过它时视为零
 PHASE_HOURS: tuple[int, ...] = (0, 4, 8, 12, 16, 20)
 MAKER = "maker"
@@ -106,6 +134,9 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段十一：历史 24 小时方向资金费负担过滤（默认关闭 = None；docs/PHASE11_DUAL_LINE_AUDIT_SPEC.md 2.3）----
+    # 排在阶段十的 8 个键之前：那 8 个键必须仍是本类最后 8 个字段（阶段十的测试如此锁定）
+    funding_filter_24h_cap: float | None = None
     # ---- 阶段十 Round 1.5 交易映射修复（默认关闭 = 阶段九原行为，docs/PHASE10_AI_R15_SPEC.md 1.2 ~ 1.5）----
     signal_mode: str = RAW
     weight_state_mode: str = TARGET
@@ -127,6 +158,8 @@ class TradingRules:
             raise ValueError("权重上限、杠杆上限与初始权益必须 > 0")
         if self.stale_hours < 1 or self.decision_hours < 1 or 24 % self.decision_hours:
             raise ValueError("stale_hours 必须 >= 1，decision_hours 必须能整除 24 小时")
+        if self.funding_filter_24h_cap is not None and self.funding_filter_24h_cap <= 0:
+            raise ValueError("funding_filter_24h_cap 必须 > 0 或为 null")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -147,6 +180,11 @@ class TradingRules:
             self.signal_mode != RAW or self.weight_state_mode != TARGET or self.net_exposure_cap is not None
             or self.portfolio_vol_target_ann is not None
         )
+
+    @property
+    def phase11(self) -> bool:
+        """阶段十一的历史资金费负担过滤开启（``funding_filter_24h_cap`` 不为 None）。"""
+        return self.funding_filter_24h_cap is not None
 
 
 @dataclass(frozen=True)
@@ -309,6 +347,80 @@ def map_targets(
     return weights, info
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十一资金费过滤（纯函数；规格书 2.3）
+# --------------------------------------------------------------------------------------
+def funding_burden(
+    dense: DensePanel, symbol: int, hour: int, direction: float, *, hours: int = FUNDING_FILTER_HOURS
+) -> tuple[float, int]:
+    """决策时刻 ``hour``（小时下标）、合约 ``symbol``、方向 ``direction``（+1 做多 / −1 做空）的历史方向资金费负担。
+
+    返回 ``(burden, 缺失的小时槽数)``：``burden = direction × Σ funding_rate(τ)``，τ 只取 ``[hour − hours, hour)``，**严格不含
+    ``hour`` 时刻本身**；窗口里 K 线无效的小时槽（资金费率为 NaN）与落在面板起点之前的槽位不参与求和，按个数计入第二项。
+    """
+    rates = dense.funding_rate[symbol]
+    start = max(hour - hours, 0)
+    window = rates[start:hour]
+    missing = np.isnan(window)
+    return direction * float(np.sum(np.where(missing, 0.0, window))), (start - (hour - hours)) + int(missing.sum())
+
+
+def funding_filter_decisions(
+    weights: Mapping[int, float], kinds: Mapping[int, str], burdens: Mapping[int, tuple[float, int]], cap: float | None
+) -> dict[int, str]:
+    """资金费过滤的裁决：对状态机刚给出 ``open`` / ``reverse`` 的合约，返回需要改写的 ``{合约: 新动作}``。
+
+    按新方向（``weights[j]`` 的符号）算出的 ``burden >= cap`` 时，空仓新开仓改记 ``stay``（拦截，保持空仓），反手改记 ``exit``
+    （降级为只平旧仓，不建新反向仓位）。``burdens`` 里带缺失槽位（第二项 > 0）的合约沿用原动作，由调用方计数；平仓、同向调仓、
+    退池平仓不经过这里。``cap`` 为 None（开关关闭）时返回空。
+    """
+    out: dict[int, str] = {}
+    if cap is None:
+        return out
+    for j, kind in kinds.items():
+        if kind in (OPEN, REVERSE) and burdens[j][1] == 0 and burdens[j][0] >= cap:
+            out[j] = STAY if kind == OPEN else EXIT
+    return out
+
+
+def inside_windows(hour: int, windows: Sequence[tuple[int, int]]) -> bool:
+    """时刻 ``hour``（小时下标）是否落在任一 ``[起, 止)`` 小时窗口内（只读诊断 ``flat_windows`` 用）。"""
+    return any(start <= hour < stop for start, stop in windows)
+
+
+def pending_entry_blocks(
+    positions: Mapping[int, Any], pending: Mapping[int, Any], kinds: Mapping[int, str], hour: int, dense: DensePanel, cap: float | None,
+) -> tuple[dict[int, str], list[tuple], int, int]:
+    """缺线顺延至今仍未成交的建腿指令（空仓开仓，或与现持仓方向相反的反手）在每个决策点重新过一遍资金费过滤。
+
+    状态机只在给出 ``open`` / ``reverse`` 时经过过滤；但读目标权重时，顺延未成交的开仓指令在状态机眼里已经是持仓（``w_cur``），
+    盯市权重状态下没有新预测的合约也不再进状态机——这两种情况下指令会带着「当初放行」的结论绕过之后的决策点。这里按指令自己的
+    方向重算历史负担：达到阈值的，未成交的开仓指令撤销（``stay``），未成交的反手指令降级为只平旧仓（``exit``）；回看窗口里有
+    缺失槽位时沿用原指令并计数。``kinds`` 是状态机这一刻给出的动作，已经重新给出 ``open`` / ``reverse`` 的合约走正常流程、不在这里处理。
+    返回 ``({合约: 新动作}, 被拦截的逐条事件, 回退次数, 其中按已有费率本会拦截的次数)``；``cap`` 为 None 时各项皆空。
+    """
+    out: dict[int, str] = {}
+    events: list[tuple] = []
+    fallback = would = 0
+    if cap is None:
+        return out, events, fallback, would
+    for j, order in pending.items():
+        qty = positions[j].qty if j in positions else 0.0
+        if order.weight == 0.0 or (qty != 0.0 and qty * order.weight > 0.0) or kinds.get(j) in (OPEN, REVERSE):
+            continue  # 不是建腿指令（平仓 / 同向调仓），或状态机这一刻已经重新给出开仓 / 反手
+        burden, n_missing = funding_burden(dense, j, hour, 1.0 if order.weight > 0.0 else -1.0)
+        if n_missing:
+            fallback, would = fallback + 1, would + int(burden >= cap)
+        elif burden >= cap:
+            degrade = qty != 0.0
+            out[j] = EXIT if degrade else STAY
+            events.append(
+                (hour, dense.symbols[j], DEGRADE_REVERSE if degrade else BLOCK_OPEN, 1 if order.weight > 0.0 else -1, abs(order.weight),
+                 abs(order.target_notional), burden)
+            )
+    return out, events, fallback, would
+
+
 @dataclass(frozen=True)
 class Predictions:
     """一份样本外预测表：``(hour_idx, symbol_idx) -> (y_hat, sigma_day)``。"""
@@ -370,6 +482,38 @@ TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十映射开启时每个决策
     "net_after": pl.Float64,  # 流水线之后的净敞口 Σw
     "n_orders": pl.UInt32,  # 本决策点发出的指令数
 }
+FILTER_SCHEMA: dict[str, pl.DataType] = {  # 阶段十一资金费过滤开启时，每一条被拦截的开仓 / 反手一行
+    "hour_idx": pl.Int64,  # 决策时点（小时下标）
+    "symbol": pl.String,
+    "action": pl.String,  # block_open（空仓新开被拦截）/ degrade_reverse（反手降级为只平旧仓）
+    "direction": pl.Int8,  # 被拦截的新方向：+1 做多 / −1 做空
+    "weight": pl.Float64,  # 状态机给出的目标权重绝对值（账户级约束之前）
+    "notional": pl.Float64,  # 受影响名义 = |目标权重| × 决策时点权益（初始净值单位）
+    "burden": pl.Float64,  # 决策时点的历史 24h 方向资金费负担
+}
+FILTER_COUNT_KEYS: tuple[str, ...] = (
+    "n_blocked_open", "n_degraded_reverse", "n_missing_fallback", "n_missing_would_block", "affected_notional",
+)
+EPISODE_SCHEMA: dict[str, pl.DataType] = {  # position_episodes：一次开仓 / 反手新腿，到该合约回到空仓或再次反手为止
+    "symbol": pl.String,
+    "direction": pl.Int8,  # +1 多头段 / −1 空头段
+    "entry_time": pl.Datetime("ms", "UTC"),  # 新腿成交时刻
+    "exit_time": pl.Datetime("ms", "UTC"),  # 回到空仓或反手的成交时刻；期末仍持仓为 null
+    "entry_hour": pl.Int64,
+    "exit_hour": pl.Int64,  # 期末仍持仓：窗口最后一小时的下标
+    "holding_hours": pl.Float64,
+    "entry_price": pl.Float64,
+    "exit_price": pl.Float64,  # 期末仍持仓的段：最后有效收盘价
+    "entry_notional": pl.Float64,  # 新腿建仓名义（初始净值单位）
+    "traded_notional": pl.Float64,  # 段内全部成交的单边名义之和（建仓、调仓、平仓）
+    "n_resizes": pl.UInt32,
+    "price_pnl": pl.Float64,  # 段内了结的价格损益
+    "funding_pnl": pl.Float64,  # 段内的资金费收支（+ 为收入）
+    "fees": pl.Float64,  # 段内的手续费（反手那一笔成交的费用按平旧 / 建新名义分摊）
+    "unrealized_end": pl.Float64,  # 期末浮动盈亏（已了结的段为 0）
+    "net_pnl": pl.Float64,  # price_pnl + funding_pnl − fees + unrealized_end
+    "is_open": pl.Boolean,
+}
 COUNT_KEYS: tuple[str, ...] = (
     "n_decisions", "n_orders", "n_fills", "n_deferred", "n_stale_closes", "n_exit_pool", "n_open_end",
 )
@@ -414,6 +558,7 @@ class BacktestResult:
     max_target_leverage: float  # 决策时点 Σ|w_target| 的最大值
     max_mtm_leverage: float  # 盯市 Σ|qty × close| / 权益 的最大值
     trace: pl.DataFrame | None = None  # 阶段十映射开启时每个决策点一行（TRACE_SCHEMA），否则 None
+    funding_filter: dict[str, Any] | None = None  # 阶段十一资金费过滤开启时 {cap, window_hours, events, counts}，否则 None
 
 
 def _apply_fill(pos: _Pos, price: float, target: float) -> float:
@@ -480,13 +625,16 @@ def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: Tradin
 def _phase10_decision(
     positions: dict[int, _Pos], pending: dict[int, _Order], current: Sequence[int], lookup: dict, i: int, now: datetime,
     equity_dec: float, rules: TradingRules, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int],
+    dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
-    ``exits`` 是退池合约的 ``(0, exit_pool)`` 目标。返回 ``(决策时点 Σ|w_target|, 一行诊断)``。
+    ``exits`` 是退池合约的 ``(0, exit_pool)`` 目标。返回 ``(决策时点 Σ|w_target|, 一行诊断)``。阶段十一的资金费过滤（开启时）
+    插在状态机之后、账户级约束之前：``filter_rows`` 记下被拦截的开仓 / 反手，``filter_fallback`` 是 ``[回退次数, 其中本会被拦截的次数]``。
+    ``flat`` 为真（只读诊断的强制空仓窗口）时这一刻不读任何预测：``exits`` 里已是全部持仓的平仓目标，于是只平不开。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
-    scores = _decision_scores(lookup, current, i, rules)
+    scores = None if flat else _decision_scores(lookup, current, i, rules)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
     kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
     if equity_dec > 0.0 and scores is not None:
@@ -495,6 +643,28 @@ def _phase10_decision(
             if hit is not None:
                 weight, kind = decide_target(state.get(j, 0.0), hit[0], float(base_weight(hit[1], rules)), rules)
                 initial[j], kinds[j] = weight, kind
+        cap = rules.funding_filter_24h_cap
+        if cap is not None:
+            candidates = [j for j, kind in kinds.items() if kind in (OPEN, REVERSE)]
+            burdens = {j: funding_burden(dense, j, i, 1.0 if initial[j] > 0.0 else -1.0) for j in candidates}
+            changed = funding_filter_decisions(initial, kinds, burdens, cap)
+            for j in candidates:
+                burden, n_missing = burdens[j]
+                if j in changed:
+                    filter_rows.append(
+                        (i, dense.symbols[j], BLOCK_OPEN if kinds[j] == OPEN else DEGRADE_REVERSE, 1 if initial[j] > 0.0 else -1,
+                         abs(initial[j]), abs(initial[j]) * equity_dec, burden)
+                    )
+                    initial[j], kinds[j] = 0.0, changed[j]
+                elif n_missing:  # 回看窗口里有缺失的结算费率：沿用原决策不拦截，只计数
+                    filter_fallback[0] += 1
+                    filter_fallback[1] += int(burden >= cap)
+        blocked, late, fallback, would = pending_entry_blocks(positions, pending, kinds, i, dense, cap)
+        filter_rows.extend(late)
+        filter_fallback[0] += fallback
+        filter_fallback[1] += would
+        for j, kind in blocked.items():  # 顺延至今仍未成交的建腿指令：撤销（stay）或降级为只平旧仓（exit）
+            initial[j], kinds[j] = 0.0, kind
     for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
         if j not in initial:
             initial[j], kinds[j] = weight, KEPT
@@ -525,6 +695,7 @@ def _phase10_decision(
 def run_backtest(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, cost: CostSpec, *,
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
+    flat_windows: Sequence[tuple[int, int]] = (),
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -533,6 +704,7 @@ def run_backtest(
         preds: 样本外预测（只有带有限预测值的 ``(决策时点, 合约)`` 才会进入状态机）。
         phase_hours: 给出时只在每天这些 UTC 小时做决策（6 相位日频敏感性重放）；缺省在每个 ``decision_hours`` 决策点决策
             （``decision_hours = 24`` 时主回测每天只在 00:00 UTC 决策一次）。
+        flat_windows: 只读诊断专用（缺省为空，正式账本从不传入）：``[起, 止)`` 小时下标窗口，窗口内每个决策点强制空仓。
     """
     lookup = preds.lookup()
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
@@ -543,6 +715,8 @@ def run_backtest(
     rows: list[tuple] = []
     fill_rows: list[tuple] = []
     trace_rows: list[tuple] = []  # 阶段十映射开启时每个决策点一行
+    filter_rows: list[tuple] = []  # 阶段十一资金费过滤开启时每一条被拦截的开仓 / 反手一行
+    filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     cash = rules.initial_equity
     current: list[int] = []
@@ -577,24 +751,59 @@ def run_backtest(
         if ((now.hour in phases if phases is not None else now.hour == 0) if rules.decision_hours == 24
                 else i % rules.decision_hours == 0 and (phases is None or now.hour in phases)):
             targets: dict[int, tuple[float, str]] = {}
-            for j, pos in positions.items():  # 退池：持仓合约不在当月币池 → 目标 0
-                if j not in current_set and (pos.qty != 0.0 or j in pending):
-                    targets[j] = (0.0, EXIT_POOL)
+            flat = bool(flat_windows) and inside_windows(i, flat_windows)  # 只读诊断：窗口内的决策点强制空仓
+            for j, pos in positions.items():  # 退池：持仓合约不在当月币池 → 目标 0（强制空仓窗口里：全部持仓 → 目标 0）
+                if pos.qty != 0.0 or j in pending:
+                    if flat:
+                        targets[j] = (0.0, EXIT)
+                    elif j not in current_set:
+                        targets[j] = (0.0, EXIT_POOL)
             equity_dec = cash + _unrealized(positions)
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
                 gross, row = _phase10_decision(
-                    positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts
+                    positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
+                    filter_fallback, flat,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
                 counts["n_orders"] += row[-1]
                 trace_rows.append(row)
             else:  # 阶段九原映射（开关全关，逐字节不变）
-                if equity_dec > 0.0:
+                if equity_dec > 0.0 and not flat:
                     for j in current:  # 币池内有有效预测的合约才进入状态机
                         hit = lookup.get((i, j))
                         if hit is not None:
                             targets[j] = decide_target(positions[j].w_cur if j in positions else 0.0, hit[0], float(base_weight(hit[1], rules)), rules)
+                    cap = rules.funding_filter_24h_cap
+                    if cap is not None:  # 阶段十一资金费过滤（开关关闭时这一段不存在）：状态机之后、杠杆上限之前
+                        candidates = [j for j, (_, kind) in targets.items() if kind in (OPEN, REVERSE)]
+                        weights = {j: targets[j][0] for j in candidates}
+                        kinds = {j: targets[j][1] for j in candidates}
+                        burdens = {j: funding_burden(dense, j, i, 1.0 if weights[j] > 0.0 else -1.0) for j in candidates}
+                        changed = funding_filter_decisions(weights, kinds, burdens, cap)
+                        for j in candidates:
+                            burden, n_missing = burdens[j]
+                            if j in changed:
+                                filter_rows.append(
+                                    (i, dense.symbols[j], BLOCK_OPEN if targets[j][1] == OPEN else DEGRADE_REVERSE,
+                                     1 if targets[j][0] > 0.0 else -1, abs(targets[j][0]), abs(targets[j][0]) * equity_dec, burden)
+                                )
+                                if targets[j][1] == OPEN:  # 尚未成交的开仓指令一并撤销
+                                    pending.pop(j, None)
+                                targets[j] = (0.0, changed[j])
+                            elif n_missing:  # 回看窗口里有缺失的结算费率：沿用原决策不拦截，只计数
+                                filter_fallback[0] += 1
+                                filter_fallback[1] += int(burden >= cap)
+                    blocked, late, fallback, would = pending_entry_blocks(
+                        positions, pending, {j: kind for j, (_, kind) in targets.items()}, i, dense, cap
+                    )
+                    filter_rows.extend(late)
+                    filter_fallback[0] += fallback
+                    filter_fallback[1] += would
+                    for j, kind in blocked.items():  # 顺延至今仍未成交的建腿指令：撤销（stay）或降级为只平旧仓（exit）
+                        positions[j].w_cur, targets[j] = 0.0, (0.0, kind)
+                        if kind == STAY:
+                            pending.pop(j, None)
                 weights = {j: pos.w_cur for j, pos in positions.items() if pos.w_cur != 0.0 and j not in targets}
                 weights.update({j: w for j, (w, _) in targets.items()})
                 scale = leverage_scale(weights, rules.max_gross_leverage)
@@ -680,12 +889,25 @@ def run_backtest(
     }
     pnl["net"] = pnl["sum_price_pnl"] + pnl["sum_funding"] - pnl["sum_fees"] + pnl["unrealized_end"]
     counts["n_open_end"] = sum(1 for pos in positions.values() if pos.qty != 0.0)
+    funding_filter = None  # 阶段十一资金费过滤：开关关闭时没有这个键，逐笔事件与计数只在这里开启时才产生
+    if rules.funding_filter_24h_cap is not None:
+        events = pl.DataFrame(filter_rows, schema=FILTER_SCHEMA, orient="row")
+        funding_filter = {
+            "cap": rules.funding_filter_24h_cap, "window_hours": FUNDING_FILTER_HOURS, "events": events,
+            "counts": {
+                "n_blocked_open": int((events["action"] == BLOCK_OPEN).sum()) if events.height else 0,
+                "n_degraded_reverse": int((events["action"] == DEGRADE_REVERSE).sum()) if events.height else 0,
+                "n_missing_fallback": filter_fallback[0], "n_missing_would_block": filter_fallback[1],
+                "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
+            },
+        }
     return BacktestResult(
         start=start, end=end, cost=cost, rules=rules, ledger=ledger, fills=pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row"),
         symbols=symbols, equity=equity, timestamps=ledger["timestamp"], counts=dict(counts), pnl=pnl,
         identity_error=abs(float(equity[-1]) - rules.initial_equity - pnl["net"]), max_target_leverage=max_target,
         max_mtm_leverage=max_mtm,
         trace=pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, orient="row") if rules.phase10 else None,
+        funding_filter=funding_filter,
     )
 
 # --------------------------------------------------------------------------------------
@@ -903,6 +1125,10 @@ def evaluate(
         }
         if result.rules.net_exposure_cap is not None:
             out["max_net_exposure"] = float(np.abs(result.trace["net_after"].to_numpy()).max(initial=0.0))
+    if result.funding_filter is not None:  # 阶段十一：资金费过滤的触发计数（逐笔事件表另存 outputs/，不进汇总）
+        out["funding_filter"] = {
+            "cap": result.funding_filter["cap"], "window_hours": result.funding_filter["window_hours"], **result.funding_filter["counts"],
+        }
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -928,6 +1154,8 @@ def replay(
         if tag == base_tag:
             out["ledger"] = result.ledger
             out["fills"] = result.fills
+            if result.funding_filter is not None:  # 阶段十一：基准档的逐笔过滤事件（只读对账表用，开关关闭时没有这个键）
+                out["funding_filter_events"] = result.funding_filter["events"]
     base = levels[base_tag]
     for hour in phases:
         result = run_backtest(dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,))
@@ -935,11 +1163,230 @@ def replay(
     return out
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十一只读诊断：持仓段、历史资金费分桶与过滤对账（纯函数，不改任何交易）
+# --------------------------------------------------------------------------------------
+COUNTERFACTUAL_SCHEMA: dict[str, pl.DataType] = {  # filter_counterfactual：每条被拦截的开仓 / 反手新腿的 24 小时反事实损益
+    **FILTER_SCHEMA,
+    "entry_hour": pl.Int64,  # 反事实成交的小时下标（缺线顺延到窗口内第一根有效 K 线）
+    "exit_hour": pl.Int64,  # 了结的小时下标；期末仍挂着 = 面板最后一小时
+    "filled": pl.Boolean,  # 窗口内有过有效 K 线、指令本会成交
+    "closed": pl.Boolean,  # 了结价有效（否则按最后有效收盘价挂在账上）
+    "price_pnl": pl.Float64,
+    "funding_pnl": pl.Float64,
+    "fees": pl.Float64,
+    "unrealized_end": pl.Float64,
+    "net_pnl": pl.Float64,
+}
+
+
+def _settled_funding(dense: DensePanel, symbol: int, start: int, stop: int, qty: float) -> float:
+    """``qty``（带符号）的仓位在 ``[start, stop)`` 各小时按账本规则承担的资金费：结算小时（资金费率有限且非零）结束时仍持仓，
+    ``−qty × close × rate``；该小时 K 线无效（资金费率为 NaN）时没有结算。"""
+    rates = dense.funding_rate[symbol, start:stop]
+    on = np.isfinite(rates) & (rates != 0.0)
+    return -qty * float(np.sum(dense.close[symbol, start:stop][on] * rates[on])) if on.any() else 0.0
+
+
+def position_episodes(dense: DensePanel, fills: pl.DataFrame) -> pl.DataFrame:
+    """把一份成交明细按合约切成「持仓段」（:data:`EPISODE_SCHEMA`）：每段从一次开仓或反手新腿的成交开始，到该合约回到空仓或
+    再次反手的那笔成交结束；段内的同向调仓算在同一段里。
+
+    各段的损益按账本自己的规则重算：价格损益沿用 :func:`_apply_fill` 的平均成本口径；反手那一笔成交的手续费按「平旧仓名义 /
+    建新腿名义」分摊给前后两段；资金费只读 ``[entry_hour, exit_hour)``（建仓当小时付、开盘平仓的小时不付）。期末仍持仓的段
+    ``is_open`` 为真、没有离场时刻，``unrealized_end`` = 数量 ×（最后有效收盘价 − 平均成本），与账本的期末浮动同一算式。
+    """
+    if fills.height == 0:
+        return pl.DataFrame(schema=EPISODE_SCHEMA)
+    index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+    rows: list[tuple] = []
+
+    def settle(episode: dict[str, Any], timeline: list[tuple[int, float]], stop: int, price: float, *, floating: float | None) -> None:
+        """了结一段：``floating`` 为 None 表示已回到空仓，否则是期末仍持仓的浮动盈亏（可以为 0）。"""
+        funding, edges = 0.0, (*timeline, (stop, 0.0))
+        for (first, qty), (following, _) in zip(edges[:-1], edges[1:], strict=True):  # 两个成交之间数量不变
+            funding += _settled_funding(dense, episode["j"], first, following, qty)
+        is_open = floating is not None
+        unrealized = floating or 0.0
+        fees, price_pnl = episode["fees"], episode["price_pnl"]
+        rows.append(
+            (
+                episode["symbol"], episode["direction"], dense.time_of(episode["entry_hour"]),
+                None if is_open else dense.time_of(stop), episode["entry_hour"], stop, float(stop - episode["entry_hour"]),
+                episode["entry_price"], price, episode["entry_notional"], episode["traded"], episode["resizes"], price_pnl, funding, fees,
+                unrealized, price_pnl + funding - fees + unrealized, is_open,
+            )
+        )
+
+    for (name,), part in fills.sort("time").group_by("symbol", maintain_order=True):
+        j, pos = index_of[name], _Pos()
+        episode: dict[str, Any] | None = None
+        timeline: list[tuple[int, float]] = []
+        for row in part.iter_rows(named=True):
+            price, rate = row["price"], row["fee_rate"]
+            old, new = pos.qty, pos.qty + row["qty_delta"]
+            pnl = _apply_fill(pos, price, new)
+            hour = dense.hour_index(row["time"])
+            if old == 0.0 and new != 0.0:  # 空仓开仓：新的一段
+                episode = {
+                    "symbol": name, "j": j, "direction": 1 if new > 0.0 else -1, "entry_hour": hour, "entry_price": price,
+                    "entry_notional": abs(new) * price, "traded": abs(new) * price, "resizes": 0, "price_pnl": 0.0, "fees": abs(new) * price * rate,
+                }
+                timeline = [(hour, new)]
+            elif episode is not None and old * new < 0.0:  # 反手：同一笔成交了结旧段（平旧部分）、建新段（新腿部分）
+                closing = abs(old) * price
+                episode["price_pnl"] += pnl
+                episode["fees"] += closing * rate
+                episode["traded"] += closing
+                settle(episode, timeline, hour, price, floating=None)
+                opening = abs(new) * price
+                episode = {
+                    "symbol": name, "j": j, "direction": 1 if new > 0.0 else -1, "entry_hour": hour, "entry_price": price,
+                    "entry_notional": opening, "traded": opening, "resizes": 0, "price_pnl": 0.0, "fees": opening * rate,
+                }
+                timeline = [(hour, new)]
+            elif episode is not None:  # 同向调仓（加仓 / 减仓）或全平
+                episode["price_pnl"] += pnl
+                episode["fees"] += row["fee"]
+                episode["traded"] += abs(row["notional"])
+                episode["resizes"] += int(new != 0.0)
+                timeline.append((hour, new))
+                if new == 0.0:
+                    settle(episode, timeline, hour, price, floating=None)
+                    episode, timeline = None, []
+        if episode is not None:  # 期末仍持仓：按最后有效收盘价挂在账上
+            last = int(np.flatnonzero(dense.valid[j])[-1])
+            last_price = float(dense.close[j, last])
+            settle(episode, timeline, dense.n_hours, last_price, floating=pos.qty * (last_price - pos.avg_cost))
+    return pl.DataFrame(rows, schema=EPISODE_SCHEMA, orient="row")
+
+
+def decision_hour_of(dense: DensePanel, hour: int, decision_hours: int) -> int:
+    """不晚于 ``hour`` 的最近一个决策点（小时下标）：缺线顺延成交的指令，是它成交之前最后一个决策点（重新）发出的。"""
+    return hour - ((dense.start.hour + hour) % decision_hours)
+
+
+def funding_bucket_attribution(
+    dense: DensePanel, episodes: pl.DataFrame, *, decision_hours: int = 24, hours: int = FUNDING_FILTER_HOURS,
+    edges: tuple[float, ...] = FUNDING_BUCKET_EDGES,
+) -> dict[str, Any]:
+    """只读诊断（规格书 2.4）：按开仓决策时刻的历史方向资金费负担，把全部持仓段（新开仓与反手新腿）分成 ``len(edges) + 1`` 档
+    （缺省 ``< 3 / [3, 6) / [6, 8) / >= 8 bps``），逐档给出笔数与占比、平均持仓时长、价格损益、资金费、手续费、期末浮动与净损益。
+
+    负担为负（持仓方向是收息一方）的段落在第一档；回看窗口里有缺失小时槽的段照常分桶（负担只按已有的费率求和），
+    段数记在 ``n_missing``。调用方在每个种子 / 集成组内部先逐段加总，再跨种子取中位数。
+    """
+    plain = len(edges) + 1 == len(FUNDING_BUCKET_LABELS) and edges == FUNDING_BUCKET_EDGES
+    labels = FUNDING_BUCKET_LABELS if plain else tuple(f"第 {k + 1} 档" for k in range(len(edges) + 1))
+    out: dict[str, Any] = {"hours": hours, "edges": list(edges), "labels": list(labels), "n_episodes": int(episodes.height), "n_missing": 0, "buckets": []}
+    if episodes.height == 0:
+        out["buckets"] = [_bucket_row(k, labels, edges, None) for k in range(len(edges) + 1)]
+        return out
+    index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+    burdens = np.empty(episodes.height)
+    for k, row in enumerate(episodes.iter_rows(named=True)):
+        value, n_missing = funding_burden(
+            dense, index_of[row["symbol"]], decision_hour_of(dense, row["entry_hour"], decision_hours), float(row["direction"]), hours=hours
+        )
+        burdens[k], out["n_missing"] = value, out["n_missing"] + int(n_missing > 0)
+    which = pl.Series("bucket", np.searchsorted(np.asarray(edges, dtype=float), burdens, side="right"), dtype=pl.Int64)
+    for k in range(len(edges) + 1):
+        out["buckets"].append(_bucket_row(k, labels, edges, episodes.filter(which == k)))
+    return out
+
+
+def _bucket_row(k: int, labels: tuple[str, ...], edges: tuple[float, ...], part: pl.DataFrame | None) -> dict[str, Any]:
+    """分桶表的一档：``part`` 是落在这一档的持仓段（没有则为空表）。"""
+    n = 0 if part is None else part.height
+
+    def total(key: str) -> float:
+        return math.fsum(part[key].to_list()) if n else 0.0
+
+    return {
+        "label": labels[k], "low": edges[k - 1] if k else None, "high": edges[k] if k < len(edges) else None, "n_episodes": n,
+        "n_open": int(part["is_open"].sum()) if n else 0,
+        "avg_holding_hours": float(part["holding_hours"].mean()) if n else None,
+        **{key: total(key) for key in ("price_pnl", "funding_pnl", "fees", "unrealized_end", "net_pnl")},
+    }
+
+
+def filter_counterfactual(dense: DensePanel, events: pl.DataFrame, *, hold_hours: int, fee_one_way: float) -> pl.DataFrame:
+    """过滤专项对账的逐笔反事实（规格书 2.3.4）：每一条被拦截的开仓 / 反手新腿，假如没有被拦截，这条新腿在真实行情与真实
+    资金费率上的 ``hold_hours`` 小时损益（:data:`COUNTERFACTUAL_SCHEMA`）。
+
+    口径（工程侧确定，请研发团队确认）：新腿按决策时点的名义在窗口内第一根有效 K 线的开盘价建仓；``hold_hours`` 小时后的
+    开盘价了结（了结价无效或越出面板时按最后有效收盘价挂在账上，计「期末浮动」、不计平仓费）；资金费按账本规则逐小时结算；
+    手续费 = 成交名义 × ``fee_one_way``。窗口内始终没有有效 K 线的指令不会成交（``filled`` 为假），各损益为 0。
+    """
+    if events.height == 0:
+        return pl.DataFrame(schema=COUNTERFACTUAL_SCHEMA)
+    index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+    rows: list[tuple] = []
+    for event in events.iter_rows(named=True):
+        j, direction, notional = index_of[event["symbol"]], float(event["direction"]), float(event["notional"])
+        first, last = event["hour_idx"], min(event["hour_idx"] + hold_hours, dense.n_hours)
+        valid = np.flatnonzero(dense.valid[j, first:last])
+        zeros = (0.0, 0.0, 0.0, 0.0, 0.0)
+        if not valid.size or notional <= 0.0:
+            rows.append((*event.values(), last, last, False, False, *zeros))
+            continue
+        entry, exit_hour = first + int(valid[0]), first + int(valid[0]) + hold_hours
+        entry_price, qty = float(dense.open[j, entry]), direction * notional / float(dense.open[j, entry])
+        closed = exit_hour < dense.n_hours and bool(dense.valid[j, exit_hour])
+        stop = exit_hour if closed else dense.n_hours
+        last_valid = int(np.flatnonzero(dense.valid[j, first:stop])[-1]) + first
+        exit_price = float(dense.open[j, exit_hour]) if closed else float(dense.close[j, last_valid])
+        price_pnl = qty * (exit_price - entry_price) if closed else 0.0
+        unrealized = 0.0 if closed else qty * (exit_price - entry_price)
+        funding = _settled_funding(dense, j, entry, stop, qty)
+        fees = notional * fee_one_way + (abs(qty) * exit_price * fee_one_way if closed else 0.0)
+        rows.append((*event.values(), entry, stop, True, closed, price_pnl, funding, fees, unrealized, price_pnl + funding - fees + unrealized))
+    return pl.DataFrame(rows, schema=COUNTERFACTUAL_SCHEMA, orient="row")
+
+
+def _reconciliation_row(part: pl.DataFrame, n_months: float | None) -> dict[str, Any]:
+    """过滤专项对账的一行（一个方向或合计）：逐笔反事实在同一份账本内部的加总，各分量之和就是净损益。"""
+    n = part.height
+
+    def total(column: str) -> float:
+        return math.fsum(part[column].to_list()) if n else 0.0
+
+    notional = total("notional")
+    return {
+        "n_blocked_open": int((part["action"] == BLOCK_OPEN).sum()) if n else 0,
+        "n_degraded_reverse": int((part["action"] == DEGRADE_REVERSE).sum()) if n else 0,
+        "n_events": n, "affected_notional": notional,
+        "foregone_notional_monthly": notional / n_months if n_months and notional else None,  # 没有成交的开仓名义 / 月
+        **{column: total(column) for column in ("price_pnl", "unrealized_end", "funding_pnl", "fees", "net_pnl")},
+    }
+
+
+def filter_reconciliation(counterfactual: pl.DataFrame, *, n_months: float | None) -> dict[str, Any]:
+    """过滤专项对账表（规格书 2.3.4）：逐方向（做多 / 做空）汇总逐笔反事实——拦截新开次数、反手降级平仓次数、受影响名义、
+    少成交的开仓名义折合每月、价格损益、期末浮动、资金费、手续费与净损益，另给不分方向的合计。全部是同一个种子 / 集成组
+    内部的加总（所以各分量之和就是净损益），跨种子取中位数由报告层完成。"""
+    if counterfactual.height == 0:
+        empty = pl.DataFrame(schema=COUNTERFACTUAL_SCHEMA)
+        return {"n_months": n_months, "long": _reconciliation_row(empty, n_months), "short": _reconciliation_row(empty, n_months),
+                "total": _reconciliation_row(empty, n_months)}
+    return {
+        "n_months": n_months,
+        "long": _reconciliation_row(counterfactual.filter(pl.col("direction") == 1), n_months),
+        "short": _reconciliation_row(counterfactual.filter(pl.col("direction") == -1), n_months),
+        "total": _reconciliation_row(counterfactual, n_months),
+    }
+
+
 __all__ = [
-    "ACTIONS", "COUNT_KEYS", "CS_DEMEAN", "CostSpec", "EXIT", "EXIT_POOL", "FILL_SCHEMA", "HOLD", "KEPT", "LEDGER_SCHEMA", "MAKER",
-    "MTM", "OPEN", "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
+    "ACTIONS", "BLOCK_OPEN", "COUNTERFACTUAL_SCHEMA", "COUNT_KEYS", "CS_DEMEAN", "CostSpec", "DEGRADE_REVERSE", "EXIT", "EXIT_POOL",
+    "EPISODE_SCHEMA", "FILL_SCHEMA", "FILTER_COUNT_KEYS", "FILTER_SCHEMA", "HOLD", "KEPT", "LEDGER_SCHEMA", "MAKER", "MTM", "OPEN",
+    "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE11_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
     "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
+    "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",
-    "decide_target", "demean_scores", "evaluate", "fit_gross", "gross_and_net", "leverage_scale", "map_targets", "performance",
-    "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale", "yearly_multiples",
+    "decision_hour_of", "decide_target", "demean_scores", "evaluate", "filter_counterfactual", "filter_reconciliation", "fit_gross",
+    "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",
+    "map_targets",
+    "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
+    "yearly_multiples",
 ]
