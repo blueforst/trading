@@ -1,0 +1,1115 @@
+{
+  "run_id": "phase11_t3_asvol_audit",
+  "created_at": "2026-12-13T11:51:53+00:00",
+  "smoke": false,
+  "window": {
+    "label": "历史研究对照窗（P0-05：2023-12-01 ~ 2026-11-30 UTC 已被阶段四 ~ 十反复检视，不再视为未见样本外）；本报告的全部结论都需要 2026-12 之后的前向数据验证，不构成验收",
+    "oos_start": "2023-12-01T00:00:00+00:00",
+    "oos_end": "2026-11-30T23:00:00+00:00",
+    "n_hours": 26304,
+    "n_days": 1096,
+    "n_months": 36
+  },
+  "data": {
+    "smoke": false,
+    "n_perp_rows": 13917317,
+    "n_perp_symbols": 671,
+    "n_spot_rows": 11247335,
+    "n_spot_symbols": 457,
+    "n_metrics_rows": 5152617,
+    "panel_start": "2022-11-01T00:00:00+00:00",
+    "panel_end": "2026-11-30T23:00:00+00:00"
+  },
+  "config": {
+    "run_id": "p9_ctrl_t3_acct_svol",
+    "config": "configs/portfolio/p9_ctrl_t3_acct_svol.yaml",
+    "config_line": "统一账户：离散突破 CTA（Top 10，上市满 180 天，总杠杆上限 0.75×）+ 期现套利（Top 15，最多 5 对 × 9%，现货上限 45%）+ OI 反转（只做多，Top 20，总杠杆上限 0.9×）；账户级永续名义上限 2.2×，保证金率 < 30% 减半 Carry",
+    "cost_perp_one_way": 0.0008
+  },
+  "baseline": {
+    "committed_available": true,
+    "levels": [
+      {
+        "tag": "cost0.0005",
+        "cost_perp_one_way": 0.0005,
+        "fee_spot_one_way": 0.000625,
+        "fee_taker_one_way": 0.0005,
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6899526218696685,
+          "ann_return": 0.19093722868877294,
+          "ann_vol": 0.13871632372577022,
+          "sharpe": 1.3286294698582302,
+          "max_drawdown": -0.13088702724515933,
+          "max_drawdown_hourly": -0.14490290148616758
+        },
+        "nav_end": 1.6899526218696685,
+        "n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_diff": {
+          "max_abs_diff": 0.0,
+          "failed": []
+        }
+      },
+      {
+        "tag": "cost0.0008",
+        "cost_perp_one_way": 0.0008,
+        "fee_spot_one_way": 0.001,
+        "fee_taker_one_way": 0.0008,
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6390724437465722,
+          "ann_return": 0.17887416225688701,
+          "ann_vol": 0.13870286742031465,
+          "sharpe": 1.2553149157530037,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.6390724437465722,
+        "n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_diff": {
+          "max_abs_diff": 0.0,
+          "failed": []
+        }
+      },
+      {
+        "tag": "cost0.001",
+        "cost_perp_one_way": 0.001,
+        "fee_spot_one_way": 0.00125,
+        "fee_taker_one_way": 0.001,
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6060069530376031,
+          "ann_return": 0.17090024932327053,
+          "ann_vol": 0.138694471405352,
+          "sharpe": 1.206428522101825,
+          "max_drawdown": -0.1336896549668367,
+          "max_drawdown_hourly": -0.14766096348603885
+        },
+        "nav_end": 1.606006953037603,
+        "n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_diff": {
+          "max_abs_diff": 0.0,
+          "failed": []
+        }
+      },
+      {
+        "tag": "cost0.0015",
+        "cost_perp_one_way": 0.0015,
+        "fee_spot_one_way": 0.001875,
+        "fee_taker_one_way": 0.0015,
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.5354378935694595,
+          "ann_return": 0.15350844442911016,
+          "ann_vol": 0.13859257511372633,
+          "sharpe": 1.0991922220959673,
+          "max_drawdown": -0.1364588628995551,
+          "max_drawdown_hourly": -0.15038613881634322
+        },
+        "nav_end": 1.5354378935694595,
+        "n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_diff": {
+          "max_abs_diff": 0.0,
+          "failed": []
+        }
+      },
+      {
+        "tag": "maker",
+        "cost_perp_one_way": 0.0003,
+        "fee_spot_one_way": 0.00075,
+        "fee_taker_one_way": 0.0008,
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6922856092992236,
+          "ann_return": 0.19148450823698826,
+          "ann_vol": 0.13882040423187164,
+          "sharpe": 1.3310534649376222,
+          "max_drawdown": -0.13085945329335336,
+          "max_drawdown_hourly": -0.14487562909966456
+        },
+        "nav_end": 1.6922856092992236,
+        "n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_n_trades": {
+          "cta": 668,
+          "carry": 16,
+          "oi": 183
+        },
+        "committed_diff": {
+          "max_abs_diff": 0.0,
+          "failed": []
+        }
+      }
+    ],
+    "spec_reference": [
+      {
+        "cost_perp_one_way": "0.0008",
+        "metric": "max_drawdown",
+        "expected": -0.1326,
+        "digits": 4,
+        "actual": -0.13257266115877153,
+        "matched": true
+      },
+      {
+        "cost_perp_one_way": "0.0008",
+        "metric": "max_drawdown_hourly",
+        "expected": -0.1466,
+        "digits": 4,
+        "actual": -0.14656173124893968,
+        "matched": true
+      },
+      {
+        "cost_perp_one_way": "0.0015",
+        "metric": "sharpe",
+        "expected": 1.1,
+        "digits": 2,
+        "actual": 1.0991922220959673,
+        "matched": true
+      },
+      {
+        "cost_perp_one_way": "0.0008",
+        "metric": "sharpe",
+        "expected": 1.26,
+        "digits": 2,
+        "actual": 1.2553149157530037,
+        "matched": true
+      },
+      {
+        "cost_perp_one_way": "0.0008",
+        "metric": "ann_return",
+        "expected": 0.1789,
+        "digits": 4,
+        "actual": 0.17887416225688701,
+        "matched": true
+      }
+    ],
+    "max_abs_diff": 0.0,
+    "failed_levels": [],
+    "spec_reference_all_matched": true,
+    "local": {
+      "ledger": {
+        "file": "hourly_ledger.csv",
+        "n_rows": 26304,
+        "max_abs_equity_diff": 0.0,
+        "matched": true
+      },
+      "oi_windows": {
+        "file": "oi_trades.csv",
+        "matched": true
+      }
+    },
+    "affected": []
+  },
+  "events": {
+    "own": {
+      "n_trades": 183,
+      "n_events": 67,
+      "sum_net_pnl": 0.21246517631620165,
+      "top_share": {
+        "top1": {
+          "net_pnl": 0.08143073086191836,
+          "share_of_net": 0.38326624755074656
+        },
+        "top2": {
+          "net_pnl": 0.14119936176709494,
+          "share_of_net": 0.6645764930294024
+        },
+        "top3": {
+          "net_pnl": 0.18751342686684724,
+          "share_of_net": 0.8825607570992249
+        },
+        "top5": {
+          "net_pnl": 0.263594999254033,
+          "share_of_net": 1.2406503683301837
+        },
+        "top10": {
+          "net_pnl": 0.4113393983038921,
+          "share_of_net": 1.936032085049625
+        }
+      },
+      "top10": [
+        {
+          "rank": 1,
+          "event_id": 26,
+          "start": "2025-02-03T04:00:00+00:00",
+          "end": "2025-02-03T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.08143073086191836,
+          "share_of_net": 0.38326624755074656
+        },
+        {
+          "rank": 2,
+          "event_id": 13,
+          "start": "2024-07-05T08:00:00+00:00",
+          "end": "2024-07-05T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.05976863090517658,
+          "share_of_net": 0.28131024547865585
+        },
+        {
+          "rank": 3,
+          "event_id": 64,
+          "start": "2026-10-08T20:00:00+00:00",
+          "end": "2026-10-09T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.0463140650997523,
+          "share_of_net": 0.2179842640698225
+        },
+        {
+          "rank": 4,
+          "event_id": 44,
+          "start": "2025-12-01T20:00:00+00:00",
+          "end": "2025-12-02T00:00:00+00:00",
+          "n_trades": 2,
+          "n_symbols": 2,
+          "n_stop": 0,
+          "net_pnl": 0.03989387054561244,
+          "share_of_net": 0.18776663186554546
+        },
+        {
+          "rank": 5,
+          "event_id": 15,
+          "start": "2024-08-04T20:00:00+00:00",
+          "end": "2024-08-05T08:00:00+00:00",
+          "n_trades": 7,
+          "n_symbols": 7,
+          "n_stop": 1,
+          "net_pnl": 0.036187701841573314,
+          "share_of_net": 0.1703229793654133
+        },
+        {
+          "rank": 6,
+          "event_id": 10,
+          "start": "2024-06-18T04:00:00+00:00",
+          "end": "2024-06-18T04:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.035133336671791,
+          "share_of_net": 0.1653604476787469
+        },
+        {
+          "rank": 7,
+          "event_id": 40,
+          "start": "2025-10-11T00:00:00+00:00",
+          "end": "2025-10-11T00:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.03366838801406463,
+          "share_of_net": 0.15846544171529361
+        },
+        {
+          "rank": 8,
+          "event_id": 22,
+          "start": "2024-12-10T00:00:00+00:00",
+          "end": "2024-12-10T00:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 1,
+          "net_pnl": 0.029472865341950066,
+          "share_of_net": 0.13871856956966455
+        },
+        {
+          "rank": 9,
+          "event_id": 50,
+          "start": "2026-02-06T04:00:00+00:00",
+          "end": "2026-02-06T08:00:00+00:00",
+          "n_trades": 6,
+          "n_symbols": 6,
+          "n_stop": 0,
+          "net_pnl": 0.025890480019475772,
+          "share_of_net": 0.12185752257557833
+        },
+        {
+          "rank": 10,
+          "event_id": 27,
+          "start": "2025-02-25T00:00:00+00:00",
+          "end": "2025-02-25T12:00:00+00:00",
+          "n_trades": 4,
+          "n_symbols": 4,
+          "n_stop": 0,
+          "net_pnl": 0.023579329002577597,
+          "share_of_net": 0.11097973518015782
+        }
+      ]
+    },
+    "shared_t3": {
+      "source": "published",
+      "published_file": "reports/portfolio/phase8_p0_audit/p0_audit.json",
+      "cross_check": {
+        "file": "outputs/p7_port_t3_rp_base/oi_trades.csv",
+        "matched": true
+      },
+      "events": {
+        "n_trades": 183,
+        "n_events": 67,
+        "sum_net_pnl": 0.266831105668707,
+        "top_share": {
+          "top1": {
+            "net_pnl": 0.09266372447249505,
+            "share_of_net": 0.34727482105307755
+          },
+          "top2": {
+            "net_pnl": 0.17035040123520362,
+            "share_of_net": 0.6384203251277151
+          },
+          "top3": {
+            "net_pnl": 0.23046992583849074,
+            "share_of_net": 0.8637296062650144
+          },
+          "top5": {
+            "net_pnl": 0.3256076388518303,
+            "share_of_net": 1.2202761669627051
+          },
+          "top10": {
+            "net_pnl": 0.4721196560414571,
+            "share_of_net": 1.7693576423868398
+          }
+        }
+      }
+    },
+    "same_windows": {
+      "1": true,
+      "2": false,
+      "3": false
+    }
+  },
+  "replays": {
+    "own": [
+      {
+        "k": 0,
+        "name": "base",
+        "n_signals_blocked": 0,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6390724437465722,
+          "ann_return": 0.17887416225688701,
+          "ann_vol": 0.13870286742031465,
+          "sharpe": 1.2553149157530037,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.6390724437465722,
+        "pillars": {
+          "total_pnl": 0.6390724437465722,
+          "cta_pnl": 0.34584840817143153,
+          "carry_pnl": 0.08075885925894152,
+          "oi_pnl": 0.2124651763162015,
+          "cta_share_of_pnl": 0.5411724626145509,
+          "carry_share_of_pnl": 0.12636886482773602,
+          "oi_share_of_pnl": 0.3324586725577167
+        },
+        "oi_leg": {
+          "n_trades": 183,
+          "n_events": 67,
+          "sum_net_pnl": 0.21246517631620165
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 5.551115123125783e-15
+        }
+      },
+      {
+        "k": 1,
+        "same_as_shared": true,
+        "name": "leave_top1",
+        "n_signals_blocked": 606,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.5289683517200965,
+          "ann_return": 0.15188754673149973,
+          "ann_vol": 0.12995333951330207,
+          "sharpe": 1.152994445953664,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.5289683517200965,
+        "pillars": {
+          "total_pnl": 0.5289683517200965,
+          "cta_pnl": 0.3320445155484966,
+          "carry_pnl": 0.08078246871175832,
+          "oi_pnl": 0.11614136745984179,
+          "cta_share_of_pnl": 0.6277209486517596,
+          "carry_share_of_pnl": 0.15271701690483053,
+          "oi_share_of_pnl": 0.21956203444341027
+        },
+        "oi_leg": {
+          "n_trades": 177,
+          "n_events": 66,
+          "sum_net_pnl": 0.11614136745984172
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 4.884981308350689e-15
+        }
+      },
+      {
+        "k": 2,
+        "same_as_shared": false,
+        "name": "leave_top2_own",
+        "n_signals_blocked": 1158,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ],
+          [
+            "2024-07-05T08:00:00+00:00",
+            "2024-07-05T08:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.46791337110672493,
+          "ann_return": 0.1363604476130338,
+          "ann_vol": 0.1293947259012935,
+          "sharpe": 1.0525109439238283,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.467913371106725,
+        "pillars": {
+          "total_pnl": 0.46791337110672493,
+          "cta_pnl": 0.33747005754318243,
+          "carry_pnl": 0.08001387334584806,
+          "oi_pnl": 0.05042944021770145,
+          "cta_share_of_pnl": 0.7212233682166136,
+          "carry_share_of_pnl": 0.1710014679781355,
+          "oi_share_of_pnl": 0.1077751638052659
+        },
+        "oi_leg": {
+          "n_trades": 171,
+          "n_events": 65,
+          "sum_net_pnl": 0.05042944021770143
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 7.105427357601002e-15
+        }
+      },
+      {
+        "k": 3,
+        "same_as_shared": false,
+        "name": "leave_top3_own",
+        "n_signals_blocked": 2086,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ],
+          [
+            "2024-07-05T08:00:00+00:00",
+            "2024-07-05T08:00:00+00:00"
+          ],
+          [
+            "2026-10-08T20:00:00+00:00",
+            "2026-10-09T04:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.41956273891247986,
+          "ann_return": 0.1237557356492387,
+          "ann_vol": 0.12936224385407916,
+          "sharpe": 0.966490771752316,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.4195627389124799,
+        "pillars": {
+          "total_pnl": 0.41956273891247986,
+          "cta_pnl": 0.33460326181032696,
+          "carry_pnl": 0.08001387334584806,
+          "oi_pnl": 0.004945603756315015,
+          "cta_share_of_pnl": 0.7975047133061182,
+          "carry_share_of_pnl": 0.1907077676946399,
+          "oi_share_of_pnl": 0.011787518999266186
+        },
+        "oi_leg": {
+          "n_trades": 165,
+          "n_events": 64,
+          "sum_net_pnl": 0.00494560375631499
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 1.0658141036401503e-14
+        }
+      }
+    ],
+    "shared_t3": [
+      {
+        "k": 0,
+        "name": "base",
+        "n_signals_blocked": 0,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.6390724437465722,
+          "ann_return": 0.17887416225688701,
+          "ann_vol": 0.13870286742031465,
+          "sharpe": 1.2553149157530037,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.6390724437465722,
+        "pillars": {
+          "total_pnl": 0.6390724437465722,
+          "cta_pnl": 0.34584840817143153,
+          "carry_pnl": 0.08075885925894152,
+          "oi_pnl": 0.2124651763162015,
+          "cta_share_of_pnl": 0.5411724626145509,
+          "carry_share_of_pnl": 0.12636886482773602,
+          "oi_share_of_pnl": 0.3324586725577167
+        },
+        "oi_leg": {
+          "n_trades": 183,
+          "n_events": 67,
+          "sum_net_pnl": 0.21246517631620165
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 5.551115123125783e-15
+        },
+        "t3_published": {
+          "n_days": 1096,
+          "total_return": 0.6647627613572631,
+          "ann_return": 0.18499575966440163,
+          "ann_vol": 0.14725607292839513,
+          "sharpe": 1.2256180310582967,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        }
+      },
+      {
+        "k": 1,
+        "same_as_own": true,
+        "t3_published": {
+          "n_days": 1096,
+          "total_return": 0.549715545746053,
+          "ann_return": 0.15706955722961546,
+          "ann_vol": 0.13480086036927907,
+          "sharpe": 1.1496094080152301,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        "name": "leave_top1",
+        "n_signals_blocked": 606,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.5289683517200965,
+          "ann_return": 0.15188754673149973,
+          "ann_vol": 0.12995333951330207,
+          "sharpe": 1.152994445953664,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.5289683517200965,
+        "pillars": {
+          "total_pnl": 0.5289683517200965,
+          "cta_pnl": 0.3320445155484966,
+          "carry_pnl": 0.08078246871175832,
+          "oi_pnl": 0.11614136745984179,
+          "cta_share_of_pnl": 0.6277209486517596,
+          "carry_share_of_pnl": 0.15271701690483053,
+          "oi_share_of_pnl": 0.21956203444341027
+        },
+        "oi_leg": {
+          "n_trades": 177,
+          "n_events": 66,
+          "sum_net_pnl": 0.11614136745984172
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 4.884981308350689e-15
+        }
+      },
+      {
+        "k": 2,
+        "same_as_own": false,
+        "t3_published": {
+          "n_days": 1096,
+          "total_return": 0.47191894184599015,
+          "ann_return": 0.13739218129851283,
+          "ann_vol": 0.13429838043947565,
+          "sharpe": 1.0256462084224318,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        "name": "leave_top2_t3win",
+        "n_signals_blocked": 1534,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ],
+          [
+            "2026-10-08T20:00:00+00:00",
+            "2026-10-09T04:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.47860666971231614,
+          "ann_return": 0.1391106054258351,
+          "ann_vol": 0.1299242120305991,
+          "sharpe": 1.0673416934813917,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.4786066697123161,
+        "pillars": {
+          "total_pnl": 0.47860666971231614,
+          "cta_pnl": 0.32905848106399854,
+          "carry_pnl": 0.08078246871175832,
+          "oi_pnl": 0.06876571993655543,
+          "cta_share_of_pnl": 0.6875342570169176,
+          "carry_share_of_pnl": 0.1687867591989797,
+          "oi_share_of_pnl": 0.1436789837840947
+        },
+        "oi_leg": {
+          "n_trades": 171,
+          "n_events": 65,
+          "sum_net_pnl": 0.06876571993655536
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 4.884981308350689e-15
+        }
+      },
+      {
+        "k": 3,
+        "same_as_own": false,
+        "t3_published": {
+          "n_days": 1096,
+          "total_return": 0.4138585046760772,
+          "ann_return": 0.12224989201533432,
+          "ann_vol": 0.13235205798911678,
+          "sharpe": 0.9375191777180518,
+          "max_drawdown": -0.1485926842693125,
+          "max_drawdown_hourly": -0.1656200222453672
+        },
+        "name": "leave_top3_t3win",
+        "n_signals_blocked": 2374,
+        "n_entries_in_masked_windows": 0,
+        "masked_events": [
+          [
+            "2025-02-03T04:00:00+00:00",
+            "2025-02-03T04:00:00+00:00"
+          ],
+          [
+            "2026-10-08T20:00:00+00:00",
+            "2026-10-09T04:00:00+00:00"
+          ],
+          [
+            "2025-12-01T20:00:00+00:00",
+            "2025-12-02T00:00:00+00:00"
+          ]
+        ],
+        "metrics": {
+          "n_days": 1096,
+          "total_return": 0.4347855455249763,
+          "ann_return": 0.1277547015585565,
+          "ann_vol": 0.12976224577298678,
+          "sharpe": 0.9912984421952692,
+          "max_drawdown": -0.13257266115877153,
+          "max_drawdown_hourly": -0.14656173124893968
+        },
+        "nav_end": 1.4347855455249763,
+        "pillars": {
+          "total_pnl": 0.4347855455249763,
+          "cta_pnl": 0.3226369113222905,
+          "carry_pnl": 0.08079218525551475,
+          "oi_pnl": 0.031356448947164564,
+          "cta_share_of_pnl": 0.7420598836438471,
+          "carry_share_of_pnl": 0.18582077092273905,
+          "oi_share_of_pnl": 0.07211934543339894
+        },
+        "oi_leg": {
+          "n_trades": 169,
+          "n_events": 64,
+          "sum_net_pnl": 0.031356448947164536
+        },
+        "account_check": {
+          "max_balance_sheet_error": 0.0,
+          "max_attribution_error": 7.993605777301127e-15
+        }
+      }
+    ]
+  },
+  "research_reference": {
+    "floor": 0.85,
+    "note": "借用自阶段八对 T3 的预登记门槛，只是新对照 T3_ASVOL 的研究警戒参考，不是对 T3_ASVOL 的预登记判据",
+    "own_leave_top2_sharpe": 1.0525109439238283,
+    "shared_leave_top2_sharpe": 1.0673416934813917,
+    "own_below_floor": false,
+    "shared_below_floor": false,
+    "t3_published_leave_top2_sharpe": 1.0256462084224318
+  },
+  "cta": {
+    "n_trades": 668,
+    "n_symbols": 49,
+    "sum_net_pnl": 0.34584840817143053,
+    "gross_profit": 0.5214535491663698,
+    "gross_loss": -0.17560514099493926,
+    "gross_profit_trades": 1.4842922354366128,
+    "top5_trades": [
+      {
+        "symbol": "DOGE/USDT:USDT",
+        "side": "long",
+        "entry_time": "2024-02-27T08:00:00+00:00",
+        "exit_time": "2024-03-05T19:00:00+00:00",
+        "exit_reason": "stop",
+        "holding_hours": 179.0,
+        "weight": 0.07355443732845382,
+        "net_pnl": 0.050675057194668624,
+        "share_of_net": 0.14652389890298398
+      },
+      {
+        "symbol": "HYPE/USDT:USDT",
+        "side": "long",
+        "entry_time": "2026-08-17T08:00:00+00:00",
+        "exit_time": "2026-08-30T23:00:00+00:00",
+        "exit_reason": "stop",
+        "holding_hours": 327.0,
+        "weight": 0.09645081436239124,
+        "net_pnl": 0.04980568941429048,
+        "share_of_net": 0.14401017393031557
+      },
+      {
+        "symbol": "ETH/USDT:USDT",
+        "side": "long",
+        "entry_time": "2024-02-07T20:00:00+00:00",
+        "exit_time": "2024-03-05T19:00:00+00:00",
+        "exit_reason": "stop",
+        "holding_hours": 647.0,
+        "weight": 0.10034506057229538,
+        "net_pnl": 0.04416758284163266,
+        "share_of_net": 0.12770792577926116
+      },
+      {
+        "symbol": "ZEC/USDT:USDT",
+        "side": "long",
+        "entry_time": "2026-05-01T20:00:00+00:00",
+        "exit_time": "2026-05-11T13:00:00+00:00",
+        "exit_reason": "stop",
+        "holding_hours": 233.0,
+        "weight": 0.04198076082203757,
+        "net_pnl": 0.028873466202338174,
+        "share_of_net": 0.08348590168449219
+      },
+      {
+        "symbol": "1000PEPE/USDT:USDT",
+        "side": "long",
+        "entry_time": "2024-11-08T00:00:00+00:00",
+        "exit_time": "2024-11-18T11:00:00+00:00",
+        "exit_reason": "stop",
+        "holding_hours": 251.0,
+        "weight": 0.026104348533318868,
+        "net_pnl": 0.026369002137055432,
+        "share_of_net": 0.07624439353783238
+      }
+    ],
+    "top5_trades_net": 0.19989079778998536,
+    "top5_trades_share_of_net": 0.5779722938348852,
+    "top5_trades_share_of_gross_profit": 0.13467078316365805,
+    "top5_symbols": [
+      {
+        "symbol": "DOGE/USDT:USDT",
+        "n_trades": 58,
+        "sum_net_pnl": 0.11443716680101208,
+        "win_rate": 0.5344827586206896,
+        "avg_holding_hours": 103.96551724137932,
+        "avg_weight": 0.04773968898776547
+      },
+      {
+        "symbol": "ETH/USDT:USDT",
+        "n_trades": 65,
+        "sum_net_pnl": 0.09323348211203765,
+        "win_rate": 0.4461538461538462,
+        "avg_holding_hours": 111.78461538461538,
+        "avg_weight": 0.05538510281991603
+      },
+      {
+        "symbol": "ZEC/USDT:USDT",
+        "n_trades": 21,
+        "sum_net_pnl": 0.0634933482453976,
+        "win_rate": 0.47619047619047616,
+        "avg_holding_hours": 114.47619047619048,
+        "avg_weight": 0.03259749006421769
+      },
+      {
+        "symbol": "HYPE/USDT:USDT",
+        "n_trades": 24,
+        "sum_net_pnl": 0.041371012606216624,
+        "win_rate": 0.3333333333333333,
+        "avg_holding_hours": 143.375,
+        "avg_weight": 0.049560497363776136
+      },
+      {
+        "symbol": "1000PEPE/USDT:USDT",
+        "n_trades": 45,
+        "sum_net_pnl": 0.040597487116568444,
+        "win_rate": 0.4,
+        "avg_holding_hours": 114.17777777777778,
+        "avg_weight": 0.028717041981777897
+      }
+    ],
+    "top5_symbols_net": 0.3531324968812324,
+    "top5_symbols_share_of_net": 1.0210615071161213,
+    "top5_symbols_share_of_gross_profit": 0.6772079650158167
+  },
+  "carry": {
+    "n_trades_closed": 16,
+    "n_open_end": 0,
+    "by_entry_month": [
+      {
+        "entry_month": "2023-12",
+        "n_trades": 5,
+        "n_symbols": 5,
+        "avg_holding_hours": 3108.8,
+        "entry_notional": 0.4537463640908656,
+        "notional_hours": 1415.3923830525468,
+        "basis_pnl": 0.0008170438205692947,
+        "funding_pnl": 0.06002345006704658,
+        "fees": 0.001929051179577797,
+        "net_pnl": 0.05891144270803808
+      },
+      {
+        "entry_month": "2024-05",
+        "n_trades": 3,
+        "n_symbols": 3,
+        "avg_holding_hours": 765.3333333333334,
+        "entry_notional": 0.28656360320393653,
+        "notional_hours": 219.50686432354894,
+        "basis_pnl": 0.00038031161865466345,
+        "funding_pnl": 0.002584189186553731,
+        "fees": 0.0008074271689271841,
+        "net_pnl": 0.0021570736362812102
+      },
+      {
+        "entry_month": "2024-06",
+        "n_trades": 1,
+        "n_symbols": 1,
+        "avg_holding_hours": 528.0,
+        "entry_notional": 0.09465718401731585,
+        "notional_hours": 49.97899316114277,
+        "basis_pnl": 0.00010020953452272163,
+        "funding_pnl": 0.0006510719902364618,
+        "fees": 0.00028397971727327903,
+        "net_pnl": 0.00046730180748590436
+      },
+      {
+        "entry_month": "2024-11",
+        "n_trades": 5,
+        "n_symbols": 5,
+        "avg_holding_hours": 1617.6,
+        "entry_notional": 0.5360748258834367,
+        "notional_hours": 867.2989705274806,
+        "basis_pnl": 0.0007412425274921277,
+        "funding_pnl": 0.02045268348881741,
+        "fees": 0.0016194211005925749,
+        "net_pnl": 0.019574504915716964
+      },
+      {
+        "entry_month": "2026-06",
+        "n_trades": 1,
+        "n_symbols": 1,
+        "avg_holding_hours": 34.0,
+        "entry_notional": 0.1402773580528679,
+        "notional_hours": 4.769430173797509,
+        "basis_pnl": -0.00015694675556498193,
+        "funding_pnl": 0.0006481286492202792,
+        "fees": 0.00048741384408260185,
+        "net_pnl": 3.7680495726954174e-06
+      },
+      {
+        "entry_month": "2026-09",
+        "n_trades": 1,
+        "n_symbols": 1,
+        "avg_holding_hours": 216.0,
+        "entry_notional": 0.14017716566054678,
+        "notional_hours": 30.278267782678103,
+        "basis_pnl": 7.309004126393806e-05,
+        "funding_pnl": 6.652691595587589e-05,
+        "fees": 0.0004948488153732134,
+        "net_pnl": -0.00035523185815339943
+      }
+    ],
+    "by_entry_cohort": {
+      "periods": [
+        {
+          "label": "2025 全年",
+          "start": "2025-01-01 00:00:00",
+          "end": "2026-01-01 00:00:00",
+          "n_trades": 0,
+          "n_symbols": 0,
+          "avg_holding_hours": null,
+          "entry_notional": 0.0,
+          "notional_hours": 0.0,
+          "basis_pnl": 0.0,
+          "funding_pnl": 0.0,
+          "fees": 0.0,
+          "net_pnl": 0.0
+        },
+        {
+          "label": "2026-01 ~ 2026-11",
+          "start": "2026-01-01 00:00:00",
+          "end": "2026-12-01 00:00:00",
+          "n_trades": 2,
+          "n_symbols": 2,
+          "avg_holding_hours": 125.0,
+          "entry_notional": 0.28045452371341467,
+          "notional_hours": 35.04769795647561,
+          "basis_pnl": -8.385671430104387e-05,
+          "funding_pnl": 0.000714655565176155,
+          "fees": 0.0009822626594558153,
+          "net_pnl": -0.000351463808580704
+        }
+      ],
+      "all": {
+        "label": "合计",
+        "n_trades": 16,
+        "n_symbols": 14,
+        "avg_holding_hours": 1669.125,
+        "entry_notional": 1.651496500908969,
+        "notional_hours": 2587.2249090211944,
+        "basis_pnl": 0.0019549507869377637,
+        "funding_pnl": 0.08442605029783032,
+        "fees": 0.00562214182582665,
+        "net_pnl": 0.08075885925894147
+      },
+      "rest": {
+        "label": "两期对比之外的月份",
+        "months": [
+          "2023-12",
+          "2024-05",
+          "2024-06",
+          "2024-11"
+        ],
+        "n_trades": 14,
+        "n_symbols": 13,
+        "avg_holding_hours": 1889.7142857142858,
+        "entry_notional": 1.3710419771955544,
+        "notional_hours": 2552.177211064719,
+        "basis_pnl": 0.0020388075012388075,
+        "funding_pnl": 0.08371139473265417,
+        "fees": 0.004639879166370835,
+        "net_pnl": 0.08111032306752217
+      }
+    },
+    "by_calendar": [
+      {
+        "label": "2025 全年",
+        "start": "2025-01-01 00:00:00",
+        "end": "2026-01-01 00:00:00",
+        "n_hours": 8760,
+        "n_trades_closed": 3,
+        "basis_pnl": 0.00039623358023240657,
+        "funding_pnl": 0.0018124925290166573,
+        "fees_spot": 0.00011587392405361212,
+        "fees_perp": 9.263331084851913e-05,
+        "fees": 0.00020850723490213125,
+        "net_pnl": 0.0020002188743469328,
+        "avg_perp_notional": 0.01872282777717523,
+        "avg_spot_weight": 0.015273882608041087
+      },
+      {
+        "label": "2026-01 ~ 2026-11",
+        "start": "2026-01-01 00:00:00",
+        "end": "2026-12-01 00:00:00",
+        "n_hours": 8016,
+        "n_trades_closed": 2,
+        "basis_pnl": -8.385671430104387e-05,
+        "funding_pnl": 0.000714655565176155,
+        "fees_spot": 0.0005453135211809337,
+        "fees_perp": 0.0004369491382748816,
+        "fees": 0.0009822626594558153,
+        "net_pnl": -0.0003514638085807041,
+        "avg_perp_notional": 0.004289645786265348,
+        "avg_spot_weight": 0.0027578134837948362
+      },
+      {
+        "label": "样本外全期",
+        "start": null,
+        "end": null,
+        "n_hours": 26304,
+        "n_trades_closed": 16,
+        "basis_pnl": 0.0019549507869377637,
+        "funding_pnl": 0.08442605029783033,
+        "fees_spot": 0.003122707025409895,
+        "fees_perp": 0.002499434800416756,
+        "fees": 0.005622141825826651,
+        "net_pnl": 0.08075885925894144,
+        "avg_perp_notional": 0.1127492044877565,
+        "avg_spot_weight": 0.09997664284533433
+      }
+    ]
+  },
+  "elapsed_sec": 166.5969100999646
+}
