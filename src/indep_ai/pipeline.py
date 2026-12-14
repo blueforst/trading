@@ -40,6 +40,11 @@
 * ``--reuse-preds`` 可以给出多个源目录（逗号分隔）：每个源目录各自过两道闸，全部源目录的种子取并集后必须恰好覆盖 ``run.seeds``；
 * ``read_only=True``（命令行 ``--read-only-diagnostics``）额外输出只读诊断：基准档成交明细切成的持仓段按历史 24h 方向资金费负担
   分桶的损益归因、TCN 逐折训练损失，以及落盘的持仓段明细；资金费过滤开启时另有逐笔反事实的过滤专项对账表。三者都不改任何交易。
+
+阶段十三（docs/PHASE13A_AI_UPGRADE_SPEC.md；AGENTS.md 第 6 节）
+---------------------------------------------------------------
+* **封存断言**：配置 ``data.sealed_from``（``p13_*`` 及以后阶段的运行必须声明，且等于 ``DEV_SEALED_FROM``）给出后，面板读取窗口的右端
+  与读到的面板都必须严格早于它，否则在数据入口直接 ``ValueError``；阶段十二及以前的配置没有这个键，不经过断言，数值与快照逐位不变。
 """
 from __future__ import annotations
 
@@ -60,7 +65,7 @@ import polars as pl
 import yaml
 from rich.console import Console
 
-from ..config import REPO_ROOT, UTC, parse_utc, resolve_path
+from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, parse_utc, resolve_path
 from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
@@ -160,6 +165,7 @@ class AiParams:
     cost: CostParams
     shock_top_quantile: float
     ensemble_groups: tuple[tuple[int, ...], ...] | None = None  # 阶段十一：原始预测等权集成的分组（None = 不集成，每个种子各一条账本）
+    sealed_from: datetime | None = None  # 阶段十三：数据入口的封存断言（配置 data.sealed_from；None = 阶段十二及以前的运行，不断言）
 
     @property
     def n_days(self) -> int:
@@ -291,7 +297,7 @@ def _ensemble_groups(value: Any, seeds: tuple[int, ...]) -> tuple[tuple[int, ...
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
-    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol"})
+    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from"})
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
     window = _section(cfg, "window", set(WindowParams.__dataclass_fields__))
@@ -332,6 +338,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             maker_one_way=float(maker["one_way"]), maker_taker_one_way=float(maker["taker_one_way"]),
         ),
         shock_top_quantile=quantile, ensemble_groups=_ensemble_groups(run.get("ensemble_groups"), seeds),
+        sealed_from=_datetime(data["sealed_from"], "data.sealed_from") if "sealed_from" in data else None,
     )
 
 
@@ -372,19 +379,32 @@ class World:
         return self.folds[-1].test_end
 
 
-def build_world(params: AiParams, *, smoke: bool, panel: pl.DataFrame | None = None) -> World:
+def build_world(
+    params: AiParams, *, smoke: bool, panel: pl.DataFrame | None = None, sealed_from: datetime | None = None
+) -> World:
     """读面板 → 稠密数组 → 月度币池 → 候选样本 → 折切分（只读本地 ``data/panel/``，零新下载）。
 
     ``panel`` 给出时直接用它铺稠密数组（阶段十二-A 的联合层冒烟：四条腿共用同一份合成行情）；缺省行为不变。
+
+    阶段十三的封存断言（AGENTS.md 第 6.3 节）：``sealed_from``（或配置里的 ``data.sealed_from``）给出时，面板读取窗口的右端必须
+    严格早于它，读到的面板（含调用方传入的内存面板）也要断言 ``max(timestamp) < sealed_from``；违反时直接 ``ValueError``。
+    没有封存声明的运行（阶段十二及以前的全部配置）不经过这两道断言，数值与快照逐位不变。
     """
+    seal = sealed_from or params.sealed_from
+    if seal is not None and params.data_end >= seal:
+        raise ValueError(f"data.end = {params.data_end.isoformat()} 越过封存起点 {seal.isoformat()}：此后的数据已封存，不读取（AGENTS.md 第 6 节）")
     started = time.perf_counter()
     if panel is not None:
         source = "synthetic" if smoke else str(params.panel_dir)
+        if seal is not None:
+            assert_sealed(panel, seal, "传入的内存面板")
     elif smoke:
         panel, source = make_synthetic_panel(**SMOKE_PANEL), "synthetic"
     else:
         panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=list(DENSE_COLUMNS))
         source = str(params.panel_dir)
+        if seal is not None:
+            assert_sealed(panel, seal, f"面板 {source}")
     dense = build_dense(panel, params.data_start, params.data_end)
     n_rows = panel.height
     del panel
@@ -905,9 +925,12 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
     run: dict[str, Any] = {"name": params.run_name, "seeds": list(params.seeds), "output_dir": params.output_dir, "reports_dir": params.reports_dir}
     if declared_groups:
         run["ensemble_groups"] = [list(group) for group in params.ensemble_groups or ()]
+    data: dict[str, Any] = {"panel_dir": params.panel_dir, "start": params.data_start, "end": params.data_end, "btc_symbol": params.btc_symbol}
+    if params.sealed_from is not None:  # 阶段十三新增的键只在该配置声明了它时才列入 resolved
+        data["sealed_from"] = params.sealed_from
     resolved = {
         "run": run,
-        "data": {"panel_dir": params.panel_dir, "start": params.data_start, "end": params.data_end, "btc_symbol": params.btc_symbol},
+        "data": data,
         "universe": dataclasses.asdict(params.universe), "window": window,
         "folds": dataclasses.asdict(params.folds), "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params)},
         "trading": trading, "cost": dataclasses.asdict(params.cost),
@@ -1147,6 +1170,11 @@ def run_indep_ai(
     """
     started = time.perf_counter()
     formal = load_params(cfg)
+    if (phase := re.match(r"^p(\d+)_", formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
+        raise ValueError(
+            f"{formal.run_name} 是 Phase 13+ 的运行：data 段必须显式声明 sealed_from = {DEV_SEALED_FROM.isoformat()}"
+            "（开发验证池的右端之外是封存盲测集；AGENTS.md 第 6.3 节）"
+        )
     params = smoke_params(formal) if smoke else load_params(cfg, run_id=run_id)
     con = console or rp.make_console()
     sources = resolve_sources(reuse_preds)

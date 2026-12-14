@@ -46,6 +46,8 @@ from typing import Any
 import polars as pl
 
 from ..carry.spot_data import SPOT_SCHEMA, pair_candidates, read_spot_panel
+from ..config import DEV_SEALED_FROM, assert_sealed
+from ..config import sealed_end as config_sealed_end  # 本模块另有阶段十二-B 的单参数 sealed_end(end)：通用版用别名，避免同名遮蔽
 from ..data.panel_builder import PANEL_SCHEMA, read_panel
 from ..data_ext.build import schema_of
 from ..data_ext.reader import DataExtReader
@@ -54,6 +56,7 @@ from ..oi_rev.metrics_data import METRICS_COLUMNS, METRICS_SCHEMA, read_metrics_
 UTC = timezone.utc
 HOUR = timedelta(hours=1)
 SEALED_FROM = datetime(2026, 12, 1, tzinfo=UTC)  # 封存起点（修订 5）：此后的数据本阶段不读
+DEV_PANEL_END = DEV_SEALED_FROM - HOUR  # 阶段十三-A 开发验证池的导出右端（含）：2026-05-31 23:00 UTC；DEV_SEALED_FROM（2026-06-01）自 src.config 导入
 PANEL_START = datetime(2020, 1, 1, tzinfo=UTC)  # 面板读取起点（给 180 天上市门槛、30 天 ADV 与指标预热留足空间）
 PANEL_END = SEALED_FROM - HOUR  # 导出右端（含）：2026-11-30 23:00 UTC
 OVERLAP_START = datetime(2022, 11, 1, tzinfo=UTC)  # 与现有 data/panel 的重叠窗起点
@@ -90,6 +93,23 @@ def sealed_end(end: datetime | date | None) -> datetime:
     if value > PANEL_END:
         raise ValueError(f"读取右端 {value} 越过封存起点 {SEALED_FROM}：2026-12-01 起的数据本阶段封存，不读取")
     return value
+
+
+def dev_sealed_end(end: datetime | date | None) -> datetime:
+    """阶段十三-A 开发验证池的读取右端：必须是 :data:`DEV_PANEL_END` 或更早，越过封存起点 :data:`DEV_SEALED_FROM` 即 ``ValueError``。
+
+    它比 :func:`sealed_end`（阶段十二-B 的 ``2026-11-30 23:00``）更严，所以阶段十二-B 的各读取函数（它们只按较宽的右端拦截）
+    在这里仍然可用；阶段十三-A 的导出另对落盘前后的面板逐表断言 ``max(timestamp) < DEV_SEALED_FROM``。
+    """
+    value = (
+        DEV_PANEL_END if end is None else end if isinstance(end, datetime) else datetime(end.year, end.month, end.day, 23, tzinfo=UTC)
+    )
+    return config_sealed_end(value, DEV_SEALED_FROM, "dev end")
+
+
+def assert_dev_sealed(frame: pl.DataFrame, name: str, *, column: str = "timestamp") -> None:
+    """阶段十三-A 的落盘断言：一张导出面板（或读回的面板）的 ``max(column)`` 必须严格早于 :data:`DEV_SEALED_FROM`。"""
+    return assert_sealed(frame, DEV_SEALED_FROM, name, column=column)
 
 
 def funding_read_end(end: datetime | None) -> datetime:
@@ -656,8 +676,11 @@ def build_revision_variants(
 
 
 __all__ = [
-    "KNOWN_REUSE_SYMBOLS", "OLD_SUFFIX", "OVERLAP_START", "PANEL_END", "PANEL_START", "SEALED_FROM", "assemble_kept_panel", "assemble_perp_panel",
-    "attach_funding", "attach_mark", "build_panels", "build_revision_variants", "covered_months", "drop_frozen_rows", "engine_valid_row", "funding_read_end",
+    "DEV_PANEL_END", "DEV_SEALED_FROM", "KNOWN_REUSE_SYMBOLS", "OLD_SUFFIX", "OVERLAP_START", "PANEL_END", "PANEL_START", "SEALED_FROM",
+    "assert_dev_sealed", "assemble_kept_panel",
+    "assemble_perp_panel",
+    "attach_funding", "attach_mark", "build_panels", "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
+    "engine_valid_row", "funding_read_end",
     "multiplier_check", "old_symbol", "overlap_audit", "price_jumps", "read_klines", "read_metrics", "reuse_breaks", "save_audit", "sealed_end",
     "split_reuse", "to_perp_panel", "to_spot_panel", "write_monthly",
 ]
