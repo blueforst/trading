@@ -297,6 +297,14 @@ def collect_alerts(
 # --------------------------------------------------------------------------------------
 # 状态看板
 # --------------------------------------------------------------------------------------
+def _sig(value: float, digits: int = 5) -> str:
+    """按有效位数格式化（数量与价格的量级跨度大：BTC 的 0.0002 张、meme 币的 0.00003 美元，固定两位小数会印成 0.00）。"""
+    if not value:
+        return "0"
+    decimals = max(digits - 1 - math.floor(math.log10(abs(value))), 0)
+    return f"{value:,.{decimals}f}".rstrip("0").rstrip(".") if decimals else f"{value:,.0f}"
+
+
 def _cell(value: Any, kind: str = "text") -> str:
     if value is None:
         return "-"
@@ -304,6 +312,8 @@ def _cell(value: Any, kind: str = "text") -> str:
         return f"{value:.2%}"
     if kind == "num":
         return f"{value:,.2f}"
+    if kind == "sig":
+        return _sig(float(value))
     if kind == "usdt":
         return f"{value:,.0f}"
     if kind == "int":
@@ -349,11 +359,28 @@ def _account_table(summary: dict[str, Any]) -> list[str]:
     return _table(["集成组", "账本", *(label for label, _, _ in ACCOUNT_KEYS), *MAKER_EXTRA], rows)
 
 
+def skew_alerts(check: dict[str, Any] | None, *, max_gap: float = 1e-9) -> list[str]:
+    """训练 / 推理特征一致性体检的告警条目：没有共有的币种窗口（体检落空）、入窗资格或缺失模式不一致、特征差超出浮点尾差。"""
+    if not check:
+        return []
+    if not check["n_pairs_common"]:
+        return [f"训练 / 推理特征一致性体检落空：封存前最后 {check['n_days']} 天没有两侧共有的币种窗口，训练与推理特征是否一致没有得到检验"]
+    if check["n_eligibility_mismatch"] or check["n_nan_pattern_mismatch"] or check["max_abs_feature_gap"] > max_gap:
+        return [
+            f"训练 / 推理特征不一致：{check['n_pairs_common']:,} 个共有币种窗口里入窗资格不一致 {check['n_eligibility_mismatch']} 个、"
+            f"缺失模式不一致 {check['n_nan_pattern_mismatch']} 个，特征最大绝对差 {check['max_abs_feature_gap']:.2e}（容差 {max_gap:.0e}）"
+        ]
+    return []
+
+
 def _skew_text(check: dict[str, Any] | None) -> str:
     if not check:
         return "-"
     if not check["n_pairs_common"]:
-        return f"封存前最后 {check['n_days']} 天没有训练 / 模拟盘两侧共有的币种窗口（训练 {check['n_pairs_train']} 个 / 模拟盘 {check['n_pairs_paper']} 个）"
+        return (
+            f"**体检落空**：封存前最后 {check['n_days']} 天没有训练 / 模拟盘两侧共有的币种窗口（训练 {check['n_pairs_train']} 个 / "
+            f"模拟盘 {check['n_pairs_paper']} 个），训练与推理特征是否一致没有得到检验"
+        )
     return (f"封存前最后 {check['n_days']} 天 {check['n_pairs_common']:,} 个币种窗口：入窗资格不一致 {check['n_eligibility_mismatch']} 个，"
             f"特征最大绝对差 {check['max_abs_feature_gap']:.2e}，仅训练面板有 {check['n_only_train']} 个 / 仅模拟盘面板有 {check['n_only_paper']} 个")
 
@@ -419,8 +446,8 @@ def status_markdown(summary: dict[str, Any]) -> str:
             "AI 腿是净数量口径，入场价是该持仓段的平均成本）：", "",
             *_table(
                 ["集成组", "腿", "市场", "合约", "方向", "数量", "入场价", "入场时间 (UTC)", "最新价"],
-                [[row["unit"], row["leg"], row["market"], _cell(row["symbol"]), row["side"], _cell(row["qty"] * scale, "num"),
-                  _cell(row["entry_price"], "num"), row["entry_time"], _cell(row["last_price"], "num")] for row in summary["positions"]],
+                [[row["unit"], row["leg"], row["market"], _cell(row["symbol"]), row["side"], _cell(row["qty"] * scale, "sig"),
+                  _cell(row["entry_price"], "sig"), row["entry_time"], _cell(row["last_price"], "sig")] for row in summary["positions"]],
             ),
         ]
     else:
@@ -473,6 +500,6 @@ def save_reports(reports_dir: Path, summary: dict[str, Any], markdown: str) -> t
 
 __all__ = [
     "GENESIS", "LEDGER_NAME", "STATUS_NAME", "SUMMARY_NAME", "VIEW", "account_block", "baseline_view", "book_ticker_stats", "clean",
-    "collect_alerts", "open_positions", "record_hash", "save_reports", "shadow_attribution", "shadow_view", "status_markdown", "update_ledger",
-    "verify_chain",
+    "collect_alerts", "open_positions", "record_hash", "save_reports", "shadow_attribution", "shadow_view", "skew_alerts", "status_markdown",
+    "update_ledger", "verify_chain",
 ]

@@ -301,11 +301,15 @@ def feature_skew_check(frozen: Frozen, train_perp: pl.DataFrame, paper_perp: pl.
         pools = un.monthly_pools(dense, first, last, settings.universe).pools
         tables.append((dense, ds.build_samples(dense, pools, first, last, settings.window)))
     (dense_a, a), (dense_b, b) = tables
-    key = lambda dense, table: {(int(h), dense.symbols[j]) for h, j in zip(table.hour_idx, table.symbol_idx, strict=True)}  # noqa: E731
+    # 键用决策的绝对时刻：两侧稠密面板的起点不同（训练面板从 data.start 起、模拟盘面板从预热起点起），hour_idx 各算各的、不能直接比
+    def stamp(dense: Any, table: Any) -> list[datetime]:
+        return [dense.start + int(h) * HOUR for h in table.hour_idx]
+
+    key = lambda dense, table: {(s, dense.symbols[j]) for s, j in zip(stamp(dense, table), table.symbol_idx, strict=True)}  # noqa: E731
     keys_a, keys_b = key(dense_a, a), key(dense_b, b)
     common = keys_a & keys_b
-    index_a = {(int(h), dense_a.symbols[j]): i for i, (h, j) in enumerate(zip(a.hour_idx, a.symbol_idx, strict=True))}
-    index_b = {(int(h), dense_b.symbols[j]): i for i, (h, j) in enumerate(zip(b.hour_idx, b.symbol_idx, strict=True))}
+    index_a = {(s, dense_a.symbols[j]): i for i, (s, j) in enumerate(zip(stamp(dense_a, a), a.symbol_idx, strict=True))}
+    index_b = {(s, dense_b.symbols[j]): i for i, (s, j) in enumerate(zip(stamp(dense_b, b), b.symbol_idx, strict=True))}
     rows_a = np.array([index_a[k] for k in sorted(common)], dtype=np.int64)
     rows_b = np.array([index_b[k] for k in sorted(common)], dtype=np.int64)
     gap = np.abs(a.tab[rows_a] - b.tab[rows_b]) if common else np.zeros((1, 1))  # NaN − NaN 仍是 NaN：由下面的有限掩码与缺失模式计数分别处理

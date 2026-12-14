@@ -388,6 +388,7 @@ def replay_and_report(
         extra.append(f"bookTicker 采样失败（{book['error'][:120]}）：挂单价回落到该小时开盘价")
     if skew_sec is not None and abs(skew_sec) > params.alert_max_clock_skew:
         extra.append(f"本机时钟与交易所时钟相差 {skew_sec:+.0f} 秒")
+    extra.extend(rp.skew_alerts(skew))  # 一致性体检落空或对不上都不能当作「通过」
     alerts = rp.collect_alerts(
         accounts=accounts, gaps=gaps, max_gap_hours=params.alert_max_gap_hours, max_leverage=params.alert_max_leverage,
         min_margin_ratio=params.alert_min_margin_ratio, last_closed=window.last_closed, now=now, extra=extra,

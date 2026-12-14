@@ -1110,3 +1110,25 @@ def test_git_commit_is_read_from_dot_git_without_spawning_a_process(tmp_path: Pa
     assert freeze.git_commit(tmp_path / "repo") == "ab" * 20
     (real / "HEAD").write_text("c" * 40 + "\n", encoding="utf-8")  # 游离 HEAD
     assert freeze.git_commit(tmp_path / "repo") == "c" * 40
+
+
+def test_the_feature_consistency_check_keys_windows_by_absolute_time_across_different_panel_starts():
+    """训练面板从 data.start 起、模拟盘面板从预热起点起：两侧稠密面板的 hour_idx 各算各的，共有的币种窗口只能按决策的绝对时刻对上。"""
+    from src.data.synthetic import make_synthetic_panel
+
+    start, seal = datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+    full = make_synthetic_panel(n_symbols=30, n_hours=24 * 365, start=start, seed=7)
+    assert full["timestamp"].max() == seal - HOUR
+    later = full.filter(pl.col("timestamp") >= datetime(2023, 10, 1, tzinfo=UTC))  # 模拟盘面板：预热起点晚了 9 个月
+    frozen = SimpleNamespace(sealed_from=seal, settings=SimpleNamespace(universe=un.UniverseParams(min_list_bars=24 * 30), window=ds.WindowParams()))
+    check = freeze.feature_skew_check(frozen, full, later)
+    assert check["window"] == [(seal - timedelta(days=8)).isoformat(), (seal - timedelta(days=1)).isoformat()]
+    assert check["n_pairs_train"] == check["n_pairs_paper"] == check["n_pairs_common"] > 0  # 落空（0 个）就是这个体检最不该出现的结局
+    assert check["n_only_train"] == check["n_only_paper"] == 0
+    assert check["n_eligibility_mismatch"] == 0 and check["n_nan_pattern_mismatch"] == 0 and check["max_abs_feature_gap"] <= 1e-9
+    assert rp.skew_alerts(check) == [] and "体检落空" not in rp._skew_text(check) and "入窗资格不一致 0 个" in rp._skew_text(check)
+    # 体检落空、对不上：都不能当作「通过」，要进告警栏
+    empty = {**check, "n_pairs_common": 0, "n_only_train": check["n_pairs_train"], "n_only_paper": check["n_pairs_paper"], "n_eligibility_mismatch": None}
+    assert len(rp.skew_alerts(empty)) == 1 and "体检落空" in rp.skew_alerts(empty)[0] and "**体检落空**" in rp._skew_text(empty)
+    assert rp.skew_alerts({**check, "n_eligibility_mismatch": 3}) and rp.skew_alerts({**check, "max_abs_feature_gap": 1e-6})
+    assert "特征最大绝对差 1.00e-06" in rp._skew_text({**check, "max_abs_feature_gap": 1e-6}) and rp.skew_alerts(None) == []
