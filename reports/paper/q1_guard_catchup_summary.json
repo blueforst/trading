@@ -1,0 +1,992 @@
+{
+  "generated_at": "2026-12-14T17:55:45+00:00",
+  "git_commit": "0f10362267c8b35bfeec1c5b874e2951877702d0",
+  "smoke": false,
+  "strategy": {
+    "name": "Q1_GUARD",
+    "config": "configs/joint/p12b_quad_q1_guard.yaml",
+    "config_sha256": "6c0d00ea533df263456569da69f127e95d791e0dc34eaac186f6c8b68ecc4ca6",
+    "frozen_at": "2026-12-14T16:57:54+00:00",
+    "train_end_utc": "2026-11-30T23:00:00+00:00",
+    "label_horizon_end_utc": "2026-11-30T20:00:00+00:00",
+    "sealed_from": "2026-12-01T00:00:00+00:00",
+    "manifest_sha256": "e56cd811f66318c542353a0c30ded51943c04b1847c0982564a3d1389067c854",
+    "ensemble_groups": [
+      [
+        42,
+        1042,
+        2042
+      ],
+      [
+        1024,
+        2024,
+        3024
+      ],
+      [
+        2026,
+        3026,
+        4026
+      ]
+    ],
+    "ledger": "outputs/paper_q1_guard/ledger.jsonl"
+  },
+  "window": {
+    "forward_start": "2026-12-01T00:00:00+00:00",
+    "last_closed": "2026-12-14T16:00:00+00:00",
+    "n_hours": 329,
+    "warmup": [
+      "2026-01-01T00:00:00+00:00",
+      "2026-11-30T23:00:00+00:00"
+    ],
+    "scale": 10000.0,
+    "sealed_from": "2026-12-01T00:00:00+00:00",
+    "frozen_until": "2026-12-14T16:00:00+00:00",
+    "periods_per_year": 365
+  },
+  "units": [
+    "g1",
+    "g2",
+    "g3"
+  ],
+  "data": {
+    "sync": {
+      "n_perp": 80,
+      "n_spot": 57,
+      "n_requests": 80,
+      "elapsed_sec": 11.146858599968255,
+      "n_rows": {
+        "n_klines": 0,
+        "n_marks": 0,
+        "n_funding": 0,
+        "n_metrics": 0
+      },
+      "unavailable": [],
+      "months": [
+        {
+          "month_start": "2026-12-01T00:00:00+00:00",
+          "n_rows": {
+            "n_klines": 0,
+            "n_marks": 0,
+            "n_funding": 0,
+            "n_metrics": 0
+          },
+          "n_unavailable": 0
+        }
+      ]
+    },
+    "candidates": {
+      "month_start": "2026-12-01T00:00:00+00:00",
+      "n_perp": 80,
+      "n_spot": 57,
+      "stalled": []
+    },
+    "gaps": {
+      "n_symbols_with_gap": 0,
+      "max_gap_hours": 2.0,
+      "max_gap_overall": 0.0,
+      "worst": []
+    },
+    "feature_skew_check": {
+      "n_days": 7,
+      "window": [
+        "2026-11-23T00:00:00+00:00",
+        "2026-11-30T00:00:00+00:00"
+      ],
+      "n_pairs_train": 860,
+      "n_pairs_paper": 860,
+      "n_pairs_common": 860,
+      "n_only_train": 0,
+      "n_only_paper": 0,
+      "n_eligibility_mismatch": 0,
+      "max_abs_feature_gap": 0.0,
+      "n_nan_pattern_mismatch": 0
+    },
+    "book_ticker": null,
+    "n_rows": {
+      "perp": 4262456,
+      "perp_forward": 26320,
+      "spot_forward": 18753,
+      "metrics_forward": 26320
+    },
+    "elapsed_replay_sec": 28.787444800022058
+  },
+  "accounts": {
+    "g1": {
+      "taker": {
+        "n_days": 14,
+        "total_return": 0.011438309820818393,
+        "ann_return": 0.3451700626429206,
+        "ann_vol": 0.16099389738475292,
+        "sharpe": 1.917132189611139,
+        "sortino": 3.115650456348134,
+        "max_drawdown": -0.017197949673232626,
+        "max_drawdown_hourly": -0.02827131626832513,
+        "equity_end": 10114.383098208184,
+        "equity_peak": 10245.314318834302,
+        "equity_trough": 9766.821034568713,
+        "min_margin_ratio": 1.3006001872605775,
+        "max_leverage_after_hours": 0.7688757927263379,
+        "fees_total": 16.95106965725024,
+        "funding_total": -0.7118595389676325,
+        "realized_total": 231.11051363380432,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 20.40342720607279,
+          "carry_pnl": 0.0,
+          "oi_pnl": 235.43338972484443,
+          "ai_pnl": -141.45371872273674,
+          "total_pnl": 114.38309820818392,
+          "funding_net_total": -0.7118595389676331,
+          "fees_total": 16.951069657250244
+        }
+      },
+      "maker": {
+        "n_days": 14,
+        "total_return": 0.011745061330515894,
+        "ann_return": 0.3558468683243263,
+        "ann_vol": 0.1615763881244121,
+        "sharpe": 1.959722624062334,
+        "sortino": 3.2206521067224005,
+        "max_drawdown": -0.01708863374887326,
+        "max_drawdown_hourly": -0.027858628928426055,
+        "equity_end": 10117.450613305158,
+        "equity_peak": 10247.09961377684,
+        "equity_trough": 9772.067576282989,
+        "min_margin_ratio": 1.3013006907226268,
+        "max_leverage_after_hours": 0.7684618990286471,
+        "fees_total": 7.810779781569805,
+        "funding_total": -0.7118595389676325,
+        "realized_total": 225.0377388551173,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 22.32953500242823,
+          "carry_pnl": 0.0,
+          "oi_pnl": 232.57730538686812,
+          "ai_pnl": -137.45622708412247,
+          "total_pnl": 117.45061330517389,
+          "fees_total": 7.810779781569805,
+          "funding_net_total": -0.7118595389676378
+        }
+      },
+      "execution": {
+        "n_orders": 137,
+        "n_emergency": 9,
+        "n_maker": 127,
+        "n_fallback": 1,
+        "n_own_deleverage": 0,
+        "maker_fill_rate": 0.9921875,
+        "chase_cost": 0.0006072774778687018,
+        "fee_saved": 0.0009135431655857492,
+        "price_effect": -0.0006072774778687018,
+        "fallback_fee_effect": 4.858219822949614e-07,
+        "identity_error_b_minus_a": 1.8418968607269992e-15
+      },
+      "net_effect_usdt": 3.067515096974603
+    },
+    "g2": {
+      "taker": {
+        "n_days": 14,
+        "total_return": 0.008583039205547038,
+        "ann_return": 0.2495921662841607,
+        "ann_vol": 0.15337957712191838,
+        "sharpe": 1.5242101447942715,
+        "sortino": 2.5491526892086487,
+        "max_drawdown": -0.015834239997692845,
+        "max_drawdown_hourly": -0.028912234655880997,
+        "equity_end": 10085.83039205547,
+        "equity_peak": 10230.922983962142,
+        "equity_trough": 9758.892872761237,
+        "min_margin_ratio": 1.3174691691528955,
+        "max_leverage_after_hours": 0.7590310448349835,
+        "fees_total": 16.56686434244042,
+        "funding_total": -0.7120076825707031,
+        "realized_total": 220.99606184060323,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 20.516968490155534,
+          "carry_pnl": 0.0,
+          "oi_pnl": 235.44394388175346,
+          "ai_pnl": -170.13052031644534,
+          "total_pnl": 85.83039205547038,
+          "funding_net_total": -0.7120076825707032,
+          "fees_total": 16.56686434244042
+        }
+      },
+      "maker": {
+        "n_days": 14,
+        "total_return": 0.008865745716685858,
+        "ann_return": 0.2587561442147288,
+        "ann_vol": 0.15377280788585612,
+        "sharpe": 1.568215881743902,
+        "sortino": 2.6505315387367006,
+        "max_drawdown": -0.01567455328664369,
+        "max_drawdown_hourly": -0.028480151960819988,
+        "equity_end": 10088.657457166859,
+        "equity_peak": 10232.762738208325,
+        "equity_trough": 9764.332992991503,
+        "min_margin_ratio": 1.3181928115813575,
+        "max_leverage_after_hours": 0.758614362947678,
+        "fees_total": 7.668137580878221,
+        "funding_total": -0.7120076825707036,
+        "realized_total": 214.92440019044275,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 22.444253646888097,
+          "carry_pnl": 0.0,
+          "oi_pnl": 232.58912376145173,
+          "ai_pnl": -166.3759202414745,
+          "total_pnl": 88.65745716686536,
+          "fees_total": 7.668137580878222,
+          "funding_net_total": -0.7120076825707086
+        }
+      },
+      "execution": {
+        "n_orders": 138,
+        "n_emergency": 9,
+        "n_maker": 128,
+        "n_fallback": 1,
+        "n_own_deleverage": 0,
+        "maker_fill_rate": 0.9922480620155039,
+        "chase_cost": 0.0006071661650160454,
+        "fee_saved": 0.000889386943224207,
+        "price_effect": -0.0006071661650160454,
+        "fallback_fee_effect": 4.857329320128364e-07,
+        "identity_error_b_minus_a": 1.3549816650637592e-15
+      },
+      "net_effect_usdt": 2.827065111388947
+    },
+    "g3": {
+      "taker": {
+        "n_days": 14,
+        "total_return": 0.010261549676209514,
+        "ann_return": 0.30495678486743016,
+        "ann_vol": 0.15681892242631917,
+        "sharpe": 1.7705916337780185,
+        "sortino": 2.917841333890192,
+        "max_drawdown": -0.017276129917286887,
+        "max_drawdown_hourly": -0.02749340487035823,
+        "equity_end": 10102.615496762095,
+        "equity_peak": 10248.017532496768,
+        "equity_trough": 9770.138635689227,
+        "min_margin_ratio": 1.3166236180204296,
+        "max_leverage_after_hours": 0.7595185034759746,
+        "fees_total": 17.132272406757682,
+        "funding_total": -0.5734614252323015,
+        "realized_total": 251.6828164240345,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 20.437314681995456,
+          "carry_pnl": 0.0,
+          "oi_pnl": 235.36030435544765,
+          "ai_pnl": -153.18212227532126,
+          "total_pnl": 102.61549676209513,
+          "funding_net_total": -0.5734614252323024,
+          "fees_total": 17.132272406757682
+        }
+      },
+      "maker": {
+        "n_days": 14,
+        "total_return": 0.010579731034185968,
+        "ann_return": 0.31571443606350313,
+        "ann_vol": 0.1572525219233,
+        "sharpe": 1.8183509585163917,
+        "sortino": 3.0291808515982863,
+        "max_drawdown": -0.017107081999394147,
+        "max_drawdown_hourly": -0.027061651675263976,
+        "equity_end": 10105.797310341859,
+        "equity_peak": 10250.087545160517,
+        "equity_trough": 9775.5757101854,
+        "min_margin_ratio": 1.3173582679842017,
+        "max_leverage_after_hours": 0.7590949434964129,
+        "fees_total": 7.879302229238554,
+        "funding_total": -0.5734614252323015,
+        "realized_total": 245.61165982628157,
+        "n_hours": 329,
+        "legs": {
+          "cta_pnl": 22.363848351309212,
+          "carry_pnl": 0.0,
+          "oi_pnl": 232.50485031666037,
+          "ai_pnl": -149.0713883260817,
+          "total_pnl": 105.7973103418879,
+          "fees_total": 7.879302229238554,
+          "funding_net_total": -0.573461425232307
+        }
+      },
+      "execution": {
+        "n_orders": 131,
+        "n_emergency": 9,
+        "n_maker": 121,
+        "n_fallback": 1,
+        "n_own_deleverage": 0,
+        "maker_fill_rate": 0.9918032786885246,
+        "chase_cost": 0.0006071156597753058,
+        "fee_saved": 0.0009248113252240928,
+        "price_effect": -0.0006071156597753058,
+        "fallback_fee_effect": 4.856925278202446e-07,
+        "identity_error_b_minus_a": 1.524930355600862e-16
+      },
+      "net_effect_usdt": 3.1818135797639115
+    }
+  },
+  "median": {
+    "taker": {
+      "n_days": 14,
+      "total_return": 0.010261549676209514,
+      "ann_return": 0.30495678486743016,
+      "ann_vol": 0.15681892242631917,
+      "sharpe": 1.7705916337780185,
+      "sortino": 2.917841333890192,
+      "max_drawdown": -0.017197949673232626,
+      "max_drawdown_hourly": -0.02827131626832513,
+      "equity_end": 10102.615496762095,
+      "equity_peak": 10245.314318834302,
+      "equity_trough": 9766.821034568713,
+      "min_margin_ratio": 1.3166236180204296,
+      "max_leverage_after_hours": 0.7595185034759746,
+      "fees_total": 16.95106965725024,
+      "funding_total": -0.7118595389676325,
+      "realized_total": 231.11051363380432,
+      "n_hours": 329,
+      "legs": {
+        "cta_pnl": 20.437314681995456,
+        "carry_pnl": 0.0,
+        "oi_pnl": 235.43338972484443,
+        "ai_pnl": -153.18212227532126,
+        "total_pnl": 102.61549676209513,
+        "funding_net_total": -0.7118595389676331,
+        "fees_total": 16.951069657250244
+      }
+    },
+    "maker": {
+      "n_days": 14,
+      "total_return": 0.010579731034185968,
+      "ann_return": 0.31571443606350313,
+      "ann_vol": 0.1572525219233,
+      "sharpe": 1.8183509585163917,
+      "sortino": 3.0291808515982863,
+      "max_drawdown": -0.01708863374887326,
+      "max_drawdown_hourly": -0.027858628928426055,
+      "equity_end": 10105.797310341859,
+      "equity_peak": 10247.09961377684,
+      "equity_trough": 9772.067576282989,
+      "min_margin_ratio": 1.3173582679842017,
+      "max_leverage_after_hours": 0.7590949434964129,
+      "fees_total": 7.810779781569805,
+      "funding_total": -0.7118595389676325,
+      "realized_total": 225.0377388551173,
+      "n_hours": 329,
+      "legs": {
+        "cta_pnl": 22.363848351309212,
+        "carry_pnl": 0.0,
+        "oi_pnl": 232.57730538686812,
+        "ai_pnl": -149.0713883260817,
+        "total_pnl": 105.7973103418879,
+        "fees_total": 7.810779781569805,
+        "funding_net_total": -0.7118595389676378
+      }
+    }
+  },
+  "positions": [
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ADA/USDT:USDT",
+      "side": "long",
+      "qty": 0.11505839323487042,
+      "entry_price": 0.13847288593045134,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.1236,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "AKE/USDT:USDT",
+      "side": "short",
+      "qty": 24.673851028343332,
+      "entry_price": 0.0006012,
+      "entry_time": "2026-12-12 00:00:00+00:00",
+      "last_price": 0.0006012,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BNB/USDT:USDT",
+      "side": "long",
+      "qty": 3.7024213446818295e-05,
+      "entry_price": 516.4099351075993,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 449.42,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BTC/USDT:USDT",
+      "side": "long",
+      "qty": 2.8491049917459433e-07,
+      "entry_price": 43061.5,
+      "entry_time": "2026-12-06 00:00:00+00:00",
+      "last_price": 47575.1,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "DOGE/USDT:USDT",
+      "side": "long",
+      "qty": 0.3091865567086384,
+      "entry_price": 0.055149268551528144,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.04787,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ETH/USDT:USDT",
+      "side": "long",
+      "qty": 9.635006749750552e-06,
+      "entry_price": 1413.93,
+      "entry_time": "2026-12-05 00:00:00+00:00",
+      "last_price": 1469.2,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "EVAA/USDT:USDT",
+      "side": "short",
+      "qty": 0.0003811028730150241,
+      "entry_price": 16.8212,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 16.8212,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "HYPE/USDT:USDT",
+      "side": "long",
+      "qty": 0.00020498036610165342,
+      "entry_price": 59.43774827952694,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 61.45,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "INIT/USDT:USDT",
+      "side": "short",
+      "qty": 0.10532512308213288,
+      "entry_price": 0.14227,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 0.14227,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "JCT/USDT:USDT",
+      "side": "short",
+      "qty": 18.718627202030785,
+      "entry_price": 0.000893,
+      "entry_time": "2026-12-12 00:00:00+00:00",
+      "last_price": 0.000893,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "LINK/USDT:USDT",
+      "side": "long",
+      "qty": 0.0017512714368680198,
+      "entry_price": 8.688157805626357,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 7.206,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "long",
+      "qty": 0.003631079561311805,
+      "entry_price": 2.881,
+      "entry_time": "2026-12-07 00:00:00+00:00",
+      "last_price": 2.506,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SOL/USDT:USDT",
+      "side": "long",
+      "qty": 0.00023040115326609077,
+      "entry_price": 67.4304367078421,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 57.43,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SUI/USDT:USDT",
+      "side": "long",
+      "qty": 0.02216824695036984,
+      "entry_price": 0.6342348459623908,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.5772,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "UNI/USDT:USDT",
+      "side": "long",
+      "qty": 0.0024170371177450775,
+      "entry_price": 4.374408737129804,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 3.959,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "XRP/USDT:USDT",
+      "side": "long",
+      "qty": 0.021183223433824415,
+      "entry_price": 0.8899719955699955,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.7855,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ZEC/USDT:USDT",
+      "side": "long",
+      "qty": 1.109789132455669e-05,
+      "entry_price": 740.2,
+      "entry_time": "2026-12-08 00:00:00+00:00",
+      "last_price": 721.75,
+      "unit": "g1"
+    },
+    {
+      "leg": "cta",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "short",
+      "qty": 0.018455517970276013,
+      "entry_price": 2.474,
+      "entry_time": "2026-12-13 00:00:00+00:00",
+      "last_price": 2.432,
+      "unit": "g1"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ADA/USDT:USDT",
+      "side": "long",
+      "qty": 0.10991380978477594,
+      "entry_price": 0.14096970632518557,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.1236,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "AKE/USDT:USDT",
+      "side": "short",
+      "qty": 11.094135885580249,
+      "entry_price": 0.000893,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.000893,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BNB/USDT:USDT",
+      "side": "long",
+      "qty": 3.536875702685552e-05,
+      "entry_price": 530.0055471924215,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 449.42,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BTC/USDT:USDT",
+      "side": "long",
+      "qty": 2.7217135170692783e-07,
+      "entry_price": 45474.8,
+      "entry_time": "2026-12-05 00:00:00+00:00",
+      "last_price": 47575.1,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "DOGE/USDT:USDT",
+      "side": "long",
+      "qty": 0.2953619586248813,
+      "entry_price": 0.05655171776223762,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.04787,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ETH/USDT:USDT",
+      "side": "long",
+      "qty": 9.204198575981505e-06,
+      "entry_price": 1611.3900798275372,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 1469.2,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "EVAA/USDT:USDT",
+      "side": "short",
+      "qty": 0.0003811028730150241,
+      "entry_price": 16.8212,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 16.8212,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "HYPE/USDT:USDT",
+      "side": "long",
+      "qty": 0.00019581511905280725,
+      "entry_price": 59.39895889420527,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 61.45,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "INIT/USDT:USDT",
+      "side": "short",
+      "qty": 0.10524029439501409,
+      "entry_price": 0.14227,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 0.14227,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "JCT/USDT:USDT",
+      "side": "short",
+      "qty": 18.694818972458048,
+      "entry_price": 0.000893,
+      "entry_time": "2026-12-12 00:00:00+00:00",
+      "last_price": 0.000893,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "LINK/USDT:USDT",
+      "side": "long",
+      "qty": 0.0016729671793738006,
+      "entry_price": 8.665511583361564,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 7.206,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "long",
+      "qty": 0.003468723810532559,
+      "entry_price": 2.881,
+      "entry_time": "2026-12-07 00:00:00+00:00",
+      "last_price": 2.506,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SOL/USDT:USDT",
+      "side": "long",
+      "qty": 0.00022009927152891225,
+      "entry_price": 69.22415034488442,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 57.43,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SUI/USDT:USDT",
+      "side": "long",
+      "qty": 0.02117704245696382,
+      "entry_price": 0.6433284614354432,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.5772,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "UNI/USDT:USDT",
+      "side": "long",
+      "qty": 0.0023089646094767552,
+      "entry_price": 4.3994677629286425,
+      "entry_time": "2026-12-02 00:00:00+00:00",
+      "last_price": 3.959,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "XRP/USDT:USDT",
+      "side": "long",
+      "qty": 0.020236062104404085,
+      "entry_price": 0.8887913525426896,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.7855,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ZEC/USDT:USDT",
+      "side": "long",
+      "qty": 1.0601673478695463e-05,
+      "entry_price": 740.2,
+      "entry_time": "2026-12-08 00:00:00+00:00",
+      "last_price": 721.75,
+      "unit": "g2"
+    },
+    {
+      "leg": "cta",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "short",
+      "qty": 0.01842610738429509,
+      "entry_price": 2.474,
+      "entry_time": "2026-12-13 00:00:00+00:00",
+      "last_price": 2.432,
+      "unit": "g2"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ADA/USDT:USDT",
+      "side": "long",
+      "qty": 0.11442086970614164,
+      "entry_price": 0.13978159542507054,
+      "entry_time": "2026-12-02 00:00:00+00:00",
+      "last_price": 0.1236,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "AKE/USDT:USDT",
+      "side": "short",
+      "qty": 23.190109034274197,
+      "entry_price": 0.000551,
+      "entry_time": "2026-12-08 00:00:00+00:00",
+      "last_price": 0.000551,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BNB/USDT:USDT",
+      "side": "long",
+      "qty": 3.681906711597356e-05,
+      "entry_price": 518.8143613304911,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 449.42,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "BTC/USDT:USDT",
+      "side": "long",
+      "qty": 2.8333184731184065e-07,
+      "entry_price": 43061.5,
+      "entry_time": "2026-12-06 00:00:00+00:00",
+      "last_price": 47575.1,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "DOGE/USDT:USDT",
+      "side": "long",
+      "qty": 0.30747339438187077,
+      "entry_price": 0.05547023103062857,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.04787,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ETH/USDT:USDT",
+      "side": "long",
+      "qty": 9.581620435812654e-06,
+      "entry_price": 1604.3921611713345,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 1469.2,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "EVAA/USDT:USDT",
+      "side": "short",
+      "qty": 0.0003811028730150241,
+      "entry_price": 16.8212,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 16.8212,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "HYPE/USDT:USDT",
+      "side": "long",
+      "qty": 0.00020384459666629822,
+      "entry_price": 59.42010399418904,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 61.45,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "INIT/USDT:USDT",
+      "side": "short",
+      "qty": 0.10536131348065093,
+      "entry_price": 0.14227,
+      "entry_time": "2026-12-09 00:00:00+00:00",
+      "last_price": 0.14227,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "JCT/USDT:USDT",
+      "side": "short",
+      "qty": 18.69986307784379,
+      "entry_price": 0.000893,
+      "entry_time": "2026-12-12 00:00:00+00:00",
+      "last_price": 0.000893,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "LINK/USDT:USDT",
+      "side": "long",
+      "qty": 0.0017415678705761197,
+      "entry_price": 8.50301478123318,
+      "entry_time": "2026-12-02 00:00:00+00:00",
+      "last_price": 7.206,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "long",
+      "qty": 0.003610960223730781,
+      "entry_price": 2.881,
+      "entry_time": "2026-12-07 00:00:00+00:00",
+      "last_price": 2.506,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SOL/USDT:USDT",
+      "side": "long",
+      "qty": 0.00022912453056935677,
+      "entry_price": 68.04555428131735,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 57.43,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "SUI/USDT:USDT",
+      "side": "long",
+      "qty": 0.022045415589491354,
+      "entry_price": 0.6357149429366227,
+      "entry_time": "2026-12-02 00:00:00+00:00",
+      "last_price": 0.5772,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "UNI/USDT:USDT",
+      "side": "long",
+      "qty": 0.0024036446307734594,
+      "entry_price": 4.374153177868692,
+      "entry_time": "2026-12-02 00:00:00+00:00",
+      "last_price": 3.959,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "XRP/USDT:USDT",
+      "side": "long",
+      "qty": 0.021065849959593687,
+      "entry_price": 0.888364183601643,
+      "entry_time": "2026-12-01 00:00:00+00:00",
+      "last_price": 0.7855,
+      "unit": "g3"
+    },
+    {
+      "leg": "ai",
+      "market": "perp",
+      "symbol": "ZEC/USDT:USDT",
+      "side": "long",
+      "qty": 1.1036399358262348e-05,
+      "entry_price": 740.2,
+      "entry_time": "2026-12-08 00:00:00+00:00",
+      "last_price": 721.75,
+      "unit": "g3"
+    },
+    {
+      "leg": "cta",
+      "market": "perp",
+      "symbol": "NEAR/USDT:USDT",
+      "side": "short",
+      "qty": 0.018436319866712743,
+      "entry_price": 2.474,
+      "entry_time": "2026-12-13 00:00:00+00:00",
+      "last_price": 2.432,
+      "unit": "g3"
+    }
+  ],
+  "alerts": [],
+  "ledger_log": {
+    "n_existing": 329,
+    "n_appended": 0,
+    "n_records": 329,
+    "last_hash": "19567d81e875bbc4995fbc8c54280c270304421761e8615fe7135d0ab6542a66"
+  }
+}
