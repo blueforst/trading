@@ -26,8 +26,20 @@
 * ``absolute``：阶段九原口径，训练与早停直接用 ``y``；
 * ``cs_residual``：在每个 4H 决策时点 ``t`` 内部，对当月币池中全部有有效标签的合约 ``S_t``（``|S_t| >= 2``，否则该时点全部记 NaN）
   做单时间戳横截面去均值 ``y_res = y - mean(y over S_t)``；训练与早停用截断到 ``±label_clip`` 的残差，样本外诊断（RankIC / RMSE）
-  与逐小时交易账本仍用未截断的真实价格与真实资金费率。残差只由同一时刻 ``t`` 的币池成员算出，绝不跨时间戳汇总。
+  与逐小时交易账本仍用未截断的真实价格与真实资金费。残差只由同一时刻 ``t`` 的币池成员算出，绝不跨时间戳汇总。
   ``SampleTable.y`` 始终是绝对标签，残差放在 ``SampleTable.y_residual``，拟合 / 早停取 :attr:`SampleTable.y_fit`。
+* ``cs_rank_gauss``（阶段十三-A，docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 3）：同一决策时点内把有效标签映射成均匀分位
+  ``u = (平均名次 − 0.5) / n``，再经截断标准正态分位函数 ``clip(Φ⁻¹(u), ±2.5)``（:func:`rank_gauss_labels`）；折内的缩放
+  （fit 段标签横截面标准差的中位数，:func:`rank_gauss_scale`）由 :func:`src.indep_ai.pipeline.fit_fold` 按折乘上。
+
+阶段十三-A 的扩展（开关默认关闭，全关时与阶段十二逐位一致）
+--------------------------------------------------------------
+* **训练 / 交易币池解耦**（``universe.train_top_n`` / ``train_min_adv_usd``）：样本表按训练池铺行，``SampleTable.in_trade_pool``
+  标记每一行是否在交易池内；测试段只对交易池内的行出预测（:func:`split_indices`），拟合 / 验证段用全部行；
+* **扩展特征**（``window.extended_features``）：在 28 维之后追加 20 维（:data:`AUX_FEATURES`）——相对 BTC 的 4 维、同一决策时点
+  截面内的百分位排名 6 维、来自扩展面板 ``aux_panel`` 的溢价 / 基差 4 维与 5m 微结构聚合 6 维；aux 只读 ``[t − 168h, t − 1h]``
+  （:class:`AuxPanel`、:func:`extended_features`、:func:`cross_section_ranks`），缺失原样留 NaN。
+
 
 12 折严格 Purged 滚动切分
 ------------------------
@@ -37,12 +49,16 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
+import polars as pl
 
 from ..config import UTC
 from ..judge.splitter import add_months
@@ -64,10 +80,43 @@ TABLE_FEATURES: tuple[str, ...] = (
 )
 N_FEATURES = len(TABLE_FEATURES)
 LABEL_ABSOLUTE, LABEL_RESIDUAL = "absolute", "cs_residual"  # window.label_mode
-LABEL_MODES: tuple[str, ...] = (LABEL_ABSOLUTE, LABEL_RESIDUAL)
+LABEL_RANK_GAUSS = "cs_rank_gauss"  # window.label_mode（阶段十三-A 新增，默认仍是 absolute）
+LABEL_MODES: tuple[str, ...] = (LABEL_ABSOLUTE, LABEL_RESIDUAL, LABEL_RANK_GAUSS)
 MIN_CS_MEMBERS = 2  # 单时间戳去均值（标签或预测）要求的最少成员数，不足时该时点不参与
 SPLIT_NONE, SPLIT_FIT, SPLIT_VAL, SPLIT_TEST = 0, 1, 2, 3
 SPLIT_NAMES: dict[int, str] = {SPLIT_NONE: "none", SPLIT_FIT: "fit", SPLIT_VAL: "val", SPLIT_TEST: "test"}
+# ---- 阶段十三-A：横截面排名的参照池与 20 维扩展特征（docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 2）----
+CS_RANK_TRAIN, CS_RANK_TRADE = "train", "trade"  # window.cs_rank_pool：train = 样本表在 t 时刻的全部行（训练池），trade = 只看交易池成员
+CS_RANK_POOLS: tuple[str, ...] = (CS_RANK_TRAIN, CS_RANK_TRADE)
+BTC_REL_FEATURES: tuple[str, ...] = ("ret_24h_rel_btc", "ret_72h_rel_btc", "ret_168h_rel_btc", "vol_24h_rel_btc")
+CS_RANK_FEATURES: tuple[str, ...] = (
+    "cs_rank_ret_24h", "cs_rank_ret_72h", "cs_rank_vol_24h", "cs_rank_qvol_rel_24h", "cs_rank_taker_imb_24h", "cs_rank_fund_sum_24h",
+)
+CS_RANK_SOURCES: tuple[str, ...] = ("ret_24h", "ret_72h", "vol_24h", "qvol_rel_24h", "taker_imb_24h", "fund_sum_24h")  # 与上一一对应
+BASIS_FEATURES: tuple[str, ...] = ("basis_1h", "basis_24h_mean", "basis_72h_z", "mark_index_spread_1h")
+MICRO_FEATURES: tuple[str, ...] = (
+    "oi_chg_4h", "oi_chg_24h", "oi_5m_max_drop_24h", "taker_5m_tail_imb_24h", "ls_smart_retail_div_24h", "ls_top_pos_chg_24h",
+)
+AUX_FEATURES: tuple[str, ...] = (*BTC_REL_FEATURES, *CS_RANK_FEATURES, *BASIS_FEATURES, *MICRO_FEATURES)  # 20 维，追加在 28 维之后
+AUX_COLUMNS: tuple[str, ...] = (
+    "mark_close", "premium_close", "index_close", "m5_oi_close", "m5_oi_min_step_chg", "m5_taker_ratio_q90_q10",
+    "m5_top_ls_acc_close", "m5_global_ls_acc_close", "m5_top_ls_pos_close",
+)  # 进稠密数组的扩展面板列（mark_close 取自 panel，其余取自 aux_panel）
+REL_VOL_CLIP = (0.1, 10.0)  # vol_24h_rel_btc 的比值截断
+BASIS_CLIP = 0.05  # basis_1h / mark_index_spread_1h 的截断
+Z_CLIP = 5.0  # basis_72h_z 的截断
+OI_CHG_CLIP = 0.50  # oi_chg_4h / oi_chg_24h / ls_top_pos_chg_24h 的截断
+GAUSS_CLIP = 2.5  # cs_rank_gauss：clip(Φ⁻¹(u), ±2.5)
+FEATURE_CHUNK_ROWS = 100_000  # 表格特征按行分块计算（每行只看自己的窗口，分块不改变任何一个数）
+
+
+def feature_names(extended: bool) -> tuple[str, ...]:
+    """表格特征的列名：28 维，``extended`` 时另带 20 维扩展特征。"""
+    return (*TABLE_FEATURES, *AUX_FEATURES) if extended else TABLE_FEATURES
+
+
+def feature_width(extended: bool) -> int:
+    return len(feature_names(extended))
 
 
 # --------------------------------------------------------------------------------------
@@ -93,10 +142,17 @@ class WindowParams:
     mom_eps: float = 1e-6
     pos_eps: float = 1e-8
     label_mode: str = LABEL_ABSOLUTE
+    # ---- 阶段十三-A（默认关闭；docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 2）----
+    extended_features: bool = False  # 28 维之后另带 20 维扩展特征（需要 data.aux_panel_dir）
+    cs_rank_pool: str = CS_RANK_TRAIN  # 横截面排名 6 维的参照池：train = 样本表在 t 时刻的全部行（训练池）；trade = 只看交易池成员
 
     def __post_init__(self) -> None:
         if self.label_mode not in LABEL_MODES:
             raise ValueError(f"label_mode 只能是 {LABEL_MODES} 之一，得到 {self.label_mode!r}")
+        if self.cs_rank_pool not in CS_RANK_POOLS:
+            raise ValueError(f"cs_rank_pool 只能是 {CS_RANK_POOLS} 之一，得到 {self.cs_rank_pool!r}")
+        if self.cs_rank_pool != CS_RANK_TRAIN and not self.extended_features:
+            raise ValueError("cs_rank_pool 只在 extended_features 开启时才有意义（横截面排名特征是扩展特征的一部分）")
         if self.window_bars < 2 or not 1 <= self.min_valid_bars <= self.window_bars:
             raise ValueError("需要 window_bars >= 2 且 1 <= min_valid_bars <= window_bars")
         if self.decision_hours < 1 or 24 % self.decision_hours:
@@ -201,8 +257,10 @@ class SampleTable:
     y: np.ndarray  # [n] 24H 含资金费持有收益（缺失或不合格时为 NaN）
     sigma_day: np.ndarray  # [n] 过去 72h 已实现波动折算的日波动（未截断；不合格样本为 NaN）
     seq: np.ndarray  # [n, 6, L] float32：未标准化的原始序列通道（不合格样本全 0）
-    tab: np.ndarray  # [n, 28] float64：同源表格特征（不合格样本全 NaN）
+    tab: np.ndarray  # [n, 28] float64：同源表格特征（不合格样本全 NaN；window.extended_features 开启时是 [n, 48]）
     y_residual: np.ndarray | None = None  # [n] 或 None：cs_residual 标签（单时间戳去均值；absolute 模式为 None）
+    in_trade_pool: np.ndarray | None = None  # [n] bool 或 None：训练 / 交易币池解耦时每一行是否在交易池内（不解耦为 None）
+    y_rank_gauss: np.ndarray | None = None  # [n] 或 None：cs_rank_gauss 标签的 Z 值（折内缩放在 fit_fold 里乘；其他模式为 None）
 
     @property
     def n(self) -> int:
@@ -210,7 +268,10 @@ class SampleTable:
 
     @property
     def y_fit(self) -> np.ndarray:
-        """拟合 / 早停用的训练目标：``absolute`` 模式就是 ``y`` 本身，``cs_residual`` 模式是残差标签。"""
+        """拟合 / 早停用的训练目标：``absolute`` 模式就是 ``y`` 本身，``cs_residual`` 模式是残差标签，``cs_rank_gauss`` 模式是
+        排序高斯 Z 值（折内缩放不改变它是否有效，所以选行与早停都用它；拟合时另乘 :func:`rank_gauss_scale`）。"""
+        if self.y_rank_gauss is not None:
+            return self.y_rank_gauss
         return self.y if self.y_residual is None else self.y_residual
 
     def time_of(self, row: int) -> datetime:
@@ -271,11 +332,14 @@ def _sample_std(total: np.ndarray, total_sq: np.ndarray, count: np.ndarray) -> n
 
 
 def window_features(
-    dense: DensePanel, sym: np.ndarray, hour: np.ndarray, params: WindowParams
+    dense: DensePanel, sym: np.ndarray, hour: np.ndarray, params: WindowParams, *, aux: AuxPanel | None = None,
+    btc: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """入窗样本的 ``(seq, tab, sigma_day)``：原始序列通道 ``[n, 6, L]``、28 维表格特征 ``[n, 28]``、未截断的日波动 ``[n]``。
 
     调用方须先确认入窗资格（窗口完整、有效 K 线达标且最后一根有效）；全部计算只用 ``[hour - L, hour)`` 的槽位。
+    ``params.extended_features`` 开启时另需 ``aux``（扩展面板）与 ``btc``（:func:`btc_context` 的输出），表格特征变为 ``[n, 48]``
+    （横截面排名 6 维留给 :func:`build_samples` 对整张表填入）；关闭时走阶段九原代码路径，逐位不变。
     """
     length, n = params.window_bars, sym.size
     m = _window(dense.valid, sym, hour, length).astype(np.float64)
@@ -322,6 +386,10 @@ def window_features(
     high_max = np.where(on, high, -np.inf).max(1)
     feats["pos_in_168h"] = np.where(on[:, -1], (close[:, -1] - low_min) / (high_max - low_min + params.pos_eps), np.nan)
     tab = np.column_stack([feats[name] for name in TABLE_FEATURES])
+    if params.extended_features:
+        if aux is None or btc is None:
+            raise ValueError("window.extended_features 开启时必须给出扩展面板 aux 与 BTC 同步特征 btc")
+        tab = np.column_stack([tab, extended_features(dense, aux, sym, hour, feats, btc, params)])
     seq = np.stack(
         [
             np.clip(r, -params.clip_r_1h, params.clip_r_1h), np.clip(hl, 0.0, params.clip_hl_range),
@@ -372,9 +440,15 @@ def residual_labels(hour_idx: np.ndarray, y: np.ndarray, min_members: int = MIN_
 
 
 def build_samples(
-    dense: DensePanel, pools: dict[datetime, list[str]], first: datetime, last: datetime, params: WindowParams
+    dense: DensePanel, pools: dict[datetime, list[str]], first: datetime, last: datetime, params: WindowParams, *,
+    trade_pools: dict[datetime, list[str]] | None = None, aux: AuxPanel | None = None, btc_symbol: str | None = None,
 ) -> SampleTable:
-    """``[first, last]`` 内全部候选样本的特征、标签与入窗资格。``cs_residual`` 模式另算残差标签 ``y_residual``（``y`` 仍是绝对标签）。"""
+    """``[first, last]`` 内全部候选样本的特征、标签与入窗资格。``cs_residual`` / ``cs_rank_gauss`` 模式另算对应的训练目标（``y`` 仍是绝对标签）。
+
+    阶段十三-A：``trade_pools`` 给出交易池时样本表按训练池 ``pools`` 铺行并标记 ``in_trade_pool``（测试段只对交易池内的行出预测）；
+    ``params.extended_features`` 开启时另需 ``aux``（扩展面板）与 ``btc_symbol``。表格特征按行分块计算（:data:`FEATURE_CHUNK_ROWS`）：
+    每行只看自己的窗口，分块与一次算完逐位相同。
+    """
     sym, hour, month, stamps = candidate_pairs(dense, pools, first, last, params.decision_hours)
     n, length = sym.size, params.window_bars
     full = hour >= length
@@ -386,17 +460,273 @@ def build_samples(
     )
     eligible = full & (n_valid >= params.min_valid_bars) & dense.valid[sym, end]
     seq = np.zeros((n, N_CHANNELS, length), dtype=np.float32)
-    tab = np.full((n, N_FEATURES), np.nan)
+    tab = np.full((n, feature_width(params.extended_features)), np.nan)
     sigma, y = np.full(n, np.nan), np.full(n, np.nan)
     rows = np.flatnonzero(eligible)
-    if rows.size:
-        seq[rows], tab[rows], sigma[rows] = window_features(dense, sym[rows], hour[rows], params)
-        y[rows] = forward_labels(dense, sym[rows], hour[rows], params.hold_hours)
+    btc = btc_context(dense, btc_symbol, hour[rows], params) if params.extended_features else None
+    for low in range(0, rows.size, FEATURE_CHUNK_ROWS):  # 每行只看自己的窗口：分块不改变任何一个数
+        part = rows[low:low + FEATURE_CHUNK_ROWS]
+        seq[part], tab[part], sigma[part] = window_features(dense, sym[part], hour[part], params, aux=aux, btc=btc)
+        y[part] = forward_labels(dense, sym[part], hour[part], params.hold_hours)
+    in_trade = None
+    if trade_pools is not None:
+        index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+        in_trade = np.zeros(n, dtype=bool)
+        for m, stamp in enumerate(stamps):
+            in_trade |= (month == m) & np.isin(sym, [index_of[s] for s in trade_pools.get(stamp, []) if s in index_of])
+    if params.extended_features:  # 横截面排名 6 维：对整张表在同一决策时点内计算后填入（参照池见 window.cs_rank_pool）
+        base, members = N_FEATURES + len(BTC_REL_FEATURES), in_trade if params.cs_rank_pool == CS_RANK_TRADE else None
+        for k, source in enumerate(CS_RANK_SOURCES):
+            tab[:, base + k] = cross_section_ranks(tab[:, TABLE_FEATURES.index(source)], hour, members)
     residual = residual_labels(hour, y) if params.label_mode == LABEL_RESIDUAL else None
+    rank = rank_gauss_labels(hour, y) if params.label_mode == LABEL_RANK_GAUSS else None
     return SampleTable(
         symbols=dense.symbols, start=dense.start, month_starts=stamps, symbol_idx=sym.astype(np.int32), hour_idx=hour,
         month_idx=month, n_valid=n_valid, eligible=eligible, y=y, sigma_day=sigma, seq=seq, tab=tab, y_residual=residual,
+        in_trade_pool=in_trade, y_rank_gauss=rank,
     )
+
+
+# --------------------------------------------------------------------------------------
+# 阶段十三-A：扩展面板、BTC 相对语境、横截面排名与排序高斯标签（docs/PHASE13A_AI_UPGRADE_SPEC.md 2.2 / 3）
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class AuxPanel:
+    """扩展面板的稠密数组：与 :class:`DensePanel` 同一合约顺序、同一起点与小时轴；没有记录的槽位为 NaN。"""
+
+    mark_close: np.ndarray
+    premium_close: np.ndarray
+    index_close: np.ndarray
+    m5_oi_close: np.ndarray
+    m5_oi_min_step_chg: np.ndarray
+    m5_taker_ratio_q90_q10: np.ndarray
+    m5_top_ls_acc_close: np.ndarray
+    m5_global_ls_acc_close: np.ndarray
+    m5_top_ls_pos_close: np.ndarray
+
+    def column(self, name: str) -> np.ndarray:
+        return getattr(self, name)
+
+
+def build_aux(dense: DensePanel, frame: pl.DataFrame) -> AuxPanel:
+    """扩展面板长表（键 ``(symbol, timestamp)``，列见 :data:`AUX_COLUMNS`）→ :class:`AuxPanel`。
+
+    ``symbol`` 不在稠密面板里的行丢弃；落在 ``[start, end]`` 之外的小时报错；非有限值一律记 NaN。
+    """
+    frame = frame.filter(pl.col("symbol").is_in(list(dense.symbols)))
+    shape = (dense.n_symbols, dense.n_hours)
+    j = hours = np.array([], dtype=np.int64)
+    if frame.height:
+        order = {symbol: k for k, symbol in enumerate(dense.symbols)}
+        j = frame.select(pl.col("symbol").replace_strict(order, default=None, return_dtype=pl.Int64)).to_series().to_numpy()
+        hours = frame.select(((pl.col("timestamp") - pl.lit(dense.start)).dt.total_hours()).cast(pl.Int64)).to_series().to_numpy()
+        if hours.min() < 0 or hours.max() >= dense.n_hours:
+            raise ValueError("扩展面板里有落在 [start, end] 之外的小时，请先按窗口裁剪")
+    out: dict[str, np.ndarray] = {}
+    for name in AUX_COLUMNS:
+        arr = np.full(shape, np.nan)
+        if frame.height:
+            values = frame[name].to_numpy().astype(np.float64)
+            arr[j, hours] = np.where(np.isfinite(values), values, np.nan)
+        out[name] = arr
+    return AuxPanel(**out)
+
+
+def synthetic_aux(dense: DensePanel) -> AuxPanel:
+    """冒烟 / 合成面板用的扩展面板：由行情确定性生成（溢价 0、标记价与指数价都等于收盘价、微结构为常数），只供端到端冒烟。"""
+    valid, close = dense.valid, dense.close
+    cum = np.cumsum(np.where(valid, dense.quote_volume, 0.0), axis=1)
+    constant = lambda value: np.where(valid, value, np.nan)  # noqa: E731 - 局部的常数填充小工具
+    return AuxPanel(
+        mark_close=close.copy(), premium_close=constant(0.0), index_close=close.copy(), m5_oi_close=np.where(valid, cum + 1.0, np.nan),
+        m5_oi_min_step_chg=constant(0.0), m5_taker_ratio_q90_q10=constant(0.05), m5_top_ls_acc_close=constant(1.0),
+        m5_global_ls_acc_close=constant(1.0), m5_top_ls_pos_close=constant(1.0),
+    )
+
+
+def read_aux_panel(folder: str | Path, *, start: datetime, end: datetime) -> pl.DataFrame:
+    """读 ``aux_panel/`` 的按月分区（``<folder>/year=*/month=*/*.parquet``，规格书 2.2 的列），只取 ``[start, end]`` 内的行。
+
+    返回 ``(timestamp, symbol)`` 升序的长表；调用方须像面板一样对它断言 ``max(timestamp) < sealed_from``。
+    """
+    folder = Path(folder)
+    if not any(folder.glob("year=*/month=*/*.parquet")):
+        raise FileNotFoundError(
+            f"未找到扩展面板分区：{folder.as_posix()}/year=*/month=*/*.parquet（请先执行 scripts/build_p13a_dev_panels.py）"
+        )
+    return (
+        pl.scan_parquet(f"{folder.resolve().as_posix()}/year=*/month=*/*.parquet")
+        .filter((pl.col("timestamp") >= start) & (pl.col("timestamp") <= end)).collect().sort(["timestamp", "symbol"])
+    )
+
+
+def btc_context(dense: DensePanel, symbol: str, hour: np.ndarray, params: WindowParams) -> tuple[np.ndarray, np.ndarray]:
+    """BTC 在各决策时点上的同源表格特征：``(去重升序的决策时点, [时点数, 28])``，供相对 BTC 的 4 维扩展特征按行对齐。
+
+    BTC 的入窗资格与任何样本相同（有效 K 线达标且最后一根有效），不合格的时点整行 NaN；``dense`` 里没有 ``symbol`` 时报错。
+    """
+    hours = np.unique(hour)
+    j = dense.symbols.index(symbol)
+    length = params.window_bars
+    full = hours >= length
+    end = np.maximum(hours - 1, 0)
+    inner = end - length >= 0
+    n_valid = np.zeros(hours.size, dtype=np.int64)
+    n_valid[full] = dense.cum_valid[j, end[full]] - np.where(inner[full], dense.cum_valid[j, np.maximum(end[full] - length, 0)], 0)
+    rows = np.flatnonzero(full & (n_valid >= params.min_valid_bars) & dense.valid[j, end])
+    tab = np.full((hours.size, N_FEATURES), np.nan)
+    if rows.size:  # BTC 自己只需要 28 维同源特征：关掉扩展开关再算，不读扩展面板
+        _, tab[rows], _ = window_features(dense, np.full(rows.size, j), hours[rows], dataclasses.replace(params, extended_features=False, cs_rank_pool=CS_RANK_TRAIN))
+    return hours, tab
+
+
+def _blocks(hour_idx: np.ndarray) -> list[tuple[int, int]]:
+    """按决策时点升序排列的样本里，每个时点的 ``[起, 止)`` 行区间。"""
+    edges = np.flatnonzero(np.diff(hour_idx)) + 1
+    return list(zip(np.concatenate(([0], edges)), np.concatenate((edges, [hour_idx.size])), strict=True))
+
+
+def _average_ranks(values: np.ndarray) -> np.ndarray:
+    """名次 ``1..n``，并列取平均名次。"""
+    order = np.argsort(values, kind="stable")
+    ranks = np.empty(values.size)
+    sorted_values = values[order]
+    start = 0
+    while start < values.size:
+        stop = start
+        while stop + 1 < values.size and sorted_values[stop + 1] == sorted_values[start]:
+            stop += 1
+        ranks[order[start:stop + 1]] = 0.5 * (start + stop) + 1.0
+        start = stop + 1
+    return ranks
+
+
+def cross_section_ranks(values: np.ndarray, hour_idx: np.ndarray, members: np.ndarray | None = None) -> np.ndarray:
+    """同一决策时点内的百分位排名 ``[0, 1]``：对该时点里（``members`` 为真且）取值有限的成员，``(平均名次 − 1) / (成员数 − 1)``。
+
+    并列取平均名次；成员数不足 2 个的时点、取值缺失或不在 ``members`` 里的行记 NaN。只在同一时刻的截面内计算，绝不跨时间戳。
+    """
+    values, hour_idx = np.asarray(values, dtype=np.float64), np.asarray(hour_idx)
+    out = np.full(values.shape, np.nan)
+    if not hour_idx.size:
+        return out
+    allowed = np.ones(values.shape, dtype=bool) if members is None else np.asarray(members, dtype=bool)
+    for start, stop in _blocks(hour_idx):
+        picked = np.flatnonzero(allowed[start:stop] & np.isfinite(values[start:stop]))
+        if picked.size >= MIN_CS_MEMBERS:
+            out[start + picked] = (_average_ranks(values[start + picked]) - 1.0) / (picked.size - 1.0)
+    return out
+
+
+def rank_gauss_labels(hour_idx: np.ndarray, y: np.ndarray, min_members: int = MIN_CS_MEMBERS) -> np.ndarray:
+    """``cs_rank_gauss`` 标签（规格书 3 实验 3）：同一决策时点内把有效标签映射成均匀分位 ``u = (平均名次 − 0.5) / n``，再经截断标准
+    正态分位函数 ``clip(Φ⁻¹(u), ±2.5)``。
+
+    输出是量纲无关的 Z 值；折内的缩放（fit 段标签横截面标准差的中位数）由 :func:`rank_gauss_scale` 按折乘上。成员不足
+    ``min_members`` 的时点、标签缺失的行记 NaN。行须按决策时点升序排列（同一时点的合约相邻）。
+    """
+    hour_idx, y = np.asarray(hour_idx), np.asarray(y, dtype=np.float64)
+    out = np.full(y.shape, np.nan)
+    normal = NormalDist()
+    for start, stop in _blocks(hour_idx):
+        picked = np.flatnonzero(np.isfinite(y[start:stop]))
+        if picked.size < min_members:
+            continue
+        u = (_average_ranks(y[start + picked]) - 0.5) / picked.size
+        out[start + picked] = np.clip([normal.inv_cdf(float(value)) for value in u], -GAUSS_CLIP, GAUSS_CLIP)
+    return out
+
+
+def rank_gauss_scale(hour_idx: np.ndarray, y: np.ndarray, rows: np.ndarray) -> float:
+    """折内缩放：``rows``（本折拟合段）里每个决策时点有效标签的横截面样本标准差（``ddof=1``，成员 >= 2）的中位数。
+
+    规格书 3 实验 3 的「折内 fit 段标签横截面标准差中位数」：调用方传入的是**原始 24H 标签**（``table.y``），结果乘在无量纲的
+    排序高斯 Z 值上，使训练目标回到与 ``entry_thresh`` 可比的收益量纲；只看本折拟合段，不碰验证 / 测试段。
+    """
+    hour, values = np.asarray(hour_idx)[rows], np.asarray(y, dtype=np.float64)[rows]
+    order = np.argsort(hour, kind="stable")
+    hour, values = hour[order], values[order]
+    stds: list[float] = []
+    for start, stop in _blocks(hour):
+        picked = np.flatnonzero(np.isfinite(values[start:stop]))
+        if picked.size >= 2:
+            stds.append(float(np.std(values[start + picked], ddof=1)))
+    if not stds:
+        raise ValueError("拟合段没有任何带 >= 2 个有效标签的决策时点，无法估计排序高斯标签的折内缩放")
+    return float(np.median(stds))
+
+
+def _finite_parts(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(缺失记 0 的取值, 有效掩码)``：``_tail_*`` 只认这种形态（无效槽位不参与求和）。"""
+    on = np.isfinite(x)
+    return np.where(on, x, 0.0), on.astype(np.float64)
+
+
+def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    """比值；分母不是正的有限数时记 NaN（绝不产生 inf）。"""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = numerator / denominator
+    return np.where(np.isfinite(denominator) & (denominator > 0.0), out, np.nan)
+
+
+def _tail_min(x: np.ndarray, k: int) -> np.ndarray:
+    """最近 ``k`` 个槽位里有效取值的最小值；一个有效值都没有时为 NaN（±inf 哨兵：ndarray.min 会传播 NaN）。"""
+    tail = x[:, -k:]
+    return np.where(np.isfinite(tail).any(1), np.where(np.isfinite(tail), tail, np.inf).min(1), np.nan)
+
+
+def extended_features(
+    dense: DensePanel, aux: AuxPanel, sym: np.ndarray, hour: np.ndarray, feats: dict[str, np.ndarray],
+    btc: tuple[np.ndarray, np.ndarray], params: WindowParams,
+) -> np.ndarray:
+    """阶段十三-A 的 20 维扩展特征 ``[n, 20]``（规格书 3 实验 2），列顺序见 :data:`AUX_FEATURES`。
+
+    横截面排名 6 维要看同一时点的全部行，由 :func:`build_samples` 对整张表计算后填入，这里先留 NaN。其余 14 维只读
+    ``[hour − L, hour)`` 的槽位（``L = window_bars``）与 BTC 在同一批决策时点上的同源特征；任何缺失（扩展面板没有记录、
+    2020-09 之前没有 5m metrics、BTC 窗口不合格）原样留 NaN，不填补。
+    """
+    length, n = params.window_bars, sym.size
+    hours, table = btc
+    if n and not hours.size:
+        raise ValueError("BTC 同步窗口的表格特征为空，无法计算相对 BTC 的扩展特征")
+    at = np.searchsorted(hours, hour)
+    if hours.size and (int(at.max(initial=0)) >= hours.size or not np.array_equal(hours[np.minimum(at, hours.size - 1)], hour)):
+        raise ValueError("BTC 同步窗口的表格特征没有覆盖全部决策时点")
+    ref = table[np.minimum(at, max(hours.size - 1, 0))] if hours.size else np.full((n, N_FEATURES), np.nan)
+    at_ = TABLE_FEATURES.index
+    out: dict[str, np.ndarray] = {
+        "ret_24h_rel_btc": feats["ret_24h"] - ref[:, at_("ret_24h")],
+        "ret_72h_rel_btc": feats["ret_72h"] - ref[:, at_("ret_72h")],
+        "ret_168h_rel_btc": feats["ret_168h"] - ref[:, at_("ret_168h")],
+        "vol_24h_rel_btc": np.clip(_ratio(feats["vol_24h"], ref[:, at_("vol_24h")]), *REL_VOL_CLIP),
+    }
+
+    def window(name: str) -> np.ndarray:
+        return _window(aux.column(name), sym, hour, length)
+
+    # B. 永续溢价与基差维度（aux_panel）
+    premium, index, mark = window("premium_close"), window("index_close"), window("mark_close")
+    prem0, prem_on = _finite_parts(premium)
+    basis = np.clip(premium[:, -1], -BASIS_CLIP, BASIS_CLIP)
+    total, total_sq, count = _tail_stats(prem0, prem_on, 72)
+    mean72 = np.where(count > 0, total / np.maximum(count, 1), np.nan)
+    out["basis_1h"] = basis
+    out["basis_24h_mean"] = _tail_mean(prem0, prem_on, 24)
+    out["basis_72h_z"] = np.clip(_ratio(basis - mean72, _sample_std(total, total_sq, count) + params.std_eps), -Z_CLIP, Z_CLIP)
+    out["mark_index_spread_1h"] = np.clip(_ratio(mark[:, -1] - index[:, -1], index[:, -1]), -BASIS_CLIP, BASIS_CLIP)
+
+    # C. 5 分钟微结构聚合维度（aux_panel 的 metrics_5m 小时聚合）
+    oi, step, tail = window("m5_oi_close"), window("m5_oi_min_step_chg"), window("m5_taker_ratio_q90_q10")
+    top_acc, all_acc, top_pos = window("m5_top_ls_acc_close"), window("m5_global_ls_acc_close"), window("m5_top_ls_pos_close")
+    out["oi_chg_4h"] = np.clip(_ratio(oi[:, -1], oi[:, -5]) - 1.0, -OI_CHG_CLIP, OI_CHG_CLIP)
+    out["oi_chg_24h"] = np.clip(_ratio(oi[:, -1], oi[:, -25]) - 1.0, -OI_CHG_CLIP, OI_CHG_CLIP)
+    out["oi_5m_max_drop_24h"] = _tail_min(step, 24)
+    tail0, tail_on = _finite_parts(tail)
+    out["taker_5m_tail_imb_24h"] = _tail_mean(tail0, tail_on, 24)
+    div0, div_on = _finite_parts(np.log(_ratio(top_acc, all_acc)))
+    out["ls_smart_retail_div_24h"] = _tail_mean(div0, div_on, 24)
+    out["ls_top_pos_chg_24h"] = np.clip(_ratio(top_pos[:, -1], top_pos[:, -25]) - 1.0, -OI_CHG_CLIP, OI_CHG_CLIP)
+    return np.column_stack([out.get(name, np.full(n, np.nan)) for name in AUX_FEATURES])
 
 
 # --------------------------------------------------------------------------------------
@@ -418,13 +748,17 @@ def split_codes(table: SampleTable, folds: list[Fold]) -> np.ndarray:
 
 
 def split_indices(table: SampleTable, codes: np.ndarray, fold: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """第 ``fold`` 折的 ``(fit, val, test)`` 行下标：拟合 / 验证只收训练目标有效（``y_fit`` 有限）的入窗样本，测试段收全部入窗样本（标签可缺）。"""
+    """第 ``fold`` 折的 ``(fit, val, test)`` 行下标：拟合 / 验证只收训练目标有效（``y_fit`` 有限）的入窗样本，测试段收全部入窗样本（标签可缺）。
+
+    训练 / 交易币池解耦时（``table.in_trade_pool`` 不为 None）测试段只收交易池内的行：测试段预测与交易只看交易池。
+    """
     column = codes[:, fold]
     labeled = table.eligible & np.isfinite(table.y_fit)
+    tested = table.eligible if table.in_trade_pool is None else table.eligible & table.in_trade_pool
     return (
         np.flatnonzero((column == SPLIT_FIT) & labeled),
         np.flatnonzero((column == SPLIT_VAL) & labeled),
-        np.flatnonzero((column == SPLIT_TEST) & table.eligible),
+        np.flatnonzero((column == SPLIT_TEST) & tested),
     )
 
 
@@ -490,8 +824,16 @@ REASON_KEYS: dict[str, str] = {
 SPLIT_KEYS: tuple[tuple[str, str], ...] = (("fit", "拟合"), ("val", "验证"), ("test", "测试"))
 
 
+@dataclass(frozen=True)
+class TrainPools:
+    """训练 / 交易币池解耦时的训练池（阶段十三-A，规格书 3 实验 1）：样本表按它铺行，交易池仍是传给 :func:`sample_inventory` 的 ``universe``。"""
+
+    universe: UniverseResult
+    top_n: int
+
+
 def sample_inventory(
-    table: SampleTable, universe: UniverseResult, folds: list[Fold], window: WindowParams, top_n: int
+    table: SampleTable, universe: UniverseResult, folds: list[Fold], window: WindowParams, top_n: int, *, train: TrainPools | None = None,
 ) -> dict:
     """逐折样本盘点（单位是币种窗口 = ``(决策时点, 合约)`` 对）。每个分区的漏斗恒等式::
 
@@ -502,9 +844,13 @@ def sample_inventory(
     * 币池空位按「分区时点 ∪ 隔离带时点」统计；「24h 跨界隔离」是隔离带 ``(分区末, 下一分区起点)`` 里的全部币种窗口
       （只有拟合 / 验证段有，测试段恒为 0）；
     * 测试段不因标签缺失剔除标的，「标签缺失」在测试段恒为 0；拟合 / 验证段的「实际使用」按训练目标
-      :attr:`SampleTable.y_fit` 是否有效来数（``cs_residual`` 模式下，单时间戳成员不足 2 个的时点整体记「标签缺失」，
-      与 :func:`split_indices` 同一口径）；
+      :attr:`SampleTable.y_fit` 是否有效来数（``cs_residual`` / ``cs_rank_gauss`` 模式下，单时间戳成员不足 2 个的时点整体记
+      「标签缺失」，与 :func:`split_indices` 同一口径）；
     * ``identity_error`` 是恒等式两边的差，按构造恒为 0（不为 0 说明样本表没有覆盖全部决策时点，直接报错）。
+
+    训练 / 交易币池解耦时（``train`` 给出、``table.in_trade_pool`` 不为 None）：上限与币池空位按训练池（``train.top_n``）计，
+    测试段里不在交易池内的行另记 ``removed_not_trade_pool``（它们不出预测、不交易）；``pool_size_avg`` 是训练池的均值，
+    测试段另带 ``trade_pool_size_avg``。不解耦时各键与阶段九逐项相同。
 
     ``table`` 须覆盖 ``[fit_start, oos_end]`` 内的全部决策时点。
     """
@@ -514,10 +860,18 @@ def sample_inventory(
     members = np.array([len(pools[stamp]) for stamp in stamps])
     parts = [frame.filter(frame["month_start"] == stamp) for stamp in stamps]
     shortfall = {key: np.array([pool_shortfall(part, top_n)[reason] for part in parts]) for reason, key in REASON_KEYS.items()}
+    decoupled = train is not None and table.in_trade_pool is not None
+    bound_n, bound_members, bound_shortfall = top_n, members, shortfall
+    if decoupled:
+        bound_n, bound_members = train.top_n, np.array([len(train.universe.pools[stamp]) for stamp in stamps])
+        bound_parts = [train.universe.frame.filter(train.universe.frame["month_start"] == stamp) for stamp in stamps]
+        bound_shortfall = {key: np.array([pool_shortfall(part, train.top_n)[reason] for part in bound_parts]) for reason, key in REASON_KEYS.items()}
+    trade = np.ones(table.n, dtype=bool) if table.in_trade_pool is None else table.in_trade_pool
     month_info = [
         {
             "month_start": stamp.isoformat(), "candidates": int(part.height), "qualified": int(part["qualified"].sum()),
             "members": int(members[k]), **{key: int(shortfall[key][k]) for key in shortfall},
+            **({"train_members": int(bound_members[k])} if decoupled else {}),
         }
         for k, (stamp, part) in enumerate(zip(stamps, parts, strict=True))
     ]
@@ -530,30 +884,38 @@ def sample_inventory(
         gap = np.arange(last + step, _hours(table.start, gap_end), step) if gap_end is not None else np.array([], dtype=np.int64)
         month = np.searchsorted(starts, np.concatenate([grid, gap]), side="right") - 1
         rows = (hour >= first) & (hour <= last)
-        eligible = rows & table.eligible
+        kept = rows & (trade if keep_unlabeled else True)  # 只有测试段按交易池裁行：拟合 / 验证段用训练池的全部行
+        eligible = kept & table.eligible
         used = eligible if keep_unlabeled else eligible & np.isfinite(table.y_fit)
         in_split = month[: grid.size]
         out: dict = {
             "start": low.isoformat(), "end": high.isoformat(), "n_clock": int(grid.size),
-            "pool_size_avg": float(members[in_split].mean()) if grid.size else None,
-            "upper_bound": int(grid.size * top_n),
-            "pool_slots": int(members[in_split].sum()),
-            **{key: int(values[month].sum()) for key, values in shortfall.items()},
-            "removed_window_invalid": int((rows & ~table.eligible).sum()),
+            "pool_size_avg": float(bound_members[in_split].mean()) if grid.size else None,
+            "upper_bound": int(grid.size * bound_n),
+            "pool_slots": int(bound_members[in_split].sum()),
+            **{key: int(values[month].sum()) for key, values in bound_shortfall.items()},
+            "removed_not_trade_pool": int((rows & ~trade).sum()) if decoupled and keep_unlabeled else 0,
+            "removed_window_invalid": int((kept & ~table.eligible).sum()),
             "removed_label_missing": 0 if keep_unlabeled else int((eligible & ~np.isfinite(table.y_fit)).sum()),
             "n_sections": int(np.unique(hour[used]).size), "n_windows": int(used.sum()),
             "n_purge_clock": int(gap.size),
             "removed_purge": int(((hour >= gap[0]) & (hour <= gap[-1])).sum()) if gap.size else 0,
         }
-        removed = sum(out[key] for key in ("removed_purge", "removed_window_invalid", "removed_label_missing", *shortfall))
-        out["identity_error"] = out["upper_bound"] + out["n_purge_clock"] * top_n - out["n_windows"] - removed
+        if decoupled and keep_unlabeled:
+            out["trade_pool_size_avg"] = float(members[in_split].mean()) if grid.size else None
+        removed = sum(out[key] for key in ("removed_purge", "removed_not_trade_pool", "removed_window_invalid", "removed_label_missing", *shortfall))
+        out["identity_error"] = out["upper_bound"] + out["n_purge_clock"] * bound_n - out["n_windows"] - removed
         if out["identity_error"] != 0:
             raise ValueError(f"[{low} ~ {high}] 的样本漏斗不闭合（差 {out['identity_error']}）：样本表没有覆盖全部决策时点")
+        if not decoupled:
+            out.pop("removed_not_trade_pool")
         return out
 
     rows_out: list[dict] = []
     count_keys = ("n_clock", "upper_bound", "pool_slots", *REASON_KEYS.values(), "removed_window_invalid", "removed_label_missing",
                   "n_purge_clock", "removed_purge", "n_sections", "n_windows")
+    if decoupled:
+        count_keys = (*count_keys, "removed_not_trade_pool")
     for fold in folds:
         splits = {
             "fit": block(fold.fit_start, fold.fit_end, keep_unlabeled=False, gap_end=fold.val_start),
@@ -583,8 +945,11 @@ def _weighted_pool_avg(rows: list[dict], name: str) -> float | None:
     return slots / clocks if clocks else None
 
 __all__ = [
-    "LABEL_ABSOLUTE", "LABEL_MODES", "LABEL_RESIDUAL", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT",
-    "SPLIT_KEYS", "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "Fold", "FoldParams", "SampleTable",
-    "TableScaler", "WindowParams", "build_folds", "build_samples", "candidate_pairs", "fold_row", "forward_labels", "residual_labels",
-    "sample_inventory", "split_codes", "split_indices", "seq_statistics", "standardize_seq", "window_features",
+    "AUX_COLUMNS", "AUX_FEATURES", "AuxPanel", "BASIS_FEATURES", "BTC_REL_FEATURES", "CS_RANK_FEATURES", "CS_RANK_POOLS", "CS_RANK_SOURCES",
+    "CS_RANK_TRADE", "CS_RANK_TRAIN", "Fold", "FoldFit", "FoldParams", "LABEL_ABSOLUTE", "LABEL_MODES", "LABEL_RANK_GAUSS", "LABEL_RESIDUAL",
+    "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS", "SPLIT_NAMES", "SPLIT_NONE",
+    "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "WindowParams", "btc_context", "build_aux",
+    "build_folds", "build_samples", "candidate_pairs", "cross_section_ranks", "extended_features", "feature_names", "feature_width",
+    "fold_row", "forward_labels", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels", "sample_inventory",
+    "split_codes", "split_indices", "seq_statistics", "standardize_seq", "synthetic_aux", "window_features",
 ]

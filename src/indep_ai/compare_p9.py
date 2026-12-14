@@ -41,7 +41,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -50,9 +50,11 @@ import numpy as np
 import polars as pl
 import yaml
 
-from ..config import REPO_ROOT, UTC
+from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC
 from ..judge import metrics as mt
 from . import backtester as bt
+from . import dataset as ds
+from .pipeline import STAGE_P13
 from .report import RESEARCH_WINDOW_NOTE, clock, fmt, jsonable, md_table, mult, pct, research_window_note, span
 
 RULE_OUT_DIR = "reports/portfolio/phase9_rule_2x2"
@@ -3299,6 +3301,731 @@ def p11_markdown(data: dict[str, Any], header: list[str]) -> str:
     return _NEGATIVE_ZERO.sub("0.00", "\n".join(lines))
 
 
+
+# --------------------------------------------------------------------------------------
+# 阶段十三-A：独立 AI 线特征、币池与风控升级的横向对比（docs/PHASE13A_AI_UPGRADE_SPEC.md 第 4 ~ 5 节）
+# --------------------------------------------------------------------------------------
+P13_OUT_DIR = "reports/indep_ai/phase13a_ai_upgrade"
+P13_RUNS: tuple[tuple[str, str], ...] = (  # (代号, run_id)：对照组 + 三个候选（规格书 3）
+    ("P13_BASE", "p13a_base"), ("P13_F1", "p13a_f1_pool_guard"), ("P13_F2", "p13a_f2_rich_features"), ("P13_F3", "p13a_f3_rank_blend"),
+)
+P13_BASE, P13_CANDIDATES = "P13_BASE", ("P13_F1", "P13_F2", "P13_F3")
+P13_DEV_START, P13_DEV_END = "2021-03-01", "2026-05-31"  # 21 折开发验证窗（AGENTS.md 第 6.1 节；右端之外是封存盲测集）
+P13_ERAS: tuple[tuple[str, str, str], ...] = (  # (名称, 起, 止)：规格书 4.2 的三段时代（日收益按日期闭区间切）
+    ("2021-03 ~ 2022-11（牛转熊 + 519 / LUNA / FTX）", "2021-03-01", "2022-11-30"),
+    ("2022-12 ~ 2023-11（低波动震荡筑底）", "2022-12-01", "2023-11-30"),
+    ("2023-12 ~ 2026-05（近期多轮切换周期）", "2023-12-01", "2026-05-31"),
+)
+P13_CRASHES: tuple[tuple[str, str, str], ...] = (("519", "2021-05-12", "2021-05-25"), ("LUNA", "2022-05-07", "2022-05-18"), ("FTX", "2022-11-06", "2022-11-16"))
+P13_TREND_WINDOWS: tuple[tuple[str, str, str], ...] = (("2021-03 ~ 2021-12", "2021-03-01", "2021-12-31"), ("2022-01 ~ 2022-10", "2022-01-01", "2022-10-31"))
+P13_TREND_WHOLE = ("2021-03 ~ 2022-10（整个子区间，只描述）", "2021-03-01", "2022-10-31")  # 任务书停止条件的字面区间：只描述，不参与 consistent
+P13_PROMOTION: dict[str, float] = {"sharpe_gain": 0.15, "luna_loss_cut": 0.40, "turnover_ratio": 1.15, "abs_corr": 0.20}  # 规格书 5
+P13_CRASH_GUARD: dict[str, float] = {"drop_24h": -0.25, "drawdown_72h": -0.35, "depeg": 0.03}  # 规格书 3 实验 1 锁定的三道阈值
+P13_TRAIN_POOL: dict[str, Any] = {"top_n": 50, "min_adv_usd": 20_000_000.0, "trade_top_n": 20, "trade_min_adv_usd": 50_000_000.0}
+P13_FEATURE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (  # 20 维扩展特征的四个维度组（规格书 3 实验 2）
+    ("BTC 相对", ds.BTC_REL_FEATURES), ("横截面排名", ds.CS_RANK_FEATURES), ("期现基差", ds.BASIS_FEATURES), ("5m 微结构", ds.MICRO_FEATURES),
+)
+P13_RULE_ANCHOR, P13_RULE_RUN = P11_RULE_ANCHOR, P11_RULE_RUN  # 规则参照：现役最优纯规则 T3_ASVOL 的本地逐日净值（入库运行从 2023-12-01 起）
+P13_RULE_SEGMENT = "与 T3_ASVOL 的重叠窗"  # 相关性只算得到这一段：开发验证窗的前半段没有任何已入库的 T3_ASVOL 逐日净值，本模块也不读联合层产物
+P13_BLIND_AI = ("B_A3", "p12b_blind_b_a3")  # P13_BASE 趋势核对的参照：同一套 A3 配置在盲测窗上的账本
+P13_N_FOLDS = 21
+P13_AUX_DIR = "outputs/p13a_dev_panels/aux_panel"  # 开发面板的扩展面板（本地明细；横向对比只读它来说明 5m 微结构列的覆盖）
+P13_AUX_COLUMNS: tuple[tuple[str, str], ...] = (  # (扩展面板列, 用到它的扩展特征)：覆盖率只用来说明缺失从哪里来，不进入任何判定
+    ("m5_oi_close", "oi_chg_4h / oi_chg_24h / oi_5m_max_drop_24h"),
+    ("m5_taker_ratio_q90_q10", "taker_5m_tail_imb_24h"),
+    ("m5_top_ls_pos_close", "ls_top_pos_chg_24h"),
+    ("m5_global_ls_acc_close", "ls_smart_retail_div_24h"),
+)
+P13_AUX_SPARSE = 0.50  # 一段时代里某列的非空占比低于它，就在报告里点名这一列「覆盖不足一半」
+P13_FLAT_FILES = ("ledger_base_{seed}.csv", "fills_base_{seed}.csv", "predictions_{seed}.parquet")  # outputs/<run_id>/ 下的基准档本地明细
+P13_EARLY_STOP_ROUNDS = 10  # 「全体成员的最佳提升轮都不超过它」的折记作早停折（只描述）
+
+
+def load_p13_run(code: str, run_id: str, root: Path) -> dict[str, Any]:
+    """一场阶段十三-A 运行的入库汇总：:func:`load_p11_run` 的全部内容，外加升级开关登记、特征重要性、逐组逐档的防线计数、
+    RankIC / ICIR、年化换手与手续费。"""
+    summary = _read_summary(root / AI_DIR / run_id / "summary.json")
+    run = load_p11_run(code, run_id, root)
+    seeds, order = [str(seed) for seed in summary["seeds"]], [str(tag) for tag in summary["cost"]["order"]]
+    levels = {seed: summary["runs"][seed]["levels"] for seed in seeds}
+    run.update(
+        upgrade=summary.get("upgrade"), feature_importance=summary.get("feature_importance"), inventory=summary.get("inventory"),
+        seed_crash={seed: {tag: levels[seed][tag].get("crash_guard") for tag in order} for seed in seeds},
+        seed_ic={seed: summary["runs"][seed]["diagnostics"]["global"]["rank_ic"] for seed in seeds},
+        seed_turnover_annual={seed: {tag: 12.0 * float(levels[seed][tag]["turnover"]["monthly_one_way_turnover"]) for tag in order} for seed in seeds},
+        seed_fees={seed: {tag: levels[seed][tag]["pnl"].get("sum_fees") for tag in order} for seed in seeds},
+        member_best_epoch={
+            str(member): [{"fold": fold.get("fold"), "best_epoch": fold.get("best_epoch")} for fold in folds]
+            for seed in seeds for member, folds in (summary["runs"][seed]["training"].get("members") or {}).items()
+        },
+        fold_windows=[(str(fold.get("test_start")), str(fold.get("test_end"))) for fold in summary.get("folds") or []],
+    )
+    return run
+
+
+def check_p13_runs(models: dict[str, dict[str, Any]], root_path: Path) -> dict[str, Any]:
+    """四场的受控实验自洽核对（阶段、窗口、映射、集成分组、开关登记、封存声明）；任何一项对不上直接报错。"""
+    expected = {
+        "P13_BASE": (False, False, False, False), "P13_F1": (True, True, False, False),
+        "P13_F2": (True, True, True, False), "P13_F3": (True, True, True, True),
+    }  # (训练池解耦, 崩盘防线, 扩展特征, 双树集成)
+    windows = {(run["window"]["oos_start"], run["window"]["oos_end"], run["window"]["n_folds"]) for run in models.values()}
+    if len(windows) != 1 or len(models) != len(P13_RUNS) or list(models) != [code for code, _ in P13_RUNS]:
+        raise ValueError("阶段十三-A 四场的样本外窗口 / 折数不一致，或场次与登记不符，不能同台对比")
+    window = next(iter(models.values()))["window"]
+    if (str(window["oos_start"])[:10], str(window["oos_end"])[:10], window["n_folds"]) != (P13_DEV_START, P13_DEV_END, P13_N_FOLDS):
+        raise ValueError(f"样本外窗口 {_clock(window['oos_start'])} ~ {_clock(window['oos_end'])} / {window['n_folds']} 折不是登记的 21 折开发验证窗")
+    mappings = {json.dumps(run["mapping"], sort_keys=True) for run in models.values()}
+    if len(mappings) != 1 or None in mappings:
+        raise ValueError("四场的交易映射开关不一致（或缺少 mapping 段），不是同一套映射下的受控实验")
+    thresholds: set[tuple[Any, Any]] = set()  # (开仓 / 反手门槛, 维持门槛)：四场必须相同
+    for code, (pool, guard, extended, blend) in expected.items():
+        run, upgrade = models[code], models[code]["upgrade"]
+        if run["stage"] != STAGE_P13 or upgrade is None:
+            raise ValueError(f"{code} 没有登记为阶段十三-A 的运行")
+        on = (upgrade["train_pool"] is not None, upgrade["crash_guard"] is not None, upgrade["extended_features"] is not None, upgrade["blend"] is not None)
+        if on != (pool, guard, extended, blend):
+            raise ValueError(f"{code} 的开关与登记不符（训练池 / 防线 / 扩展特征 / 双树集成 = {on}，应为 {(pool, guard, extended, blend)}）")
+        if pool and upgrade["train_pool"] != P13_TRAIN_POOL:
+            raise ValueError(f"{code} 的训练池登记 {upgrade['train_pool']} 不是规格书锁定的 {P13_TRAIN_POOL}")
+        if guard and {key: upgrade["crash_guard"][key] for key in P13_CRASH_GUARD} != P13_CRASH_GUARD:
+            raise ValueError(f"{code} 的崩盘防线阈值不是规格书锁定的 {P13_CRASH_GUARD}")
+        if extended and upgrade["extended_features"]["cs_rank_pool"] != "train":
+            raise ValueError(f"{code} 的横截面排名参照池 {upgrade['extended_features']['cs_rank_pool']} 不是登记的 train")
+        if extended and run["feature_importance"] is None:
+            raise ValueError(f"{code} 没有特征重要性（规格书 4.5 要求 P13_F2 / P13_F3 跨折平均 gain 占比）")
+        if [tuple(group["seeds"]) for group in run["ensemble"]["groups"]] != list(P11_LOCKED_GROUPS):
+            raise ValueError(f"{code} 的集成分组与规格书锁定的三组不符")
+        if (run["funding_filter_block"] or {}).get("cap") != P11_FUNDING_CAP:
+            raise ValueError(f"{code} 的资金费过滤阈值不是沿用的 {P11_FUNDING_CAP}")
+        snapshot = yaml.safe_load((root_path / AI_DIR / run["run_id"] / "config_snapshot.yaml").read_text(encoding="utf-8"))["config"]
+        if str(snapshot["data"].get("sealed_from", ""))[:10] != DEV_SEALED_FROM.date().isoformat() or str(snapshot["data"].get("end", ""))[:10] != P13_DEV_END:
+            raise ValueError(f"{run['run_id']} 的配置没有把数据右端封在 {P13_DEV_END}（sealed_from = {DEV_SEALED_FROM.isoformat()}）")
+        if snapshot["data"].get("panel_dir") != "outputs/p13a_dev_panels/panel":
+            raise ValueError(f"{run['run_id']} 的面板目录 {snapshot['data'].get('panel_dir')!r} 不是 data_ext 导出的开发验证面板")
+        thresholds.add((snapshot.get("trading", {}).get("entry_thresh"), snapshot.get("trading", {}).get("exit_thresh")))
+    if len(thresholds) != 1:
+        raise ValueError(f"四场的开仓 / 维持门槛不一致：{sorted(thresholds, key=repr)}")
+    kinds = {code: models[code]["kind"] for code in models}
+    if kinds["P13_BASE"] != kinds["P13_F1"] or kinds["P13_F1"] != kinds["P13_F2"] or models["P13_BASE"]["params"] != models["P13_F2"]["params"]:
+        raise ValueError("P13_BASE / P13_F1 / P13_F2 的模型不是同一个（规格书：前两组只改币池与防线、第三组只加特征）")
+    entry, exit_ = next(iter(thresholds))
+    return {"window": dict(window), "kinds": kinds, "thresholds": {"entry_thresh": entry, "exit_thresh": exit_}}
+
+
+def load_aux_coverage(root: Path) -> dict[str, dict[str, Any]] | None:
+    """本地扩展面板里 5m 微结构各列在每段时代内的非空占比（只读 ``outputs/p13a_dev_panels/aux_panel``；面板不在时返回 None）。
+
+    占比按面板全部 (合约, 小时) 行计算（不看币池与决策时钟），只用来说明缺失从哪里来，不进入任何判定；时代按 :data:`P13_ERAS`
+    的日期闭区间切，三段之外的行不计。
+    """
+    folder = root / P13_AUX_DIR
+    if not folder.exists():
+        return None
+    frame = pl.scan_parquet(str(folder / "**" / "*.parquet")).select("timestamp", *(name for name, _ in P13_AUX_COLUMNS)).collect()
+    if frame.height == 0 or frame["timestamp"].null_count():
+        raise ValueError("扩展面板为空或时间戳有空值，不能统计覆盖率")
+    day = frame["timestamp"].dt.date().cast(pl.Utf8)
+    bounds = [(day >= start) & (day <= end) for _, start, end in P13_ERAS]
+    out: dict[str, dict[str, Any]] = {}
+    for (name, _, _), inside in zip(P13_ERAS, bounds, strict=True):
+        part = frame.filter(inside)
+        out[name] = {
+            "n_rows": int(part.height),
+            **{column: (float(part[column].is_not_null().mean()) if part.height else None) for column, _ in P13_AUX_COLUMNS},
+        }
+    return out
+
+
+def _next_month(month: str) -> str:
+    year, number = int(month[:4]), int(month[5:7])
+    return f"{year + number // 12}-{number % 12 + 1:02d}"
+
+
+def _month_ranges(months: list[str]) -> str:
+    """把连续的月份（``YYYY-MM``）压成区间：``["2023-07", "2023-08", "2023-11"]`` → ``2023-07 ~ 2023-08、2023-11``；空列表记 -。"""
+    spans: list[list[str]] = []
+    for month in sorted(set(months)):
+        if spans and _next_month(spans[-1][1]) == month:
+            spans[-1][1] = month
+        else:
+            spans.append([month, month])
+    return DASH if not spans else "、".join(f"{first} ~ {last}" if first != last else first for first, last in spans)
+
+
+def load_flat_facts(root: Path, model: dict[str, Any], entry_thresh: float) -> dict[str, Any] | None:
+    """一场运行基准档的空仓与早停事实（只读本地明细与入库汇总里的逐折登记；只描述，不进入任何判定；明细缺失返回 None）。
+
+    * 空仓小时占比：``outputs/<run_id>/ledger_base_<seed>.csv`` 里多头与空头持仓数都为 0 的小时；
+    * 没有成交的月份：样本外窗内（按账本时间戳的年月枚举）该月一次成交都没有的月份，分「任一集成组」与「全部集成组」；
+    * 预测整折低于开仓门槛的测试窗：``predictions_<seed>.parquet`` 里单时点去均值后的预测在该折内的最大绝对值 < ``entry_thresh``
+      （任一集成组）；
+    * 早停折：全体成员的最佳提升轮都不超过 :data:`P13_EARLY_STOP_ROUNDS` 的测试窗。
+    """
+    folder = root / DETAILS_DIR / model["run_id"]
+    if not all((folder / pattern.format(seed=seed)).exists() for seed in model["seeds"] for pattern in P13_FLAT_FILES):
+        return None
+    per_seed: dict[str, Any] = {}
+    for seed in model["seeds"]:
+        ledger = pl.read_csv(folder / f"ledger_base_{seed}.csv", columns=["timestamp", "n_long", "n_short"])
+        fills = pl.read_csv(folder / f"fills_base_{seed}.csv", columns=["time"])
+        months = sorted(set(ledger["timestamp"].str.slice(0, 7).to_list()))
+        have = set(fills["time"].str.slice(0, 7).to_list())
+        per_seed[seed] = {
+            "flat_hour_share": float(ledger.filter((pl.col("n_long") == 0) & (pl.col("n_short") == 0)).height) / ledger.height,
+            "no_fill_months": [month for month in months if month not in have],
+        }
+    shares = [block["flat_hour_share"] for block in per_seed.values()]
+    windows = model["fold_windows"]
+
+    def text(k: int) -> str:
+        return f"{windows[k][0][:7]} ~ {windows[k][1][:7]}" if k < len(windows) else f"折 {k}"
+
+    below: set[int] = set()
+    if entry_thresh is not None:
+        for seed in model["seeds"]:
+            frame = pl.read_parquet(folder / f"predictions_{seed}.parquet", columns=["timestamp", "fold", "y_hat"]).with_columns(
+                (pl.col("y_hat") - pl.col("y_hat").mean().over("timestamp")).abs().alias("score")
+            )
+            below.update(int(fold) for fold in frame.group_by("fold").agg(pl.col("score").max()).filter(pl.col("score") < entry_thresh)["fold"].to_list())
+    epochs: dict[int, int] = {}
+    for folds in model["member_best_epoch"].values():
+        for fold in folds:
+            if fold["best_epoch"] is not None:
+                epochs[int(fold["fold"])] = max(epochs.get(int(fold["fold"]), 0), int(fold["best_epoch"]))
+    lists = [set(block["no_fill_months"]) for block in per_seed.values()]
+    return {
+        "seeds": per_seed, "entry_thresh": entry_thresh,
+        "flat_hour_share": {"median": float(np.median(shares)), "min": float(min(shares)), "max": float(max(shares))},
+        "no_fill_months_any": sorted(set().union(*lists)), "no_fill_months_all": sorted(set.intersection(*lists)),
+        "below_entry_folds": [text(k) for k in sorted(below)],
+        "early_stop_folds": [text(k) for k in sorted(epochs) if epochs[k] <= P13_EARLY_STOP_ROUNDS],
+    }
+
+
+def _slice_stats(dates: list[str], returns: list[float] | np.ndarray, start: str, end: str) -> dict[str, Any]:
+    """一段闭区间 ``[start, end]`` 上的日收益统计：天数、复利净收益、年化夏普、区间内日线最大回撤。"""
+    values = np.asarray([value for day, value in zip(dates, returns, strict=True) if start <= day <= end], dtype=float)
+    if not values.size:
+        return {"n_days": 0, "total_return": None, "sharpe": None, "max_drawdown": None}
+    nav = np.concatenate(([1.0], np.cumprod(1.0 + values)))
+    return {
+        "n_days": int(values.size), "total_return": float(nav[-1] - 1.0), "sharpe": float(bt.sharpe_of(values)) if values.size >= 2 else None,
+        "max_drawdown": float(np.min(nav / np.maximum.accumulate(nav) - 1.0)),
+    }
+
+
+def _across_groups(per_group: dict[str, dict[str, Any]], key: str) -> dict[str, Any]:
+    """跨集成组的中位数 [min, max]；任何一组缺失即 None。"""
+    values = [per_group[group][key] for group in sorted(per_group)]
+    if not values or any(value is None for value in values):
+        return {"median": None, "min": None, "max": None}
+    return {"median": float(np.median(values)), "min": float(min(values)), "max": float(max(values))}
+
+
+def p13_slices(model: dict[str, Any], windows: tuple[tuple[str, str, str], ...], tag: str = BASE_TAG) -> dict[str, dict[str, Any]]:
+    """一场运行在若干日期窗口上的逐组统计（基准档日收益）与跨组中位数 [min, max]。"""
+    out: dict[str, dict[str, Any]] = {}
+    for name, start, end in windows:
+        per_group = {group: _slice_stats(*model["series"][tag][group], start, end) for group in model["seeds"]}
+        out[name] = {
+            **{key: _across_groups(per_group, key) for key in ("total_return", "sharpe", "max_drawdown")},
+            "n_days": per_group[model["seeds"][0]]["n_days"], "groups": per_group,
+        }
+    return out
+
+
+def _aligned_rho(left: tuple[list[str], list[float]], right: tuple[list[str], list[float]]) -> tuple[float | None, int, list[str]]:
+    """两组日收益在共同日期上的皮尔逊相关系数、共同天数与共同日期（不足 3 天或任一侧方差为 0 时系数记 None）。"""
+    table = {day: value for day, value in zip(*left, strict=True)}
+    pairs = [(day, table[day], value) for day, value in zip(*right, strict=True) if day in table]
+    if len(pairs) < 3:
+        return None, len(pairs), [day for day, _, _ in pairs]
+    a, b = (np.asarray([pair[k] for pair in pairs], dtype=float) for k in (1, 2))
+    if a.std() == 0.0 or b.std() == 0.0:
+        return None, len(pairs), [day for day, _, _ in pairs]
+    return float(np.corrcoef(a, b)[0, 1]), len(pairs), [day for day, _, _ in pairs]
+
+
+def p13_correlation(models: dict[str, dict[str, Any]], rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """各实验与纯规则 ``T3_ASVOL`` 的日收益相关系数：只在 :data:`P13_RULE_SEGMENT` 这一段重叠窗上算——现役最优纯规则的入库运行从 2023-12-01 起，
+    开发验证窗的前半段没有任何已入库的 ``T3_ASVOL`` 逐日净值（同一套规则在早期历史盲测窗上的单跑是联合层产物，独立 AI 线的隔离锁不允许本模块
+    读它）；每格给逐集成组的 ρ、跨组中位数与 max abs。``rules`` 缺本地逐日净值时整段记 None。"""
+    out: dict[str, Any] = {"segments": {}}
+    for name, series in rules.items():
+        if series is None:
+            out["segments"][name] = None
+            continue
+        per_code = {}
+        for code, model in models.items():
+            per_group = {group: _aligned_rho(model["daily"][group], (series["dates"], series["returns"])) for group in model["seeds"]}
+            rhos = [value for value, _, _ in per_group.values() if value is not None]
+            per_code[code] = {
+                "groups": {group: value for group, (value, _, _) in per_group.items()}, "n_days": max(len(days) for _, _, days in per_group.values()),
+                "window": [per_group[model["seeds"][0]][2][0], per_group[model["seeds"][0]][2][-1]] if per_group[model["seeds"][0]][2] else [],
+                "median": float(np.median(rhos)) if rhos else None, "max_abs": float(max(abs(value) for value in rhos)) if rhos else None,
+            }
+        out["segments"][name] = per_code
+    worst = {
+        code: max(
+            (abs(block[code]["median"]) for block in out["segments"].values() if block and block[code]["median"] is not None), default=None
+        )
+        for code in models
+    }
+    out["max_abs_median"] = worst
+    out["complete"] = all(block is not None for block in out["segments"].values())
+    return out
+
+
+def load_crash_events(root: Path, run: dict[str, Any], tag: str = BASE_TAG) -> dict[str, pl.DataFrame]:
+    """各集成组基准档的逐笔崩盘防线事件（本地 ``crash_guard_events_<组>.csv``），行数与入库汇总的基准档计数交叉核对；没有文件的组不在返回里。"""
+    out: dict[str, pl.DataFrame] = {}
+    for group in run["seeds"]:
+        path = root / DETAILS_DIR / run["run_id"] / f"crash_guard_events_{group}.csv"
+        counts = run["seed_crash"][group][tag]
+        if not path.exists():
+            continue
+        frame = pl.read_csv(path, try_parse_dates=True)
+        if list(frame.columns) != list(bt.CRASH_SCHEMA) or counts is None:
+            raise ValueError(f"{path.as_posix()} 的列与崩盘防线事件表的登记不符")
+        recorded = counts["n_block_open"] + counts["n_degrade_reverse"] + counts["n_cancel_pending"]
+        if frame.height != recorded:
+            raise ValueError(f"{path.as_posix()} 有 {frame.height} 行，与入库汇总基准档的 {recorded} 条事件对不上")
+        out[group] = frame
+    return out
+
+
+def p13_crash_blocks(events: dict[str, pl.DataFrame], start: str, end: str) -> dict[str, Any]:
+    """一段闭区间 ``[start, end]``（按日期）内各组的防线拦截计数（按动作）与跨组合计。"""
+    low = datetime.fromisoformat(start).replace(tzinfo=UTC)
+    high = datetime.fromisoformat(end).replace(tzinfo=UTC) + timedelta(days=1)
+    actions = (bt.BLOCK_OPEN, bt.DEGRADE_REVERSE, bt.CANCEL_PENDING)
+    per_group = {
+        group: {action: int(((part["action"] == action) & (part["timestamp"] >= low) & (part["timestamp"] < high)).sum()) for action in actions}
+        for group, part in events.items()
+    }
+    total = {action: sum(block[action] for block in per_group.values()) for action in actions}
+    return {"groups": per_group, "total": total, "n_events": sum(total.values())}
+
+
+def p13_importance(model: dict[str, Any], *, top: int = 15) -> dict[str, Any] | None:
+    """一场运行的特征重要性 Top-``top``（规格书 4.5：跨折平均 gain 占比）：按全部子模型合在一起的平均占比排序，另记 20 维扩展特征的合计占比。"""
+    block = model["feature_importance"]
+    if not block:
+        return None
+    names, mean = list(block["names"]), list(block["mean"])
+    group_of = {name: label for label, members in P13_FEATURE_GROUPS for name in members}
+    order = sorted(range(len(names)), key=lambda k: -mean[k])[:top]
+    return {
+        "top": [
+            {"rank": rank + 1, "name": names[i], "group": group_of.get(names[i], "原 28 维"), "mean": mean[i],
+             "by_model": {kind: values[i] for kind, values in block["by_model"].items()}}
+            for rank, i in enumerate(order)
+        ],
+        "n_models": block["n_models"], "extended_share": float(sum(mean[i] for i in range(len(names)) if names[i] in group_of)),
+        "top_share": float(sum(mean[i] for i in order)), "n_extended_in_top": sum(names[i] in group_of for i in order),
+    }
+
+
+def p13_trend(base: dict[str, Any], blind_ai: dict[str, Any]) -> dict[str, Any]:
+    """趋势核对（任务书的停止条件之一）：``P13_BASE`` 与同一套 A3 配置在早期历史盲测窗上的账本 ``B_A3`` 在两个日历段上的净收益是否同号。
+
+    事前写进来的核对就是这两个日历段（``consistent`` 只看它们）；返回值另带整个 ``2021-03 ~ 2022-10`` 子区间的一行（``descriptive``，
+    只描述），因为任务书的原文是「在 2021-03 ~ 2022-10 子区间趋势严重背离」。
+    """
+    windows = [*P13_TREND_WINDOWS, P13_TREND_WHOLE]
+    mine, theirs = p13_slices(base, windows), p13_slices(blind_ai, windows)
+    rows = []
+    for k, (name, _, _) in enumerate(windows):
+        left, right = mine[name]["total_return"]["median"], theirs[name]["total_return"]["median"]
+        rows.append({
+            "window": name, "p13_base": left, "b_a3": right, "n_days": mine[name]["n_days"], "n_days_b_a3": theirs[name]["n_days"],
+            "same_sign": (left > 0.0) == (right > 0.0) if left is not None and right is not None else None,
+            "sharpe_p13_base": mine[name]["sharpe"]["median"], "sharpe_b_a3": theirs[name]["sharpe"]["median"], "descriptive": k == len(windows) - 1,
+        })
+    consistent = all(row["same_sign"] for row in rows if not row["descriptive"])
+    return {"windows": rows, "consistent": consistent, "divergent": not consistent, "whole_same_sign": rows[-1]["same_sign"],
+            "max_identity_error": abs(float(base["levels"][base["base_tag"]].get("max_identity_error") or 0.0))}
+
+
+def _median_of(values: list[Any]) -> float | None:
+    picked = [float(value) for value in values if not _blank(value)]
+    return float(np.median(picked)) if picked else None
+
+
+def p13_promotion(
+    models: dict[str, dict[str, Any]], crashes: dict[str, dict[str, Any]], correlation: dict[str, Any], *, gate_1: str = "unknown",
+) -> dict[str, Any]:
+    """规格书第 5 节的 6 项事前登记晋级标准，逐候选判定；全部满足才提名。只用未四舍五入的数值。"""
+    base = models[P13_BASE]
+
+    def sharpe(model: dict[str, Any]) -> float | None:
+        return _median_of([model["seed_levels"][group][BASE_TAG]["sharpe"] for group in model["seeds"]])
+
+    def spread(model: dict[str, Any]) -> float | None:
+        values = [model["seed_levels"][group][BASE_TAG]["sharpe"] for group in model["seeds"]]
+        return max(values) - min(values) if values and not any(_blank(value) for value in values) else None
+
+    def turnover(model: dict[str, Any]) -> float | None:
+        return _median_of([model["seed_turnover_annual"][group][BASE_TAG] for group in model["seeds"]])
+
+    base_sharpe, base_spread, base_turnover = sharpe(base), spread(base), turnover(base)
+    luna = next(name for name, _, _ in P13_CRASHES if name == "LUNA")
+    base_luna = crashes[P13_BASE][luna]["total_return"]["median"]
+    out: dict[str, Any] = {"base": {"sharpe": base_sharpe, "spread": base_spread, "turnover": base_turnover, "luna_return": base_luna}, "candidates": {}}
+    for code in P13_CANDIDATES:
+        model = models[code]
+        value, candidate_spread, candidate_turnover = sharpe(model), spread(model), turnover(model)
+        candidate_luna = crashes[code][luna]["total_return"]["median"]
+        cut = (candidate_luna - base_luna) / -base_luna if base_luna is not None and base_luna < 0.0 and candidate_luna is not None else None
+        gain = None if value is None or base_sharpe is None else value - base_sharpe
+        rho = correlation["max_abs_median"][code]
+        checks = {
+            "sharpe_gain": {"label": "净夏普较 P13_BASE 提升 ≥ +0.15", "value": gain, "threshold": P13_PROMOTION["sharpe_gain"],
+                            "passed": gain is not None and gain >= P13_PROMOTION["sharpe_gain"]},
+            "seed_range": {"label": "种子组夏普极差低于 P13_BASE", "value": candidate_spread, "threshold": base_spread,
+                           "passed": candidate_spread is not None and base_spread is not None and candidate_spread < base_spread},
+            "luna_loss_cut": {"label": "LUNA 切片亏损较 P13_BASE 至少收窄 40%", "value": cut, "threshold": P13_PROMOTION["luna_loss_cut"],
+                              "base": base_luna, "candidate": candidate_luna,
+                              "passed": cut is not None and cut >= P13_PROMOTION["luna_loss_cut"]},
+            "turnover": {"label": "年化换手不超过 1.15 × P13_BASE", "value": candidate_turnover, "ceiling": None if base_turnover is None else base_turnover * P13_PROMOTION["turnover_ratio"],
+                         "passed": candidate_turnover is not None and base_turnover is not None and candidate_turnover <= base_turnover * P13_PROMOTION["turnover_ratio"]},
+            "corr": {"label": "与 T3_ASVOL 日收益相关性 |ρ| ≤ 0.20", "value": rho, "threshold": P13_PROMOTION["abs_corr"],
+                     "passed": correlation["complete"] and rho is not None and rho <= P13_PROMOTION["abs_corr"]},
+            "gate_1": {"label": "反泄露测试与封存红线测试 100% 绿灯", "value": gate_1, "passed": gate_1 == "passed"},
+        }
+        out["candidates"][code] = {"checks": checks, "n_passed": sum(1 for check in checks.values() if check["passed"]),
+                                   "nominated": all(check["passed"] for check in checks.values())}
+    out["nominated"] = [code for code in P13_CANDIDATES if out["candidates"][code]["nominated"]]
+    return out
+
+
+def build_p13_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown", gate_1_note: str = "") -> dict[str, Any]:
+    """只读已入库的汇总，生成阶段十三-A 的横向对比报告（规格书第 4 节的五项诊断 + 第 5 节的晋级判定）；返回 ``{"markdown", "data"}``。
+
+    数据来源：四场运行的入库汇总（日收益序列就在汇总里）；与 ``T3_ASVOL`` 的相关性读它的本地逐日净值（先与入库汇总交叉核对），只在
+    :data:`P13_RULE_SEGMENT` 这一段重叠窗上算；崩盘切片的拦截次数读各候选本地的逐笔防线事件；``P13_BASE`` 的趋势核对读 ``B_A3`` 的入库汇总。
+    不重跑、不重训、不调参；晋级只按规格书第 5 节的原文判定。
+    """
+    if gate_1 not in GATE_1_STATUSES:
+        raise ValueError(f"gate_1 只能是 {GATE_1_STATUSES}，收到 {gate_1!r}")
+    root = Path(root)
+    created = datetime.now(tz=UTC).isoformat()
+    models = {code: load_p13_run(code, run_id, root) for code, run_id in P13_RUNS}
+    facts = check_p13_runs(models, root)
+    window = facts["window"]
+    rule_runs = {run.code: run for run in RULE_RUNS}
+    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
+        raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
+    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
+    rules: dict[str, Any] = {}
+    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
+        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
+    }
+    correlation = p13_correlation(models, rules)
+    eras = {code: p13_slices(model, P13_ERAS) for code, model in models.items()}
+    crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
+    events = {code: load_crash_events(root, models[code]) for code in P13_CANDIDATES}
+    blocks = {code: {name: p13_crash_blocks(events[code], start, end) for name, start, end in P13_CRASHES} for code in P13_CANDIDATES}
+    blind_ai = load_p11_run(*P13_BLIND_AI, root)
+    trend = p13_trend(models[P13_BASE], blind_ai)
+    promotion = p13_promotion(models, crashes, correlation, gate_1=gate_1)
+    aux_coverage = load_aux_coverage(root)
+    flat = {code: load_flat_facts(root, model, facts["thresholds"]["entry_thresh"]) for code, model in models.items()}
+    data: dict[str, Any] = {
+        "created_at": created, "gate_1": gate_1, "gate_1_note": gate_1_note, "window": window, "codes": list(models), "facts": facts,
+        "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
+        "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
+        "runs": {code: _p11_public(model) for code, model in models.items()},
+        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "blind_ai": {key: value for key, value in blind_ai.items() if key not in ("daily", "series")},
+        "eras": eras, "crashes": crashes, "crash_blocks": blocks, "correlation": correlation,
+        "importance": {code: p13_importance(models[code]) for code in ("P13_F2", "P13_F3")},
+        "trend": trend, "promotion": promotion, "aux_coverage": aux_coverage, "flat": flat,
+        "thresholds": {"promotion": P13_PROMOTION, "crash_guard": P13_CRASH_GUARD, "train_pool": P13_TRAIN_POOL,
+                       "ensemble_groups": [list(group) for group in P11_LOCKED_GROUPS], "funding_cap": P11_FUNDING_CAP},
+    }
+    nominated = promotion["nominated"]
+    header = [
+        "# 阶段十三-A · 独立 AI 线特征、币池与风控升级：P13_BASE / P13_F1 / P13_F2 / P13_F3 横向对比", "",
+        f"- 窗口性质：{data['window_note']}",
+        f"- 样本外窗口：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_folds']} 折滚动训练）；"
+        f"四场同为 3 组不重叠 3 种子 [42, 1042, 2042] / [1024, 2024, 3024] / [2026, 3026, 4026] 的集成，每格是跨组中位数 [min, max]。",
+        f"- 生成时间：{created}",
+        f"- Gate 1（工程与因果硬门槛）：{_gate_text(gate_1, gate_1_note)}",
+        "- 数据来源：四场取自已入库的运行汇总 `reports/indep_ai/<run_id>/summary.json`（日收益序列就在汇总里）。与 `T3_ASVOL` 的日收益"
+        "相关性读它的本地逐日净值 `outputs/p9_ctrl_t3_acct_svol/daily_nav.csv`（读前与入库汇总交叉核对），只在两者的重叠窗"
+        f"（{_p13_rule_window(correlation)}）上计算；崩盘切片的拦截次数读各候选本地的逐笔崩盘防线事件。本报告不重跑、不重训、不调参。",
+        f"- 晋级判定（规格书第 5 节，六项须同时满足）：{'提名 ' + '、'.join(f'`{code}`' for code in nominated) + ' 作为 Phase 14 一次性解封盲测的候选冠军' if nominated else '**没有任何候选满足全部六项，不提名**'}"
+        + ("；逐候选通过项数：" + "、".join(f"`{code}` {promotion['candidates'][code]['n_passed']} / 6" for code in P13_CANDIDATES) if nominated else "。"),
+        f"- 趋势核对（任务书的停止条件）：`P13_BASE` 与盲测窗上的 `B_A3` 在两个日历段上{'净收益同号，没有趋势背离' if trend['consistent'] else '**净收益异号，出现趋势背离（停止条件触发，请研发团队裁定）**'}"
+        f"（整个 2021-03 ~ 2022-10 子区间两者{'同号' if trend['whole_same_sign'] else '也异号'}）。",
+    ]
+    return {"markdown": p13_markdown(data, header), "data": data}
+
+
+P13_ACTIONS = ((bt.BLOCK_OPEN, "拦截新开多"), (bt.DEGRADE_REVERSE, "反手降级"), (bt.CANCEL_PENDING, "撤销顺延指令"))  # (动作, 表头)
+
+
+def _p13_rule_window(correlation: dict[str, Any]) -> str:
+    """相关性实际用到的重叠窗（共同日期的首尾；本地规则明细缺失时如实说明）。"""
+    block = correlation["segments"][P13_RULE_SEGMENT]
+    spans = [item["window"] for item in block.values()] if block else []
+    return f"{spans[0][0]} ~ {spans[0][-1]}" if spans and spans[0] else "无法确定：T3_ASVOL 的本地逐日净值缺失"
+
+
+def _p13_main_sections(data: dict[str, Any]) -> list[Block]:
+    two = lambda value: fmt(value, 2)  # noqa: E731
+    rows = []
+    for code in data["codes"]:
+        run = data["runs"][code]
+        cells = []
+        for tag, _ in LEVELS:
+            values = [run["seed_levels"][group][tag]["sharpe"] for group in run["seeds"]]
+            cells.append(_median_text(values, two))
+        base = [run["seed_levels"][group][BASE_TAG]["sharpe"] for group in run["seeds"]]
+        rows.append([code, *cells, fmt(max(base) - min(base), 2), _median_text([run["seed_levels"][group][BASE_TAG]["max_drawdown"] for group in run["seeds"]], lambda v: pct(v)),
+                     _median_text([run["seed_levels"][group][BASE_TAG]["ann_return"] for group in run["seeds"]], lambda v: pct(v)),
+                     _median_text([run["seed_turnover_annual"][group][BASE_TAG] for group in run["seeds"]], lambda v: fmt(v, 1)),
+                     _median_text([_fee_drag(run, group) for group in run["seeds"]], lambda v: pct(v)),
+                     _median_text([run["seed_ic"][group]["mean_rank_ic"] for group in run["seeds"]], lambda v: fmt(v, 4)),
+                     _median_text([run["seed_ic"][group]["icir"] for group in run["seeds"]], lambda v: fmt(v, 3))])
+    header = ["实验", *(f"净夏普 · {LEVEL_LABELS[tag]}" for tag, _ in LEVELS), "夏普极差（max − min）", "日线 MDD", "年化收益", "年化换手（单边）", "手续费拖拽 / 年",
+              "RankIC", "ICIR"]
+    note = ("每格是 3 个集成组的中位数 [min, max]（极差 / RankIC / ICIR 只记中位数）。除「净夏普 · 各档」外的各列都在 0.08% 基准档上；"
+            "年化换手 = 月度单边换手 × 12；手续费拖拽 / 年 = 基准档手续费合计 ÷ 年数（净值单位）。净夏普在日权益序列上按 365 天年化，"
+            "各档均已扣除真实资金费率。")
+    return [("1. 21 折全窗总表（2021-03 ~ 2026-05）", note, header, rows)]
+
+
+def _median_text(values: list[Any], render) -> str:
+    """跨组 ``中位 [min, max]``；任何一组缺失记 -。"""
+    picked = [float(value) for value in values if not _blank(value)]
+    return f"{render(float(np.median(picked)))} [{render(min(picked))}, {render(max(picked))}]" if len(picked) == len(values) and picked else DASH
+
+
+def _fee_drag(run: dict[str, Any], group: str) -> float | None:
+    """基准档手续费合计摊到每年（净值单位）。"""
+    fees = run["seed_fees"][group][BASE_TAG]
+    return None if _blank(fees) else float(fees) / (int(run["window"]["n_days"]) / 365.0)
+
+
+def _p13_era_sections(data: dict[str, Any]) -> list[Block]:
+    rows = []
+    for name, start, end in P13_ERAS:
+        for code in data["codes"]:
+            block = data["eras"][code][name]
+            rows.append([name, code, start, end, str(block["n_days"]), span(block["total_return"], lambda v: pct(v)), span(block["sharpe"], lambda v: fmt(v, 2)),
+                         span(block["max_drawdown"], lambda v: pct(v))])
+    return [(
+        "2. 三段时代稳定性拆解（0.08% 基准档）",
+        "每格是 3 个集成组的中位数 [min, max]；切片收益 = 切片内日收益复利，夏普与日线 MDD 都只在切片内计算（切片首日的净值记 1）。",
+        ["时代", "实验", "起", "止", "天数", "切片净收益", "切片净夏普", "切片日线 MDD"], rows,
+    )]
+
+
+def _p13_crash_sections(data: dict[str, Any]) -> list[Block]:
+    rows = []
+    for name, start, end in P13_CRASHES:
+        for code in data["codes"]:
+            block = data["crashes"][code][name]
+            counts = data["crash_blocks"].get(code, {}).get(name)
+            cells = [str(counts["total"][key]) if counts else DASH for key, _ in P13_ACTIONS]
+            rows.append([name, start, end, code, str(block["n_days"]), span(block["total_return"], lambda v: pct(v)),
+                         span(block["max_drawdown"], lambda v: pct(v)), *cells])
+    note = ("切片按规格书 4.3 的日期闭区间；每格是 3 个集成组的中位数 [min, max]。拦截次数 = 切片内三组合计的逐笔防线事件"
+            "（基准档；`P13_BASE` 没有开防线，记 -）。")
+    return [("3. 三大历史崩盘切片（0.08% 基准档）与崩盘防线拦截", note,
+                  ["切片", "起", "止", "实验", "天数", "切片净收益", "切片日线最大回撤", *(label for _, label in P13_ACTIONS)], rows)]
+
+
+def _p13_corr_section(data: dict[str, Any]) -> list[Block]:
+    rows = []
+    name = f"{P13_RULE_SEGMENT}（{_p13_rule_window(data['correlation'])}）"
+    block = data["correlation"]["segments"].get(P13_RULE_SEGMENT)
+    for code in data["codes"]:
+        if not block:
+            rows.append([name, code, DASH, DASH, DASH, DASH])
+            continue
+        item = block[code]
+        rows.append([name, code, str(item["n_days"]), _median_text([item["groups"][group] for group in data["runs"][code]["seeds"]], lambda v: _signed(v, _two)),
+                     fmt(item["median"], 3), fmt(item["max_abs"], 3)])
+    note = ("日收益的皮尔逊相关系数：每格是 3 个集成组的中位数 [min, max]。只在四场与 `T3_ASVOL` 的重叠窗上计算——现役最优纯规则的入库运行"
+            "从 2023-12-01 起，开发验证窗的前半段（2021-03 ~ 2023-11）没有任何已入库的 `T3_ASVOL` 逐日净值，所以规格书写的「在 21 折开发窗上"
+            "计算」只做到了后段——**口径说明，请研发团队确认**。同一套规则在早期历史盲测窗上的单跑是联合层产物，独立 AI 线的隔离锁不允许本模块"
+            "读它，所以没有拿它充当早段的参照。晋级标准第 5 项就取这一段的 abs(中位 ρ)。")
+    return [("4. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+
+
+def _p13_importance_sections(data: dict[str, Any]) -> list[Block]:
+    blocks = []
+    for code in ("P13_F2", "P13_F3"):
+        item = data["importance"][code]
+        if item is None:
+            continue
+        kinds = list(item["top"][0]["by_model"]) if item["top"] else []
+        rows = [
+            [str(row["rank"]), f"`{row['name']}`", row["group"], pct(row["mean"]), *(pct(row["by_model"][kind]) for kind in kinds)]
+            for row in item["top"]
+        ]
+        blocks.append((
+            f"5. 特征重要性 Top-15 · {code}（跨子模型、种子与折的平均 gain 占比）",
+            f"占比平均覆盖 {'、'.join(f'{kind} {n} 个' for kind, n in item['n_models'].items())} (子模型, 种子, 折)；Top-15 合计 {pct(item['top_share'])}，其中 20 维扩展特征 "
+            f"{item['n_extended_in_top']} 个；全部 20 维扩展特征的合计占比 {pct(item['extended_share'])}。LightGBM 是分裂增益占比；"
+            "CatBoost 没有 gain 接口，取它自己的 `PredictionValuesChange` 占比（两者来源不同，跨子模型的平均只作定性参考）；"
+            "缺失原样留 NaN 的特征（BTC 窗口不合格 / 扩展面板没有记录）占比天然偏低。",
+            ["排名", "特征", "维度组", "平均占比", *(f"{kind} 占比" for kind in kinds)], rows,
+        ))
+    return blocks
+
+
+def _p13_trend_section(data: dict[str, Any]) -> list[Block]:
+    trend = data["trend"]
+    rows = [
+        [row["window"], str(row["n_days"]), pct(row["p13_base"]), pct(row["b_a3"]), fmt(row["sharpe_p13_base"], 2), fmt(row["sharpe_b_a3"], 2),
+         "同号" if row["same_sign"] else "异号"]
+        for row in trend["windows"]
+    ]
+    note = (
+        "`B_A3` 是同一套 A3 配置在早期历史盲测窗（2021-02 ~ 2022-10）上训练并回放的账本，`P13_BASE` 在这里是在 21 折开发窗上滚动训练的账本；"
+        "两者训练集不同，只核对净收益的方向是否一致（每格是 3 个集成组的中位数）。事前写进对比模块的核对是前两个日历段都同号；最后一行是任务书"
+        f"字面的整个 2021-03 ~ 2022-10 子区间，只描述。`P13_BASE` 的账务恒等式误差最大 {trend['max_identity_error']:.1e}（任务书：> 1e-10 才算），"
+        "反泄露与封存测试的结论见 Gate 1。"
+    )
+    if trend["divergent"]:
+        note += (
+            "两个日历段里有净收益异号：按事前的核对记作趋势背离（停止条件触发）。任务书的原文是「趋势严重背离（排除起点差 1 个月的合理差异后，"
+            "如账本核算误差 > 1e-10 或因果泄露测试失败）」，而整个子区间两者" + ("同号" if trend["whole_same_sign"] else "也异号")
+            + "——是否构成「严重背离」，请研发团队裁定。"
+        )
+    return [("6. P13_BASE 对盲测窗 B_A3 的趋势核对（任务书的停止条件）", note,
+             ["日历段", "天数", "P13_BASE 净收益", "B_A3 净收益", "P13_BASE 夏普", "B_A3 夏普", "方向"], rows)]
+
+
+def _p13_mark(ok: bool | None) -> str:  # 与裁决 2 的 _mark（达成 / 未达成）不同名：同名会把阶段十 / 十一的入库对比改掉
+    return {True: "✓", False: "✗", None: "-"}[ok]
+
+
+def _p13_verdict_sections(data: dict[str, Any]) -> list[Block]:
+    promotion, base = data["promotion"], data["promotion"]["base"]
+    rows = []
+    for code in P13_CANDIDATES:
+        item = promotion["candidates"][code]
+        rows.append([code, f"{item['n_passed']} / 6", "**提名**" if item["nominated"] else "不提名"])
+    checks = [
+        ["1", "净夏普较 P13_BASE 提升 ≥ +0.15", "sharpe_gain"],
+        ["2", "种子组夏普极差低于 P13_BASE", "seed_range"],
+        ["3", "LUNA 切片亏损较 P13_BASE 至少收窄 40%", "luna_loss_cut"],
+        ["4", "年化换手不超过 1.15 × P13_BASE", "turnover"],
+        ["5", "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20", "corr"],
+        ["6", "全部反泄露测试与封存红线测试 100% 绿灯（Gate 1）", "gate_1"],
+    ]
+    detail = []
+    for number, label, key in checks:
+        cells = []
+        for code in P13_CANDIDATES:
+            check = promotion["candidates"][code]["checks"][key]
+            value = check["value"]
+            if key == "gate_1":
+                text = GATE_1_LABELS.get(str(value), str(value))
+            elif key == "luna_loss_cut":
+                text = DASH if value is None else f"减亏 {pct(value)}"
+            elif key in ("sharpe_gain", "seed_range", "corr"):
+                text = fmt(value, 3)
+            else:
+                text = fmt(value, 1)
+            cells.append(f"{_p13_mark(check['passed'])} {text}")
+        detail.append([number, label, *cells])
+    base_cells = (
+        f"P13_BASE：0.08% 档中位净夏普 {fmt(base['sharpe'], 3)}、夏普极差 {fmt(base['spread'], 3)}、年化换手 {fmt(base['turnover'], 1)}、"
+        f"LUNA 切片净收益 {pct(base['luna_return'])}"
+    )
+    return [
+        ("7. 事前登记晋级判定（规格书第 5 节）", "六项须同时满足才提名；判定只用未四舍五入的入库数值。" + base_cells + "。", ["候选", "通过项数", "结论"], rows),
+        (
+            "7b. 逐项判定",
+            "第 3 项：减亏比例 = (候选切片净收益 − P13_BASE 切片净收益) ÷ abs(P13_BASE 切片净收益)；P13_BASE 在 LUNA 切片没有亏损时"
+            "该项无法判定、按不通过处理。第 5 项只在四场与 T3_ASVOL 的重叠窗上计算（本地规则明细缺失时同样无法判定）。第 6 项取调用方"
+            "如实告知的 Gate 1 结论。", ["项", "标准", *P13_CANDIDATES], detail,
+        ),
+    ]
+
+
+def p13_markdown(data: dict[str, Any], header: list[str]) -> str:
+    lines = list(header)
+    blocks = _p13_main_sections(data) + _p13_era_sections(data) + _p13_crash_sections(data) + _p13_corr_section(data) + _p13_importance_sections(data)
+    blocks += _p13_trend_section(data) + _p13_verdict_sections(data) + [_p13_coverage_section(data), _p13_flat_section(data), _p13_note_section(data)]
+    for title, note, table_header, rows in blocks:
+        lines += ["", f"## {title}", ""]
+        if note:
+            lines += [note, ""]
+        lines.append(md_table(table_header, rows))
+    lines.append("")
+    return _NEGATIVE_ZERO.sub("0.00", "\n".join(lines))
+
+
+def _p13_coverage_section(data: dict[str, Any]) -> Block:
+    coverage, columns = data["aux_coverage"], [name for name, _ in P13_AUX_COLUMNS]
+    if coverage is None:
+        rows: list[list[str]] = []
+        note = f"本地扩展面板 `{P13_AUX_DIR}` 不在，无法统计 5m 微结构列的覆盖。"
+    else:
+        rows = [
+            [name, fmt(block["n_rows"], 0), *(DASH if block[column] is None else pct(block[column]) for column in columns)]
+            for name, block in coverage.items()
+        ]
+        first = coverage[P13_ERAS[0][0]]
+        sparse = [(column, first[column] or 0.0) for column in columns if (first[column] or 0.0) < P13_AUX_SPARSE]
+        note = (
+            "按面板全部 (合约, 小时) 行计算（不看币池与决策时钟），只用来说明缺失从哪里来，不进入任何判定：这些列来自 Binance 的 5m metrics "
+            "归档，更早的月份没有记录；缺失原样留 NaN 交给树模型，没有记录的月份里对应的扩展特征不起作用。第一段时代里非空占比不足 "
+            + pct(P13_AUX_SPARSE) + " 的列：" + ("、".join(f"`{column}`（{pct(share)}）" for column, share in sparse) if sparse else "无")
+            + "——比较三段时代时要把这一点考虑进去。**口径说明，请研发团队确认**。"
+        )
+    return (
+        "8. 5m 微结构特征的覆盖（扩展面板各时代内的非空占比）", note,
+        ["时代", "面板行数", *(f"`{column}` → {feature}" for column, feature in P13_AUX_COLUMNS)], rows,
+    )
+
+
+def _p13_flat_section(data: dict[str, Any]) -> Block:
+    rows = []
+    for code in data["codes"]:
+        facts = data["flat"].get(code)
+        if facts is None:
+            rows.append([code, DASH, DASH, DASH, DASH, DASH])
+            continue
+        share = facts["flat_hour_share"]
+        rows.append([
+            code, f"{pct(share['median'])} [{pct(share['min'])}, {pct(share['max'])}]", _month_ranges(facts["no_fill_months_any"]),
+            _month_ranges(facts["no_fill_months_all"]), "、".join(facts["below_entry_folds"]) or DASH, "、".join(facts["early_stop_folds"]) or DASH,
+        ])
+    return (
+        "8b. 空仓月份与早停折（基准档；只描述，不进入任何判定）",
+        "空仓小时 = 本地逐小时账本里多头与空头持仓数都为 0 的小时；没有成交的月份 = 样本外窗内该月一次成交都没有。预测整折低于开仓门槛 = "
+        "本地样本外预测在某一折内单时点去均值后的最大绝对值小于开仓 / 反手门槛（状态机不开新仓，旧仓随后按维持门槛离场）；早停折 = 全体成员"
+        f"的最佳提升轮都不超过 {P13_EARLY_STOP_ROUNDS}。早停后只剩很少提升轮的折里预测幅度塌到门槛以下，AI 腿会整月空仓——全窗的净夏普、换手与"
+        "种子组夏普极差都要连同这段空仓一起读。本地明细缺失的场记 -。",
+        ["实验", "空仓小时占比（跨组中位 [min, max]）", "任一集成组没有成交的月份", "全部集成组都没有成交的月份", "预测整折低于开仓门槛的测试窗",
+         "早停折的测试窗"], rows,
+    )
+
+
+def _p13_note_section(data: dict[str, Any]) -> Block:
+    rows = [
+        ["窗口性质", data["window_note"]],
+        ["与 T3_ASVOL 的相关性", "没有一份贯穿 21 折开发窗的 T3_ASVOL 逐日净值（入库运行从 2023-12-01 起），相关性只在它与四场运行的重叠窗"
+         "（2023-12 ~ 2026-05）上计算；开发验证窗的前半段没有参照——**口径说明，请研发团队确认**。同一套规则在早期历史盲测窗上的单跑是联合层"
+         "产物，独立 AI 线的隔离锁不允许本模块读它，所以没有拿它充当早段的参照。"],
+        ["横截面排名的参照池", "P13_F2 / P13_F3 登记为 `train`：排名特征在样本表于决策时点的全部行（训练池 Top-50）内计算；规格书只写「当期活跃池内」，"
+         "另一种读法是只在 Top-20 交易池内排名（开关 `window.cs_rank_pool: trade`，默认关闭）——**口径说明，请研发团队确认**。"],
+        ["排序高斯标签的折内尺度", "「折内 fit 段标签横截面标准差中位数」读作原始 24H 标签的横截面样本标准差（ddof=1）在各决策时点上的中位数，乘在无量纲的 Z 值上——"
+         "**口径说明，请研发团队确认**。"],
+        ["CatBoost 的 gain 占比", "CatBoost 没有 gain 接口，取 `PredictionValuesChange` 的占比代替；与 LightGBM 的分裂增益来源不同。"],
+        ["崩盘防线的撤销顺延指令", "锁定的 24H 决策 + 24h 缺线作废下，顺延的建腿指令活不到下一个决策点，`cancel_pending` 分支实际不触发（测试在放宽缺线作废的场景里覆盖了它）。"],
+    ]
+    return ("9. 口径说明", "", ["项目", "说明"], rows)
+
 __all__ = [
     "AI_OUT_DIR", "AI_RUNS", "RULE_OUT_DIR", "RULE_RUNS", "align_series", "block_bootstrap", "build_comparison", "config_diff", "correlation_matrix",
     "load_ai_run", "load_rule_run", "next_step", "rule_markdown", "rule_quad", "t3_context", "verdict_capacity", "verdict_n2_expansion",
@@ -3318,6 +4045,12 @@ __all__ = [
     "median_fold_seconds", "median_sharpe_interval", "p11_buckets", "p11_complementarity", "p11_conclusions",
     "p11_dispersion", "p11_ensemble_verdict", "p11_funding_verdict", "p11_markdown", "p11_pairs", "p11_reconciliation",
     "peak_gpu_mb", "phase_summary", "signal_funnel", "training_seconds", "verdict_n3_capacity",
+    # 阶段十三-A 特征、币池与风控升级
+    "P13_BASE", "P13_CANDIDATES", "P13_CRASHES", "P13_CRASH_GUARD", "P13_DEV_END", "P13_DEV_START", "P13_ERAS",
+    "P13_FEATURE_GROUPS", "P13_N_FOLDS", "P13_OUT_DIR", "P13_PROMOTION", "P13_RUNS", "P13_RULE_ANCHOR",
+    "P13_RULE_RUN", "P13_RULE_SEGMENT", "P13_BLIND_AI", "P13_AUX_COLUMNS", "P13_AUX_DIR", "P13_TRAIN_POOL", "P13_TREND_WINDOWS", "build_p13_comparison", "check_p13_runs",
+    "load_aux_coverage", "load_crash_events", "load_flat_facts", "load_p13_run", "p13_correlation", "p13_crash_blocks", "p13_importance", "p13_markdown",
+    "p13_promotion", "p13_slices", "p13_trend",
 ]
 
 

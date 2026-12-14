@@ -69,6 +69,9 @@ class UniverseParams:
     missing_window_bars: int = 168
     max_missing_ratio: float = 0.05
     stablecoin_bases: frozenset[str] = frozenset(DEFAULT_STABLECOIN_BASES)
+    # ---- 阶段十三-A：训练 / 交易币池解耦（默认关闭 = 都为 None，训练池就是交易池；docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 1）----
+    train_top_n: int | None = None  # 训练池的 Top-N（拟合 / 验证段的样本按它铺）
+    train_min_adv_usd: float | None = None  # 训练池的 ADV 门槛（必须 <= min_adv_usd，训练池才是交易池的超集）
 
     def __post_init__(self) -> None:
         if min(self.min_list_bars, self.adv_window_bars, self.missing_window_bars, self.top_n) < 1:
@@ -77,6 +80,10 @@ class UniverseParams:
             raise ValueError("min_adv_usd 必须 > 0")
         if not 0.0 <= self.max_missing_ratio <= 1.0:
             raise ValueError("max_missing_ratio 必须在 [0, 1] 内")
+        if (self.train_top_n is None) != (self.train_min_adv_usd is None):
+            raise ValueError("train_top_n 与 train_min_adv_usd 必须同时给出（训练 / 交易币池解耦）或同时缺省")
+        if self.train_top_n is not None and (self.train_top_n < self.top_n or not 0 < self.train_min_adv_usd <= self.min_adv_usd):
+            raise ValueError("训练池必须是交易池的超集：需要 train_top_n >= top_n 且 0 < train_min_adv_usd <= min_adv_usd")
 
 
 # --------------------------------------------------------------------------------------

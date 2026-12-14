@@ -33,7 +33,16 @@ from .dataset import FoldFit, TableScaler
 from .models_tcn import huber_loss
 
 RIDGE, LGBM, CATBOOST = "ridge", "lgbm", "catboost"
+BLEND = "lgbm_catboost_blend"  # 阶段十三-A：LightGBM 与 CatBoost 的异构双树集成（不是一个可拟合的模型，是两个子模型的等权合成）
 TREE_MODELS: tuple[str, ...] = (RIDGE, LGBM, CATBOOST)
+
+
+@dataclass(frozen=True)
+class BlendParams:
+    """双树集成（docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 3）：LightGBM 与 CatBoost 各自沿用 B2 / B3 的锁定超参。"""
+
+    lgbm: LgbmParams
+    catboost: CatBoostParams
 
 
 @dataclass(frozen=True)
@@ -166,7 +175,24 @@ def fit_predict_catboost(
     return FoldFit(pred_test=prediction, info=info, model=model if return_model else None)
 
 
+def gain_share(model: Any, kind: str) -> np.ndarray:
+    """拟合后的树模型各特征的 gain 占比（只读诊断，阶段十三-A 的特征重要性 Top-15 用）。
+
+    LightGBM 取 ``feature_importance(importance_type="gain")``；CatBoost 没有按 gain 分解的接口，取它自己的默认重要性
+    ``get_feature_importance(type="PredictionValuesChange")``（各特征对预测值的平均改变量，与训练、预测无关）后同样归一成占比。
+    口径说明：两个子模型的占比来源不同（LightGBM 是分裂增益，CatBoost 是预测值改变量），跨子模型合并的平均只作定性参考。
+    """
+    if kind == LGBM:
+        gain = np.asarray(model.booster_.feature_importance(importance_type="gain"), dtype=np.float64)
+    elif kind == CATBOOST:
+        gain = np.asarray(model.get_feature_importance(type="PredictionValuesChange"), dtype=np.float64)
+    else:
+        raise ValueError(f"gain 占比只对 LightGBM / CatBoost 有定义，得到 {kind!r}")
+    total = float(gain.sum())
+    return gain / total if total > 0.0 else np.full(gain.shape, np.nan)
+
+
 __all__ = [
-    "CATBOOST", "LGBM", "RIDGE", "TREE_MODELS", "CatBoostParams", "LgbmParams", "RidgeParams", "fit_predict_catboost",
-    "fit_predict_lgbm", "fit_predict_ridge",
+    "BLEND", "CATBOOST", "LGBM", "RIDGE", "TREE_MODELS", "BlendParams", "CatBoostParams", "LgbmParams", "RidgeParams", "fit_predict_catboost",
+    "fit_predict_lgbm", "fit_predict_ridge", "gain_share",
 ]

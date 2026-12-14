@@ -328,6 +328,27 @@ def _signed(value: float) -> str:
     return f"{value:+.4f}"
 
 
+_BLEND_NAMES = {"lgbm": "LightGBM", "catboost": "CatBoost"}  # 阶段十三-A 双树集成的子模型显示名（成员键 ``<子模型>:<种子>`` 的前缀）
+
+
+def _member_seeds(group: dict[str, Any]) -> str:
+    """集成组的成员一栏：单模型集成只列种子；双树集成的成员带 ``model`` 键，按子模型分别列（LightGBM 42 / 7 ; CatBoost 42 / 7）。"""
+    members = group["members"]
+    if not any("model" in member for member in members):
+        return " / ".join(str(member["seed"]) for member in members)
+    parts = []
+    for kind in dict.fromkeys(member["model"] for member in members):
+        seeds = " / ".join(str(member["seed"]) for member in members if member["model"] == kind)
+        parts.append(f"{_BLEND_NAMES[kind]} {seeds}")
+    return " ; ".join(parts)
+
+
+def _trained_label(group: str, key: str) -> str:
+    """训练诊断一栏的对象名：``集成组 · 种子``，双树集成的成员键带子模型前缀（``集成组 · LightGBM 42``）。"""
+    kind, _, seed = key.partition(":")
+    return f"{group} · {_BLEND_NAMES[kind]} {seed}" if seed else f"{group} · {key}"
+
+
 def _count(values: list[Any]) -> str:
     """整数计数：各重复单元相同时只写一个数，否则写最小 ~ 最大。"""
     known = sorted({int(value) for value in values})
@@ -390,6 +411,30 @@ def _phase11_sections(summary: dict[str, Any], unit: str, count: int) -> list[Se
             "各分量在同一个重复单元内可加（价格 + 资金费 − 手续费 + 期末浮动 = 净损益），表里的中位数跨重复单元取、未必可加。"
             + ("" if tested else "全期没有任何一条指令越过阈值，过滤未被有效检验；按规格书不得事后下调阈值重跑。"),
         ))
+    guards = [level.get("crash_guard") for level in levels]
+    if any(guards):  # 阶段十三-A 的崩盘防线（trading.crash_guard 开启）：逐笔拦截计数与受影响名义（只描述，不参与任何裁决）
+        guard = (summary.get("upgrade") or {}).get("crash_guard") or {}
+
+        def guard_row(label: str, key: str, render) -> tuple[str, str]:
+            return (label, _spread([block.get(key) if block else None for block in guards], render))
+
+        sections.append(Section(
+            f"崩盘防线触发统计（基准成本档；每格：{spread}）",
+            ("项目", "取值"), (
+                guard_row("新开多被拦截的次数", "n_block_open", lambda v: fmt(v, 0)),
+                guard_row("反手做多降级为只平旧仓的次数", "n_degrade_reverse", lambda v: fmt(v, 0)),
+                guard_row("撤销顺延做多指令的次数", "n_cancel_pending", lambda v: fmt(v, 0)),
+                guard_row("其中命中「24h 收益率」条件的次数", "n_hit_drop", lambda v: fmt(v, 0)),
+                guard_row("其中命中「相对 72h 高点回撤」条件的次数", "n_hit_drawdown", lambda v: fmt(v, 0)),
+                guard_row("其中命中「标记价对指数价偏离」条件的次数", "n_hit_depeg", lambda v: fmt(v, 0)),
+                guard_row("受影响名义（初始净值单位）", "affected_notional", lambda v: fmt(v, 4)),
+            ),
+            note=f"只用决策时点之前已闭合的 {guard.get('window_hours', 72)}h 窗口：24h 收益率 ≤ {guard.get('drop_24h', 0):.0%}、相对 72h 高点回撤 ≤ "
+                 f"{guard.get('drawdown_72h', 0):.0%}、或标记价对指数价的偏离 ≥ {guard.get('depeg', 0):.0%}，任一触发即拦下该标的新方向为做多的开仓"
+                 "（保持空仓），反手做多降级为只平旧仓，未成交的做多建腿指令撤销；空头开仓与已有多仓的退出不经过这道防线。命中次数按条件分别计"
+                 "（同一条指令可命中多个条件）；阈值在全部成本档上相同。逐笔事件（时间、合约、动作、触发时的跌幅 / 回撤 / 偏离）随明细落盘"
+                 "（`crash_guard_events_<集成组>.csv`），三大崩盘切片里的拦截见横向对比。",
+        ))
     holders = [level["funding_buckets"] for level in levels if "funding_buckets" in level]
     if holders:
 
@@ -440,15 +485,19 @@ def _phase11_sections(summary: dict[str, Any], unit: str, count: int) -> list[Se
         for group in summary["ensemble"]["groups"]:
             run = runs[group["id"]]
             rows.append((
-                group["id"], " / ".join(str(m["seed"]) for m in group["members"]),
+                group["id"], _member_seeds(group),
                 _spread([m["rank_ic"] for m in group["members"]], lambda v: fmt(v, 4)), fmt(run["diagnostics"]["global"]["rank_ic"]["mean_rank_ic"], 4),
                 " / ".join(sorted({m["source"] or "本场训练" for m in group["members"]})),
             ))
+        blend = bool(summary.get("upgrade", {}).get("blend"))  # 阶段十三-A 双树集成：两个子模型各自等权平均、去均值后 50% + 50% 合成
         sections.append(Section(
-            "集成组（原始预测等权平均后再做横截面去均值与状态机；每组一条账本）",
-            ("集成组", "成员种子", "成员 RankIC 中位 [min, max]", "集成 RankIC", "预测来源"), tuple(rows),
-            note="成员 RankIC = 各成员种子单独的样本外 RankIC；集成 RankIC = 等权平均后的预测在同一批样本外截面上的 RankIC。"
-            "集成重复组的计分与原始单模型的 3 种子计分分开列出，不替换原计分。",
+            "集成组（两个子模型各自的原始预测等权平均后先在决策时点内去均值、再 50% + 50% 合成，然后做状态机；每组一条账本）" if blend
+            else "集成组（原始预测等权平均后再做横截面去均值与状态机；每组一条账本）",
+            ("集成组", "成员（子模型 种子）" if blend else "成员种子", "成员 RankIC 中位 [min, max]", "集成 RankIC", "预测来源"), tuple(rows),
+            note=("成员 RankIC = 各子模型各成员种子单独的样本外 RankIC（两个子模型的全部成员合在一起取中位与区间）；"
+                  "集成 RankIC = 合成后的预测在同一批样本外截面上的 RankIC。" if blend else
+                  "成员 RankIC = 各成员种子单独的样本外 RankIC；集成 RankIC = 等权平均后的预测在同一批样本外截面上的 RankIC。")
+            + "集成重复组的计分与原始单模型的 3 种子计分分开列出，不替换原计分。",
         ))
     if appendix := summary.get("flat_window_replay"):
         rows = tuple(
@@ -581,7 +630,7 @@ def _fold_sections(summary: dict[str, Any]) -> list[Section]:
     # 训练诊断的对象：单模型运行是全部种子；集成运行是各组的全部成员种子
     trained = [(str(that), runs[str(that)]["training"]["folds"]) for that in summary["seeds"]]
     if ensemble:
-        trained = [(f"{g['id']} · {that}", folds) for g in ensemble["groups"] for that, folds in runs[g["id"]]["training"]["members"].items()]
+        trained = [(_trained_label(g["id"], that), folds) for g in ensemble["groups"] for that, folds in runs[g["id"]]["training"]["members"].items()]
     losses = any("train_loss" in row for _, folds in trained for row in folds)  # 阶段十一只读诊断：TCN 另记最佳轮上的训练损失
     training = {} if ensemble else {row["fold"]: row for row in runs[str(seed)]["training"]["folds"]}  # 集成组没有自己的训练折
     lead = ("折", "集成组 · 折")[bool(ensemble)]
@@ -635,6 +684,9 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
     extra: list[str] = []  # 紧跟「面板读取 / 样本外窗口」一行之后
     if summary.get("label_mode"):
         extra.append(
+            "- 标签口径：训练与早停用单时间戳横截面平均名次的高斯分位标签（`cs_rank_gauss`：平均名次映射到分位后取 `Φ⁻¹`、截断到 ±2.5，"
+            "尺度 = 逐折拟合段横截面标准差的中位数）；样本外诊断与逐小时交易账本仍用未截断的真实价格与真实资金费率"
+            if summary["label_mode"] == "cs_rank_gauss" else
             "- 标签口径：训练与早停用单时间戳横截面去均值的残差标签（`cs_residual`，截断到 ±0.25）；"
             "样本外诊断与逐小时交易账本仍用未截断的真实价格与真实资金费率"
         )
@@ -658,6 +710,28 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
         )
     if summary.get("read_only_diagnostics"):
         extra.append("- 只读诊断：持仓段按历史资金费负担分桶的归因（只读，不改任何交易；TCN 另记最佳轮上的逐折训练损失）")
+    if block := summary.get("upgrade"):  # 阶段十三-A：升级开关的登记（关着的子项不写）
+        if pool := block["train_pool"]:
+            extra.append(
+                f"- 训练 / 交易币池解耦：训练池取月度 Top {pool['top_n']}（30 天日均成交额 ≥ {pool['min_adv_usd']:,.0f} 美元），交易池仍是 "
+                f"Top {pool['trade_top_n']}（≥ {pool['trade_min_adv_usd']:,.0f} 美元）；样本行按训练池构造，测试段只保留交易池成员的行"
+            )
+        if guard := block["crash_guard"]:
+            extra.append(
+                f"- 崩盘防线：只用决策时点之前已闭合的数据，{guard['window_hours']}h 内 24h 跌幅 ≤ {guard['drop_24h']:.0%}、72h 高点回撤 ≤ "
+                f"{guard['drawdown_72h']:.0%}、或标记价对指数价的偏离 ≥ {guard['depeg']:.1%} 的合约，新方向为做多的开仓被拦截（保持空仓）、"
+                "反手做多降级为只平旧仓、未成交的做多建腿指令撤销（阈值在全部成本档上相同；只作开仓风控，不改训练标签；空头开仓不经过这道防线）"
+            )
+        if feats := block["extended_features"]:
+            extra.append(
+                f"- 扩展特征：在 {feats['n_base']} 维之上加 {feats['n_extended']} 维（BTC 相对强弱 4 / 横截面排名 6 / 期现基差 4 / 5 分钟微结构 6），"
+                f"排名特征的参照池 = {'训练池（样本表在决策时点的全部行）' if feats['cs_rank_pool'] == 'train' else '交易池成员'}"
+            )
+        if blend := block["blend"]:
+            extra.append(
+                f"- 双树集成：LightGBM 与 CatBoost 两个子模型各自的原始预测等权平均后先在决策时点内横截面去均值，再按 "
+                f"{blend['weight']:.0%} + {1.0 - blend['weight']:.0%} 合成（标签 `{block['label_mode']}`），然后进状态机"
+            )
     return [
         f"# {summary['run_name']} — {summary.get('stage') or STAGE_P9}样本外报告（{summary['model']['label']}）",
         "",

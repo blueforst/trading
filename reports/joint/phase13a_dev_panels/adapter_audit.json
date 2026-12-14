@@ -1,0 +1,295 @@
+{
+  "generated_at": "2026-12-14T18:58:48+00:00",
+  "data_ext": "E:/E_workspace/trading/data_ext",
+  "out_dir": "E:/E_workspace/trading/outputs/p13a_dev_panels",
+  "window": {
+    "start": "2020-01-01T00:00:00+00:00",
+    "end": "2026-05-31T23:00:00+00:00",
+    "sealed_from": "2026-06-01T00:00:00+00:00"
+  },
+  "conventions": {
+    "zombie_rows": "永续成交 K 线逐行 volume > 0（只读该行自身）；被剔除的行即缺线（与阶段十二-B 同一规则）",
+    "funding": "每条结算按自身 calc_time 向下取整到所在 UTC 小时挂到 funding_rate，非结算小时 0.0",
+    "reuse_break": "现货跨 >= 24 小时缺口后收盘价向上跳变 > 5 倍：缺口前改名为 <BASE>_OLD/USDT，同基础资产的永续、溢价指数、指数价格与 metrics 一并改名",
+    "aux_keys": "aux_panel 以 panel 的 (symbol, timestamp) 为主键左连接；没有记录的键留 null（premium / index / metrics 缺失即缺失，不填补）",
+    "micro": "5m metrics 按锁定的 1H 规则取 [H:00, H:55] 的样本并按 (symbol, create_time) 去重；有效 5m 记录数 < 6 的小时微结构字段为 null；m5_oi_min_step_chg 只在相邻两条有效记录恰好相隔 5 分钟时计算；分位数取线性插值"
+  },
+  "frozen_rows": {
+    "n_rows_in": 13446296,
+    "n_dropped": 978290,
+    "n_kept": 12468006,
+    "n_dropped_zero_volume": 978290,
+    "n_dropped_missing_volume": 0,
+    "n_traded_among_dropped": 0,
+    "n_symbols_with_dropped": 387,
+    "n_symbols": 667
+  },
+  "reuse_breaks": {
+    "n_breaks": 2,
+    "breaks": [
+      {
+        "symbol": "COCOS/USDT",
+        "open_time": "2021-01-23T02:00:00+00:00",
+        "close": 0.68,
+        "prev_close": 0.000695,
+        "prev_time": "2021-01-19T01:00:00+00:00",
+        "gap_hours": 97,
+        "ratio": 978.4172661870505,
+        "direction": "up"
+      },
+      {
+        "symbol": "LUNA/USDT",
+        "open_time": "2022-05-31T06:00:00+00:00",
+        "close": 8.5558,
+        "prev_close": 5e-05,
+        "prev_time": "2022-05-13T00:00:00+00:00",
+        "gap_hours": 438,
+        "ratio": 171115.99999999997,
+        "direction": "up"
+      }
+    ],
+    "renamed_before_break": [
+      "COCOS_OLD/USDT",
+      "LUNA_OLD/USDT"
+    ]
+  },
+  "seal": {
+    "perp": {
+      "n_rows": 12468006,
+      "n_symbols": 667,
+      "first": "2020-01-01T00:00:00+00:00",
+      "last": "2026-05-31T23:00:00+00:00",
+      "n_rows_outside_window": 0
+    },
+    "aux": {
+      "n_rows": 12468006,
+      "n_symbols": 667,
+      "first": "2020-01-01T00:00:00+00:00",
+      "last": "2026-05-31T23:00:00+00:00",
+      "n_rows_outside_window": 0
+    },
+    "sealed_from": "2026-06-01T00:00:00+00:00"
+  },
+  "micro_5m": {
+    "n_raw_rows": 134957938,
+    "n_outside_window": 4680,
+    "n_duplicates_removed": 75255,
+    "n_hours": 11234497,
+    "n_hours_below_min_samples": 1639
+  },
+  "partitions": {
+    "panel": {
+      "year=2020/month=01": 5384,
+      "year=2020/month=02": 13476,
+      "year=2020/month=03": 17856,
+      "year=2020/month=04": 17280,
+      "year=2020/month=05": 17968,
+      "year=2020/month=06": 19036,
+      "year=2020/month=07": 24183,
+      "year=2020/month=08": 29214,
+      "year=2020/month=09": 38901,
+      "year=2020/month=10": 48945,
+      "year=2020/month=11": 52727,
+      "year=2020/month=12": 58320,
+      "year=2021/month=01": 60750,
+      "year=2021/month=02": 59355,
+      "year=2021/month=03": 72627,
+      "year=2021/month=04": 78113,
+      "year=2021/month=05": 83157,
+      "year=2021/month=06": 82287,
+      "year=2021/month=07": 86685,
+      "year=2021/month=08": 88446,
+      "year=2021/month=09": 89865,
+      "year=2021/month=10": 96159,
+      "year=2021/month=11": 94818,
+      "year=2021/month=12": 98851,
+      "year=2022/month=01": 100005,
+      "year=2022/month=02": 91362,
+      "year=2022/month=03": 103250,
+      "year=2022/month=04": 101764,
+      "year=2022/month=05": 105887,
+      "year=2022/month=06": 100142,
+      "year=2022/month=07": 102672,
+      "year=2022/month=08": 102787,
+      "year=2022/month=09": 102903,
+      "year=2022/month=10": 109220,
+      "year=2022/month=11": 106044,
+      "year=2022/month=12": 107880,
+      "year=2023/month=01": 108901,
+      "year=2023/month=02": 103994,
+      "year=2023/month=03": 123744,
+      "year=2023/month=04": 125542,
+      "year=2023/month=05": 135346,
+      "year=2023/month=06": 132684,
+      "year=2023/month=07": 139458,
+      "year=2023/month=08": 144931,
+      "year=2023/month=09": 142839,
+      "year=2023/month=10": 154132,
+      "year=2023/month=11": 162754,
+      "year=2023/month=12": 176482,
+      "year=2024/month=01": 181639,
+      "year=2024/month=02": 176348,
+      "year=2024/month=03": 195431,
+      "year=2024/month=04": 191131,
+      "year=2024/month=05": 196486,
+      "year=2024/month=06": 189516,
+      "year=2024/month=07": 195681,
+      "year=2024/month=08": 199201,
+      "year=2024/month=09": 205381,
+      "year=2024/month=10": 221423,
+      "year=2024/month=11": 225146,
+      "year=2024/month=12": 246468,
+      "year=2025/month=01": 261040,
+      "year=2025/month=02": 242820,
+      "year=2025/month=03": 275533,
+      "year=2025/month=04": 280698,
+      "year=2025/month=05": 307225,
+      "year=2025/month=06": 311902,
+      "year=2025/month=07": 335319,
+      "year=2025/month=08": 350266,
+      "year=2025/month=09": 353855,
+      "year=2025/month=10": 385036,
+      "year=2025/month=11": 384548,
+      "year=2025/month=12": 395430,
+      "year=2026/month=01": 401170,
+      "year=2026/month=02": 362661,
+      "year=2026/month=03": 401990,
+      "year=2026/month=04": 384611,
+      "year=2026/month=05": 390925
+    },
+    "aux_panel": {
+      "year=2020/month=01": 5384,
+      "year=2020/month=02": 13476,
+      "year=2020/month=03": 17856,
+      "year=2020/month=04": 17280,
+      "year=2020/month=05": 17968,
+      "year=2020/month=06": 19036,
+      "year=2020/month=07": 24183,
+      "year=2020/month=08": 29214,
+      "year=2020/month=09": 38901,
+      "year=2020/month=10": 48945,
+      "year=2020/month=11": 52727,
+      "year=2020/month=12": 58320,
+      "year=2021/month=01": 60750,
+      "year=2021/month=02": 59355,
+      "year=2021/month=03": 72627,
+      "year=2021/month=04": 78113,
+      "year=2021/month=05": 83157,
+      "year=2021/month=06": 82287,
+      "year=2021/month=07": 86685,
+      "year=2021/month=08": 88446,
+      "year=2021/month=09": 89865,
+      "year=2021/month=10": 96159,
+      "year=2021/month=11": 94818,
+      "year=2021/month=12": 98851,
+      "year=2022/month=01": 100005,
+      "year=2022/month=02": 91362,
+      "year=2022/month=03": 103250,
+      "year=2022/month=04": 101764,
+      "year=2022/month=05": 105887,
+      "year=2022/month=06": 100142,
+      "year=2022/month=07": 102672,
+      "year=2022/month=08": 102787,
+      "year=2022/month=09": 102903,
+      "year=2022/month=10": 109220,
+      "year=2022/month=11": 106044,
+      "year=2022/month=12": 107880,
+      "year=2023/month=01": 108901,
+      "year=2023/month=02": 103994,
+      "year=2023/month=03": 123744,
+      "year=2023/month=04": 125542,
+      "year=2023/month=05": 135346,
+      "year=2023/month=06": 132684,
+      "year=2023/month=07": 139458,
+      "year=2023/month=08": 144931,
+      "year=2023/month=09": 142839,
+      "year=2023/month=10": 154132,
+      "year=2023/month=11": 162754,
+      "year=2023/month=12": 176482,
+      "year=2024/month=01": 181639,
+      "year=2024/month=02": 176348,
+      "year=2024/month=03": 195431,
+      "year=2024/month=04": 191131,
+      "year=2024/month=05": 196486,
+      "year=2024/month=06": 189516,
+      "year=2024/month=07": 195681,
+      "year=2024/month=08": 199201,
+      "year=2024/month=09": 205381,
+      "year=2024/month=10": 221423,
+      "year=2024/month=11": 225146,
+      "year=2024/month=12": 246468,
+      "year=2025/month=01": 261040,
+      "year=2025/month=02": 242820,
+      "year=2025/month=03": 275533,
+      "year=2025/month=04": 280698,
+      "year=2025/month=05": 307225,
+      "year=2025/month=06": 311902,
+      "year=2025/month=07": 335319,
+      "year=2025/month=08": 350266,
+      "year=2025/month=09": 353855,
+      "year=2025/month=10": 385036,
+      "year=2025/month=11": 384548,
+      "year=2025/month=12": 395430,
+      "year=2026/month=01": 401170,
+      "year=2026/month=02": 362661,
+      "year=2026/month=03": 401990,
+      "year=2026/month=04": 384611,
+      "year=2026/month=05": 390925
+    }
+  },
+  "aux_coverage": {
+    "premium_close": {
+      "n_non_null": 12467145,
+      "first": "2020-01-01T00:00:00+00:00"
+    },
+    "premium_high": {
+      "n_non_null": 12467145,
+      "first": "2020-01-01T00:00:00+00:00"
+    },
+    "premium_low": {
+      "n_non_null": 12467145,
+      "first": "2020-01-01T00:00:00+00:00"
+    },
+    "index_close": {
+      "n_non_null": 12456292,
+      "first": "2020-01-01T00:00:00+00:00"
+    },
+    "m5_oi_close": {
+      "n_non_null": 11231904,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_oi_min_step_chg": {
+      "n_non_null": 11231753,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_taker_ratio_mean": {
+      "n_non_null": 10811023,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_taker_ratio_q90_q10": {
+      "n_non_null": 10811023,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_taker_ratio_skew_proxy": {
+      "n_non_null": 10811023,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_top_ls_acc_close": {
+      "n_non_null": 10164173,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_top_ls_pos_close": {
+      "n_non_null": 10165062,
+      "first": "2020-09-01T00:00:00+00:00"
+    },
+    "m5_global_ls_acc_close": {
+      "n_non_null": 11168655,
+      "first": "2020-09-01T00:00:00+00:00"
+    }
+  },
+  "read_back_rows": {
+    "perp": 12468006,
+    "aux": 12468006
+  },
+  "elapsed_sec": 2084.2610508999787
+}

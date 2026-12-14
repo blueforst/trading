@@ -878,11 +878,15 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
         resolved["margin_guard"] = dataclasses.asdict(params.guard)
     if params.ai is not None:
         settings, rules = params.ai, params.ai.rules
+        # 阶段十三-A 的开关键只在该配置声明了它们时才写入：阶段十二的配置与快照都没有这些键，重新渲染仍逐字节相同
+        switches = ai.strip_phase13_keys(
+            params.cfg_ai, {"universe": dataclasses.asdict(settings.universe), "window": dataclasses.asdict(settings.window), "trading": dataclasses.asdict(rules)}
+        )
         resolved["ai"] = cr.yamlable({
             "run": {"name": settings.run_name, "seeds": list(settings.seeds), "ensemble_groups": [list(group) for group in settings.ensemble_groups or ()]},
             "data": {"panel_dir": settings.panel_dir, "start": settings.data_start, "end": settings.data_end, "btc_symbol": settings.btc_symbol},
-            "universe": dataclasses.asdict(settings.universe), "folds": dataclasses.asdict(settings.folds), "window": dataclasses.asdict(settings.window),
-            "model": {"kind": settings.model_kind, **dataclasses.asdict(settings.model_params)}, "trading": dataclasses.asdict(rules),
+            "universe": switches["universe"], "folds": dataclasses.asdict(settings.folds), "window": switches["window"],
+            "model": {"kind": settings.model_kind, **dataclasses.asdict(settings.model_params)}, "trading": switches["trading"],
             "cost": dataclasses.asdict(settings.cost),
         })
         if params.execution_delay_hours:

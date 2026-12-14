@@ -30,6 +30,13 @@
 --------------------------
 :func:`build_revision_variants` 由现有面板与这里的导出面板合成「只改输入」的变体面板（仅补 REST 独有的非零结算 / 仅换被重写与
 新增的 metrics 行），全部写在 ``outputs/`` 下，现有 ``data/`` 一行不动；「原版」就是现有面板本身，「两者叠加」取两个变体目录。
+
+阶段十三-A：开发验证面板（docs/PHASE13A_AI_UPGRADE_SPEC.md 2.2）
+------------------------------------------------------------------
+:func:`build_p13a_dev_panels` 用同一套因果规则只导出独立 AI 线要用的两套面板——永续 1H 面板 ``panel/`` 与扩展特征面板
+``aux_panel/``（溢价指数 K 线、指数价格、5m metrics 的小时微结构聚合，:func:`aggregate_micro_hourly`）——右端硬性截在
+``2026-05-31 23:00 UTC``（开发与内部验证池的边界，AGENTS.md 第 6 节），落盘前后都断言 ``max(timestamp) < DEV_SEALED_FROM``。
+入口脚本 ``scripts/build_p13a_dev_panels.py``；独立 AI 线只读 ``outputs/`` 下的导出结果，自己不碰 ``data_ext``。
 """
 from __future__ import annotations
 
@@ -38,7 +45,7 @@ import json
 import math
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -46,11 +53,12 @@ from typing import Any
 import polars as pl
 
 from ..carry.spot_data import SPOT_SCHEMA, pair_candidates, read_spot_panel
-from ..config import DEV_SEALED_FROM, assert_sealed
+from ..config import DEV_SEALED_FROM, assert_sealed, parse_utc
 from ..config import sealed_end as config_sealed_end  # 本模块另有阶段十二-B 的单参数 sealed_end(end)：通用版用别名，避免同名遮蔽
 from ..data.panel_builder import PANEL_SCHEMA, read_panel
 from ..data_ext.build import schema_of
-from ..data_ext.reader import DataExtReader
+from ..data_ext.parsers import METRIC_COLUMNS
+from ..data_ext.reader import HOUR_MS, WINDOW_LAST_MINUTE, DataExtReader
 from ..oi_rev.metrics_data import METRICS_COLUMNS, METRICS_SCHEMA, read_metrics_panel
 
 UTC = timezone.utc
@@ -95,15 +103,24 @@ def sealed_end(end: datetime | date | None) -> datetime:
     return value
 
 
-def dev_sealed_end(end: datetime | date | None) -> datetime:
+def dev_sealed_end(end: datetime | date | str | None) -> datetime:
     """阶段十三-A 开发验证池的读取右端：必须是 :data:`DEV_PANEL_END` 或更早，越过封存起点 :data:`DEV_SEALED_FROM` 即 ``ValueError``。
 
-    它比 :func:`sealed_end`（阶段十二-B 的 ``2026-11-30 23:00``）更严，所以阶段十二-B 的各读取函数（它们只按较宽的右端拦截）
-    在这里仍然可用；阶段十三-A 的导出另对落盘前后的面板逐表断言 ``max(timestamp) < DEV_SEALED_FROM``。
+    ``end`` 可以是 ``datetime`` / ``date`` / ISO 字符串（只给日期时取当天最后一小时 23:00）。它比 :func:`sealed_end`（阶段十二-B 的
+    ``2026-11-30 23:00``）更严，所以阶段十二-B 的各读取函数（它们只按较宽的右端拦截）在这里仍然可用；阶段十三-A 的导出另对
+    落盘前后的面板逐表断言 ``max(timestamp) < DEV_SEALED_FROM``。
     """
-    value = (
-        DEV_PANEL_END if end is None else end if isinstance(end, datetime) else datetime(end.year, end.month, end.day, 23, tzinfo=UTC)
-    )
+    if end is None:
+        value = DEV_PANEL_END
+    elif isinstance(end, str):
+        parsed = parse_utc(end)
+        if parsed is None:
+            raise ValueError(f"读取右端 {end!r} 不是合法的日期或日期时间")
+        value = parsed if len(end.strip()) > 10 else parsed.replace(hour=23)
+    elif isinstance(end, datetime):
+        value = end
+    else:
+        value = datetime(end.year, end.month, end.day, 23, tzinfo=UTC)
     return config_sealed_end(value, DEV_SEALED_FROM, "dev end")
 
 
@@ -675,12 +692,288 @@ def build_revision_variants(
     return _jsonable(audit)
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十三-A：开发验证面板导出（docs/PHASE13A_AI_UPGRADE_SPEC.md 2.2）
+# --------------------------------------------------------------------------------------
+P13_SUBDIRS: tuple[str, ...] = ("panel", "aux_panel")
+AUX_FILE = "aux.parquet"
+AUX_SCHEMA: dict[str, pl.DataType] = {
+    "symbol": pl.String, "timestamp": pl.Datetime("ms", "UTC"),
+    "premium_close": pl.Float64, "premium_high": pl.Float64, "premium_low": pl.Float64, "index_close": pl.Float64,
+    "m5_oi_close": pl.Float64, "m5_oi_min_step_chg": pl.Float64, "m5_taker_ratio_mean": pl.Float64,
+    "m5_taker_ratio_q90_q10": pl.Float64, "m5_taker_ratio_skew_proxy": pl.Float64,
+    "m5_top_ls_acc_close": pl.Float64, "m5_top_ls_pos_close": pl.Float64, "m5_global_ls_acc_close": pl.Float64,
+}
+AUX_VALUE_COLUMNS: tuple[str, ...] = tuple(name for name in AUX_SCHEMA if name not in KEY)
+MICRO_COLUMNS: tuple[str, ...] = tuple(name for name in AUX_VALUE_COLUMNS if name.startswith("m5_"))
+MICRO_SCHEMA: dict[str, pl.DataType] = {name: AUX_SCHEMA[name] for name in ("symbol", "timestamp", *MICRO_COLUMNS)}  # 微结构小时聚合的输出列
+PREMIUM_COLUMNS: tuple[str, ...] = ("symbol", "open_time", "high", "low", "close")
+INDEX_COLUMNS: tuple[str, ...] = ("symbol", "open_time", "close")
+TAKER_RATIO = "sum_taker_long_short_vol_ratio"
+M5_MIN_SAMPLES = 6  # 该小时内有效 5m 记录数不足它：整行微结构字段记 NaN（规格书 2.2）
+M5_STEP_MS = 300_000  # 相邻两条 5m 记录的时间差（毫秒）；隔着缺口的两次记录不算「相邻 5m」
+SKEW_EPS = 1e-8  # 偏度代理式的分母保护（规格书 2.2）
+OI_VALID = "sum_open_interest"  # 「有效 5m 记录」的判据列：与锁定的 1H 聚合里 n_samples_5m 同一口径
+MICRO_STATS_KEYS: tuple[str, ...] = ("n_raw_rows", "n_outside_window", "n_duplicates_removed", "n_hours", "n_hours_below_min_samples")
+
+
+def _valid_value(name: str) -> pl.Expr:
+    """metrics 的有效值：有限且 > 0（与 :func:`src.data_ext.reader.aggregate_metrics_hourly` 同一判据）。"""
+    return (pl.col(name).is_not_null() & pl.col(name).is_finite() & (pl.col(name) > 0)).fill_null(False)
+
+
+def _locked_micro_window(five: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, int]]:
+    """5m metrics 的锁定前置步骤，与 :func:`src.data_ext.reader.aggregate_metrics_hourly` 逐步相同（另加 ``oi_5m`` / ``oi_ms``
+    两列：本行 OI 有效时的取值与时刻，供「相邻 5m 单步涨跌幅」使用）：
+
+    1. 有效值掩码：无效（缺失 / 非有限 / 非正）的指标一律记 null；
+    2. ``create_time`` 向下取整到所属小时，只保留落在 ``[H:00, H:55]`` 的样本；
+    3. 按 ``(symbol, create_time)`` 去重：保留有效列更多、且靠后（先文件日期、后文件内行号）的那一行。
+
+    输出按 ``(symbol, _hour, _ms)`` 升序。
+    """
+    ts_ms = pl.col("create_time").dt.replace_time_zone(None).cast(pl.Int64)
+    masked = [pl.when(_valid_value(name)).then(pl.col(name)).alias(name) for name in METRIC_COLUMNS]
+    marked = five.select("symbol", "file_day", "row_in_file", ts_ms.alias("_ms"), *masked).with_columns(
+        pl.sum_horizontal([_valid_value(name).cast(pl.Int32) for name in METRIC_COLUMNS]).alias("_n_valid"),
+        (pl.col("_ms") - (pl.col("_ms") % HOUR_MS)).alias("_hour"),
+        pl.when(_valid_value(OI_VALID)).then(pl.col("sum_open_interest_value")).alias("oi_5m"),
+        pl.when(_valid_value(OI_VALID)).then(pl.col("_ms")).alias("oi_ms"),
+    )
+    in_window = marked.filter((pl.col("_ms") - pl.col("_hour")) <= WINDOW_LAST_MINUTE * 60_000)
+    ordered = in_window.sort(["symbol", "_ms", "_n_valid", "file_day", "row_in_file"])
+    deduped = ordered.unique(subset=["symbol", "_ms"], keep="last", maintain_order=True)
+    return deduped.sort(["symbol", "_hour", "_ms"]), {
+        "n_outside_window": marked.height - in_window.height, "n_duplicates_removed": ordered.height - deduped.height,
+    }
+
+
+def _micro_step(deduped: pl.DataFrame) -> pl.DataFrame:
+    """每条有效记录相对「上一条有效记录」的 OI 单步涨跌幅 ``oi_step``：只在两条记录恰好相隔 5 分钟时才有值。
+
+    ``oi_ff`` / ``oi_ff_ms`` 是截至本行（含）最后一条有效记录的取值与时刻；本行有效、且它与上一行所知的最后一条有效记录
+    恰好相隔 5 分钟时，记 ``oi_5m / 上一条有效取值 − 1``。
+    """
+    groups = ["symbol", "_hour"]
+    on = pl.col("oi_5m").is_not_null()
+    value, stamp = (pl.when(on).then(pl.col(name)).forward_fill().over(groups) for name in ("oi_5m", "oi_ms"))
+    return deduped.with_columns(value.alias("oi_ff"), stamp.alias("oi_ff_ms")).with_columns(
+        pl.when(on & (pl.col("oi_ff_ms") - pl.col("oi_ff_ms").shift(1).over(groups) == M5_STEP_MS))
+        .then(pl.col("oi_ff") / pl.col("oi_ff").shift(1).over(groups) - 1.0)
+        .alias("oi_step")
+    )
+
+
+def aggregate_micro_hourly(five: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, int]]:
+    """原始 5 分钟 metrics → 每小时一行的微结构聚合（规格书 2.2 的 8 个 ``m5_*`` 字段），严格不跨越小时边界。
+
+    * 前置步骤见 :func:`_locked_micro_window`（有效值掩码、``[H:00, H:55]`` 窗口、按 ``(symbol, create_time)`` 去重）；
+    * ``m5_oi_close`` / ``m5_top_ls_acc_close`` / ``m5_top_ls_pos_close`` / ``m5_global_ls_acc_close``：该小时最后一条**有效**记录的取值；
+    * ``m5_oi_min_step_chg``：该小时内相邻两条（恰好相隔 5 分钟、两次都有效）``sum_open_interest_value`` 涨跌幅的最小值；
+    * ``m5_taker_ratio_mean`` / ``m5_taker_ratio_q90_q10`` / ``m5_taker_ratio_skew_proxy``：该小时有效 ``sum_taker_long_short_vol_ratio``
+      的均值、90 分位减 10 分位（线性插值）与 ``((max − median) − (median − min)) / (max − min + 1e-8)``；
+    * 该小时有效 5m 记录数（``sum_open_interest`` 有效）不足 :data:`M5_MIN_SAMPLES` 时整行微结构字段记 NaN（这样的小时不出行，
+      左连接之后同样是 null）；一条有效记录都没有的小时不出行。
+
+    输入列：``symbol`` / ``create_time`` / ``file_day`` / ``row_in_file`` / ``metrics_5m`` 的 6 个指标列。返回 ``(小时聚合, 统计)``。
+    """
+    zero = dict.fromkeys(MICRO_STATS_KEYS, 0) | {"n_raw_rows": five.height}
+    if five.height == 0:
+        return pl.DataFrame(schema=MICRO_SCHEMA), zero
+    deduped, stats = _locked_micro_window(five)
+    taker = pl.col(TAKER_RATIO).drop_nulls()
+    top, mid, low = taker.max(), taker.median(), taker.min()
+    hourly = (
+        _micro_step(deduped).group_by("symbol", "_hour", maintain_order=True)
+        .agg(
+            _valid_value(OI_VALID).sum().cast(pl.UInt16).alias("n_valid"),
+            pl.col("sum_open_interest_value").drop_nulls().last().alias("m5_oi_close"),
+            pl.col("oi_step").drop_nulls().min().alias("m5_oi_min_step_chg"),
+            taker.mean().alias("m5_taker_ratio_mean"),
+            (taker.quantile(0.9, interpolation="linear") - taker.quantile(0.1, interpolation="linear")).alias("m5_taker_ratio_q90_q10"),
+            (((top - mid) - (mid - low)) / (top - low + SKEW_EPS)).alias("m5_taker_ratio_skew_proxy"),
+            pl.col("count_toptrader_long_short_ratio").drop_nulls().last().alias("m5_top_ls_acc_close"),
+            pl.col("sum_toptrader_long_short_ratio").drop_nulls().last().alias("m5_top_ls_pos_close"),
+            pl.col("count_long_short_ratio").drop_nulls().last().alias("m5_global_ls_acc_close"),
+        )
+        .filter(pl.col("n_valid") > 0)
+    )
+    below = int(hourly["n_valid"].lt(M5_MIN_SAMPLES).sum())
+    hourly = (
+        hourly.filter(pl.col("n_valid") >= M5_MIN_SAMPLES)
+        .with_columns(pl.from_epoch(pl.col("_hour"), time_unit="ms").dt.replace_time_zone("UTC").alias("timestamp"))
+        .select([pl.col(name).cast(MICRO_SCHEMA[name], strict=False) for name in MICRO_SCHEMA])
+        .sort(KEY)
+    )
+    stats.update(n_hours=int(hourly.height), n_hours_below_min_samples=below)
+    return hourly, {**zero, **stats}
+
+
+def read_micro_hourly(reader: DataExtReader, *, start: datetime, end: datetime) -> tuple[pl.DataFrame, dict[str, int]]:
+    """逐月读取原始 5m metrics 并做微结构小时聚合（:func:`aggregate_micro_hourly`），返回 ``(timestamp, symbol)`` 升序的小时表与累计统计。
+
+    只返回窗口完整的小时：``[H:00, H:55]`` 整个落在 ``[start, end]`` 里（与 ``DataExtReader.metrics_hourly`` 同一规则）。
+    ``end`` 不得超过 :data:`DEV_PANEL_END`；每个月读完先断言 ``create_time`` 的最大值早于 :data:`DEV_SEALED_FROM`。
+    """
+    end = dev_sealed_end(end)
+    totals: dict[str, int] = dict.fromkeys(MICRO_STATS_KEYS, 0)
+    parts: list[pl.DataFrame] = []
+    for year, month in covered_months(start, end):
+        low = max(start, datetime(year, month, 1, tzinfo=UTC))
+        high = min(end, datetime(year, month, calendar.monthrange(year, month)[1], 23, tzinfo=UTC))
+        if low > high:
+            continue
+        raw = reader.metrics_5m(start=low, end=high + HOUR - timedelta(milliseconds=1))
+        if raw.height:
+            newest = raw["create_time"].max()
+            if newest is None or newest >= DEV_SEALED_FROM:
+                raise ValueError(f"metrics_5m 读到了 {newest} 的记录：不早于封存起点 {DEV_SEALED_FROM.isoformat()}，封存被破坏")
+        hourly, stats = aggregate_micro_hourly(raw)
+        parts.append(hourly)
+        totals = {key: totals[key] + int(stats[key]) for key in MICRO_STATS_KEYS}
+    out = pl.concat(parts, how="vertical") if parts else pl.DataFrame(schema=MICRO_SCHEMA)
+    complete = (pl.col("timestamp") >= start) & (pl.col("timestamp") + timedelta(minutes=WINDOW_LAST_MINUTE) <= end)
+    return out.filter(complete).sort(KEY), totals
+
+
+def attach_aux(panel: pl.DataFrame, frame: pl.DataFrame, renames: Mapping[str, str], name: str) -> pl.DataFrame:
+    """把一张 ``(symbol, timestamp)``（或带 ``open_time``）长表左连接到 ``panel`` 的主键上，按 ``renames`` ``{源列: 目标列}`` 改名。
+
+    同一合约同一小时出现多行时拒绝（不做任何求和或取舍）；没有记录的键各列为 null，交给下游按缺失处理。
+    """
+    if "open_time" in frame.columns:
+        frame = frame.rename({"open_time": "timestamp"})
+    if frame.select(pl.struct(KEY).n_unique()).item() != frame.height:
+        raise ValueError(f"{name} 里同一合约同一小时出现多行，无法一对一挂接")
+    part = frame.select(
+        "symbol", pl.col("timestamp").cast(AUX_SCHEMA["timestamp"]),
+        *[pl.col(source).cast(pl.Float64, strict=False).alias(target) for source, target in renames.items()],
+    )
+    return panel.join(part, on=KEY, how="left")
+
+
+def aux_coverage(frame: pl.DataFrame) -> dict[str, Any]:
+    """扩展面板每一列的覆盖：非空行数与第一个非空行的小时（只汇报）。"""
+    present = {name: pl.col(name).is_not_null() for name in AUX_VALUE_COLUMNS}
+    counts = frame.select([flag.sum().alias(name) for name, flag in present.items()]).row(0)
+    firsts = frame.select([pl.col("timestamp").filter(flag).min().alias(name) for name, flag in present.items()]).row(0)
+    return {
+        name: {"n_non_null": int(count), "first": first}
+        for name, count, first in zip(AUX_VALUE_COLUMNS, counts, firsts, strict=True)
+    }
+
+
+def aux_glob(folder: Path | str) -> str:
+    """``aux_panel/`` 分区的 glob（``<folder>/year=*/month=*/*.parquet``）。"""
+    return f"{Path(folder).resolve().as_posix()}/year=*/month=*/*.parquet"
+
+
+def build_p13a_dev_panels(
+    data_ext: Path | str, out_dir: Path | str, *, start: datetime = PANEL_START, end: datetime | None = None,
+) -> dict[str, Any]:
+    """阶段十三-A：把 ``data_ext/`` 只读导出成开发验证池的两套面板（规格书 2.2），返回审计字典。
+
+    * ``panel/``：与阶段十二-B 同构的永续 1H 面板（同一套因果 ``volume > 0`` 过滤、``_OLD`` 断层改名、标记价与资金费挂接）；
+    * ``aux_panel/``：以 ``panel/`` 的 ``(symbol, timestamp)`` 为主键的扩展特征面板——溢价指数 K 线（``high / low / close``）、指数价格
+      收盘价与 5m metrics 的小时微结构聚合（:func:`aggregate_micro_hourly``），同一套断层改名；没有记录的键留 null；
+    * 右端 ``end`` 缺省 :data:`DEV_PANEL_END`（2026-05-31 23:00 UTC），不得超过；两套面板落盘前后都断言
+      ``max(timestamp) < DEV_SEALED_FROM``；导出目录里原有的两个子目录先清掉再写，绝不覆盖 ``data/`` 或 ``data_ext/``。
+    """
+    start = start.replace(tzinfo=UTC) if start.tzinfo is None else start.astimezone(UTC)
+    end = dev_sealed_end(end)
+    if end < start:
+        raise ValueError("读取右端不能早于起点")
+    root, out = Path(data_ext), Path(out_dir)
+    for guarded in (root.resolve(), *([Path("data").resolve() / name for name in ("", "panel", "spot_panel", "metrics_panel")])):
+        if out.resolve() == guarded:
+            raise ValueError(f"导出目录不能是数据目录 {out.as_posix()}：面板只写到一个新的输出目录，不覆盖 data/ 或 data_ext/")
+    started = time.perf_counter()
+    reader = DataExtReader(root)
+    spot_raw = read_klines(reader, "spot_klines_1h", start=start, end=end, columns=SPOT_COLUMNS)
+    breaks = reuse_breaks(price_jumps(spot_raw))
+    detected = sorted(set(breaks["symbol"].to_list()))
+    if not set(detected) <= KNOWN_REUSE_SYMBOLS:
+        raise ValueError(f"检测到质量报告没有点名的现货同名复用 / 面值变更断层 {sorted(set(detected) - KNOWN_REUSE_SYMBOLS)}，请先逐个核对再决定是否拆分")
+    del spot_raw
+    klines = read_klines(reader, "um_klines_1h", start=start, end=end, columns=PERP_SOURCE_COLUMNS)
+    kept, frozen = drop_frozen_rows(klines)
+    frozen.pop("by_symbol")
+    perp_breaks = _rename_break_symbols(breaks, ":USDT")
+    mark = read_klines(reader, "um_mark_price_1h", start=start, end=end, columns=MARK_COLUMNS)
+    funding = reader.funding(start=start, end=funding_read_end(end), columns=list(FUNDING_COLUMNS))
+    n_sealed = int(funding.filter(pl.col("calc_time") > funding_read_end(end)).height)
+    if n_sealed:
+        raise RuntimeError(f"资金费结算表读到了 {n_sealed} 条读取右端之后的结算记录，封存被破坏")
+    perp_panel = assemble_kept_panel(kept, mark, funding, perp_breaks)
+    frozen["n_symbols"] = int(klines["symbol"].n_unique())
+    del klines, kept, mark, funding
+    premium = split_reuse(read_klines(reader, "um_premium_index_1h", start=start, end=end, columns=PREMIUM_COLUMNS), perp_breaks, symbol_col="symbol", time_col="open_time")
+    index = split_reuse(read_klines(reader, "um_index_price_1h", start=start, end=end, columns=INDEX_COLUMNS), perp_breaks, symbol_col="symbol", time_col="open_time")
+    micro, micro_stats = read_micro_hourly(reader, start=start, end=end)
+    micro = split_reuse(micro, perp_breaks, symbol_col="symbol", time_col="timestamp")
+    aux_panel = attach_aux(perp_panel.select(KEY), premium, {"close": "premium_close", "high": "premium_high", "low": "premium_low"}, "溢价指数 K 线")
+    aux_panel = attach_aux(aux_panel, index, {"close": "index_close"}, "指数价格 K 线")
+    aux_panel = attach_aux(aux_panel, micro, {name: name for name in MICRO_COLUMNS}, "5m metrics 小时聚合")
+    del premium, index, micro
+    seal: dict[str, Any] = {}
+    for name, frame in (("perp", perp_panel), ("aux", aux_panel)):
+        assert_dev_sealed(frame, f"{name} 面板")
+        first, last = frame["timestamp"].min(), frame["timestamp"].max()
+        outside = int(frame.filter((pl.col("timestamp") > end) | (pl.col("timestamp") < start)).height)
+        if first is None or last is None or first < start or last > end or outside:
+            raise RuntimeError(f"{name} 面板的时间范围 {first} ~ {last} 越出导出窗口 [{start}, {end}]（窗口外 {outside} 行，封存被破坏）")
+        seal[name] = {"n_rows": int(frame.height), "n_symbols": int(frame["symbol"].n_unique()), "first": first, "last": last, "n_rows_outside_window": outside}
+    audit: dict[str, Any] = {
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "data_ext": root.as_posix(), "out_dir": out.as_posix(),
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat()},
+        "conventions": {
+            "zombie_rows": "永续成交 K 线逐行 volume > 0（只读该行自身）；被剔除的行即缺线（与阶段十二-B 同一规则）",
+            "funding": "每条结算按自身 calc_time 向下取整到所在 UTC 小时挂到 funding_rate，非结算小时 0.0",
+            "reuse_break": f"现货跨 >= {REUSE_MIN_GAP_HOURS} 小时缺口后收盘价向上跳变 > {JUMP_UP:g} 倍：缺口前改名为 <BASE>{OLD_SUFFIX}/USDT，同基础资产的永续、溢价指数、指数价格与 metrics 一并改名",
+            "aux_keys": "aux_panel 以 panel 的 (symbol, timestamp) 为主键左连接；没有记录的键留 null（premium / index / metrics 缺失即缺失，不填补）",
+            "micro": (
+                f"5m metrics 按锁定的 1H 规则取 [H:00, H:55] 的样本并按 (symbol, create_time) 去重；有效 5m 记录数 < {M5_MIN_SAMPLES} 的小时微结构字段为 null；"
+                "m5_oi_min_step_chg 只在相邻两条有效记录恰好相隔 5 分钟时计算；分位数取线性插值"
+            ),
+        },
+        "frozen_rows": frozen,
+        "reuse_breaks": {
+            "n_breaks": int(breaks.height), "breaks": _rows(breaks),
+            "renamed_before_break": sorted({old_symbol(symbol) for symbol in breaks["symbol"].to_list()}),
+        },
+        "seal": {**_jsonable(seal), "sealed_from": DEV_SEALED_FROM.isoformat()},
+        "micro_5m": micro_stats,
+    }
+    for name in P13_SUBDIRS:
+        if (out / name).exists():
+            shutil.rmtree(out / name)
+    audit["partitions"] = {
+        "panel": write_monthly(perp_panel, out / "panel", file_name="data.parquet"),
+        "aux_panel": write_monthly(aux_panel, out / "aux_panel", file_name=AUX_FILE),
+    }
+    audit["aux_coverage"] = aux_coverage(aux_panel)
+    del perp_panel, aux_panel
+    read_back = {
+        "perp": read_panel(out / "panel", start=start, end=end).height,
+        "aux": int(pl.scan_parquet(aux_glob(out / "aux_panel")).select(pl.len()).collect().item()),
+    }
+    if read_back["perp"] != sum(audit["partitions"]["panel"].values()) or read_back["aux"] != sum(audit["partitions"]["aux_panel"].values()):
+        raise RuntimeError(f"读回的行数与写出的行数不一致：{read_back}")
+    assert_dev_sealed(pl.scan_parquet(aux_glob(out / "aux_panel")).select("timestamp").collect(), "读回的 aux 面板")
+    audit["read_back_rows"] = read_back
+    audit["elapsed_sec"] = time.perf_counter() - started
+    return _jsonable(audit)
+
+
 __all__ = [
-    "DEV_PANEL_END", "DEV_SEALED_FROM", "KNOWN_REUSE_SYMBOLS", "OLD_SUFFIX", "OVERLAP_START", "PANEL_END", "PANEL_START", "SEALED_FROM",
-    "assert_dev_sealed", "assemble_kept_panel",
+    "AUX_FILE", "AUX_SCHEMA", "AUX_VALUE_COLUMNS", "DEV_PANEL_END", "DEV_SEALED_FROM", "KNOWN_REUSE_SYMBOLS", "MICRO_COLUMNS", "M5_MIN_SAMPLES",
+    "OLD_SUFFIX", "OVERLAP_START", "P13_SUBDIRS", "PANEL_END", "PANEL_START", "SEALED_FROM",
+    "aggregate_micro_hourly", "assert_dev_sealed", "assemble_kept_panel",
     "assemble_perp_panel",
-    "attach_funding", "attach_mark", "build_panels", "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
+    "attach_aux", "attach_funding", "attach_mark", "aux_coverage", "aux_glob", "build_panels", "build_p13a_dev_panels",
+    "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
     "engine_valid_row", "funding_read_end",
-    "multiplier_check", "old_symbol", "overlap_audit", "price_jumps", "read_klines", "read_metrics", "reuse_breaks", "save_audit", "sealed_end",
+    "multiplier_check", "old_symbol", "overlap_audit", "price_jumps", "read_klines", "read_metrics", "read_micro_hourly", "reuse_breaks",
+    "save_audit", "sealed_end",
     "split_reuse", "to_perp_panel", "to_spot_panel", "write_monthly",
 ]

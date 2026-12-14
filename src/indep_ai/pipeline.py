@@ -73,17 +73,21 @@ from . import backtester as bt
 from . import models_tree as tr
 from . import report as rp
 from .dataset import (
-    LABEL_ABSOLUTE, N_FEATURES, SPLIT_TEST, SampleTable, WindowParams, FoldParams, build_folds, build_samples, fold_row,
-    sample_inventory, split_codes, split_indices, seq_statistics, standardize_seq,
+    AUX_FEATURES, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools, WindowParams, FoldParams, build_aux,
+    build_folds, build_samples, feature_names, feature_width, fold_row, rank_gauss_scale, read_aux_panel, residual_labels, sample_inventory,
+    split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
 )
 from .models_tcn import TCN, TcnParams, param_count, peak_rss_mb, save_tcn, train_tcn_fold
 from .universe import DENSE_COLUMNS, HOUR, DensePanel, UniverseParams, UniverseResult, build_dense, monthly_pools
 
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
-MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN"}
-EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN)
+MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
+                                tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成"}
+EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND)
+BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
+BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
 SMOKE_START = datetime(2024, 1, 1, tzinfo=UTC)  # 冒烟日历：合成面板 2024-01-01 起，拟合 2024-07-01 起，样本外 2024-07-20 ~ 2024-09-19
 SMOKE_FIT_START = datetime(2024, 7, 1, tzinfo=UTC)
@@ -97,7 +101,13 @@ TCN_PARAM_KEYS: tuple[str, ...] = (
 STAGE_P10 = "阶段十独立 AI 线 Round 1.5"  # 任一阶段十开关开启的运行：summary["stage"]，报告抬头的标题取自它
 STAGE_P11 = "阶段十一独立 AI 线双路归因"  # 任一阶段十一开关开启的运行
 STAGE_P12A = "阶段十二-A 独立 AI 线 R_N2 零重训复活检验"  # run.name 以 p12a_ 开头或开启 cs_zscore 的运行（只改报告抬头的阶段标注）
+STAGE_P13 = "阶段十三-A 独立 AI 线特征、币池与风控升级"  # 任一阶段十三-A 开关开启的运行
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
+PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
+PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
+PHASE13_DATA_KEYS: tuple[str, ...] = ("aux_panel_dir",)  # 阶段十三-A 新增的 data 键（缺省 None = 不读扩展面板）
+PHASE13_DIAGNOSTIC_KEYS: tuple[str, ...] = ("feature_importance",)  # 阶段十三-A 新增的 diagnostics 键（缺省 False）
+CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
 RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups")  # run 段允许的键（最后一项阶段十一新增）
@@ -166,6 +176,8 @@ class AiParams:
     shock_top_quantile: float
     ensemble_groups: tuple[tuple[int, ...], ...] | None = None  # 阶段十一：原始预测等权集成的分组（None = 不集成，每个种子各一条账本）
     sealed_from: datetime | None = None  # 阶段十三：数据入口的封存断言（配置 data.sealed_from；None = 阶段十二及以前的运行，不断言）
+    aux_panel_dir: Path | None = None  # 阶段十三-A：扩展特征面板（扩展特征或崩盘防线开启时必给）
+    feature_importance: bool = False  # 阶段十三-A：逐折记录树模型的 gain 占比（只读诊断，不改任何交易）
 
     @property
     def n_days(self) -> int:
@@ -189,6 +201,19 @@ class AiParams:
     def phase11(self) -> bool:
         """任一阶段十一开关开启（历史资金费负担过滤或原始预测等权集成）。"""
         return self.rules.phase11 or self.ensemble_groups is not None
+
+    @property
+    def phase13(self) -> bool:
+        """任一阶段十三-A 开关开启（训练池解耦 / 崩盘防线 / 扩展特征 / 排序高斯标签 / 双树集成）；全关时与阶段十二逐位一致。"""
+        return (
+            self.universe.train_top_n is not None or self.rules.phase13 or self.window.extended_features
+            or self.window.label_mode == LABEL_RANK_GAUSS or self.model_kind == tr.BLEND
+        )
+
+    @property
+    def needs_aux(self) -> bool:
+        """要不要读扩展面板：扩展特征或崩盘防线开启时才读。"""
+        return self.window.extended_features or self.rules.crash_guard is not None
 
     @property
     def repetitions(self) -> tuple[str, ...]:
@@ -220,7 +245,22 @@ class AiParams:
             switches.append(
                 f"历史 {bt.FUNDING_FILTER_HOURS}h 方向资金费负担过滤（阈值 {rules.funding_filter_24h_cap:.4%}，全部成本档不变）"
             )
-        label = f"标签 {self.window.label_mode}（单时间戳横截面去均值）；" if self.window.label_mode != LABEL_ABSOLUTE else ""
+        if rules.crash_guard is not None:  # 阶段十三-A
+            guard = rules.crash_guard
+            switches.append(
+                f"崩盘 / 脱锚接飞刀防线（已闭合 {bt.CRASH_GUARD_HOURS}h 窗口：24h 收益 ≤ {guard.drop_24h:.0%}、72h 回撤 ≤ {guard.drawdown_72h:.0%}、"
+                f"标记-指数脱锚 ≥ {guard.depeg:.0%}；只拦新开多仓）"
+            )
+        if self.window.label_mode == LABEL_RANK_GAUSS:
+            label = "标签 cs_rank_gauss（单时间戳横截面排序高斯化，折内缩放）；"
+        else:
+            label = f"标签 {self.window.label_mode}（单时间戳横截面去均值）；" if self.window.label_mode != LABEL_ABSOLUTE else ""
+        if self.universe.train_top_n is not None:
+            switches.append(
+                f"训练池 Top-{self.universe.train_top_n}（ADV ≥ {self.universe.train_min_adv_usd / 1e6:.0f}M）与交易池 Top-{self.universe.top_n} 解耦"
+            )
+        if self.window.extended_features:
+            switches.append(f"+{len(AUX_FEATURES)} 维扩展特征（横截面排名参照池 {self.window.cs_rank_pool}）")
         groups = self.ensemble_groups
         if groups is None:
             ensemble = ""
@@ -251,6 +291,13 @@ class AiParams:
         if name == tr.LGBM:
             p: tr.LgbmParams = self.model_params
             return f"Huber(alpha={p.alpha:g})，lr={p.learning_rate:g}，leaves={p.num_leaves}，depth={p.max_depth}，≤{p.n_estimators} 轮，早停 {p.early_stopping_rounds}"
+        if name == tr.BLEND:
+            p: tr.BlendParams = self.model_params
+            return (
+                f"50% LightGBM（Huber(alpha={p.lgbm.alpha:g})，lr={p.lgbm.learning_rate:g}，leaves={p.lgbm.num_leaves}，depth={p.lgbm.max_depth}，"
+                f"≤{p.lgbm.n_estimators} 轮）+ 50% CatBoost（{p.catboost.loss_function}，lr={p.catboost.learning_rate:g}，depth={p.catboost.depth}，"
+                f"≤{p.catboost.iterations} 轮）；两者各自在决策时点内横截面去均值后等权合成"
+            )
         p: tr.CatBoostParams = self.model_params
         return f"{p.loss_function}，lr={p.learning_rate:g}，depth={p.depth}，l2={p.l2_leaf_reg:g}，≤{p.iterations} 轮，早停 {p.early_stopping_rounds}"
 
@@ -265,12 +312,31 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
     kind = str(model.get("kind"))
     if kind not in MODEL_KINDS:
         raise ValueError(f"model.kind 只能是 {MODEL_KINDS} 之一，得到 {kind!r}")
+    if kind == tr.BLEND:  # 阶段十三-A：双树集成，两个子模型各用自己锁定的超参
+        values = _section(model, "params", set(BLEND_MEMBERS))
+        return kind, tr.BlendParams(lgbm=tr.LgbmParams(**_section(values, "lgbm", set(tr.LgbmParams.__dataclass_fields__))),
+                                    catboost=tr.CatBoostParams(**_section(values, "catboost", set(tr.CatBoostParams.__dataclass_fields__))))
     spec: dict[str, Any] = {
         tr.RIDGE: (tr.RidgeParams, {"alpha"}), tr.LGBM: (tr.LgbmParams, set(tr.LgbmParams.__dataclass_fields__)),
         tr.CATBOOST: (tr.CatBoostParams, set(tr.CatBoostParams.__dataclass_fields__)), TCN: (TcnParams, set(TCN_PARAM_KEYS)),
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
+
+
+def _crash_guard(value: Any) -> bt.CrashGuard | None:
+    """``trading.crash_guard``：``enabled: false`` 或缺省即关闭（None）；开启时另带的阈值只能是与规格书锁定值相同的三个键。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("trading.crash_guard 必须是映射（如 {enabled: true}）")
+    if set(value) - set(CRASH_GUARD_KEYS):
+        raise ValueError(f"trading.crash_guard 段有未约定的键: {sorted(set(value) - set(CRASH_GUARD_KEYS))}")
+    if not value.get("enabled", False):
+        return None
+    if "enabled" not in value:
+        raise ValueError("trading.crash_guard 必须显式写出 enabled")
+    return bt.CrashGuard(**{key: item for key, item in value.items() if key != "enabled"})
 
 
 def _ensemble_groups(value: Any, seeds: tuple[int, ...]) -> tuple[tuple[int, ...], ...] | None:
@@ -297,14 +363,14 @@ def _ensemble_groups(value: Any, seeds: tuple[int, ...]) -> tuple[tuple[int, ...
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
-    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from"})
+    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS})
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
     window = _section(cfg, "window", set(WindowParams.__dataclass_fields__))
     model = _section(cfg, "model", {"kind", "params"})
     trading = _section(cfg, "trading", set(bt.TradingRules.__dataclass_fields__))
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
-    diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile"})
+    diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS})
     kind, model_params = _model_params(model)
     seeds = tuple(int(seed) for seed in run.get("seeds", SEEDS))
     if not seeds or len(set(seeds)) != len(seeds):
@@ -315,6 +381,12 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     quantile = float(diagnostics.get("shock_top_quantile", 0.05))
     if not 0.0 < quantile < 0.5:
         raise ValueError("diagnostics.shock_top_quantile 必须在 (0, 0.5) 内")
+    crash_guard = _crash_guard(trading.get("crash_guard"))
+    trading = {key: value for key, value in trading.items() if key not in bt.PHASE13_TRADING_KEYS}
+    rules = bt.TradingRules(**trading, crash_guard=crash_guard)
+    aux_dir = resolve_path(data["aux_panel_dir"]) if data.get("aux_panel_dir") is not None else None
+    if (rules.phase13 or window.get("extended_features")) and aux_dir is None:
+        raise ValueError("data.aux_panel_dir：扩展特征或崩盘防线开启时必须给出扩展特征面板目录（scripts/build_p13a_dev_panels.py 的 aux_panel/）")
     return AiParams(
         run_name=name, run_id=run_id or name, seeds=seeds, output_dir=resolve_path(run["output_dir"]),
         reports_dir=resolve_path(run["reports_dir"]), panel_dir=resolve_path(data["panel_dir"]),
@@ -325,6 +397,8 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             min_adv_usd=float(universe["min_adv_usd"]), top_n=int(universe["top_n"]),
             missing_window_bars=int(universe["missing_window_bars"]), max_missing_ratio=float(universe["max_missing_ratio"]),
             stablecoin_bases=frozenset(str(base) for base in bases) if bases is not None else UniverseParams().stablecoin_bases,
+            train_top_n=None if universe.get("train_top_n") is None else int(universe["train_top_n"]),
+            train_min_adv_usd=None if universe.get("train_min_adv_usd") is None else float(universe["train_min_adv_usd"]),
         ),
         window=WindowParams(**window),
         folds=FoldParams(
@@ -332,13 +406,14 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             oos_end=_datetime(folds["oos_end"], "folds.oos_end"), test_months=int(folds["test_months"]), n_folds=int(folds["n_folds"]),
             val_days=int(folds["val_days"]), purge_hours=int(folds["purge_hours"]),
         ),
-        model_kind=kind, model_params=model_params, rules=bt.TradingRules(**trading),
+        model_kind=kind, model_params=model_params, rules=rules,
         cost=CostParams(
             fee_one_way=float(cost["fee_one_way"]), stress_levels=tuple(float(c) for c in cost["stress_levels"]),
             maker_one_way=float(maker["one_way"]), maker_taker_one_way=float(maker["taker_one_way"]),
         ),
         shock_top_quantile=quantile, ensemble_groups=_ensemble_groups(run.get("ensemble_groups"), seeds),
         sealed_from=_datetime(data["sealed_from"], "data.sealed_from") if "sealed_from" in data else None,
+        aux_panel_dir=aux_dir, feature_importance=bool(diagnostics.get("feature_importance", False)),
     )
 
 
@@ -369,6 +444,8 @@ class World:
     codes: np.ndarray
     btc_ret: dict[date, float]
     info: dict[str, Any]
+    aux: Any = None  # 阶段十三-A：扩展面板（AuxPanel；扩展特征或崩盘防线开启时才有，否则 None）
+    train: TrainPools | None = None  # 阶段十三-A：训练池（训练 / 交易币池解耦时才有，否则 None；universe 始终是交易池）
 
     @property
     def oos_start(self) -> datetime:
@@ -377,6 +454,23 @@ class World:
     @property
     def oos_end(self) -> datetime:
         return self.folds[-1].test_end
+
+
+def load_aux(dense: DensePanel, params: AiParams, *, smoke: bool, mark: pl.DataFrame | None) -> Any:
+    """阶段十三-A 的扩展面板 → :class:`src.indep_ai.dataset.AuxPanel`（与 ``dense`` 同一合约顺序与小时轴）。
+
+    正式运行读 ``data.aux_panel_dir``（按月分区）并像面板一样断言 ``max(timestamp) < sealed_from``，标记价取自面板的 ``mark_close``；
+    合成面板（冒烟或调用方传入内存面板）没有扩展数据，用由行情确定性生成的 :func:`src.indep_ai.dataset.synthetic_aux`。
+    """
+    if mark is None:
+        return synthetic_aux(dense)
+    if params.aux_panel_dir is None:
+        raise ValueError("data.aux_panel_dir：扩展特征或崩盘防线开启时必须给出扩展特征面板目录")
+    frame = read_aux_panel(params.aux_panel_dir, start=params.data_start, end=params.data_end)
+    if params.sealed_from is not None:
+        assert_sealed(frame, params.sealed_from, f"扩展面板 {params.aux_panel_dir}")
+    joined = mark.select("symbol", "timestamp", "mark_close").join(frame, on=["symbol", "timestamp"], how="left")
+    return build_aux(dense, joined)
 
 
 def build_world(
@@ -389,27 +483,49 @@ def build_world(
     阶段十三的封存断言（AGENTS.md 第 6.3 节）：``sealed_from``（或配置里的 ``data.sealed_from``）给出时，面板读取窗口的右端必须
     严格早于它，读到的面板（含调用方传入的内存面板）也要断言 ``max(timestamp) < sealed_from``；违反时直接 ``ValueError``。
     没有封存声明的运行（阶段十二及以前的全部配置）不经过这两道断言，数值与快照逐位不变。
+
+    阶段十三-A（开关开启时才有动作，全关时走原代码路径）：训练 / 交易币池解耦时样本表按训练池铺行（``World.train``，
+    ``world.universe`` 仍是交易池）；扩展特征或崩盘防线开启时另读扩展面板（``World.aux``）。
     """
     seal = sealed_from or params.sealed_from
     if seal is not None and params.data_end >= seal:
         raise ValueError(f"data.end = {params.data_end.isoformat()} 越过封存起点 {seal.isoformat()}：此后的数据已封存，不读取（AGENTS.md 第 6 节）")
     started = time.perf_counter()
+    columns = list(DENSE_COLUMNS) + (["mark_close"] if params.needs_aux else [])
+    mark = None
     if panel is not None:
         source = "synthetic" if smoke else str(params.panel_dir)
         if seal is not None:
             assert_sealed(panel, seal, "传入的内存面板")
+        mark = None  # 内存面板 / 合成面板没有扩展数据：扩展面板由行情合成
     elif smoke:
         panel, source = make_synthetic_panel(**SMOKE_PANEL), "synthetic"
     else:
-        panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=list(DENSE_COLUMNS))
+        panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=columns)
         source = str(params.panel_dir)
         if seal is not None:
             assert_sealed(panel, seal, f"面板 {source}")
     dense = build_dense(panel, params.data_start, params.data_end)
     n_rows = panel.height
+    if params.needs_aux and not smoke:
+        mark = panel.select("symbol", "timestamp", "mark_close")
     del panel
+    aux = load_aux(dense, params, smoke=smoke, mark=mark) if params.needs_aux else None
     universe = monthly_pools(dense, params.folds.fit_start, params.folds.oos_end, params.universe)
-    table = build_samples(dense, universe.pools, params.folds.fit_start, params.folds.oos_end, params.window)
+    train = None
+    if params.universe.train_top_n is not None:  # 训练池：同一套上市 / 缺线条件，更宽的 ADV 门槛与更大的 Top-N
+        wide = dataclasses.replace(
+            params.universe, min_adv_usd=params.universe.train_min_adv_usd, top_n=params.universe.train_top_n
+        )
+        pools_ = monthly_pools(dense, params.folds.fit_start, params.folds.oos_end, wide)
+        for stamp, members in universe.pools.items():  # 交易池必须是训练池的子集（否则交易池成员会没有样本行）
+            if not set(members) <= set(pools_.pools[stamp]):
+                raise RuntimeError(f"{stamp:%Y-%m} 的交易池有成员不在训练池里：{sorted(set(members) - set(pools_.pools[stamp]))}")
+        train = TrainPools(universe=pools_, top_n=params.universe.train_top_n)
+    table = build_samples(
+        dense, train.universe.pools if train else universe.pools, params.folds.fit_start, params.folds.oos_end, params.window,
+        trade_pools=universe.pools if train else None, aux=aux, btc_symbol=params.btc_symbol,
+    )
     folds = build_folds(params.folds)
     codes = split_codes(table, folds)
     btc_ret = bt.btc_daily_returns(dense, params.btc_symbol, folds[0].test_start, folds[-1].test_end)
@@ -417,7 +533,7 @@ def build_world(
         "source": source, "n_rows": int(n_rows), "n_symbols": int(dense.n_symbols), "n_hours": int(dense.n_hours),
         "build_seconds": time.perf_counter() - started,
     }
-    return World(dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info)
+    return World(dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train)
 
 
 def window_info(params: AiParams, world: World) -> dict[str, Any]:
@@ -440,7 +556,9 @@ def run_sample_inventory(
     con.print("[1/2] 读取面板、刷新月度币池并构造全部候选样本 ...")
     world = build_world(params, smoke=smoke)
     con.print(f"      {world.info['n_rows']:,} 行 / {world.info['n_symbols']} 个合约，{world.table.n:,} 个候选样本（{world.info['build_seconds']:.1f} 秒）")
-    inventory = sample_inventory(world.table, world.universe, world.folds, params.window, params.universe.top_n)
+    inventory = sample_inventory(
+        world.table, world.universe, world.folds, params.window, params.universe.top_n, train=world.train
+    )
     summary = {
         "run_id": INVENTORY_RUN_ID, "smoke": smoke, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "data": {key: world.info[key] for key in ("source", "n_rows", "n_symbols")}, "window": window_info(params, world),
@@ -469,24 +587,29 @@ def run_sample_inventory(
 # --------------------------------------------------------------------------------------
 # 逐折训练与样本外预测
 # --------------------------------------------------------------------------------------
-def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False):
+def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False, importance: bool = False):
     """训练第 ``fold`` 折：返回 ``(测试行下标, 测试段预测, 训练诊断, 模型)``。
 
     ``telemetry`` 为真（阶段十一的只读诊断开关）时，TCN 的训练诊断另带最佳训练轮上的 ``train_loss``（规格书 3.2 的训练遥测）；
-    缺省不带，已入库的阶段九 / 阶段十汇总结构不变。
+    缺省不带，已入库的阶段九 / 阶段十汇总结构不变。``importance`` 为真（阶段十三-A 的只读诊断）时，LightGBM / CatBoost 的训练诊断
+    另带各特征的 gain 占比 ``feature_importance``（需要 :func:`src.indep_ai.models_tree.gain_share`）。
+    ``cs_rank_gauss`` 标签的折内缩放在这里乘上（只看本折拟合段的标签）。
     """
     table = world.table
     fit, val, test = split_indices(table, world.codes, fold)
-    clip, spec, target = params.window.label_clip, params.model_params, table.y_fit  # 训练目标：绝对标签或单时点残差标签
+    clip, spec, target = params.window.label_clip, params.model_params, table.y_fit  # 训练目标：绝对 / 残差 / 排序高斯标签
+    if params.window.label_mode == LABEL_RANK_GAUSS:  # Z 值 × 折内尺度 = 原始 24H 标签在拟合段各决策时点横截面标准差的中位数（回到收益量纲）
+        target = target * rank_gauss_scale(table.hour_idx, table.y, fit)
     if params.model_kind == TCN:  # 序列标准化统计量只在本折拟合段上估计
         mu, sigma = seq_statistics(table.seq, fit)
         result = train_tcn_fold(standardize_seq(table.seq, mu, sigma, params.window), target, fit, val, test, table.hour_idx, spec, seed, label_clip=clip)
     elif params.model_kind == tr.RIDGE:
         result = tr.fit_predict_ridge(table.tab, target, fit, val, test, spec, seed, label_clip=clip, table_clip=params.window.table_clip)
-    elif params.model_kind == tr.LGBM:
-        result = tr.fit_predict_lgbm(table.tab, target, fit, val, test, spec, seed, label_clip=clip)
+    elif params.model_kind in (tr.LGBM, tr.CATBOOST):
+        fitter = tr.fit_predict_lgbm if params.model_kind == tr.LGBM else tr.fit_predict_catboost
+        result = fitter(table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance)
     else:
-        result = tr.fit_predict_catboost(table.tab, target, fit, val, test, spec, seed, label_clip=clip)
+        raise ValueError(f"fit_fold 只拟合单个模型，不拟合集成 {params.model_kind!r}（集成在 run_indep_ai 里逐个子模型调用）")
     info = result.info
     row = {
         "fold": fold, "n_fit": int(fit.size), "n_val": int(val.size), "n_test": int(test.size), "best_epoch": info["best_epoch"],
@@ -498,6 +621,8 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
     history, best = info.get("history"), info.get("best_epoch")
     if telemetry and history and best:  # TCN：最佳训练轮上的训练损失（树模型没有逐轮历史，不记）
         row["train_loss"] = history[int(best) - 1]["train_loss"]
+    if importance and result.model is not None:
+        row["feature_importance"] = tr.gain_share(result.model, params.model_kind).tolist()
     return test, result.pred_test, row, result.model
 
 
@@ -540,12 +665,13 @@ def _diagnostics(table: SampleTable, rows: np.ndarray, pred: np.ndarray, fold_id
 
 def seed_predictions(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
-    telemetry: bool = False,
+    telemetry: bool = False, importance: bool = False,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测：``{rows, pred, fold_ids, training, source}``。
 
     ``reused`` 给出时（:func:`load_reused_predictions` 已校验的 ``{rows, pred, fold_ids, training, source}``）跳过训练，
-    直接用源运行的样本外预测；``telemetry`` 为真（阶段十一只读诊断）时 TCN 的逐折训练诊断另带最佳训练轮上的 ``train_loss``。
+    直接用源运行的样本外预测；``telemetry`` 为真（阶段十一只读诊断）时 TCN 的逐折训练诊断另带最佳训练轮上的 ``train_loss``；
+    ``importance`` 为真（阶段十三-A 只读诊断）时树模型的逐折训练诊断另带各特征的 gain 占比。
     """
     if reused is not None:
         rows, pred, fold_ids, training = reused["rows"], reused["pred"], reused["fold_ids"], reused["training"]
@@ -553,12 +679,12 @@ def seed_predictions(
         return {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": reused["source"]}
     rows_all, pred_all, fold_ids, training = [], [], [], []
     for k in range(len(world.folds)):
-        rows, pred, row, model = fit_fold(world, params, k, seed, telemetry=telemetry)
+        rows, pred, row, model = fit_fold(world, params, k, seed, telemetry=telemetry, importance=importance)
         rows_all.append(rows)
         pred_all.append(pred)
         fold_ids.append(np.full(rows.size, k, dtype=np.int32))
         training.append(row)
-        if model is not None and out_dir is not None:
+        if model is not None and out_dir is not None and params.model_kind == TCN:  # 只有 TCN 有权重可存；树模型的返回值只供 gain 占比
             save_tcn(model, out_dir / f"weights_seed{seed}_fold{k:02d}.pt")
         con.print(
             f"      seed {seed} 折 {k:>2}: 拟合 {row['n_fit']:>7,} / 验证 {row['n_val']:>6,} / 测试 {row['n_test']:>6,}，"
@@ -582,7 +708,7 @@ def evaluate_predictions(
     preds = bt.Predictions(table.hour_idx[member["rows"]], table.symbol_idx[member["rows"]], member["pred"], table.sigma_day[member["rows"]])
     replayed = bt.replay(
         world.dense, world.universe.pools, preds, params.rules, params.cost.levels, base_tag=base_tag, start=world.oos_start,
-        end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile,
+        end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
     )
     run: dict[str, Any] = {
         "levels": replayed["levels"], "phases": replayed["phases"],
@@ -599,6 +725,8 @@ def evaluate_predictions(
             world.dense, run["funding_filter_events"], hold_hours=params.window.hold_hours, fee_one_way=params.cost.fee_one_way
         )
         base["funding_filter"]["reconciliation"] = bt.filter_reconciliation(run["funding_filter_counterfactual"], n_months=params.n_months)
+    if params.rules.crash_guard is not None:  # 阶段十三-A：基准档的逐笔崩盘防线事件（对比报告统计崩盘切片的拦截次数；各档计数已在 levels 里）
+        run["crash_guard_events"] = replayed["crash_guard_events"]
     if read_only:  # 只读诊断 #1：基准档的全部新开仓与反手新腿按开仓决策时刻的历史方向资金费负担分桶（规格书 2.4）
         run["episodes"] = bt.position_episodes(world.dense, replayed["fills"])
         base["funding_buckets"] = bt.funding_bucket_attribution(world.dense, run["episodes"], decision_hours=params.rules.decision_hours)
@@ -609,14 +737,14 @@ def evaluate_predictions(
 
 def run_seed(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
-    telemetry: bool = False, read_only: bool = False, flat_windows: Sequence[tuple[datetime, datetime]] = (),
+    telemetry: bool = False, read_only: bool = False, flat_windows: Sequence[tuple[datetime, datetime]] = (), importance: bool = False,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测 → 5 档成本 + 6 相位重放 → 诊断。
 
     ``reused`` 给出时（:func:`load_reused_predictions` 已校验的 ``{rows, pred, fold_ids, training, source}``）跳过训练，
     直接用源运行的样本外预测做同样的重放与诊断。
     """
-    member = seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry)
+    member = seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance)
     return evaluate_predictions(world, params, member, read_only=read_only, flat_windows=flat_windows)
 
 
@@ -670,6 +798,35 @@ def ensemble_predictions(table: SampleTable, members: Sequence[dict[str, Any]], 
 
 
 # --------------------------------------------------------------------------------------
+# 阶段十三-A：LightGBM / CatBoost 异构双树集成（规格书 3 实验 3）
+# --------------------------------------------------------------------------------------
+def blend_predictions(
+    table: SampleTable, lgbm: dict[str, Any], catboost: dict[str, Any], *, weight: float = BLEND_WEIGHT
+) -> dict[str, Any]:
+    """双树集成：LightGBM 与 CatBoost 两份集成预测各自在决策时点内横截面去均值后按 ``weight`` 等权合成（``50% + 50%``）。
+
+    两份预测必须来自同一批行（同一个样本表、同样的测试段）：行下标逐位相同，否则报错。去均值只在同一决策时点的行里做
+    （:func:`src.indep_ai.dataset.residual_labels`，有效成员不足 2 个的时点记 NaN；训练 / 交易币池解耦时测试段只有交易池的行，
+    所以就是「在交易池内去均值」），之后 ``signal_mode: cs_demean`` 再去一次均值只差浮点噪声。返回与单种子 :func:`seed_predictions`
+    同构的一份预测；训练诊断照录两个子模型各自的成员折。
+    """
+    if not np.array_equal(np.asarray(lgbm["rows"]), np.asarray(catboost["rows"])):
+        raise ValueError("双树集成拒绝：LightGBM 与 CatBoost 两份集成预测的行不一致")
+    hour = table.hour_idx[np.asarray(lgbm["rows"])]
+    scores = weight * residual_labels(hour, np.asarray(lgbm["pred"], dtype=np.float64)) + (1.0 - weight) * residual_labels(
+        hour, np.asarray(catboost["pred"], dtype=np.float64)
+    )
+    return {
+        "rows": lgbm["rows"], "pred": scores, "fold_ids": lgbm["fold_ids"], "training": [],
+        # 逐成员训练折的键写成 ``<子模型>:<种子>``（扁平结构：每个值都是该成员的逐折列表，与单模型集成组的 members 同构）
+        "member_folds": {
+            f"{kind}:{seed}": folds for kind, part in ((tr.LGBM, lgbm), (tr.CATBOOST, catboost)) for seed, folds in part["member_folds"].items()
+        },
+        "source": None,
+    }
+
+
+# --------------------------------------------------------------------------------------
 # 阶段十一只读附录：窗口内强制空仓的完整重放（规格书 4.3.4）
 # --------------------------------------------------------------------------------------
 APPENDIX_METRICS: tuple[str, ...] = ("sharpe", "ann_return", "ann_vol", "max_drawdown", "max_drawdown_hourly", "total_return", "calmar")
@@ -716,7 +873,8 @@ def flat_window_replay(
     levels: dict[str, Any] = {}
     for tag in sorted(wanted):
         result = bt.run_backtest(
-            dense, pools, preds, params.rules, params.cost.levels[tag], start=world.oos_start, end=world.oos_end, flat_windows=hours
+            dense, pools, preds, params.rules, params.cost.levels[tag], start=world.oos_start, end=world.oos_end, flat_windows=hours,
+            aux=world.aux,
         )
         inside, opened = np.zeros(result.ledger.height, dtype=bool), 0
         for first, last in hours:
@@ -824,7 +982,7 @@ def aggregate(
 def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     info: dict[str, Any] = {
         "kind": params.model_kind, "label": params.model_label, "epoch_label": EPOCH_LABELS[params.model_kind],
-        "detail": params.model_detail(), "params": dataclasses.asdict(params.model_params), "n_features": N_FEATURES,
+        "detail": params.model_detail(), "params": dataclasses.asdict(params.model_params), "n_features": feature_width(params.window.extended_features),
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
     }
     if params.model_kind == TCN:
@@ -837,6 +995,37 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
+def _feature_importance(params: AiParams, public: dict[str, Any]) -> dict[str, Any]:
+    """阶段十三-A 的只读诊断：树模型各特征的 gain 占比在全部 ``(子模型, 种子, 折)` 上的平均。
+
+    ``names`` 是特征列的顺序；``by_model`` 逐子模型（单模型运行只有它自己那一项）；``mean`` 是全部子模型合在一起的平均
+    （双树集成的 LightGBM 与 CatBoost 各占一半权重，规格书 4.5 的「跨折平均 gain 占比」）。CatBoost 没有 gain 接口，
+    它的占比来自 ``PredictionValuesChange``（见 :func:`src.indep_ai.models_tree.gain_share`）。
+    """
+    names = list(feature_names(params.window.extended_features))
+    vectors: dict[str, list[np.ndarray]] = {}
+
+    def collect(folds: list[dict[str, Any]], kind: str) -> None:
+        for fold in folds:
+            if "feature_importance" in fold:
+                vectors.setdefault(kind, []).append(np.asarray(fold["feature_importance"], dtype=np.float64))
+
+    for run in public.values():
+        collect(run["training"]["folds"], params.model_kind)
+        for key, folds in (run["training"].get("members") or {}).items():  # 双树集成的成员键是 ``<子模型>:<种子>``
+            collect(folds, key.partition(":")[0] if params.model_kind == tr.BLEND else params.model_kind)
+    if not vectors:
+        raise RuntimeError("diagnostics.feature_importance 开启了，但没有任何一折带 gain 占比（只有 LightGBM / CatBoost 有定义）")
+    by_model = {kind: np.nanmean(np.vstack(items), axis=0).tolist() for kind, items in vectors.items()}
+    overall = np.nanmean(np.vstack([np.vstack(items) for items in vectors.values()]), axis=0)
+    return {"names": names, "by_model": by_model, "mean": overall.tolist(), "n_models": {kind: len(items) for kind, items in vectors.items()}}
+
+
+def is_phase13(params: AiParams) -> bool:
+    """阶段十三-A 的运行：任一升级开关开启，或运行名是 ``p13<字母>_`` 形式的对照组（P13_BASE 开关全关，同样登记并标阶段）。"""
+    return params.phase13 or re.match(r"^p13[a-z]?_", params.run_name) is not None
+
+
 def build_summary(
     params: AiParams, world: World, inventory: dict[str, Any], runs: dict[str, Any], *, smoke: bool, reused: dict[str, Any] | None = None,
     read_only: bool = False,
@@ -844,7 +1033,8 @@ def build_summary(
     """一场实验的汇总字典（可直接 ``json.dumps``；逐小时账本、成交明细与预测数组另存 ``outputs/``）。
 
     阶段十开关开启的运行另带 ``stage`` / ``mapping``（或 ``label_mode``）；阶段十一开关开启的运行另带 ``funding_filter`` /
-    ``ensemble``（``stage`` 记阶段十一；``read_only`` 为真时另带 ``read_only_diagnostics``）；``reused`` 给出时登记
+    ``ensemble``（``stage`` 记阶段十一；``read_only`` 为真时另带 ``read_only_diagnostics``）；阶段十三-A 开关开启的运行另带 ``upgrade``
+    （``stage`` 记阶段十三-A；``diagnostics.feature_importance`` 开启时另带 ``feature_importance``）；``reused`` 给出时登记
     ``reused_predictions_from``。开关全关的运行不带这些键，与阶段九入库汇总的结构相同。
     """
     base, order = params.cost.base_tag, params.cost.order
@@ -895,6 +1085,24 @@ def build_summary(
                 for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True)
             ],
         }
+    if is_phase13(params):  # 阶段十三-A：升级开关的登记（关着的子项记 None；开关全关的对照组 P13_BASE 同样登记）
+        summary["stage"] = STAGE_P13
+        summary["upgrade"] = {
+            "train_pool": None if params.universe.train_top_n is None else {
+                "top_n": params.universe.train_top_n, "min_adv_usd": params.universe.train_min_adv_usd, "trade_top_n": params.universe.top_n,
+                "trade_min_adv_usd": params.universe.min_adv_usd,
+            },
+            "crash_guard": None if rules.crash_guard is None else {**dataclasses.asdict(rules.crash_guard), "window_hours": bt.CRASH_GUARD_HOURS},
+            "extended_features": None if not params.window.extended_features else {
+                "n_base": len(TABLE_FEATURES), "n_extended": len(AUX_FEATURES), "names": list(AUX_FEATURES), "cs_rank_pool": params.window.cs_rank_pool,
+            },
+            "label_mode": params.window.label_mode,
+            "blend": None if params.model_kind != tr.BLEND else {
+                "members": list(BLEND_MEMBERS), "weight": BLEND_WEIGHT, "demeaned_within": "decision_timestamp",
+            },
+        }
+    if params.feature_importance:
+        summary["feature_importance"] = _feature_importance(params, public)
     if read_only:
         summary["read_only_diagnostics"] = True
     if reused is not None:
@@ -904,43 +1112,78 @@ def build_summary(
 # --------------------------------------------------------------------------------------
 # 落盘与端到端入口
 # --------------------------------------------------------------------------------------
+def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """从快照的 ``{"universe", "window", "trading"}`` 三段里去掉该配置没有声明的阶段十三-A 开关键（就地修改并返回）。
+
+    缺省值即原行为：老配置与快照都没有这些键，联合层的快照函数（顶层编排包调用本函数）与 AI 线自己的 :func:`snapshot` 都经这里，
+    用当前代码重新渲染阶段九 ~ 十二的快照仍逐字节相同。
+    """
+    declared = {name: cfg.get(name) or {} for name in ("window", "trading", "universe")}
+    for key in PHASE13_WINDOW_KEYS:
+        if key not in declared["window"]:
+            sections["window"].pop(key)
+    for key in PHASE13_UNIVERSE_KEYS:
+        if key not in declared["universe"]:
+            sections["universe"].pop(key)
+    for key in bt.PHASE13_TRADING_KEYS:
+        if key not in declared["trading"]:
+            sections["trading"].pop(key)
+    return sections
+
+
+def resolved_switch_sections(cfg: dict[str, Any], params: AiParams) -> dict[str, dict[str, Any]]:
+    """AI 线配置快照里随开关走的 ``{"universe", "window", "trading"}`` 三段。
+
+    阶段十 / 十一 / 十三-A 新增的键只在该配置（``cfg`` 的同名段）声明了它们时才列入：缺省值即原行为，老配置与快照都没有这些键。
+    """
+    window, trading, universe = dataclasses.asdict(params.window), dataclasses.asdict(params.rules), dataclasses.asdict(params.universe)
+    declared = {name: cfg.get(name) or {} for name in ("window", "trading", "universe")}
+    if not any(key in declared["window"] for key in PHASE10_WINDOW_KEYS):
+        for key in PHASE10_WINDOW_KEYS:
+            window.pop(key)
+    if not any(key in declared["trading"] for key in bt.PHASE10_TRADING_KEYS):
+        for key in bt.PHASE10_TRADING_KEYS:
+            trading.pop(key)
+    if not any(key in declared["trading"] for key in bt.PHASE11_TRADING_KEYS):
+        for key in bt.PHASE11_TRADING_KEYS:
+            trading.pop(key)
+    return strip_phase13_keys(cfg, {"universe": universe, "window": window, "trading": trading})
+
+
 def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
-    window = dataclasses.asdict(params.window)
-    trading = dataclasses.asdict(params.rules)
     declared_window = any(key in cfg["window"] for key in PHASE10_WINDOW_KEYS)
     declared_trading = any(key in cfg["trading"] for key in bt.PHASE10_TRADING_KEYS)
     declared_filter = any(key in cfg["trading"] for key in bt.PHASE11_TRADING_KEYS)
     declared_groups = "ensemble_groups" in cfg["run"]
-    # 阶段十新增的键只在该配置声明了它们时才列入 resolved：阶段九的配置与快照都没有这些键（缺省值即原行为），
-    # 这样用当前代码重新渲染阶段九的快照仍逐字节相同；阶段十一新增的键同理
-    if not declared_window:
-        for key in PHASE10_WINDOW_KEYS:
-            window.pop(key)
-    if not declared_trading:
-        for key in bt.PHASE10_TRADING_KEYS:
-            trading.pop(key)
-    if not declared_filter:
-        for key in bt.PHASE11_TRADING_KEYS:
-            trading.pop(key)
+    # 阶段十 / 十一 / 十三-A 新增的键只在该配置声明了它们时才列入 resolved（见 resolved_switch_sections）
+    sections = resolved_switch_sections(cfg, params)
+    universe, window, trading = sections["universe"], sections["window"], sections["trading"]
     run: dict[str, Any] = {"name": params.run_name, "seeds": list(params.seeds), "output_dir": params.output_dir, "reports_dir": params.reports_dir}
     if declared_groups:
         run["ensemble_groups"] = [list(group) for group in params.ensemble_groups or ()]
     data: dict[str, Any] = {"panel_dir": params.panel_dir, "start": params.data_start, "end": params.data_end, "btc_symbol": params.btc_symbol}
     if params.sealed_from is not None:  # 阶段十三新增的键只在该配置声明了它时才列入 resolved
         data["sealed_from"] = params.sealed_from
+    if params.aux_panel_dir is not None:
+        data["aux_panel_dir"] = params.aux_panel_dir
+    diagnostics: dict[str, Any] = {"shock_top_quantile": params.shock_top_quantile}
+    if params.feature_importance:
+        diagnostics["feature_importance"] = True
     resolved = {
         "run": run,
         "data": data,
-        "universe": dataclasses.asdict(params.universe), "window": window,
+        "universe": universe, "window": window,
         "folds": dataclasses.asdict(params.folds), "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params)},
         "trading": trading, "cost": dataclasses.asdict(params.cost),
-        "diagnostics": {"shock_top_quantile": params.shock_top_quantile},
+        "diagnostics": diagnostics,
     }
     note = "config 为运行时读取的原始配置；resolved 为解析后的全部参数（冒烟运行时 resolved 是缩短后的合成日历）"
     if declared_window or declared_trading:
         note += "；阶段十新增的 window / trading 键只在该配置声明了它们时才列入 resolved"
     if declared_filter or declared_groups:
         note += "；阶段十一新增的 trading / run 键同样只在该配置声明了它们时才列入 resolved"
+    if params.phase13:
+        note += "；阶段十三-A 新增的 universe / window / trading / data / diagnostics 键同样只在该配置声明了它们时才列入 resolved"
     document = {"note": note, "config": cfg, "resolved": resolved}
     return yaml.safe_dump(rp.yamlable(document), allow_unicode=True, sort_keys=False)
 
@@ -958,7 +1201,7 @@ def save_outputs(
     """把样本外预测、基准档账本与成交明细写进 ``outputs/<run_id>/``（不入库），TCN 权重已在逐折训练时写入。
 
     文件名里的重复单元：单模型是 ``seed<种子>``，集成组是 ``g<组号>``。阶段十一的只读明细（逐笔过滤事件、逐笔反事实、持仓段）
-    只在对应的开关开启时才落盘。
+    与阶段十三-A 的逐笔崩盘防线事件只在对应的开关开启时才落盘。
     """
     out_dir = params.output_dir / params.run_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -976,7 +1219,7 @@ def save_outputs(
         ).write_parquet(out_dir / f"predictions_{key}.parquet")
         run["ledger"].write_csv(out_dir / f"ledger_base_{key}.csv")
         run["fills"].write_csv(out_dir / f"fills_base_{key}.csv")
-        for name in ("funding_filter_events", "funding_filter_counterfactual", "episodes"):
+        for name in ("funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events"):
             if run.get(name) is not None and run[name].height:
                 run[name].write_csv(out_dir / f"{name}_{key}.csv")
     write_summary_files(out_dir, summary, markdown, cfg, params)
@@ -1170,7 +1413,7 @@ def run_indep_ai(
     """
     started = time.perf_counter()
     formal = load_params(cfg)
-    if (phase := re.match(r"^p(\d+)_", formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
+    if (phase := re.match(r"^p(\d+)[a-z]?_", formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
         raise ValueError(
             f"{formal.run_name} 是 Phase 13+ 的运行：data 段必须显式声明 sealed_from = {DEV_SEALED_FROM.isoformat()}"
             "（开发验证池的右端之外是封存盲测集；AGENTS.md 第 6.3 节）"
@@ -1178,12 +1421,16 @@ def run_indep_ai(
     params = smoke_params(formal) if smoke else load_params(cfg, run_id=run_id)
     con = console or rp.make_console()
     sources = resolve_sources(reuse_preds)
+    if sources and formal.model_kind == tr.BLEND:
+        raise ValueError("--reuse-preds 不支持 lgbm_catboost_blend：双树集成的成员预测不落盘，没有可复用的样本外预测文件")
     for source in sources:
         check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)
         con.print(f"      --reuse-preds：data / universe / folds / window / model / seeds 六段配置与 {source.as_posix()} 逐键一致")
     con.print(f"[1/4] 读取面板、刷新月度币池并构造全部候选样本（{params.model_label}，{params.run_id}）...")
     world = build_world(params, smoke=smoke)
-    inventory = sample_inventory(world.table, world.universe, world.folds, params.window, params.universe.top_n)
+    inventory = sample_inventory(
+        world.table, world.universe, world.folds, params.window, params.universe.top_n, train=world.train
+    )
     con.print(
         f"      {world.info['n_rows']:,} 行 / {world.info['n_symbols']} 个合约，{world.table.n:,} 个候选样本"
         f"（{world.info['build_seconds']:.1f} 秒）；样本外币种窗口 {inventory['totals']['test']['n_windows']:,}"
@@ -1208,13 +1455,36 @@ def run_indep_ai(
         runs = {
             str(seed): run_seed(
                 world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only, read_only=read_only,
-                flat_windows=flat_windows,
+                flat_windows=flat_windows, importance=params.feature_importance,
             )
             for seed in params.seeds
         }
+    elif params.model_kind == tr.BLEND:  # 阶段十三-A：两个子模型各按种子取齐样本外预测，逐组各自等权平均、去均值后 50% + 50% 合成
+        members: dict[tuple[str, int], dict[str, Any]] = {}
+        for kind in BLEND_MEMBERS:
+            sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
+            con.print(f"      {MODEL_LABELS[kind]}：{len(params.seeds)} 个种子 × {len(world.folds)} 折 ...")
+            for seed in params.seeds:
+                members[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
+        for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
+            averaged = {kind: ensemble_predictions(world.table, [members[(kind, seed)] for seed in group], seeds=group) for kind in BLEND_MEMBERS}
+            blend = blend_predictions(world.table, averaged[tr.LGBM], averaged[tr.CATBOOST])
+            runs[rep] = evaluate_predictions(world, params, blend, read_only=read_only, flat_windows=flat_windows)
+            runs[rep]["members"] = [
+                {
+                    "seed": seed, "model": kind, "source": members[(kind, seed)]["source"],
+                    "n_predictions": int(np.asarray(members[(kind, seed)]["rows"]).size), "rank_ic": _member_rank_ic(world.table, members[(kind, seed)]),
+                }
+                for kind in BLEND_MEMBERS for seed in group
+            ]
+            con.print(
+                f"      集成组 {rep}：LightGBM 与 CatBoost 各自把种子 {list(group)} 的原始预测等权平均后在决策时点内去均值，"
+                f"再按 {BLEND_WEIGHT:.0%} + {1.0 - BLEND_WEIGHT:.0%} 合成（{blend['rows'].size:,} 行，主键逐条一致）→ 一条账本"
+            )
     else:  # 阶段十一：先取齐每个成员种子的样本外预测，再逐组做原始预测等权平均（主键校验不过就报错，不会带着错位的预测往下走）
         members = {
-            seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only)
+            seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
+                                   importance=params.feature_importance)
             for seed in params.seeds
         }
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
@@ -1230,11 +1500,15 @@ def run_indep_ai(
             con.print(f"      集成组 {rep}：种子 {list(group)} 的原始预测等权平均（{ensemble['rows'].size:,} 行，主键逐条一致）→ 一条账本")
     con.print("[3/4] 汇总（中位重复单元 + 区间）...")
     summary = build_summary(params, world, inventory, runs, smoke=smoke, reused=provenance, read_only=read_only)
-    if summary.get("stage") != STAGE_P11 and (  # 阶段十一的运行（开关登记为关的对照臂 A0、只换种子 / 通道数的配对场）在报告抬头同样标阶段十一，不冒充阶段十的运行
+    if is_phase13(params):  # 阶段十三-A 的运行（含开关全关的对照组 P13_BASE）在抬头标阶段十三-A
+        summary["stage"] = STAGE_P13
+    elif summary.get("stage") != STAGE_P11 and (  # 阶段十一的运行（开关登记为关的对照臂 A0、只换种子 / 通道数的配对场）在报告抬头同样标阶段十一，不冒充阶段十的运行
         params.run_name.startswith("p11_") or any(key in cfg.get("trading", {}) for key in bt.PHASE11_TRADING_KEYS)
     ):
         summary["stage"] = STAGE_P11
-    if params.run_name.startswith("p12a_") or params.rules.signal_mode == bt.CS_ZSCORE:  # 阶段十二-A 的运行在抬头标阶段十二-A
+    if not is_phase13(params) and (
+        params.run_name.startswith("p12a_") or params.rules.signal_mode == bt.CS_ZSCORE
+    ):  # 阶段十二-A 的运行在抬头标阶段十二-A
         summary["stage"] = STAGE_P12A
     if flat_windows:  # 只读附录：窗口内强制空仓的完整重放（窗口来自诊断命令行，单列在汇总里，不进任何计分）
         summary["flat_window_replay"] = {
@@ -1261,11 +1535,14 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 
 
 __all__ = [
-    "AiParams", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MODEL_KINDS", "MODEL_LABELS", "PREDICTION_COLUMNS", "REPORT_FILES",
+    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MODEL_KINDS", "MODEL_LABELS",
+    "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS", "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS", "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11",
-    "STAGE_P12A",
-    "World", "aggregate", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions", "evaluate_predictions", "fit_fold",
+    "STAGE_P12A", "STAGE_P13",
+    "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
+    "evaluate_predictions", "fit_fold",
     "load_params", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
-    "resolve_sources", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions", "smoke_params", "snapshot",
+    "is_phase13", "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions",
+    "smoke_params", "snapshot", "strip_phase13_keys",
     "window_info", "write_summary_files",
 ]
