@@ -49,16 +49,29 @@ def research_window_note(summary: dict[str, Any]) -> str | None:
     """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明（与组合层同一口径）。
 
     冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。``run_id`` 取阶段号：形如 ``p9_*``，阶段号后可以带一个
-    小写字母后缀（``p12a_*``）。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
+    小写字母后缀（``p12a_*``）。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算不变。阶段十二-B 的盲测运行由编排层在汇总里写下
+    ``window_kind``（``{label, note, gate_note}``：窗口名称、性质说明与 Gate 3 行的说明），优先于按阶段号的推断。
     """
     if summary.get("smoke"):
         return None
+    if summary.get("window_kind"):
+        return str(summary["window_kind"]["note"])
     phase = re.match(r"p(\d+)(?:[a-z])?_", str(summary.get("run_id") or ""))
     if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
         return None
     start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
     end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
     return RESEARCH_WINDOW_NOTE if start <= pp.RESEARCH_WINDOW_END and end >= pp.RESEARCH_WINDOW_START else None
+
+
+def gate_note(summary: dict[str, Any], *, header: bool = False) -> str:
+    """Gate 3 那一行 / 抬头那一行的窗口说明：冒烟没有实际意义；盲测窗（阶段十二-B）只是 5 个候选之一、阶段判决在横向对比报告里；
+    其余是历史研究对照窗上的研究对照，不构成验收（表格行与报告抬头是阶段十二-A 定稿时的两句原话，逐字保留）。"""
+    if summary.get("smoke"):
+        return "合成行情冒烟，判定没有实际意义"
+    if summary.get("window_kind"):
+        return str(summary["window_kind"]["gate_note"])
+    return f"{WINDOW_LABEL}上的判定只是研究对照，不构成验收" if header else f"{WINDOW_LABEL}上的研究对照，不构成验收"
 
 
 def _clock(iso: Any) -> str:
@@ -182,8 +195,7 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
                     RENDER["pct"], single=single),
         ),
         (
-            "Gate 3（上两项同时满足）", _passed(sharpe_ok and drawdown_ok),
-            "合成行情冒烟，判定没有实际意义" if smoke else f"{WINDOW_LABEL}上的研究对照，不构成验收",
+            "Gate 3（上两项同时满足）", _passed(sharpe_ok and drawdown_ok), gate_note(summary),
         ),
     ]
     if enabled:  # 不挂 AI 腿时只有一条账本，上面的判定就是它自己的判定
@@ -200,6 +212,7 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
         ("门槛", "结果", "取值"),
         tuple(gate_rows),
         note="合成行情冒烟：以下判定只是走通流程，没有实际意义" if smoke else
+        str(summary["window_kind"]["gate_note"]) if summary.get("window_kind") else
         "该窗口已被阶段四 ~ 十二反复检视，只是研究对照；Gate 3 的最终裁决留待 2026-12 之后的新增前向数据（P0-05）。",
     )
     pillars = summary["pillars"]
@@ -260,6 +273,7 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
     )
     sections: list[cr.Section] = [performance, stress, gate_section, pillar_section, matrix, risk_section]
     account = {unit: _unit(summary, unit, base)["account"] for unit in units}
+    deleverage_mode = "deleverage_n_triggers" in account[units[0]]  # 阶段十二-B：all_perp_deleverage 的运行才有降杠杆统计
 
     def account_cell(name: str, kind: str = "num4") -> tuple[str, ...]:
         return tuple(RENDER[kind](account[unit].get(name)) for unit in units)
@@ -268,7 +282,7 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
         ("全程最低期货保证金率", *account_cell("min_margin_ratio")),
         ("平均期货保证金率（有永续仓位的小时）", *account_cell("avg_margin_ratio")),
         ("保证金警戒的小时数", *account_cell("margin_guard_hours", "int")),
-        ("全程 Carry 配对减半次数", *account_cell("n_halvings", "int")),
+        ("全程 Carry 配对部分减仓次数" if deleverage_mode else "全程 Carry 配对减半次数", *account_cell("n_halvings", "int")),
         ("平均 / 最高现货占用率", *(f"{RENDER['pct'](account[u]['avg_spot_utilization'])} / {RENDER['pct'](account[u]['max_spot_utilization'])}" for u in units)),
         ("CTA 名义杠杆：最高 / 平均", *(f"{RENDER['num4'](account[u]['max_cta_gross_leverage'])} / {RENDER['num4'](account[u]['avg_cta_gross_leverage'])}" for u in units)),
         ("OI_Rev 名义杠杆：最高 / 平均", *(f"{RENDER['num4'](account[u]['max_oi_gross_leverage'])} / {RENDER['num4'](account[u]['avg_oi_gross_leverage'])}" for u in units)),
@@ -288,12 +302,37 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
     if enabled:
         account_rows.append(("触及 2.2× 上限：AI 新开 / 加仓被缩减的决策点数 / 被缩减名义合计",
                              *(f"{account[u]['n_cap_decisions']} / {RENDER['pct'](account[u]['cap_scaled_notional'])}" for u in units)))
+    if deleverage_mode:  # 阶段十二-B 2.2：all_perp_deleverage 的降杠杆统计（未开启时没有这几行）
+        target = account[units[0]]["deleverage_target_leverage"]
+
+        def held(unit: str, key: str, kind: str = "num4") -> str:
+            return RENDER[kind](account[unit].get(f"deleverage_{key}"))
+
+        account_rows += [
+            ("降杠杆触发次数（其中：保证金率条件 / 杠杆条件）",
+             *(f"{account[u]['deleverage_n_triggers']}（{account[u]['deleverage_n_by_margin_ratio']} / {account[u]['deleverage_n_by_leverage']}）" for u in units)),
+            ("降杠杆执行次数 / 窗口末尾已触发但无下一小时可执行", *(f"{account[u]['deleverage_n_executions']} / {account[u]['deleverage_n_unexecuted_end']}" for u in units)),
+            ("触发时盘后 名义 / 期货保证金权益 最高 / 触发时最低期货保证金率",
+             *(f"{held(u, 'max_leverage_after_hours_at_trigger')} / {held(u, 'min_margin_ratio_at_trigger')}" for u in units)),
+            (f"减仓系数 最小 / 中位（减到 {target:g}×）", *(f"{held(u, 'factor_min')} / {held(u, 'factor_median')}" for u in units)),
+            (f"执行小时收账后 名义 / 期货保证金权益 最高（目标 {target:g}×）/ 其中仍高于目标(含容差)的次数",
+             *(f"{held(u, 'max_leverage_after_hours_post_execution')} / {account[u]['deleverage_n_executions_above_target']}" for u in units)),
+            ("降杠杆额外手续费 " + " / ".join(qp.QUAD_LABELS[leg] for leg in qp.QUAD_PILLARS) + "（合计）",
+             *(f"{' / '.join(held(u, f'fees_{leg}', 'pct') for leg in qp.QUAD_PILLARS)}（{held(u, 'fees_total', 'pct')}）" for u in units)),
+            ("降杠杆落袋的价格损益 " + " / ".join(qp.QUAD_LABELS[leg] for leg in qp.QUAD_PILLARS),
+             *(" / ".join(held(u, f"realized_{leg}", "pct") for leg in qp.QUAD_PILLARS) for u in units)),
+        ]
     account_section = cr.Section(
         f"账户与保证金（基准成本档；每列一个{word}）" if enabled else "账户与保证金（基准成本档；规则三腿）",
         ("项目", *columns), tuple(account_rows),
         note="期货保证金率 = Futures_Equity / Perp_Gross_Notional（Futures_Equity = USDT_Cash + 全部四条永续腿的浮盈，现货市值不计入）；"
-        "盘后低于 30% 时下一小时开盘把全部 Carry 配对减半，CTA、OI_Rev 与 AI 腿不因此减仓。额度只在决策点检查并为开仓费预留权益，"
-        "盘中价格漂移可以让盘后的名义杠杆略高于上限。各腿名义杠杆 = 该腿总名义 / 账户总权益。",
+        + (
+            "all_perp_deleverage：盘后期货保证金率 < 30% 或全账户永续名义 / 期货保证金权益 > 2.50× 时，下一小时开盘把四条永续腿按同一系数等比减到 "
+            "2.0×（有有效 K 线的按 1H open、没有的按最后有效 close，全部按紧急 Taker 费率），取代原先只减半 Carry 的动作；各腿仍在排队的新开指令不改写。"
+            if deleverage_mode else
+            "盘后低于 30% 时下一小时开盘把全部 Carry 配对减半，CTA、OI_Rev 与 AI 腿不因此减仓。"
+        )
+        + "额度只在决策点检查并为开仓费预留权益，盘中价格漂移可以让盘后的名义杠杆略高于上限。各腿名义杠杆 = 该腿总名义 / 账户总权益。",
     )
     yearly = summary["yearly"]
     yearly_section = cr.Section(
@@ -360,11 +399,26 @@ def conventions_section(summary: dict[str, Any]) -> cr.Section:
     rows = list(CONVENTIONS)
     if budget := (summary.get("ai") or {}).get("budget"):
         scaled = budget["target_vol_ann"] < 0.149  # Q1：规格书 1.1 表的 0.60×
+        if scaled and budget["portfolio_vol_target_ann"] < 0.149:  # 阶段十二-B 的 Q1_VFIX：第五个键也跟着缩放
+            tail = "阶段十二-B 的 Q1_VFIX：portfolio_vol_target_ann 随 0.60× 同步缩放为 0.09（规格书 2.1），五个键与 A3 的比例一致"
+        elif scaled:
+            tail = ("规格书 1.1 表的 0.60× 只列出前四个键；portfolio_vol_target_ann（s_vol_ai 的目标波动）规格书没有列入，本场沿用 A3 的 0.15，"
+                    "没有跟着乘 0.60，这一条请研发团队确认")
+        else:
+            tail = "与 A3 逐键相同（1.00×）"
+        rows.append(("AI 腿的风险预算", "本场：" + "、".join(f"{key} {value:g}" for key, value in budget.items()) + "。" + tail))
+    if "deleverage_n_triggers" in (summary.get("account") or {}):
         rows.append((
-            "AI 腿的风险预算", "本场：" + "、".join(f"{key} {value:g}" for key, value in budget.items()) + "。" + (
-                "规格书 1.1 表的 0.60× 只列出前四个键；portfolio_vol_target_ann（s_vol_ai 的目标波动）规格书没有列入，本场沿用 A3 的 0.15，"
-                "没有跟着乘 0.60，这一条请研发团队确认" if scaled else "与 A3 逐键相同（1.00×）"
-            ),
+            "盘后全永续腿保证金警戒（all_perp_deleverage）",
+            "盘后期货保证金率 < 30% 或全账户永续名义 / 期货保证金权益 > 2.50× 时触发，下一小时开盘把四条永续腿按 "
+            "f = min(1, 2.0 × Futures_Equity / Perp_Gross_Notional) 等比减仓（盘后取值，全部按紧急 Taker 费率），取代原先只减半 Carry 的动作；"
+            "各腿仍在排队的新开指令不改写。Carry 的「部分减仓次数」在本模式里即降杠杆对 Carry 配对的减仓次数；OI_Rev 引擎没有部分减仓字段，"
+            "降杠杆落袋的损益与费用由联合层记账并在回放结束后并回它的逐笔表",
+        ))
+    if (summary.get("ai_leg") or {}).get("execution_delay"):
+        hours = summary["ai_leg"]["execution_delay"]["execution_delay_hours"]
+        rows.append((
+            "AI 腿延迟成交", f"阶段十二-B 2.3 的压测开关：决策不变，排队指令最早在「决策时刻 + {hours} 小时」的 1H open 成交（到点没有有效 K 线则照常顺延）",
         ))
     if zero := summary.get("zero_regression"):
         local = zero.get("local") or {}
@@ -444,6 +498,11 @@ def ai_leg_section(summary: dict[str, Any], units: list[str], median: str, colum
         ("净损益最大的前 1 个合约（占全部净损益）", *cells(lambda leg: coin(leg, 1))),
         ("净损益最大的前 3 个合约（占全部净损益）", *cells(lambda leg: coin(leg, 3))),
     ]
+    if any(leg.get("execution_delay") for leg in legs.values()):  # 阶段十二-B 2.3：延迟成交开启时才有这一行
+        rows.append((
+            "成交延迟（小时）/ 因延迟顺延的（指令, 小时）次数",
+            *cells(lambda leg: f"{(leg.get('execution_delay') or {}).get('execution_delay_hours')} / {(leg.get('execution_delay') or {}).get('n_delay_deferred')}"),
+        ))
     return cr.Section(
         f"AI 腿诊断（基准成本档；第 2 列是中位{word}，其余各列是各{word}自己的取值）", ("项目", *columns), tuple(rows),
         note="AI 腿按账户总权益定仓；组合波动缩放只读 AI 腿自身的归因日收益（当日损益 / 前一日收盘账户总权益）的最近 20 个已闭合日。"
@@ -522,7 +581,7 @@ def summary_markdown(summary: dict[str, Any], params: qd.QuadParams) -> str:
         f"（压力测试永续 {' / '.join(f'{c:.2%}' for c in summary['cost']['stress_levels'])}）+ 真实资金费率",
     ]
     if note := research_window_note(summary):
-        header.insert(5, f"- 窗口性质：{note}")  # 紧跟「面板读取 / 样本外窗口」一行
+        header.insert(5, f"- 窗口性质：{note.removeprefix('窗口性质：')}")  # 紧跟「面板读取 / 样本外窗口」一行；前缀只在这里加一次
     if summary.get("maker_stress"):
         row = summary["maker_stress"]
         header.append(
@@ -558,13 +617,12 @@ def summary_markdown(summary: dict[str, Any], params: qd.QuadParams) -> str:
     header.append(
         f"- Gate 3（基准成本档，{'跨' + word + '中位数' if enabled else '规则三腿'}）：{_passed(gate['passed'])}——净夏普 "
         f"{RENDER['num'](gate['median_sharpe'])}（门槛 ≥ {gate['sharpe_floor']:g}）、日线最大回撤 {RENDER['pct'](gate['median_max_drawdown'])}"
-        f"（门槛 ≤ {abs(gate['max_drawdown_floor']):.0%}）；{units_line}"
-        + ("合成行情冒烟，判定没有实际意义" if summary.get("smoke") else f"{WINDOW_LABEL}上的判定只是研究对照，不构成验收")
+        f"（门槛 ≤ {abs(gate['max_drawdown_floor']):.0%}）；{units_line}" + gate_note(summary, header=True)
     )
     return cr.markdown_report(header, report_sections(summary, params))
 
 
 __all__ = [
-    "CONVENTIONS", "RESEARCH_WINDOW_NOTE", "WINDOW_LABEL", "conventions_section", "report_sections", "research_window_note", "stress_section",
-    "summary_markdown",
+    "CONVENTIONS", "RESEARCH_WINDOW_NOTE", "WINDOW_LABEL", "conventions_section", "gate_note", "report_sections", "research_window_note",
+    "stress_section", "summary_markdown",
 ]

@@ -1,0 +1,702 @@
+note: config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验，ai
+  段经 AI 线解析；冒烟运行时 resolved 是缩短后的合成日历）
+config:
+  run:
+    name: p12b_quad_q1_vfix
+    seed: 42
+    output_dir: outputs
+    reports_dir: reports/joint
+    audit_concentration: true
+  data:
+    panel_dir: data/panel
+    spot_panel_dir: data/spot_panel
+    metrics_panel_dir: data/metrics_panel
+    start: '2022-11-01'
+    end: '2026-11-30 23:00:00'
+    oos_start: '2023-12-01'
+    oos_end: '2026-11-30 23:00:00'
+    smoke_warmup_days: 200
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+  portfolio:
+    s_vol_source: account
+  cta:
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 100000000
+      top_n: 10
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      stablecoin_bases:
+      - USDC
+      - FDUSD
+      - TUSD
+      - USDP
+      - DAI
+      - BUSD
+      - EUR
+      - USDT
+      - UST
+      - USTC
+      - SUSD
+      - GUSD
+      - USDD
+      - FRAX
+      - LUSD
+      - USDY
+      - EURC
+      - GBP
+      - AEUR
+      - USD1
+    signals:
+      bar_hours: 4
+      min_bars_per_bar: 3
+      vol_window: 60
+      atr_window: 14
+      tsmom_lookbacks:
+      - 30
+      - 90
+      - 240
+      donchian_window: 60
+      entry_score: 0.25
+      exit_score: 0.0
+      eps: 1.0e-08
+    rules:
+      allow_short: true
+      k_atr: 4.0
+      funding_crowd_guard: true
+      crowd_long_threshold: 0.0005
+      crowd_short_threshold: -0.0003
+      crowd_multiplier: 0.0
+      cooldown_bars: 6
+      require_delta_confirm: true
+      min_er_20: 0.2
+      max_extension_atr: 3.5
+      partial_tp_r: null
+      partial_tp_frac: 0.5
+      move_stop_to_be: true
+      short_btc_regime_gate: false
+      short_btc_ema_bars: 120
+    sizing:
+      risk_per_trade: 0.005
+      max_coin_weight: 0.25
+      max_gross_leverage: 0.75
+      min_alloc_weight: 0.05
+      vol_target_ann: 0.1
+      vol_lookback_days: 30
+      vol_min_days: 20
+      vol_scale_min: 0.25
+      vol_scale_max: 1.0
+    engine:
+      stale_hours: 24
+      initial_equity: 1.0
+      btc_symbol: BTC/USDT:USDT
+      periods_per_year: 365
+  carry:
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_perp_adv_usd: 50000000
+      min_spot_adv_usd: 20000000
+      top_n: 15
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      ratio_min: 0.85
+      ratio_max: 1.15
+    signals:
+      long_window: 168
+      short_window: 72
+    rules:
+      eval_hours: 8
+      entry_ann_fund_7d: 0.15
+      entry_ann_fund_3d: 0.15
+      entry_basis_min: -0.001
+      exit_ann_fund_3d: 0.0
+      exit_ann_fund_7d: 0.05
+      min_hold_hours: 72
+      emergency_basis_abs: 0.03
+      stale_hours: 24
+      max_positions: 5
+      pair_spot_weight: 0.09
+      max_total_spot_weight: 0.45
+      suspended_perp_pricing: last_close
+    account:
+      initial_equity: 1.0
+      max_futures_leverage: 2.2
+      margin_ratio_floor: 0.3
+  oi_rev:
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 50000000
+      top_n: 20
+      missing_window_bars: 720
+      max_kline_missing: 0.05
+      max_metrics_missing: 0.1
+    signals:
+      bar_hours: 4
+      min_bars_per_bar: 3
+      ema_span: 20
+      atr_window: 20
+      oi_ffill_limit: 1
+      z_window: 60
+      z_eps: 1.0e-09
+      rank_window: 180
+      wick_ratio: 0.4
+      wick_eps: 1.0e-12
+      eps: 1.0e-08
+    rules:
+      allow_short: false
+      dist_long: -1.8
+      oi_chg_long: -0.05
+      z_long: -1.5
+      funding_rank_long: 0.4
+      dist_short: 2.0
+      oi_chg_short: 0.08
+      funding_rank_short: 0.85
+      funding_last_short: 0.0001
+      stop_k_atr: 2.5
+      max_hold_bars: 18
+      cooldown_bars: 6
+      max_positions: 6
+    sizing:
+      risk_per_trade: 0.008
+      max_single_weight: 0.18
+      vol_target_ann: 0.1
+      vol_lookback_days: 20
+      vol_min_days: 20
+      vol_scale_min: 0.5
+      vol_scale_max: 1.5
+      max_gross_leverage: 0.9
+    engine:
+      stale_hours: 12
+      initial_equity: 1.0
+      btc_symbol: BTC/USDT:USDT
+      periods_per_year: 365
+  cost:
+    fee_perp_one_way: 0.0008
+    spot_fee_multiple: 1.25
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      perp_one_way: 0.0003
+      spot_one_way: 0.00075
+      perp_taker_one_way: 0.0008
+      spot_taker_one_way: 0.001
+  ai:
+    enabled: true
+    reuse_preds:
+    - outputs/p10_ai_r_b2_lgbm
+    - outputs/p11_ai_rb2_seeds_ext
+    run:
+      name: p11_ai_a3_rb2_ens_fund
+      seeds:
+      - 42
+      - 1042
+      - 2042
+      - 1024
+      - 2024
+      - 3024
+      - 2026
+      - 3026
+      - 4026
+      ensemble_groups:
+      - - 42
+        - 1042
+        - 2042
+      - - 1024
+        - 2024
+        - 3024
+      - - 2026
+        - 3026
+        - 4026
+      output_dir: outputs
+      reports_dir: reports/indep_ai
+    data:
+      panel_dir: data/panel
+      start: '2022-11-01'
+      end: '2026-11-30 23:00:00'
+      btc_symbol: BTC/USDT:USDT
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 50000000
+      top_n: 20
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      stablecoin_bases:
+      - USDC
+      - FDUSD
+      - TUSD
+      - USDP
+      - DAI
+      - BUSD
+      - EUR
+      - USDT
+      - UST
+      - USTC
+      - SUSD
+      - GUSD
+      - USDD
+      - FRAX
+      - LUSD
+      - USDY
+      - EURC
+      - GBP
+      - AEUR
+      - USD1
+    folds:
+      fit_start: '2023-05-01'
+      oos_start: '2023-12-01'
+      oos_end: '2026-11-30 23:00:00'
+      test_months: 3
+      n_folds: 12
+      val_days: 30
+      purge_hours: 24
+    window:
+      window_bars: 168
+      min_valid_bars: 152
+      decision_hours: 4
+      hold_hours: 24
+      label_clip: 0.25
+      clip_r_1h: 0.25
+      clip_hl_range: 0.3
+      clip_log_qvol: 6.0
+      clip_taker_imb: 1.0
+      clip_funding: 0.005
+      std_eps: 1.0e-08
+      std_clip: 5.0
+      table_clip: 5.0
+      mom_eps: 1.0e-06
+      pos_eps: 1.0e-08
+      label_mode: cs_residual
+    model:
+      kind: lgbm
+      params:
+        objective: huber
+        alpha: 0.05
+        learning_rate: 0.03
+        num_leaves: 15
+        max_depth: 5
+        min_child_samples: 100
+        subsample: 0.8
+        subsample_freq: 1
+        colsample_bytree: 0.8
+        reg_alpha: 1.0
+        reg_lambda: 10.0
+        n_estimators: 1000
+        early_stopping_rounds: 50
+    trading:
+      entry_thresh: 0.002
+      exit_thresh: 0.0004
+      rebalance_deadband: 0.03
+      target_vol_ann: 0.09
+      n_eff: 6.0
+      max_single_weight: 0.09
+      max_gross_leverage: 0.6
+      sigma_min: 0.01
+      sigma_max: 0.3
+      stale_hours: 24
+      initial_equity: 1.0
+      periods_per_year: 365
+      decision_hours: 24
+      signal_mode: cs_demean
+      weight_state_mode: mtm
+      net_exposure_cap: 0.12
+      portfolio_vol_target_ann: 0.09
+      portfolio_vol_lookback_days: 20
+      portfolio_vol_min_days: 15
+      portfolio_vol_scale_min: 0.25
+      portfolio_vol_scale_max: 1.0
+      funding_filter_24h_cap: 0.0008
+    cost:
+      fee_one_way: 0.0008
+      stress_levels:
+      - 0.0005
+      - 0.0008
+      - 0.001
+      - 0.0015
+      maker:
+        one_way: 0.0003
+        taker_one_way: 0.0008
+    diagnostics:
+      shock_top_quantile: 0.05
+resolved:
+  cta:
+    run_id: p12b_quad_q1_vfix
+    run_name: p12b_quad_q1_vfix_cta
+    seed: 42
+    output_dir: E:\E_workspace\trading\outputs
+    reports_dir: E:\E_workspace\trading\reports\joint
+    panel_dir: E:\E_workspace\trading\data\panel
+    panel_start: '2022-11-01T00:00:00+00:00'
+    panel_end: '2026-11-30T23:00:00+00:00'
+    oos_start: '2023-12-01T00:00:00+00:00'
+    oos_end: '2026-11-30T23:00:00+00:00'
+    smoke_warmup_days: 200
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 100000000.0
+      top_n: 10
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      stablecoin_bases:
+      - AEUR
+      - BUSD
+      - DAI
+      - EUR
+      - EURC
+      - FDUSD
+      - FRAX
+      - GBP
+      - GUSD
+      - LUSD
+      - SUSD
+      - TUSD
+      - USD1
+      - USDC
+      - USDD
+      - USDP
+      - USDT
+      - USDY
+      - UST
+      - USTC
+    signals:
+      bar_hours: 4
+      min_bars_per_bar: 3
+      vol_window: 60
+      atr_window: 14
+      tsmom_lookbacks:
+      - 30
+      - 90
+      - 240
+      donchian_window: 60
+      entry_score: 0.25
+      exit_score: 0.0
+      eps: 1.0e-08
+    rules:
+      allow_short: true
+      k_atr: 4.0
+      funding_crowd_guard: true
+      crowd_long_threshold: 0.0005
+      crowd_short_threshold: -0.0003
+      crowd_multiplier: 0.0
+      cooldown_bars: 6
+      require_delta_confirm: true
+      min_er_20: 0.2
+      max_extension_atr: 3.5
+      partial_tp_r: null
+      partial_tp_frac: 0.5
+      move_stop_to_be: true
+      mode: discrete
+    sizing:
+      risk_per_trade: 0.005
+      max_coin_weight: 0.25
+      max_gross_leverage: 0.75
+      min_alloc_weight: 0.05
+      vol_target_ann: 0.1
+      vol_lookback_days: 30
+      vol_min_days: 20
+      vol_scale_min: 0.25
+      vol_scale_max: 1.0
+    engine:
+      stale_hours: 24
+      initial_equity: 1.0
+      btc_symbol: BTC/USDT:USDT
+      periods_per_year: 365
+    cost:
+      fee_one_way: 0.0008
+      stress_levels:
+      - 0.0005
+      - 0.0008
+      - 0.001
+      - 0.0015
+  carry:
+    run_id: p12b_quad_q1_vfix
+    run_name: p12b_quad_q1_vfix_carry
+    seed: 42
+    output_dir: E:\E_workspace\trading\outputs
+    reports_dir: E:\E_workspace\trading\reports\joint
+    perp_panel_dir: E:\E_workspace\trading\data\panel
+    spot_panel_dir: E:\E_workspace\trading\data\spot_panel
+    panel_start: '2022-11-01T00:00:00+00:00'
+    panel_end: '2026-11-30T23:00:00+00:00'
+    oos_start: '2023-12-01T00:00:00+00:00'
+    oos_end: '2026-11-30T23:00:00+00:00'
+    smoke_warmup_days: 200
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_perp_adv_usd: 50000000.0
+      min_spot_adv_usd: 20000000.0
+      top_n: 15
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      ratio_min: 0.85
+      ratio_max: 1.15
+      stablecoin_bases:
+      - AEUR
+      - BUSD
+      - DAI
+      - EUR
+      - EURC
+      - FDUSD
+      - FRAX
+      - GBP
+      - GUSD
+      - LUSD
+      - SUSD
+      - TUSD
+      - USD1
+      - USDC
+      - USDD
+      - USDP
+      - USDT
+      - USDY
+      - UST
+      - USTC
+    signals:
+      long_window: 168
+      short_window: 72
+    rules:
+      eval_hours: 8
+      entry_ann_fund_7d: 0.15
+      entry_ann_fund_3d: 0.15
+      entry_basis_min: -0.001
+      exit_ann_fund_3d: 0.0
+      exit_ann_fund_7d: 0.05
+      min_hold_hours: 72
+      emergency_basis_abs: 0.03
+      stale_hours: 24
+      max_positions: 5
+      pair_spot_weight: 0.09
+      max_total_spot_weight: 0.45
+    account:
+      initial_equity: 1.0
+      max_futures_leverage: 2.2
+      margin_ratio_floor: 0.3
+    cost:
+      fee_perp_one_way: 0.0008
+      spot_fee_multiple: 1.25
+      stress_levels:
+      - 0.0005
+      - 0.0008
+      - 0.001
+      - 0.0015
+      maker:
+        perp_one_way: 0.0003
+        spot_one_way: 0.00075
+        perp_taker_one_way: 0.0008
+        spot_taker_one_way: 0.001
+    audit_concentration: false
+  oi_rev:
+    run_id: p12b_quad_q1_vfix
+    run_name: p12b_quad_q1_vfix_oirev
+    seed: 42
+    output_dir: E:\E_workspace\trading\outputs
+    reports_dir: E:\E_workspace\trading\reports\joint
+    perp_panel_dir: E:\E_workspace\trading\data\panel
+    metrics_panel_dir: E:\E_workspace\trading\data\metrics_panel
+    panel_start: '2022-11-01T00:00:00+00:00'
+    panel_end: '2026-11-30T23:00:00+00:00'
+    oos_start: '2023-12-01T00:00:00+00:00'
+    oos_end: '2026-11-30T23:00:00+00:00'
+    smoke_warmup_days: 200
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 50000000.0
+      top_n: 20
+      missing_window_bars: 720
+      max_kline_missing: 0.05
+      max_metrics_missing: 0.1
+    signals:
+      bar_hours: 4
+      min_bars_per_bar: 3
+      ema_span: 20
+      atr_window: 20
+      oi_ffill_limit: 1
+      z_window: 60
+      z_eps: 1.0e-09
+      rank_window: 180
+      wick_ratio: 0.4
+      wick_eps: 1.0e-12
+      eps: 1.0e-08
+    rules:
+      allow_short: false
+      dist_long: -1.8
+      oi_chg_long: -0.05
+      z_long: -1.5
+      funding_rank_long: 0.4
+      dist_short: 2.0
+      oi_chg_short: 0.08
+      funding_rank_short: 0.85
+      funding_last_short: 0.0001
+      stop_k_atr: 2.5
+      max_hold_bars: 18
+      cooldown_bars: 6
+      max_positions: 6
+    sizing:
+      risk_per_trade: 0.008
+      max_single_weight: 0.18
+      vol_target_ann: 0.1
+      vol_lookback_days: 20
+      vol_min_days: 20
+      vol_scale_min: 0.5
+      vol_scale_max: 1.5
+      max_gross_leverage: 0.9
+    engine:
+      stale_hours: 12
+      initial_equity: 1.0
+      btc_symbol: BTC/USDT:USDT
+      periods_per_year: 365
+    cost:
+      fee_one_way: 0.0008
+      stress_levels:
+      - 0.0005
+      - 0.0008
+      - 0.001
+      - 0.0015
+      maker:
+        fee_one_way: 0.0003
+        fee_taker_one_way: 0.0008
+    audit_concentration: false
+  portfolio:
+    s_vol_source: account
+  ai:
+    run:
+      name: p11_ai_a3_rb2_ens_fund
+      seeds:
+      - 42
+      - 1042
+      - 2042
+      - 1024
+      - 2024
+      - 3024
+      - 2026
+      - 3026
+      - 4026
+      ensemble_groups:
+      - - 42
+        - 1042
+        - 2042
+      - - 1024
+        - 2024
+        - 3024
+      - - 2026
+        - 3026
+        - 4026
+    data:
+      panel_dir: E:\E_workspace\trading\data\panel
+      start: '2022-11-01T00:00:00+00:00'
+      end: '2026-11-30T23:00:00+00:00'
+      btc_symbol: BTC/USDT:USDT
+    universe:
+      min_list_bars: 4320
+      adv_window_bars: 720
+      min_adv_usd: 50000000.0
+      top_n: 20
+      missing_window_bars: 168
+      max_missing_ratio: 0.05
+      stablecoin_bases:
+      - AEUR
+      - BUSD
+      - DAI
+      - EUR
+      - EURC
+      - FDUSD
+      - FRAX
+      - GBP
+      - GUSD
+      - LUSD
+      - SUSD
+      - TUSD
+      - USD1
+      - USDC
+      - USDD
+      - USDP
+      - USDT
+      - USDY
+      - UST
+      - USTC
+    folds:
+      fit_start: '2023-05-01T00:00:00+00:00'
+      oos_start: '2023-12-01T00:00:00+00:00'
+      oos_end: '2026-11-30T23:00:00+00:00'
+      test_months: 3
+      n_folds: 12
+      val_days: 30
+      purge_hours: 24
+    window:
+      window_bars: 168
+      min_valid_bars: 152
+      decision_hours: 4
+      hold_hours: 24
+      label_clip: 0.25
+      clip_r_1h: 0.25
+      clip_hl_range: 0.3
+      clip_log_qvol: 6.0
+      clip_taker_imb: 1.0
+      clip_funding: 0.005
+      std_eps: 1.0e-08
+      std_clip: 5.0
+      table_clip: 5.0
+      mom_eps: 1.0e-06
+      pos_eps: 1.0e-08
+      label_mode: cs_residual
+    model:
+      kind: lgbm
+      objective: huber
+      alpha: 0.05
+      learning_rate: 0.03
+      num_leaves: 15
+      max_depth: 5
+      min_child_samples: 100
+      subsample: 0.8
+      subsample_freq: 1
+      colsample_bytree: 0.8
+      reg_alpha: 1.0
+      reg_lambda: 10.0
+      n_estimators: 1000
+      early_stopping_rounds: 50
+    trading:
+      entry_thresh: 0.002
+      exit_thresh: 0.0004
+      rebalance_deadband: 0.03
+      target_vol_ann: 0.09
+      n_eff: 6.0
+      max_single_weight: 0.09
+      max_gross_leverage: 0.6
+      sigma_min: 0.01
+      sigma_max: 0.3
+      stale_hours: 24
+      initial_equity: 1.0
+      periods_per_year: 365
+      decision_hours: 24
+      funding_filter_24h_cap: 0.0008
+      signal_mode: cs_demean
+      weight_state_mode: mtm
+      net_exposure_cap: 0.12
+      portfolio_vol_target_ann: 0.09
+      portfolio_vol_lookback_days: 20
+      portfolio_vol_min_days: 15
+      portfolio_vol_scale_min: 0.25
+      portfolio_vol_scale_max: 1.0
+    cost:
+      fee_one_way: 0.0008
+      stress_levels:
+      - 0.0005
+      - 0.0008
+      - 0.001
+      - 0.0015
+      maker_one_way: 0.0003
+      maker_taker_one_way: 0.0008

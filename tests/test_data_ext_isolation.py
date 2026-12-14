@@ -1,4 +1,6 @@
-"""data_ext 的隔离约束：只依赖共享底座、不碰任何策略分支；锁定区在本分支上零改动；``data_ext/`` 与大文件被 ``.gitignore`` 忽略。"""
+"""data_ext 的隔离约束：只依赖共享底座、不碰任何策略分支；锁定区在本分支上零改动；``data_ext/`` 与大文件被 ``.gitignore`` 忽略。
+
+阶段十二-B 起唯一的读取例外是联合层的只读适配器 ``src/joint/data_ext_adapter.py``（只对它一个模块放行）。"""
 from __future__ import annotations
 
 import ast
@@ -35,6 +37,11 @@ def project_roots(path: Path) -> set[str]:
     return {root for root in imported_roots(path) if root == "src" or root.startswith("src.")}
 
 
+def touches_data_ext(roots: set[str]) -> bool:
+    """是否 import 到 ``src.data_ext`` 包本身或它的任何子模块（``from ..data_ext.reader import X`` 的根是 ``src.data_ext.reader``）。"""
+    return any(root == "src.data_ext" or root.startswith("src.data_ext.") for root in roots)
+
+
 def python_files(folder: Path) -> list[Path]:
     assert folder.is_dir(), folder
     return sorted(folder.rglob("*.py"))
@@ -53,11 +60,22 @@ def test_entry_scripts_only_reach_data_ext(path: Path):
     assert roots and all(root == "src" or root.startswith("src.data_ext") for root in roots), sorted(roots)
 
 
+DATA_EXT_IMPORTERS: tuple[str, ...] = ("src/joint/data_ext_adapter.py",)  # 唯一的例外：阶段十二-B 的只读适配器（docs/PHASE12B_AMENDMENT_01.md 第 6 节）
+
+
 def test_nothing_else_imports_data_ext():
     offenders = [
-        str(path.relative_to(ROOT)) for path in python_files(ROOT / "src") if DATA_EXT not in path.parents and "src.data_ext" in imported_roots(path)
+        str(path.relative_to(ROOT)).replace("\\", "/") for path in python_files(ROOT / "src") if DATA_EXT not in path.parents
+        and touches_data_ext(imported_roots(path)) and str(path.relative_to(ROOT)).replace("\\", "/") not in DATA_EXT_IMPORTERS
     ]
-    assert offenders == []  # 策略分支与组合层要用这批数据，必须先经研发团队决定并入共享底座
+    assert offenders == []  # 策略分支与组合层要用这批数据，必须先经研发团队决定并入共享底座；例外只有联合层的只读适配器一个模块
+
+
+def test_the_data_ext_adapter_exception_is_exactly_one_module_that_really_imports_data_ext():
+    path = ROOT / DATA_EXT_IMPORTERS[0]
+    assert path.exists() and touches_data_ext(project_roots(path))  # 例外不是空设
+    joint = [item for item in python_files(ROOT / "src" / "joint") if item != path]
+    assert joint and all(not touches_data_ext(project_roots(item)) for item in joint)  # 联合包内其余模块仍然不得导入
 
 
 def test_locked_shared_base_is_untouched_on_this_branch():

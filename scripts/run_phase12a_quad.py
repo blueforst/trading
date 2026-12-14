@@ -28,6 +28,13 @@ CTA（4H）→ Carry（8H）→ OI_Rev（4H）→ AI（每天 00:00 UTC），先
         --ai-flat-window 2026-08-19/2026-08-22
     uv run python scripts/run_phase12a_quad.py --smoke-test   # 合成行情冒烟（不读取本地面板、不训练正式模型，只写 outputs/）
 
+阶段十二-B（docs/PHASE12B_BLIND_TEST_AND_RISK_SPEC.md 第 2 节）的旧窗实验走同一个入口，开关全部在配置里，本脚本只多两个范围开关：
+    uv run python scripts/run_phase12a_quad.py --config configs/joint/p12b_quad_q1_vfix.yaml --run-id p12b_quad_q1_vfix --no-stress
+    uv run python scripts/run_phase12a_quad.py --config configs/joint/p12b_quad_q1_lag1h.yaml --run-id p12b_quad_q1_lag1h --no-stress --base-only
+
+* `--no-stress`：不做双冲击压力重放（OI 事件窗口只属于历史研究对照窗的阶段十一审计汇总；阶段十二-B 的实验块都不做）；
+* `--base-only`：只跑 0.08% 基准成本档（延迟成交对照是只读诊断，规格书 2.3 只要求基准档）。
+
 正式实验每场只跑一次：看到对照窗结果之后不得调参、改阈值、换种子或追加实验。
 退出码：流程跑完即为 0（Gate 3 是否达标见终端汇总与 summary.json，不与程序错误混淆）。
 """
@@ -56,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", default=None, help="输出子目录名；缺省为配置里的 run.name")
     parser.add_argument("--no-save", action="store_true", help="只打印汇总，不写入任何文件")
     parser.add_argument("--no-reports", action="store_true", help="只写 outputs/，不写 reports/")
+    parser.add_argument("--no-stress", action="store_true", help="不做双冲击压力重放（阶段十二-B 的实验块）")
+    parser.add_argument("--base-only", action="store_true", help="只跑 0.08%% 基准成本档（阶段十二-B 的延迟成交对照，只读诊断）")
     parser.add_argument(
         "--ai-flat-window", default=None, metavar="起日/止日[,起日/止日...]",
         help="只读压力重放：窗口内（含止日全天）AI 腿强制空仓后完整重放统一账户；只能在这里给出，不写进任何配置，不进入正式计分",
@@ -69,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         console=make_console(),
         write_report=not args.no_reports,
         ai_flat_windows=parse_flat_windows(args.ai_flat_window) if args.ai_flat_window else (),
+        stress=not args.no_stress,
+        only_base=args.base_only,
     )
     return 0
 

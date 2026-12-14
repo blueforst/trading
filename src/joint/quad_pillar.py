@@ -40,13 +40,21 @@ AI 腿 :class:`AiLeg` 只读复用 ``src.indep_ai.backtester`` 的纯函数（�
    指令到成交时仍按决策时点（已缩减后）的目标名义成交，它的名义在别的腿的额度里一直被扣着。盘中价格漂移可以让盘后的名义杠杆
    略高于决策点的上限（T3_ASVOL 自己也有），另报盘后超限的小时数，不作断言。
 5. **AI 腿的盯市名义杠杆** = AI 腿总名义 / 账户总权益（单跑的 AI 线是除以自己的权益）。
+
+阶段十二-B 的两个默认关闭开关（docs/PHASE12B_BLIND_TEST_AND_RISK_SPEC.md 2.2 / 2.3，口径见 docs/PHASE12B_AMENDMENT_01.md 第 6 节）
+----------------------------------------------------------------------------------------------------------
+* **盘后全永续腿保证金警戒**（:class:`MarginGuard`，``account.margin_guard_mode: all_perp_deleverage``）：盘后 ``margin_ratio < 30%`` **或**
+  ``Perp_Gross_Notional / Futures_Equity > 2.50`` 时触发，下一小时 ``on_open_reduce`` 的最前面把四条永续腿（Carry 配对 + CTA + OI_Rev + AI）
+  按统一系数 ``f = min(1, 2.0 × Futures_Equity / Perp_Gross_Notional)``（盘后取值）等比减仓，全部按紧急 Taker 费率；新模式下它**取代**
+  原先「只减半 Carry」的动作。缺省 ``carry_only`` 时本模块的代码路径与阶段十二-A 逐位相同。
+* **AI 腿延迟成交**（``ai.execution_delay_hours``，缺省 0）：排队指令记下自己的决策时刻，成交时刻不早于「决策时刻 + N 小时」。
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -88,6 +96,29 @@ QUAD_FLOWS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     AI: (("ai_realized_pnl", "ai_funding_pnl"), ("ai_fees",), "ai_unrealized"),
 }
 _OPEN, _ADD, _REVERSE, _REDUCE = "open", "add", "reverse", "reduce"  # AI 腿排队指令相对现持仓的分类（2.2× 缩减用）
+CARRY_ONLY, DELEVERAGE_MODE = "carry_only", "all_perp_deleverage"  # 盘后保证金警戒的两种模式（阶段十二-B 2.2）
+DELEVERAGE = "deleverage"  # 主动降杠杆的成交 / 平仓原因（四条腿的逐笔记录里共用这一个标签）
+DELEVERAGE_TOL = 1e-9  # 「减仓系数是否为 1」的比较容差（浮点尾差）
+
+
+@dataclass(frozen=True)
+class MarginGuard:
+    """盘后保证金警戒（阶段十二-B 2.2）。``mode`` 为 ``carry_only``（原规则：跌破 30% 时下一小时把全部 Carry 配对减半）或
+    ``all_perp_deleverage``（四条永续腿等比降杠杆到 ``target_leverage``）。联合层自己解析并持有，不进入 ``src/carry`` 的 ``AccountParams``。"""
+
+    mode: str
+    trigger_leverage: float = 2.50  # 盘后 Perp_Gross_Notional / Futures_Equity 超过它即触发（与保证金率条件二者满足其一）
+    target_leverage: float = 2.00  # 减仓后的目标杠杆
+
+    def __post_init__(self) -> None:
+        if self.mode not in (CARRY_ONLY, DELEVERAGE_MODE):
+            raise ValueError(f"margin_guard_mode 只能是 {CARRY_ONLY!r} 或 {DELEVERAGE_MODE!r}，得到 {self.mode!r}")
+        if self.trigger_leverage <= 0.0 or not 0.0 < self.target_leverage <= self.trigger_leverage:
+            raise ValueError("deleverage_trigger_leverage 必须 > 0，且 0 < deleverage_target_leverage <= deleverage_trigger_leverage")
+
+    @property
+    def active(self) -> bool:
+        return self.mode == DELEVERAGE_MODE
 
 
 @dataclass(frozen=True)
@@ -149,16 +180,22 @@ class AiLeg:
 
     def __init__(
         self, dense: DensePanel, pools: Mapping[datetime, Sequence[str]], preds: bt.Predictions, rules: bt.TradingRules, cost: bt.CostSpec, *,
-        account: Any = None, flat_windows: Sequence[tuple[int, int]] = (),
+        account: Any = None, flat_windows: Sequence[tuple[int, int]] = (), execution_delay_hours: int = 0,
     ) -> None:
         if not rules.phase10:
             raise ValueError("联合账户的 AI 腿只支持阶段十映射开启的交易规则（A3：cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
+        if isinstance(execution_delay_hours, bool) or int(execution_delay_hours) != execution_delay_hours or execution_delay_hours < 0:
+            raise ValueError(f"execution_delay_hours 必须是非负整数，得到 {execution_delay_hours!r}")
         self.dense, self.pools, self.rules, self.cost = dense, pools, rules, cost
         self.account = StandaloneAccount(rules.initial_equity) if account is None else account
         self.lookup = preds.lookup()
         self.index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
         self.stamps = sorted(pools)
         self.flat = tuple(flat_windows)
+        self.delay = timedelta(hours=int(execution_delay_hours))  # 阶段十二-B 2.3：排队指令最早在「决策时刻 + delay」的 open 成交
+        self.execution_delay_hours = int(execution_delay_hours)
+        self.n_delay_deferred = 0  # 因延迟成交而顺延的（指令, 小时）次数；延迟为 0 时恒为 0
+        self.n_deleverage_fills = 0  # 主动降杠杆的成交笔数（不计入 n_fills）
         self.positions: dict[int, bt._Pos] = {}
         self.pending: dict[int, bt._Order] = {}
         self.fill_rows: list[tuple] = []
@@ -297,12 +334,17 @@ class AiLeg:
         """排队指令按 1H ``open`` 成交：``increase`` 为假时只成交减仓 / 全平，为真时只成交开仓 / 加仓 / 反手。
 
         该小时没有有效 K 线的指令顺延到之后第一根有效 1H ``open``（到那时仍按排队的目标名义成交），顺延的小时数在减仓那一遍里计一次。
+        ``execution_delay_hours > 0`` 时，指令在「决策时刻 + 延迟」之前同样顺延（阶段十二-B 2.3 的延迟成交压测）。
         """
         dense, positions = self.dense, self.positions
         hour = self.dense.hour_index(t)  # 账户循环的 i 相对回放窗口起点编号，稠密面板相对面板读取起点编号：一律按时刻 t 换算
         for j in sorted(self.pending):
             order = self.pending.get(j)
             if order is None:
+                continue
+            if self.delay and t < order.decision_time + self.delay:
+                if not increase:
+                    self.n_delay_deferred += 1
                 continue
             if not dense.valid[j, hour]:
                 if not increase:
@@ -344,6 +386,23 @@ class AiLeg:
 
     def on_open_increase(self, t: datetime, i: int) -> None:
         self._fills(t, i, increase=True)
+
+    def deleverage(self, t: datetime, i: int, factor: float) -> dict[str, float]:
+        """主动降杠杆（阶段十二-B 2.2，由 :meth:`QuadAccount` 在 ``on_open_reduce`` 的最前面调用）：全部持仓的数量乘以 ``factor``
+        （``1 − factor`` 的部分按紧急 Taker 费率落袋），该小时有有效 K 线的合约按 1H ``open`` 成交、没有的按最后有效 ``close``。
+        排队中的指令不改写。返回本步的 ``{realized, fees, traded}``（初始净值单位）。"""
+        hour = self.dense.hour_index(t)
+        before = (self.flow[0], self.flow[1], self.flow[2])
+        for j, pos in list(self.positions.items()):
+            if pos.qty == 0.0:
+                continue
+            if self.dense.valid[j, hour]:
+                price, priced_by = float(self.dense.open[j, hour]), "open"
+            else:
+                price, priced_by = pos.last_price, "last_close"
+            self._fill(pos, j, t, DELEVERAGE, price, pos.qty * factor, self.cost.taker_one_way, pos.w_cur * factor, priced_by)
+            self.n_deleverage_fills += 1
+        return {"realized": self.flow[0] - before[0], "fees": self.flow[1] - before[1], "traded": self.flow[2] - before[2]}
 
     # ---- 钩子 4：资金费结算 ----
     def on_settled(self, t: datetime, i: int) -> None:
@@ -445,13 +504,21 @@ class QuadAccount(tp.TriPillarAccount):
     （已持仓 + 仍在排队的开仓 / 加仓）；AI 腿决策点排完队后由 :meth:`cap_factor` 给出 2.2× 硬约束下的缩减系数；账本多出 ``ai_*`` 各列。
     """
 
-    def __init__(self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, ai: AiLeg | None = None, *, n_hours: int | None = None) -> None:
+    def __init__(
+        self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, ai: AiLeg | None = None, *, n_hours: int | None = None,
+        guard: MarginGuard | None = None,
+    ) -> None:
         super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours)
         self.ai = ai
         self._ai_points: list[float] = []  # AI 腿归因日收益按日复利还原的「权益」序列（组合波动缩放只读已闭合的日子）
         self._ai_pnl_prev = 0.0  # 上一日收盘时 AI 腿的累计损益（含浮动）
         self._ai_day_close = params.initial_equity  # 上一日收盘的账户总权益（首日的前值取初始净值）
         self._ai_day_full = False  # 当前自然日是否从 00:00 起完整落在窗口里
+        # 阶段十二-B 2.2：guard 为 None（缺省 carry_only）时以下状态全程不被读写，每个钩子都走阶段十二-A 的原样
+        self.guard = guard if guard is not None and guard.active else None
+        self._pending_deleverage: dict[str, Any] | None = None  # 盘后触发、等下一小时开盘执行的那一次降杠杆
+        self.deleverage_rows: list[dict[str, Any]] = []  # 每执行一次降杠杆记一行（盘后取值、减仓系数、四条腿各自的落袋损益 / 费用 / 成交名义）
+        self._oi_deleverage: dict[tuple[str, datetime], list[tuple[datetime, float, float, float, float]]] = {}  # OI_Rev 降杠杆的侧账
 
     # ---- 现金与权益 ----
     def ai_unrealized(self) -> float:
@@ -552,6 +619,8 @@ class QuadAccount(tp.TriPillarAccount):
             self.ai.on_decided(t, i)
 
     def on_open_reduce(self, t: datetime, i: int) -> None:
+        if self._pending_deleverage is not None:
+            self._deleverage(t, i)
         super().on_open_reduce(t, i)
         if self.ai is not None:
             self.ai.on_open_reduce(t, i)
@@ -567,13 +636,15 @@ class QuadAccount(tp.TriPillarAccount):
             self.ai.on_settled(t, i)
 
     def on_hour_end(self, t: datetime, i: int) -> None:
-        """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → AI 盯市与缺线保护 → 记一行账本（含保证金警戒检查）。"""
-        if self.ai is None:
+        """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → AI 盯市与缺线保护 → 记一行账本（含保证金警戒检查；
+        ``all_perp_deleverage`` 模式下另按杠杆条件检查并登记下一小时开盘的降杠杆）。"""
+        if self.ai is None and self.guard is None:
             return super().on_hour_end(t, i)
         self.carry.on_hour_end(t, i)
         if self.oi is not None:
             self.oi.on_hour_end(t, i)
-        self.ai.on_hour_end(t, i)
+        if self.ai is not None:
+            self.ai.on_hour_end(t, i)
         row: dict[str, Any] = {
             "timestamp": t,
             **cb.settle_hour(self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross()),
@@ -581,9 +652,157 @@ class QuadAccount(tp.TriPillarAccount):
             **self._oi_columns(),
             **self._ai_columns(),
         }
+        if self.guard is not None:
+            self._check_margin_guard(t, i, row)
         self.rows.append(row)
         if self.pillar_daily_returns is not None:
             self._book_pillar_day(t, i, row)
+
+    # ---- 阶段十二-B 2.2：盘后全永续腿保证金警戒（all_perp_deleverage）----
+    def _check_margin_guard(self, t: datetime, i: int, row: dict[str, Any]) -> None:
+        """盘后检查（账本行的全账户口径）：``margin_ratio < 30%`` 或 ``Perp_Gross / Futures_Equity > trigger`` 时登记下一小时开盘的降杠杆。
+
+        新模式的动作是「四条腿等比降杠杆」，**取代**原先只减半 Carry 的动作：:func:`src.carry.backtester.settle_hour` 在跌破警戒线时
+        置的减半标记在这里撤掉。减仓系数按盘后取值 ``f = min(1, target × Futures_Equity / Perp_Gross)``；期货保证金权益已不为正时取 0
+        （全部平掉）。窗口的最后一个小时才触发的那一次没有下一小时可以执行：它留在 ``_pending_deleverage`` 里，只计入统计。
+        """
+        guard = self.guard
+        assert guard is not None
+        self.carry.halve_pending = False
+        gross, futures = float(row["perp_gross_notional"]), float(row["futures_equity"])
+        leverage = gross / futures if futures > 0.0 else math.inf
+        by_margin, by_leverage = bool(row["margin_guard"]), leverage > guard.trigger_leverage
+        if gross <= 0.0 or not (by_margin or by_leverage):
+            return
+        ratio = float(row["margin_ratio"])
+        self._pending_deleverage = {
+            "trigger_index": i, "by_margin_ratio": by_margin, "by_leverage": by_leverage,
+            "leverage_after_hours": leverage if math.isfinite(leverage) else None, "margin_ratio_after_hours": ratio if ratio == ratio else None,
+            "futures_equity": futures, "perp_gross_notional": gross,
+            "factor": min(1.0, guard.target_leverage * futures / gross) if futures > 0.0 else 0.0,
+        }
+
+    @staticmethod
+    def _close_carried_pair(engine: cb.CarryEngine, j: int, t: datetime, i: int) -> None:
+        """降杠杆系数为 0 时配对的数量已经减到 0：按引擎自己的行格式把这笔配对了结入表（价格与 :meth:`cb.CarryEngine._reduce` 同一取法）。"""
+        pos, bars = engine.held[j], engine.bars
+        spot_ok, perp_ok = bool(bars.spot_valid[j, i]), bool(bars.perp_valid[j, i])
+        ps = float(bars.spot_open[j, i]) if spot_ok else pos.last_spot
+        pp = float(bars.perp_open[j, i]) if perp_ok else engine._stale_perp_price(pos, ps, spot_ok)[0]
+        fees = pos.fee_spot_open + pos.fee_spot_close + pos.fee_perp_open + pos.fee_perp_close
+        engine.trade_rows.append(engine._trade_row(pos, t, ps, pp, DELEVERAGE, False, pos.realized_spot, pos.realized_perp, pos.funding, fees))
+        del engine.held[j]
+        engine.pending_exits = [(q, r) for q, r in engine.pending_exits if q != j]
+
+    def _deleverage(self, t: datetime, i: int) -> None:
+        """下一小时开盘的第一次动作：四条永续腿按同一系数 ``f`` 等比减仓（``1 − f`` 的部分落袋），全部按紧急 Taker 费率。
+        有有效 K 线的合约按 1H ``open`` 成交，没有的按最后有效 ``close``；各腿仍在排队的新开 / 平仓指令不改写，减完之后照常进行。
+
+        CTA 用它自带的分批减仓字段（``partial_*``），Carry 用 ``_reduce``，AI 腿用本包的 ``_fill``；OI_Rev 引擎没有部分减仓字段，
+        由联合层记侧账，回放结束后并回它的逐笔表（:func:`_fold_oi_deleverage`）。
+        """
+        pending = self._pending_deleverage
+        self._pending_deleverage = None
+        assert pending is not None
+        factor, legs = float(pending["factor"]), {}
+        # ---- Carry：两条腿按同一比例减仓（_reduce 对 HALVE 动作一律取 Taker 费率，并把落袋的损益与费用累计在配对上）----
+        engine, flow = self.carry, self.carry.flow
+        flow_before = dict(flow)
+        for j in list(engine.held):
+            engine._reduce(j, t, i, 1.0 - factor, action=cb.HALVE, reason=DELEVERAGE)
+            if factor <= 0.0:
+                self._close_carried_pair(engine, j, t, i)
+        legs["carry"] = {
+            "realized": flow["realized_pnl"] - flow_before["realized_pnl"], "fees_spot": flow["fee_spot"] - flow_before["fee_spot"],
+            "fees_perp": flow["fee_perp"] - flow_before["fee_perp"], "traded": flow["traded"] - flow_before["traded"],
+        }
+        # ---- CTA：与分批止盈同一套字段（partial_pnl / partial_fee），整笔了结时走引擎自己的 close_position ----
+        runner = self.cta
+        if runner is not None:
+            bars = runner.bars
+            before = (runner.flow_realized, runner.flow_fees, runner.flow_traded)
+            for symbol in list(runner.positions):
+                pos = runner.positions[symbol]
+                if pos.qty == 0.0:
+                    continue
+                if not hasattr(pos, "partial_pnl"):
+                    raise ValueError("all_perp_deleverage 只支持带分批减仓字段的 CTA 引擎（离散突破模式）")
+                j = runner.index[symbol]
+                price = float(bars.open[j, i]) if not np.isnan(bars.close[j, i]) else pos.last_price
+                qty = pos.qty * (1.0 - factor)
+                pnl = pos.side * qty * (price - pos.entry_price)
+                fee = qty * price * runner.fee_taker
+                runner._post(pnl - fee)
+                runner.flow_realized += pnl
+                runner.flow_fees += fee
+                runner.flow_traded += qty * price
+                pos.qty -= qty
+                pos.partial_pnl += pnl
+                pos.partial_fee += fee
+                if factor <= 0.0:
+                    runner.close_position(pos, t, price, DELEVERAGE)
+            legs["cta"] = {
+                "realized": runner.flow_realized - before[0], "fees": runner.flow_fees - before[1], "traded": runner.flow_traded - before[2],
+            }
+        # ---- OI_Rev：引擎没有部分减仓字段，联合层记侧账（逐小时流量照常记进引擎，账本恒等式才成立）----
+        engine = self.oi
+        if engine is not None:
+            before = (engine.flow_realized, engine.flow_fees, engine.flow_traded)
+            for symbol in list(engine.positions):
+                pos = engine.positions[symbol]
+                if pos.qty == 0.0:
+                    continue
+                price = float(engine.bars.open[engine.index[symbol], i]) if engine._has_bar(engine.index[symbol], i) else pos.last_price
+                qty = pos.qty * (1.0 - factor)
+                realized = pos.side * qty * (price - pos.entry_price)
+                fee = qty * price * engine.fee_taker
+                engine._post(realized - fee)
+                engine.flow_realized += realized
+                engine.flow_fees += fee
+                engine.flow_traded += qty * price
+                pos.qty -= qty
+                self._oi_deleverage.setdefault((symbol, pos.entry_time), []).append((t, price, qty, realized, fee))
+            legs["oi"] = {
+                "realized": engine.flow_realized - before[0], "fees": engine.flow_fees - before[1], "traded": engine.flow_traded - before[2],
+            }
+        # ---- AI 腿 ----
+        if self.ai is not None:
+            legs["ai"] = self.ai.deleverage(t, i, factor)
+        self.deleverage_rows.append({
+            "time": t, "index": i, **pending,
+            **{f"{leg}_{name}": value for leg, part in legs.items() for name, value in part.items()},
+            "n_positions_closed": sum(1 for leg, part in legs.items() if part["traded"] > 0.0 and factor <= 0.0),
+        })
+
+    def deleverage_stats(self) -> dict[str, Any] | None:
+        """本场降杠杆的汇总（``all_perp_deleverage`` 模式才有；其余模式为 ``None``，汇总里不出现这个键）。"""
+        if self.guard is None:
+            return None
+        guard, rows = self.guard, self.deleverage_rows
+        unexecuted = self._pending_deleverage is not None  # 窗口最后一个小时盘后才触发，没有下一小时可以执行
+        triggers = [*rows, *([self._pending_deleverage] if unexecuted else [])]
+        fee_keys = {"cta": ("cta_fees",), "carry": ("carry_fees_spot", "carry_fees_perp"), "oi": ("oi_fees",), "ai": ("ai_fees",)}
+        factors = [float(row["factor"]) for row in rows]
+        leverages = [row["leverage_after_hours"] for row in triggers if row["leverage_after_hours"] is not None]
+        ratios = [row["margin_ratio_after_hours"] for row in triggers if row["margin_ratio_after_hours"] is not None]
+
+        def total(key: str) -> float:
+            return math.fsum(float(row.get(key, 0.0)) for row in rows)
+
+        return {
+            "mode": guard.mode, "trigger_leverage": guard.trigger_leverage, "target_leverage": guard.target_leverage,
+            "n_triggers": len(triggers), "n_executions": len(rows), "n_unexecuted_end": int(unexecuted),
+            "n_by_margin_ratio": sum(1 for row in triggers if row["by_margin_ratio"]),
+            "n_by_leverage": sum(1 for row in triggers if row["by_leverage"]),
+            "max_leverage_after_hours_at_trigger": max(leverages) if leverages else None,
+            "min_margin_ratio_at_trigger": min(ratios) if ratios else None,
+            "factor_min": min(factors) if factors else None, "factor_median": float(np.median(factors)) if factors else None,
+            "n_positions_closed_total": int(total("n_positions_closed")),
+            "realized": {leg: total(f"{leg}_realized") for leg in QUAD_PILLARS},
+            "traded_notional": {leg: total(f"{leg}_traded") for leg in QUAD_PILLARS},
+            "fees": {leg: math.fsum(total(key) for key in keys) for leg, keys in fee_keys.items()},
+            "fees_total": math.fsum(total(key) for keys in fee_keys.values() for key in keys),
+        }
 
     def _ai_columns(self) -> dict[str, Any]:
         leg = self.ai
@@ -611,9 +830,37 @@ class QuadResult:
     tri: tp.TriPillarResult
     ai_result: bt.BacktestResult | None  # None = 未挂 AI 腿
     ai_cap: dict[str, Any] | None  # {n_cap_decisions, cap_scaled_notional}；None = 未挂 AI 腿
+    deleverage: dict[str, Any] | None = None  # 阶段十二-B：all_perp_deleverage 的统计（含逐次记录 events）；None = 未开启
+    ai_delay: dict[str, Any] | None = None  # 阶段十二-B：AI 腿延迟成交的诊断（execution_delay_hours > 0 时才有）；None = 缺省
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.tri, name)
+
+
+def _fold_oi_deleverage(
+    result: ob.OiResult, partials: Mapping[tuple[str, datetime], list[tuple[datetime, float, float, float, float]]],
+) -> ob.OiResult:
+    """把 OI_Rev 腿主动降杠杆落袋的价格损益与费用并回它的逐笔表：引擎没有部分减仓字段，联合层回放时记的是侧账
+    ``{(合约, 入场时刻): [(时刻, 价格, 数量, 落袋价格损益, 费用), ...]}``。并回后逐笔表的 ``price_pnl / fee_exit / net_pnl`` 合计
+    与账户账本里 OI 腿的对应流量一致。"""
+    extra = pl.DataFrame(
+        [
+            (symbol, entry, math.fsum(item[3] for item in items), math.fsum(item[4] for item in items))
+            for (symbol, entry), items in partials.items()
+        ],
+        schema={"symbol": pl.String, "entry_time": ob.TS, "_dl_pnl": pl.Float64, "_dl_fees": pl.Float64},
+        orient="row",
+    )
+    zeroed = pl.col("_dl_pnl").fill_null(0.0), pl.col("_dl_fees").fill_null(0.0)
+    trades = (
+        result.trades.join(extra, on=["symbol", "entry_time"], how="left")
+        .with_columns(
+            (pl.col("price_pnl") + zeroed[0]).alias("price_pnl"), (pl.col("fee_exit") + zeroed[1]).alias("fee_exit"),
+            (pl.col("net_pnl") + zeroed[0] - zeroed[1]).alias("net_pnl"),
+        )
+        .drop("_dl_pnl", "_dl_fees")
+    )
+    return replace(result, trades=trades)
 
 
 def run_quad(
@@ -631,11 +878,13 @@ def run_quad(
     oi_fee_taker: float | None = None,
     with_cta: bool = True,
     ai: AiLeg | None = None,
+    guard: MarginGuard | None = None,
 ) -> QuadResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放四条腿（``s_vol_source`` 固定为 ``account``）。
 
     规则三腿的构造、校验与推进顺序和 :func:`src.portfolio.tri_pillar.run_tri_pillar` 逐项相同；``ai`` 为 ``None`` 即三支柱账户，
-    账本与 ``T3_ASVOL`` 逐位一致。AI 腿的稠密面板须覆盖整个回放窗口。
+    账本与 ``T3_ASVOL`` 逐位一致。AI 腿的稠密面板须覆盖整个回放窗口。``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` =
+    原规则，代码路径不变；``all_perp_deleverage`` 时四条腿等比降杠杆）。
     """
     bars = carry_inputs.bars
     for label, other in (("CTA", cta_inputs.bars if with_cta else None), ("OI_Rev", oi_inputs.bars if oi_inputs is not None else None)):
@@ -664,7 +913,7 @@ def run_quad(
             oi_inputs.bars, oi_inputs.signals, oi_inputs.pools, oi_params.rules, oi_params.sizing, oi_params.engine, oi_cost or 0.0,
             bar_hours=oi_params.signals.bar_hours, fee_taker=oi_fee_taker,
         )
-    account = QuadAccount(carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours)
+    account = QuadAccount(carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours, guard=guard)
     carry.account = account
     if oi_engine is not None:
         oi_engine.bind_account(account)
@@ -686,9 +935,29 @@ def run_quad(
     if oi_engine is not None:
         oi_engine.finish(end_time)
         oi_result = oi_engine.result()
+        if account._oi_deleverage:  # 阶段十二-B：把降杠杆落袋的损益与费用并回 OI_Rev 的逐笔表
+            oi_result = _fold_oi_deleverage(oi_result, account._oi_deleverage)
     ledger = pl.DataFrame(account.rows if ai is not None else [{**row, **AI_FLAT_ROW} for row in account.rows], schema=QUAD_LEDGER_SCHEMA)
     timestamps = ledger["timestamp"] if ledger.height else bars.timestamps
     equity = ledger["equity"].to_numpy() if ledger.height else np.full(bars.n_hours, carry_params.account.initial_equity)
+    deleverage = None
+    if account.guard is not None:  # 执行降杠杆的那些小时收账后的全账户名义杠杆（减仓是否把杠杆压回目标）
+        deleverage = account.deleverage_stats()
+        assert deleverage is not None
+        after = [
+            float(ledger["perp_gross_notional"][row["index"]] / ledger["futures_equity"][row["index"]]) for row in account.deleverage_rows
+            if 0.0 < ledger["futures_equity"][row["index"]] and ledger["perp_gross_notional"][row["index"]] > 0.0
+        ]
+        deleverage["max_leverage_after_hours_post_execution"] = max(after) if after else None
+        deleverage["n_executions_above_target"] = sum(
+            1 for value in after if value > account.guard.target_leverage * (1.0 + DELEVERAGE_TOL)
+        )
+        deleverage["events"] = list(account.deleverage_rows)
+        if ai is not None:
+            deleverage["ai_n_deleverage_fills"] = ai.n_deleverage_fills
+    ai_delay = None if ai is None or not ai.execution_delay_hours else {
+        "execution_delay_hours": ai.execution_delay_hours, "n_delay_deferred": ai.n_delay_deferred,
+    }
     carry_result = cb.CarryResult(
         start=bars.start, end=bars.end, initial_equity=carry_params.account.initial_equity, cost=carry_cost,
         timestamps=timestamps, equity=equity, ledger=ledger,
@@ -704,6 +973,7 @@ def run_quad(
         ),
         ai_result=None if ai is None else ai.result(start=bars.start, end=bars.end, timestamps=timestamps, equity=equity, ledger=ledger),
         ai_cap=None if ai is None else ai.cap_stats(),
+        deleverage=deleverage, ai_delay=ai_delay,
     )
 
 
@@ -880,7 +1150,8 @@ def pillar_risks(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame
 
 
 __all__ = [
-    "AI", "AI_FLAT_ROW", "AI_LEDGER_COLUMNS", "QUAD_FLOWS", "QUAD_LABELS", "QUAD_LEDGER_SCHEMA", "QUAD_PILLARS", "AiLeg", "CapPlan", "QuadAccount", "QuadResult",
+    "AI", "AI_FLAT_ROW", "AI_LEDGER_COLUMNS", "CARRY_ONLY", "DELEVERAGE", "DELEVERAGE_MODE", "QUAD_FLOWS", "QUAD_LABELS", "QUAD_LEDGER_SCHEMA",
+    "QUAD_PILLARS", "AiLeg", "CapPlan", "MarginGuard", "QuadAccount", "QuadResult",
     "StandaloneAccount", "correlation_matrix", "daily_returns", "pillar_correlation", "pillar_risks", "pillar_series", "quad_account_check",
     "quad_attribution", "run_quad", "yearly_table",
 ]

@@ -992,7 +992,7 @@ def render_usage(coverage: dict[str, Any], quality: dict[str, Any]) -> list[str]
         "* **已下架合约的冻结占位行**：下架后归档仍按小时发布「价格不变、成交量为 0」的行，可持续数年。永续成交价里这样的行占 "
         + "、".join(f"{_pct(q['n_placeholder_tail_rows'] / q['n_rows'])}" for name, q in klines.items() if name == "um_klines_1h")
         + "。做筛选 / 估值前先过滤 ``volume > 0``；标记价、溢价指数、指数价格没有成交量，用 ``symbol_lifecycle`` 表的 ``*_last_valid`` 截断尾部。",
-        "* 现货与永续的对应：注册表 ``spot_symbol`` / ``spot_multiplier``。``1000PEPE`` 永续的价格与数量是现货的 1/1000 与 1000 倍，不可直接比较。",
+        "* 现货与永续的对应：注册表 ``spot_symbol`` / ``spot_multiplier``。``1000PEPE`` 永续的价格是现货 ``PEPE`` 的 **1000 倍**、数量是现货的 1/1000，不可直接比较；价格比一律按主线公式 ``perp_close / (multiplier × spot_close)``（``src/carry/universe.py``）计算，约等于 1 才说明配对正确（方向写反会得到 10^6）。",
         "* 溢价指数是有符号的（围绕 0 波动）；归档有整段空洞，空洞里的行来自 REST 回补，带 ``source`` 标注。",
         "* 同名符号可能被新资产复用（如现货 ``LUNA/USDT``、指数价格 ``LUNAUSDT``），或面值单位变更：质检表里 "
         "``suspect_unit_change_or_symbol_reuse`` 为真的标的，使用前必须逐个核对，做收益时要在 discontinuity 处截断。", "",

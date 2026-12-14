@@ -1,0 +1,64 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十二-B 实验块 2：早期历史零调参终极盲测的事前登记（p12b_blind_registry）
+# 规格：docs/PHASE12B_BLIND_TEST_AND_RISK_SPEC.md 第 3 节；修订：docs/PHASE12B_AMENDMENT_01.md 第 4、5 节。
+# 本文件在盲测窗的任何一笔盈亏解封之前落盘，列出参测候选、窗口、切片与判决阈值；读入后逐项与
+# src/joint/p12b_pipeline.py 里的同一组常数核对，对不上直接报错。全部数字是事前锁定的值，不做任何调参。
+# 预检（只看币池与样本数，不看盈亏）产出的可执行起点另写 reports/joint/phase12b_blind_and_risk/blind_window_lock.json。
+# 运行（每个候选只跑一次）：uv run python scripts/run_phase12b_blind.py preflight → train → replay <候选代号> → scripts/compare_phase12b.py
+# ==============================================================================
+
+panel_root: outputs/data_ext_panels_2020_2026   # 只读适配器导出的三套面板（不入库、不覆盖 data/）；右端硬性截在 2022-11-30 23:00 UTC
+adapter_audit: reports/joint/phase12b_blind_and_risk/adapter_audit.json
+
+window:                            # 修订 01 第 4.1 节
+  data_start: "2020-01-01 00:00:00"       # 面板读取起点：给 180 天上市门槛、30 天 ADV 与指标预热留足空间
+  inventory_start: "2020-07-01 00:00:00"  # 预检逐月盘点的起点（= AI 腿的 fit_start）
+  oos_start: "2021-02-01 00:00:00"        # 回放与 AI 折的起点 = 主计分窗的标称起点
+  scoring_end: "2022-10-31 23:00:00"      # 主计分窗终点（7 个完整 3 个月折，彻底截止在原面板起点 2022-11-01 之前）
+  replay_end: "2022-11-30 23:00:00"       # 回放终点：另含第 8 折（2022-11，只供 FTX 补充观察，永不计分）
+  n_folds: 7                              # 计分折数；第 8 折是截尾补充折，只在切片里出现
+  ai_fit_start: "2020-07-01 00:00:00"     # AI 腿折参数（相对 A3 原配置只改窗口与折数）
+  ai_n_folds: 8
+
+thresholds:                        # 预检的可行性门槛（修订 01 第 4.2 节，工程侧预登记，请研发团队确认）
+  ai:
+    fit_min_samples: 5000          # 拟合段带标签样本 >= 5,000
+    fit_min_symbols: 5             # 且覆盖 >= 5 个合约
+    fit_min_days: 120              # 且 >= 120 个自然日
+    val_min_samples: 500           # 验证段带标签样本 >= 500
+    val_min_symbols: 3             # 且覆盖 >= 3 个合约
+    test_min_windows: 500          # 测试段币池样本窗口 >= 500
+  carry_min_pairs: 1               # 规则腿：该折第一个测试月月初 CTA 与 OI_Rev 的月度币池非空，且 Carry 至少有 1 对现货匹配、数据有效的候选配对
+
+slices:                            # 三大历史极端崩盘切片（规格书 3.4；修订 01 第 4.3 节）
+  - {name: c519, label: "519 闪崩", start: "2021-05-12 00:00:00", end: "2021-05-25 23:00:00", scored: true}
+  - {name: luna, label: "LUNA / UST 归零", start: "2022-05-07 00:00:00", end: "2022-05-18 23:00:00", scored: true}
+  - {name: ftx, label: "FTX 暴雷（补充观察，不计分）", start: "2022-11-06 00:00:00", end: "2022-11-16 23:00:00", scored: false}
+
+verdict:                           # 事前锁死的判决标准（规格书 3.3；修订 01 第 4.3 节把没写明的地方写死），一个数字都不改
+  base_tag: "0.0800%"              # 全部判决只用 0.08% 基准成本档、主计分窗
+  survival:                        # 一票否决（Survival Fail）：任一候选的任一重复单元满足任意一条
+    daily_mdd_max: 0.25            # 日线最大回撤 > 25%
+    guard_min_margin_ratio: 0.25   # GUARD 模式（B_Q1G / B_Q2G）最低保证金率 < 25%
+    identity_error_max: 1.0e-10    # 账务恒等式误差 > 1e-10
+  strong:                          # 强通过（Strong Pass）：满足生存底线，且
+    sharpe_min: 1.00               # 四支柱中位净夏普 >= 1.00（三个集成组各自净夏普的中位数）
+    corr_abs_max: 0.30             # AI 与规则腿日收益相关性 |rho| < 0.30（逐组计算，取中位数）
+  conditional:                     # 条件通过（Conditional Pass）：满足生存底线，四支柱中位净夏普在 [0.60, 1.00)
+    sharpe_min: 0.60
+  alpha_fail_b_a3_total_return_max: 0.0   # 证伪失败（Alpha Fail）另含一条：B_A3 盲测净收益 <= 0
+
+candidates:                        # 参测候选（规格书 3.2，锁死 5 个，只跑一次）
+  - {code: B_T3, kind: joint, run_id: p12b_blind_t3, config: configs/joint/p12b_blind_t3.yaml, ai: false, guard: false, label: "规则三支柱 T3_ASVOL 原锁定配置（不挂 AI 腿）"}
+  - code: B_A3                     # 独立 AI 线 A3 原锁定配置（3 组集成 + 8 bps 资金费过滤）；9 个种子在 training 里且只在那里训练一次
+    kind: ai_line
+    run_id: p12b_blind_b_a3
+    config: configs/indep_ai/p12b_blind_b_a3.yaml
+    training: {run_id: p12b_blind_b_a3_seeds, config: configs/indep_ai/p12b_blind_b_a3_seeds.yaml}
+    ai: true
+    guard: false
+    label: "独立 AI 线 A3 原锁定配置（3 组集成 + 8 bps 资金费过滤）"
+  - {code: B_Q1, kind: joint, run_id: p12b_blind_q1, config: configs/joint/p12b_blind_q1.yaml, ai: true, guard: false, label: "四支柱 0.60× AI = Q1_VFIX（原保证金口径 carry_only）"}
+  - {code: B_Q1G, kind: joint, run_id: p12b_blind_q1_guard, config: configs/joint/p12b_blind_q1_guard.yaml, ai: true, guard: true, label: "四支柱 0.60× AI + all_perp_deleverage = Q1_GUARD"}
+  - {code: B_Q2G, kind: joint, run_id: p12b_blind_q2_guard, config: configs/joint/p12b_blind_q2_guard.yaml, ai: true, guard: true, label: "四支柱 1.00× AI + all_perp_deleverage = Q2_GUARD"}
+primary: B_Q1                      # 阶段总判决以 B_Q1 的级别为准（规格书候选 3：只做波动目标同步修正、未加保证金升级的四支柱）

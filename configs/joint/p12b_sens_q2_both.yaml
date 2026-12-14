@@ -1,0 +1,288 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十二-B 旧窗数据修订敏感性 · Q2 × both（修订 3）：p12b_sens_q2_both
+# 规格书：docs/PHASE12B_BLIND_TEST_AND_RISK_SPEC.md 第 2 节；修订：docs/PHASE12B_AMENDMENT_01.md。全部常数是事前锁定的值，本文件不做任何调参。
+# 基于 p12a_quad_q2_ai10：只改输入（data 段的面板路径）与运行名，其余逐字不变（修订 3，docs/PHASE12B_AMENDMENT_01.md 第 3 节）。
+#   变体面板由 scripts/build_p12b_ext_panels.py 合成在 outputs/ 下（不入库），现有 data/ 一行不动；严禁执行 --refresh-updated。
+#   AI 腿复用的仍是 A3 在现有面板上训练的样本外预测：这组对照检验的是「账户重放的输入」对数据修订的敏感性，不是重训的敏感性。
+
+# 窗口：历史研究对照窗 2023-12-01 ~ 2026-11-30（已被阶段四 ~ 十二反复检视，本场的任何判定只是研究对照，不构成验收）。
+# 运行（每场正式实验只跑一次）：
+#   uv run python scripts/run_phase12a_quad.py --config configs/joint/p12b_sens_q2_both.yaml --run-id p12b_sens_q2_both --no-stress
+# ==============================================================================
+
+run:
+  name: p12b_sens_q2_both
+  seed: 42
+  output_dir: outputs            # 全部明细（账户逐小时账本、三条腿的逐笔记录与成交明细、币池截面、两条腿的 s_vol 历史），不入库
+  reports_dir: reports/joint    # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  audit_concentration: true      # 三条腿各自的利润集中度审计
+
+data:                            # 三条腿共用的面板路径与窗口（与 T2 相同）
+  panel_dir: outputs/data_revision_variants/fund/panel  # 阶段十二-B 修订 3：现有永续面板只补入仅 REST 有的非零资金费结算（outputs/ 下，不入库）
+  spot_panel_dir: data/spot_panel
+  metrics_panel_dir: outputs/data_revision_variants/metrics/metrics_panel  # 阶段十二-B 修订 3：被 Binance 重写的 36,812 行换成 data_ext 取值 + 仅 data_ext 有的 569 行
+  start: "2022-11-01"            # 面板读取起点：比样本外起点早 13 个月，只作预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  oos_start: "2023-12-01"        # 样本外绩效窗口（整 3 年，与 C3 / Y2 / T4 / T5 同窗）
+  oos_end: "2026-11-30 23:00:00"
+  smoke_warmup_days: 200         # 仅 --smoke-test：合成行情起点到样本外起点的预热天数
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+
+portfolio:                       # 阶段九 T3_ASVOL 相对 T3 的唯一改动：波动率来源回到账户总权益
+  s_vol_source: account          # CTA 与 OI_Rev 各按账户总权益的日收益计算 s_vol（T3 为 pillar：各支柱按自身归因日收益）
+
+cta:                             # CTA 腿 = C1 的规则与币池，定仓改成 10% 目标波动的风险平价常数
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 100000000
+    top_n: 10
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    vol_window: 60
+    atr_window: 14
+    tsmom_lookbacks: [30, 90, 240]
+    donchian_window: 60
+    entry_score: 0.25
+    exit_score: 0.0
+    eps: 1.0e-8
+  rules:                         # 与 C1 逐字相同（大盘门控与 C1 一样关闭；mode 缺省即 discrete）
+    allow_short: true
+    k_atr: 4.0
+    funding_crowd_guard: true
+    crowd_long_threshold: 0.0005
+    crowd_short_threshold: -0.0003
+    crowd_multiplier: 0.0
+    cooldown_bars: 6
+    require_delta_confirm: true
+    min_er_20: 0.20
+    max_extension_atr: 3.5
+    partial_tp_r: null
+    partial_tp_frac: 0.5
+    move_stop_to_be: true
+    short_btc_regime_gate: false # T3 不开大盘门控（T4 才开；这里写出以便对照，取值与缺省相同）
+    short_btc_ema_bars: 120
+  sizing:                        # 风险平价常数：目标波动 10%、单笔风险 0.5%、总杠杆上限 0.75；其余与 C1 相同
+    risk_per_trade: 0.005
+    max_coin_weight: 0.25
+    max_gross_leverage: 0.75
+    min_alloc_weight: 0.05
+    vol_target_ann: 0.10
+    vol_lookback_days: 30
+    vol_min_days: 20
+    vol_scale_min: 0.25
+    vol_scale_max: 1.0
+  engine:
+    stale_hours: 24
+    initial_equity: 1.0          # 三条腿共用的初始净值（与 carry.account.initial_equity 相同）
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+
+carry:                           # Carry 腿 = Y1 的套利池与规则（5 × 9% = 45% 现货），与 T2 逐字相同；停牌腿沿用 Y1 的最后有效收盘价定价
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000
+    min_spot_adv_usd: 20000000
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.0010
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.09
+    max_total_spot_weight: 0.45
+    suspended_perp_pricing: last_close  # Y1 原口径（与缺省相同；T4 / T5 才启用 basis_anchored）
+  account:                       # 账户级资金与保证金闸门（与阶段五 / 六完全一致）
+    initial_equity: 1.0
+    max_futures_leverage: 2.2    # 全账户全部永续名义（Carry 空头 + CTA + OI_Rev）≤ 2.2 × Futures_Equity
+    margin_ratio_floor: 0.30     # 盘后期货保证金率 < 30% → 下一小时开盘把全部 Carry 配对减半（只减半 Carry）
+
+oi_rev:                          # OI 反转腿 = O2（纯多头爆仓出清），定仓改成 10% 目标波动的风险平价常数
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 720
+    max_kline_missing: 0.05
+    max_metrics_missing: 0.10
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    ema_span: 20
+    atr_window: 20
+    oi_ffill_limit: 1
+    z_window: 60
+    z_eps: 1.0e-9
+    rank_window: 180
+    wick_ratio: 0.40
+    wick_eps: 1.0e-12
+    eps: 1.0e-8
+  rules:                         # 与 O2 逐字相同（只做机制 A 做多，机制 B 做空关闭）
+    allow_short: false
+    dist_long: -1.80
+    oi_chg_long: -0.05
+    z_long: -1.50
+    funding_rank_long: 0.40
+    dist_short: 2.00
+    oi_chg_short: 0.08
+    funding_rank_short: 0.85
+    funding_last_short: 0.0001
+    stop_k_atr: 2.5
+    max_hold_bars: 18
+    cooldown_bars: 6
+    max_positions: 6
+  sizing:                        # 风险平价常数：目标波动 10%（与 CTA 1:1）、单笔风险 0.8%、单币上限 18%、总杠杆上限 0.90；其余与 O2 相同
+    risk_per_trade: 0.008
+    max_single_weight: 0.18
+    vol_target_ann: 0.10
+    vol_lookback_days: 20
+    vol_min_days: 20
+    vol_scale_min: 0.5
+    vol_scale_max: 1.5
+    max_gross_leverage: 0.90     # 恢复单支柱 O1 / O2 的上限（T1 / T2 为 0.60）
+  engine:
+    stale_hours: 12
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+
+cost:                            # 三条腿共用：CTA 与 OI_Rev 单边 = 永续单边；Carry 现货单边 = 1.25 × 永续单边
+  fee_perp_one_way: 0.0008
+  spot_fee_multiple: 1.25
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 调仓专项档：三条腿的常规调仓与紧急平仓分别给定
+    perp_one_way: 0.0003         # 常规调仓永续 0.03%（CTA / Carry 永续腿 / OI_Rev）
+    spot_one_way: 0.00075        # 常规调仓 Carry 现货 0.075%
+    perp_taker_one_way: 0.0008   # 紧急平仓永续 0.08%（Taker）
+    spot_taker_one_way: 0.0010   # 紧急平仓 Carry 现货 0.10%（Taker）
+
+ai:                              # 阶段十二-A 新增的第 4 条腿：独立 AI 线的 A3（预测集成 × 资金费过滤）
+  enabled: true
+  reuse_preds: [outputs/p10_ai_r_b2_lgbm, outputs/p11_ai_rb2_seeds_ext]  # 复用 A3 已校验的 9 个种子的本地样本外预测（零重训）
+  # 以下九段是一份独立 AI 线配置，经 AI 线自己的解析器校验；data / universe / folds / window / model / seeds 六段与两个预测源逐键一致才放行
+  run:
+    name: p11_ai_a3_rb2_ens_fund
+    seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]  # 阶段十一：3 组 × 3 个不重叠的种子
+    ensemble_groups:              # 阶段十一新增：run.seeds 分成互不重叠的 3 组，各组把原始预测等权平均后再去均值、进状态机
+      - [42, 1042, 2042]          # Group 1（对应 A0 种子 42）
+      - [1024, 2024, 3024]        # Group 2（对应 A0 种子 1024）
+      - [2026, 3026, 4026]        # Group 3（对应 A0 种子 2026）
+    output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+    reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+  data:                            # 只读本地面板，零新下载
+    panel_dir: data/panel
+    start: "2022-11-01"            # 面板读取起点：留出上市 180 天的币池预热，不计入绩效
+    end: "2026-11-30 23:00:00"
+    btc_symbol: BTC/USDT:USDT
+
+  universe:                        # 月度成熟 Top-20（每月初只用月初之前的历史，规格书 2.2）
+    min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+    adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+    min_adv_usd: 50000000          # 5,000 万 USDT
+    top_n: 20
+    missing_window_bars: 168       # 前 7 天缺线率上限
+    max_missing_ratio: 0.05
+    stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+  folds:                           # 12 折严格 Purged 滚动切分（规格书 2.5）
+    fit_start: "2023-05-01"        # 拟合段起点固定
+    oos_start: "2023-12-01"        # 历史研究对照窗（P0-05）
+    oos_end: "2026-11-30 23:00:00"
+    test_months: 3                 # 每 3 个自然月一折
+    n_folds: 12
+    val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+    purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带
+
+  window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+    window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+    min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+    decision_hours: 4              # 每 4 小时 UTC 整点决策
+    hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+    label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+    clip_r_1h: 0.25
+    clip_hl_range: 0.30
+    clip_log_qvol: 6.0
+    clip_taker_imb: 1.0
+    clip_funding: 0.005
+    std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+    std_clip: 5.0
+    table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+    mom_eps: 1.0e-6
+    pos_eps: 1.0e-8
+    label_mode: cs_residual  # 阶段十新增：absolute = 阶段九原口径；cs_residual = 单时间戳横截面去均值
+
+  model:                           # B2 LightGBM
+    kind: lgbm
+    params:
+      objective: huber
+      alpha: 0.05
+      learning_rate: 0.03
+      num_leaves: 15
+      max_depth: 5
+      min_child_samples: 100
+      subsample: 0.8
+      subsample_freq: 1
+      colsample_bytree: 0.8
+      reg_alpha: 1.0
+      reg_lambda: 10.0
+      n_estimators: 1000
+      early_stopping_rounds: 50
+
+  trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+    entry_thresh: 0.0020           # 开仓 / 反手门槛 = 双边 16 bps + 4 bps 安全边际
+    exit_thresh: 0.0004            # 持仓维持门槛 = 半边成本
+    rebalance_deadband: 0.03       # 调仓防抖死区
+    target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+    n_eff: 6.0
+    max_single_weight: 0.15
+    max_gross_leverage: 1.00       # 账户总杠杆上限
+    sigma_min: 0.01                # 日波动截断范围
+    sigma_max: 0.30
+    stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+    initial_equity: 1.0
+    periods_per_year: 365
+    decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+    signal_mode: cs_demean         # 阶段十：同一决策时点内对币池有效预测去均值后再进状态机（默认 raw）
+    weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重（默认 target）
+    net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧（默认 null）
+    portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标（默认 null）
+    portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+    portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+    portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+    portfolio_vol_scale_max: 1.00
+    funding_filter_24h_cap: 0.0008  # 阶段十一新增：开仓决策时点之前 24h 的方向资金费负担 >= 0.08%（8 bps）时空仓新开被拦截、
+                                   # 反手降级为只平旧仓；阈值在全部 5 档成本上不变（规格书 2.3 锁定；默认 null = 关闭）
+
+  cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+    fee_one_way: 0.0008            # 基准单边 0.08%
+    stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+    maker:                         # 小资金 Maker 档
+      one_way: 0.0003              # 常规调仓 0.03%
+      taker_one_way: 0.0008        # 缺线强平 0.08%
+
+  diagnostics:
+    shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
+
+panel_variant: "both：fund 与 metrics 两个变体叠加"  # 阶段十二-B 修订 3：规则三腿读 outputs/ 下的数据修订变体面板；AI 腿复用的预测仍是在现有面板上做出的
+#   （复用闸要求 ai.data 段与预测源逐键一致，所以它保持 data/panel）；AI 腿回放读的是与规则三腿同一份的内存面板，预测由第二道闸逐行核对

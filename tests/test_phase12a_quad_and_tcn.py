@@ -73,6 +73,9 @@ T3_CONFIG = "configs/portfolio/p9_ctrl_t3_acct_svol.yaml"
 A3_CONFIG = "configs/indep_ai/p11_ai_a3_rb2_ens_fund.yaml"
 RN2_CONFIG = "configs/indep_ai/p10_ai_r_n2_tcn100k.yaml"
 N2F_CONFIG, N2ZF_CONFIG = "configs/indep_ai/p12a_ai_n2_fund.yaml", "configs/indep_ai/p12a_ai_n2_zscore_fund.yaml"
+P12B_BLIND_AI_CONFIGS = (  # 阶段十二-B：盲测里 B_A3 的两份独立 AI 线配置（A3 只改窗口与折数）——9 个种子的训练运行与复用它的集成运行
+    "configs/indep_ai/p12b_blind_b_a3.yaml", "configs/indep_ai/p12b_blind_b_a3_seeds.yaml",
+)
 RULE_KEYS = ("run", "data", "portfolio", "cta", "carry", "oi_rev", "cost")
 AI_COST = bt.CostSpec(FEE, FEE)
 MAPPED = dict(weight_state_mode=bt.MTM)  # 让阶段十映射开启的最小一组开关（独立账本对账用）
@@ -760,8 +763,17 @@ def test_cs_zscore_is_strictly_causal():
 # ======================================================================================
 # 七、架构边界（AST 双向）：联合层单向依赖，五个分支与组合层都不反向导入
 # ======================================================================================
-JOINT_MODULES = {"__init__.py", "compare_p12a.py", "quad_pillar.py", "quad_pipeline.py", "report.py"}
+JOINT_MODULES = {
+    "__init__.py", "compare_p12a.py", "quad_pillar.py", "quad_pipeline.py", "report.py",
+    "data_ext_adapter.py", "p12b_pipeline.py", "compare_p12b.py",  # 阶段十二-B（docs/PHASE12B_AMENDMENT_01.md 第 6 节）
+}
 JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint"}  # 含包内互相导入
+DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行
+P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
+    "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",
+    "p12b_sens_q1_fund", "p12b_sens_q1_metrics", "p12b_sens_q1_both", "p12b_sens_q2_fund", "p12b_sens_q2_metrics", "p12b_sens_q2_both",
+    "p12b_blind_registry", "p12b_blind_t3", "p12b_blind_q1", "p12b_blind_q1_guard", "p12b_blind_q2_guard",
+)
 LOWER = ("cta", "carry", "meta_ai", "oi_rev", "portfolio", "indep_ai")
 
 
@@ -769,9 +781,12 @@ def test_joint_layer_only_depends_on_the_shared_base_rule_legs_portfolio_and_the
     files = sorted((REPO_ROOT / "src" / "joint").glob("*.py"))
     assert {path.name for path in files} == JOINT_MODULES
     for path in files:
-        assert src_roots(imported_modules(path)) <= JOINT_ALLOWED, f"{path.name} 的依赖超出允许范围"
+        allowed = JOINT_ALLOWED | {"src.data_ext"} if path.name == DATA_EXT_ADAPTER else JOINT_ALLOWED
+        assert src_roots(imported_modules(path)) <= allowed, f"{path.name} 的依赖超出允许范围"
         text = path.read_text(encoding="utf-8")
         assert "meta_ai" not in text and not re.search(r"[A-Za-z]:[\\/][A-Za-z]", text), path.name  # 不碰第四分支，不硬编码绝对路径
+    adapter = next(path for path in files if path.name == DATA_EXT_ADAPTER)
+    assert "src.data_ext" in src_roots(imported_modules(adapter))  # 例外不是空设：适配器确实读 data_ext
 
 
 def test_no_branch_shared_base_or_portfolio_file_imports_the_joint_layer():
@@ -883,10 +898,13 @@ def test_n2_configs_are_rn2_plus_the_listed_switches(path: str, zscore: bool):
 
 
 def test_historical_dates_never_enter_an_engine_or_a_config():
+    names = {path.stem for path in JOINT_DIR.glob("*.yaml")}
+    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 的三份 + 阶段十二-B 的清单
     files = sorted((REPO_ROOT / "src" / "joint").glob("*.py")) + sorted(JOINT_DIR.glob("*.yaml"))
     files += [REPO_ROOT / "src" / "indep_ai" / "backtester.py", REPO_ROOT / "src" / "indep_ai" / "report.py"]
-    files += [REPO_ROOT / N2F_CONFIG, REPO_ROOT / N2ZF_CONFIG]
-    assert len(files) == len(JOINT_MODULES) + 7 and all(path.exists() for path in files)
+    files += [REPO_ROOT / N2F_CONFIG, REPO_ROOT / N2ZF_CONFIG, *(REPO_ROOT / config for config in P12B_BLIND_AI_CONFIGS)]
+    files += [REPO_ROOT / "scripts" / name for name in ("run_phase12b_blind.py", "compare_phase12b.py")]
+    assert len(files) == len(JOINT_MODULES) + len(names) + 2 + 2 + len(P12B_BLIND_AI_CONFIGS) + 2 and all(path.exists() for path in files)
     for path in files:
         for day in RED_LINE_DAYS:
             assert day not in path.read_text(encoding="utf-8"), (path.name, day)

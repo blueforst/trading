@@ -85,7 +85,7 @@ status = registry.select("symbol", "exchange_status", "spot_symbol", "spot_multi
 * ``open_time`` 与主仓库现有 ``data/panel`` 的 ``timestamp`` 是同一个时刻：核心窗内两边共同 13,917,317 个键，OHLCV 逐列不一致 0 行。现有面板的 ``funding_rate`` 列挂在**结算时刻所在的那根 K 线**上，它的非零值 data_ext 都能复现。但该列只来自月度归档，有 723 个小时 data_ext 记录了非零结算而它是 0（现有面板漏记，见质量报告第 9 节）。
 * ``source`` 列：``monthly`` = 月度归档；``rest`` = 当月尾部（K 线）或 REST 独有的结算（资金费率）；``rest_backfill`` = 归档空洞的 REST 定点回补。三者取值口径一致（缺口两端、重叠结算都核对过），但**当月尾部会随快照更新**，月度归档发布后以归档为准重建。
 * **已下架合约的冻结占位行**：下架后归档仍按小时发布「价格不变、成交量为 0」的行，可持续数年。永续成交价里这样的行占 9.12%。做筛选 / 估值前先过滤 ``volume > 0``；标记价、溢价指数、指数价格没有成交量，用 ``symbol_lifecycle`` 表的 ``*_last_valid`` 截断尾部。
-* 现货与永续的对应：注册表 ``spot_symbol`` / ``spot_multiplier``。``1000PEPE`` 永续的价格与数量是现货的 1/1000 与 1000 倍，不可直接比较。
+* 现货与永续的对应：注册表 ``spot_symbol`` / ``spot_multiplier``。``1000PEPE`` 永续的价格是现货 ``PEPE`` 的 **1000 倍**、数量是现货的 1/1000，不可直接比较；价格比一律按主线公式 ``perp_close / (multiplier × spot_close)``（``src/carry/universe.py``）计算，约等于 1 才说明配对正确（方向写反会得到 10^6）。
 * 溢价指数是有符号的（围绕 0 波动）；归档有整段空洞，空洞里的行来自 REST 回补，带 ``source`` 标注。
 * 同名符号可能被新资产复用（如现货 ``LUNA/USDT``、指数价格 ``LUNAUSDT``），或面值单位变更：质检表里 ``suspect_unit_change_or_symbol_reuse`` 为真的标的，使用前必须逐个核对，做收益时要在 discontinuity 处截断。
 
