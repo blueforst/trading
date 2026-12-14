@@ -1,7 +1,7 @@
 """原始归档 → 按「月 / 标的」分区的压缩 Parquet（幂等、可增量）：``<dataset>/year=YYYY/month=MM/<VISION_SYMBOL>.parquet``。
 
 * K 线类（永续 / 现货成交价、标记价格、溢价指数、指数价格）：一个月度归档 = 一个分区文件；
-* metrics 5 分钟：一个标的一个月的全部日度归档 = 一个分区文件（清单里列出的日度归档都已处理完才构建）；
+* metrics 5 分钟：按标签 ``create_time`` 所在月分区——本月全部日度归档里标签落在本月的行，加上上月最后一个日度归档末尾的那几行（清单里列出的日度归档都已处理完才构建）；
 * 分区文件比原始归档新且构建统计里有记录则跳过；``force=True`` 全部重建。缺线不补行，排序去重后如实落盘。
 
 时间语义（全部 UTC）：``open_time`` 是 K 线开盘时间，``close_time`` 是归档里发布的收盘时间（逐值从毫秒 / 微秒归一到毫秒，
@@ -98,12 +98,11 @@ def metrics_frame(frame: pl.DataFrame, symbol: str, file_day: str) -> pl.DataFra
 
 
 def _kline_stats_row(dataset: str, symbol: str, period: str, stats: KlineStats, n_out: int, source: str, incomplete: bool = False) -> dict[str, Any]:
-    off_hour = 0 if stats.close_offset_ms in (3_599_999, 3_600_000) else stats.n_rows
     row: dict[str, Any] = dict.fromkeys(STATS_SCHEMA)
     row.update(
         dataset=dataset, symbol=symbol, period=period, source=source, n_rows=n_out, n_raw_rows=stats.n_rows,
         n_header_files=int(stats.header), n_open_time_us=stats.n_open_time_us, n_close_time_us=stats.n_close_time_us,
-        n_close_time_off_hour=off_hour, n_unsorted=stats.n_unsorted, n_dup_open_time=stats.n_dup_open_time,
+        n_close_time_off_hour=stats.n_close_time_off_hour, n_unsorted=stats.n_unsorted, n_dup_open_time=stats.n_dup_open_time,
         n_bad_time=stats.n_bad_time, n_files=1, incomplete=incomplete, built_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
     return row
@@ -207,10 +206,25 @@ def build_kline_dataset(
     return summary
 
 
+def _previous_month(month: str) -> str:
+    year, number = int(month[:4]), int(month[5:7])
+    return f"{year - 1}-12" if number == 1 else f"{year}-{number - 1:02d}"
+
+
+def _month_bounds(month: str) -> tuple[datetime, datetime]:
+    year, number = int(month[:4]), int(month[5:7])
+    return datetime(year, number, 1, tzinfo=UTC), datetime(year + number // 12, number % 12 + 1, 1, tzinfo=UTC)
+
+
 def build_metrics_dataset(
-    cfg: DataExtConfig, *, log: Any = print, force: bool = False, symbols: list[str] | None = None,
+    cfg: DataExtConfig, *, log: Any = print, force: bool = False, symbols: list[str] | None = None, threads: int | None = None,
 ) -> BuildSummary:
-    """metrics 5 分钟：一个标的一个月的全部日度归档 → 一个分区文件。
+    """metrics 5 分钟：``create_time`` 落在同一个月的行 → 一个分区文件（按标签所在月分区，不按归档文件所在月）。
+
+    少数合约的日度归档从 ``00:05`` 记到次日 ``00:00``（标签记的是区间结束），月末那一天的最后一行标签是下月 1 日 00:00。读取入口
+    按标签的年月挑分区，这一行如果留在上个月分区的文件里就会被漏掉——每月 1 日 00:00 那一个小时少一个样本，和按同一规则从全部原始
+    归档算出来的现有面板对不上。所以本月分区 = 本月全部日度归档里标签落在本月的行 + 上月最后一个日度归档里标签落在本月的行；
+    标签落在更后面的月、而那个月还没有已处理归档的行（窗口末端）先不写，那个月的归档处理后会带上。
 
     清单里列出的日度归档全部「已处理」后才构建：下载失败（可重试）的分区等着，不带着缺口落盘；只有确定缺失（桶里列得出、取不到）
     的分区照样构建，但在统计里标 ``incomplete``。``n_pending`` 是因此还不能构建的 (标的, 月) 分区数。不去重、不聚合：同一
@@ -223,7 +237,9 @@ def build_metrics_dataset(
     known, raw_root = StateStore(cfg.state_path).ok_keys(dataset), cfg.raw_dir(dataset)
     stats = load_stats(cfg, dataset)
     done = set(zip(stats["symbol"].to_list(), stats["period"].to_list(), strict=True)) if stats.height else set()
-    tasks: list[tuple[str, str, list[Path], Path, bool]] = []
+    # 每个 (标的, 月) 在清单里的最后一个日度归档：它的末尾可能带着下月 1 日 00:00 的行，是下一个月分区的另一路输入
+    last_of_month = {(symbol, month): max(part["key"].to_list()) for (symbol, month), part in manifest.group_by(["symbol", "month"], maintain_order=True)}
+    tasks: list[tuple[str, str, list[Path], Path | None, Path, bool]] = []
     for (symbol, month), part in manifest.group_by(["symbol", "month"], maintain_order=True):
         keys = part["key"].to_list()
         records = [known.get(key) for key in keys]
@@ -232,37 +248,57 @@ def build_metrics_dataset(
         if None in statuses or "failed" in statuses or not paths or any(not path.exists() for path in paths):
             summary.n_pending += 1  # 还没处理到 / 下载失败（等重试）/ 状态是 ok 但原始文件已不在磁盘上：都不构建
             continue
+        tail = last_of_month.get((symbol, _previous_month(month)))
+        tail_status = (known.get(tail) or {}).get("status") if tail else None
+        tail_path = raw_root / symbol / tail.rsplit("/", 1)[-1] if tail_status == "ok" else None
+        if tail and (tail_status not in ("ok", "missing") or (tail_path and not tail_path.exists())):
+            summary.n_pending += 1  # 上月最后一个归档还没处理到：本月 1 日 00:00 的行会缺，同样等重试
+            continue
         target = partition_path(cfg, dataset, f"{month}-01", symbol)
-        newest = max(path.stat().st_mtime for path in paths)
+        newest = max(path.stat().st_mtime for path in [*paths, *([tail_path] if tail_path else [])])
         if (symbol, month) in done and not force and target.exists() and target.stat().st_mtime >= newest:
             summary.n_skipped += 1
             continue
-        tasks.append((symbol, month, paths, target, any(record["status"] != "ok" for record in records)))
+        tasks.append((symbol, month, paths, tail_path, target, any(record["status"] != "ok" for record in records) or tail_status == "missing"))
 
-    def build_one(task: tuple[str, str, list[Path], Path, bool]) -> dict[str, Any]:
-        symbol, month, paths, target, incomplete = task
-        frames, n_raw, n_bad = [], 0, 0
+    def build_one(task: tuple[str, str, list[Path], Path | None, Path, bool]) -> dict[str, Any]:
+        symbol, month, paths, tail_path, target, incomplete = task
+        lo, hi = _month_bounds(month)
+        in_month = pl.col("create_time").is_between(lo, hi, closed="left")
+        frames, n_raw, n_bad, n_files = [], 0, 0, 0
+        if tail_path is not None:  # 上月最后一个归档只留标签落在本月的行；其余行属于上月的分区，那里已经算过
+            tail_frame, _ = parse_metrics_csv(csv_member(tail_path.read_bytes()))
+            tail_frame = metrics_frame(tail_frame, unified_symbol(dataset, symbol), tail_path.name[-14:-4]).filter(in_month)
+            if tail_frame.height:
+                frames.append(tail_frame)
+                n_raw, n_files = tail_frame.height, 1
         for path in sorted(paths):
             frame, parsed = parse_metrics_csv(csv_member(path.read_bytes()))
-            frames.append(metrics_frame(frame, unified_symbol(dataset, symbol), path.name[-14:-4]))
-            n_raw, n_bad = n_raw + parsed.n_rows, n_bad + parsed.n_bad_time
+            frame = metrics_frame(frame, unified_symbol(dataset, symbol), path.name[-14:-4]).filter(in_month)
+            frames.append(frame)
+            n_raw, n_bad, n_files = n_raw + frame.height, n_bad + parsed.n_bad_time, n_files + 1
+        row: dict[str, Any] = dict.fromkeys(STATS_SCHEMA)
+        row.update(dataset=dataset, symbol=symbol, period=month, source="daily", built_at=datetime.now(UTC).isoformat(timespec="seconds"))
+        if not frames:  # 这个月列出的归档里没有一行落在这个月（空文件）：不写分区，过时的旧文件一并清掉
+            target.unlink(missing_ok=True)
+            return row
         out = pl.concat(frames, how="vertical").sort(["create_time", "file_day", "row_in_file"])
         write_parquet_atomic(out, target)
-        row: dict[str, Any] = dict.fromkeys(STATS_SCHEMA)
         row.update(
-            dataset=dataset, symbol=symbol, period=month, source="daily", n_rows=out.height, n_raw_rows=n_raw,
-            n_dup_open_time=out.height - out["create_time"].n_unique(), n_bad_time=n_bad, n_files=len(paths),
-            incomplete=incomplete, built_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            n_rows=out.height, n_raw_rows=n_raw, n_dup_open_time=out.height - out["create_time"].n_unique(), n_bad_time=n_bad,
+            n_files=n_files, incomplete=incomplete,
         )
         return row
 
     rows: list[dict[str, Any]] = []
-    for task in tasks:  # 逐个顺序构建：单个分区只有 1 ~ 2 万行，瓶颈在解析，多线程收益有限
-        try:
-            rows.append(build_one(task))
-        except Exception as e:
-            summary.n_failed += 1
-            summary.failures.append((f"{task[0]} {task[1]}", f"{type(e).__name__}: {e}"[:200]))
+    # 一个分区要逐个解析约 30 个日度 zip（外加上月最后一个）：解压（zlib）与 CSV 解析（Rust）都不持有 GIL，按 ``cpu_threads`` 并发构建
+    with ThreadPoolExecutor(max_workers=threads or cfg.cpu_threads) as pool:
+        for task, future in zip(tasks, [pool.submit(build_one, task) for task in tasks], strict=True):
+            try:
+                rows.append(future.result())
+            except Exception as e:  # 单个分区的解析 / 写盘失败不中断整体
+                summary.n_failed += 1
+                summary.failures.append((f"{task[0]} {task[1]}", f"{type(e).__name__}: {e}"[:200]))
     summary.n_built, summary.n_rows = len(rows), sum(int(row["n_rows"]) for row in rows)
     if rows:
         write_parquet_atomic(_merge_stats(stats, rows), stats_path(cfg, dataset))

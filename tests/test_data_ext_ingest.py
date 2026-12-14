@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +16,9 @@ import pytest
 
 from src.data_ext.config import DataExtConfig
 from src.data_ext.http import HttpClient, HttpError, Response
-from src.data_ext.ingest import DiskLow, ArchiveIngestor, SourceLock, check_disk, dest_path, in_sample, plan_tasks, validator_for
+from src.data_ext.ingest import (
+    DiskLow, ArchiveIngestor, SourceLock, bucket_updated, check_disk, dest_path, in_sample, plan_tasks, validator_for, verify_local_identity,
+)
 from src.data_ext.state import StateStore
 from src.data_ext.vision import ArchiveRef, archive_key
 from test_data_ext_parsers import KLINE_HEADER, METRICS_HEADER, kline_rows, zipped
@@ -25,7 +29,7 @@ FUND = "um_funding_rate"
 
 def make_cfg(root: Path, **overrides) -> DataExtConfig:
     fields = dict(
-        root=root, reports_dir=root / "reports", main_repo_root=root, proxy=None, timeout_sec=10, max_attempts=2,
+        root=root, reports_dir=root / "reports" / "data_ext", main_repo_root=root, proxy=None, timeout_sec=10, max_attempts=2,
         rate_per_sec=1e6, rest_rate_per_sec=1e6, funding_rate_per_sec=1e6, backoff_base_sec=0.0, backoff_cap_sec=0.0, workers=2,
         cpu_threads=2, min_free_gb=1.0, min_free_frac=0.05, start=date(2020, 1, 1), end=date(2026, 11, 30),
         core_start=date(2022, 11, 1), checksum_monthly="sample", checksum_daily="sample", checksum_sample_frac=0.0,
@@ -271,5 +275,65 @@ def test_sampling_is_deterministic_and_state_survives_reopen(tmp_path):
     state.upsert("d", [{"key": "k1", "status": "ok", "size": 3, "n_rows": 1, "checksum_verified": True}])
     state.close()
     reopened = StateStore(tmp_path / "state.sqlite")
-    assert reopened.ok_keys("d") == {"k1": {"status": "ok", "size": 3, "n_rows": 1, "sha256": None, "checksum_verified": True, "error": None}}
+    assert reopened.ok_keys("d") == {
+        "k1": {"status": "ok", "size": 3, "n_rows": 1, "sha256": None, "checksum_verified": True, "error": None, "etag": None},
+    }
     assert isinstance(HttpError("u", "m"), RuntimeError)
+
+
+def test_state_store_migrates_an_old_database_and_keeps_the_content_identity(tmp_path):
+    path = tmp_path / "old.sqlite"
+    con = sqlite3.connect(path)  # 加 etag 列之前建的老库
+    con.executescript(
+        "create table archives (dataset text not null, key text not null, status text not null, size integer, n_rows integer, sha256 text, "
+        "error text, fetched_at text, checksum_verified integer default 0, primary key (dataset, key));"
+        "insert into archives values ('d', 'k0', 'ok', 3, 1, 'x', null, null, 1);"
+    )
+    con.commit()
+    con.close()
+    state = StateStore(path)
+    assert state.ok_keys("d") == {"k0": {"status": "ok", "size": 3, "n_rows": 1, "sha256": "x", "checksum_verified": True, "error": None, "etag": None}}
+    state.upsert("d", [{"key": "k1", "status": "ok", "etag": "def"}])
+    assert state.set_etag("d", [("k0", "abc"), ("no-such-key", "zzz")]) == 2  # 不存在的键不影响
+    state.close()
+    assert {key: record["etag"] for key, record in StateStore(path).ok_keys("d").items()} == {"k0": "abc", "k1": "def"}
+
+
+def test_rewritten_archives_are_recognised_by_content_identity_and_refreshed_only_on_request(tmp_path):
+    key = archive_key(FUND, "BTCUSDT", "2020-01")
+    old = funding_zip("BTCUSDT", "2020-01")
+    env = build(tmp_path, {key: old})
+    assert env.ingestor.ingest(FUND, funding_refs({key: old})).n_ok == 1
+    assert env.state.ok_keys(FUND)[key]["etag"] == hashlib.md5(old).hexdigest()
+    # Binance 事后重写了这份历史归档（真实数据里同样大小的重写也有，所以按内容身份判断，不按文件大小）
+    new = funding_zip("BTCUSDT", "2020-01", rate=0.0002)
+    env.server.blobs[key] = new
+    refs = funding_refs({key: new})
+    assert [item.key for item in bucket_updated(refs, env.state.ok_keys(FUND))] == [key]
+    hits = dict(env.server.hits)
+    summary = env.ingestor.ingest(FUND, refs)  # 默认只报告、不重下：已落盘的数据保持可复现
+    assert (summary.n_planned, summary.n_downloaded, summary.n_bucket_updated) == (0, 0, 1)
+    assert env.server.hits[key] == hits[key] and dest_path(env.cfg, refs[0]).read_bytes() == old
+    env.ingestor.refresh_updated = True
+    summary = env.ingestor.ingest(FUND, refs)
+    assert (summary.n_planned, summary.n_downloaded, summary.n_ok) == (1, 1, 1)
+    assert dest_path(env.cfg, refs[0]).read_bytes() == new and env.state.ok_keys(FUND)[key]["etag"] == hashlib.md5(new).hexdigest()
+    assert bucket_updated(refs, env.state.ok_keys(FUND)) == []  # 已经是桶里的版本
+    # 老状态库没记身份：判断不了；--verify 读本地文件补记（不联网）
+    env.state.set_etag(FUND, [(key, "")])
+    assert bucket_updated(refs, env.state.ok_keys(FUND)) == []
+    result = verify_local_identity(env.cfg, FUND, refs, env.state, log=lambda message: None, workers=2)
+    assert result == {"n_checked": 1, "n_same": 1, "n_updated": 0, "n_unreadable": 0, "n_no_etag": 0}
+    assert env.state.ok_keys(FUND)[key]["etag"] == hashlib.md5(new).hexdigest()
+    newest = funding_zip("BTCUSDT", "2020-01", n=80)
+    env.server.blobs[key] = newest
+    latest = funding_refs({key: newest}) + [replace(refs[0], etag_md5=None, key=archive_key(FUND, "ETHUSDT", "2020-01"))]  # 后者：桶里没有 MD5 形式的 ETag
+    env.state.upsert(FUND, [{"key": latest[1].key, "status": "ok"}])
+    env.state.set_etag(FUND, [(key, "")])
+    result = verify_local_identity(env.cfg, FUND, latest, env.state, log=lambda message: None, workers=2)
+    assert (result["n_checked"], result["n_same"], result["n_updated"], result["n_no_etag"]) == (1, 0, 1, 1)
+    assert [item.key for item in bucket_updated(latest, env.state.ok_keys(FUND))] == [key]  # 本地那份的身份已记下：认得出桶里又变了
+    dest_path(env.cfg, refs[0]).unlink()
+    env.state.set_etag(FUND, [(key, "")])
+    result = verify_local_identity(env.cfg, FUND, latest, env.state, log=lambda message: None, workers=2)
+    assert (result["n_checked"], result["n_unreadable"], result["n_updated"]) == (1, 1, 0) and env.state.ok_keys(FUND)[key]["etag"] in ("", None)

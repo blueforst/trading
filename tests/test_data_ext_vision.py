@@ -103,7 +103,7 @@ def test_repository_config_only_holds_ingestion_settings_and_resource_caps():
     assert (cfg.start, cfg.end, cfg.core_start) == (date(2020, 1, 1), date(2026, 11, 30), date(2022, 11, 1))
     assert (cfg.workers, cfg.cpu_threads, cfg.min_free_gb, cfg.min_free_frac) == (WORKER_CAP, 4, 100.0, 0.2)  # 资源硬上限
     assert (cfg.rate_per_sec, cfg.rest_rate_per_sec, cfg.funding_rate_per_sec) == (30.0, 10.0, 1.5) and cfg.proxy is None
-    assert cfg.root == REPO_ROOT / "data_ext" and cfg.reports_dir == REPO_ROOT / "reports" and cfg.main_repo_root == REPO_ROOT
+    assert cfg.root == REPO_ROOT / "data_ext" and cfg.reports_dir == REPO_ROOT / "reports" / "data_ext" and cfg.main_repo_root == REPO_ROOT
     assert (cfg.checksum_monthly, cfg.checksum_daily, cfg.checksum_sample_frac) == ("sample", "sample", 0.02)
     text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
     assert "macro" not in text and "label" not in text and "threshold" not in text  # 不含任何策略 / 口径参数

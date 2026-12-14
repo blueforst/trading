@@ -21,10 +21,11 @@ from typing import Any
 
 import polars as pl
 
-from .build import PRICE_ONLY, KLINE_SCHEMA, kline_frame, partition_path, schema_of, unified_symbol
+from .build import PRICE_ONLY, HOUR_MS, KLINE_SCHEMA, kline_frame, partition_path, schema_of, unified_symbol
 from .config import DataExtConfig
 from .discover import load_registry
 from .http import HttpError, HttpClient
+from .parsers import CLOSE_TIME_OFF_HOUR
 from .quality import QC_DIR
 from .rest import REST_SOURCE, TAIL_ENDPOINTS, epoch_ms, rest_rows_to_frame, unavailable_code
 from .util import write_json_atomic, write_parquet_atomic
@@ -33,6 +34,12 @@ from .vision import DATASETS
 UTC = timezone.utc
 BACKFILL_SOURCE = "rest_backfill"
 BACKFILL_FILE = "rest_backfill.parquet"
+
+
+def ms(name: str) -> pl.Expr:
+    """带时区的毫秒时间戳列 → 毫秒纪元（整数）。"""
+    return pl.col(name).dt.replace_time_zone(None).cast(pl.Int64)
+
 PLAN_SCHEMA: dict[str, pl.DataType] = {
     "vision_symbol": pl.String, "gap_after": pl.Datetime("ms", "UTC"), "resume_time": pl.Datetime("ms", "UTC"), "missing_hours": pl.Int64,
 }
@@ -52,7 +59,9 @@ class BackfillSummary:
     n_unavailable: int = 0  # REST 已不认这个标的（已下架）的缺口段
     n_failures: int = 0
     n_discarded_outside: int = 0  # REST 在缺口之外多返回的行（一律丢弃）
+    n_discarded_in_archive: int = 0  # 回补行里与归档分区同一 ``(标的, open_time)`` 已有行的（缺口表过期才会出现；丢弃后读取时才没有重复行）
     boundary: dict[str, int] = field(default_factory=dict)  # 缺口两端相邻 K 线上 REST 与归档的一致性核对
+    rows: dict[str, int] = field(default_factory=dict)  # 落盘的回补行的行级核对（见 ``backfill_rows_quality``）
     snapshot_dir: str | None = None
     elapsed_sec: float = 0.0
     failures: list[tuple[str, str]] = field(default_factory=list)
@@ -142,6 +151,24 @@ def boundary_check(cfg: DataExtConfig, dataset: str, edges: pl.DataFrame) -> dic
     return {"n_boundary_rows": edges.height, "n_compared": compared, "n_equal": equal, "n_unequal": compared - equal}
 
 
+def backfill_rows_quality(frame: pl.DataFrame, dataset: str) -> dict[str, int]:
+    """落盘的回补行的行级核对（与归档分区的质检同一套口径）：整点网格、``close_time`` 边界、OHLC 合法性（空价格也算不合法）、重复键。"""
+    zero = {"n_rows": 0, "n_off_hour": 0, "n_close_time_off_hour": 0, "n_ohlc_invalid": 0, "n_dup_keys": 0}
+    if frame.height == 0:
+        return zero
+    positive = dataset != "um_premium_index_1h"  # 溢价指数可正可负，不要求价格为正
+    bad_ohlc = (pl.col("high") < pl.max_horizontal("open", "close")) | (pl.col("low") > pl.min_horizontal("open", "close"))
+    bad_ohlc = bad_ohlc | (pl.col("low") <= 0) if positive else bad_ohlc
+    bad_ohlc = bad_ohlc | pl.any_horizontal(pl.col(name).is_null() for name in ("open", "high", "low", "close"))
+    off_hour, close_off, ohlc = frame.select(
+        ms("open_time").alias("open_time_ms"), ms("close_time").alias("close_time_ms"), bad_ohlc.fill_null(True).alias("ohlc"),
+    ).select(((pl.col("open_time_ms") % HOUR_MS) != 0).sum(), CLOSE_TIME_OFF_HOUR.sum(), pl.col("ohlc").sum()).row(0)
+    return {
+        "n_rows": frame.height, "n_off_hour": int(off_hour), "n_close_time_off_hour": int(close_off), "n_ohlc_invalid": int(ohlc),
+        "n_dup_keys": frame.filter(pl.struct(["symbol", "open_time"]).is_duplicated()).height,
+    }
+
+
 def fetch_backfill(
     cfg: DataExtConfig, client: HttpClient, dataset: str, plan: pl.DataFrame, *, log: Any = print, as_of: datetime | None = None,
 ) -> tuple[BackfillSummary, pl.DataFrame]:
@@ -154,6 +181,15 @@ def fetch_backfill(
     price_only = dataset in PRICE_ONLY
     raw_by_symbol: dict[str, dict[str, list[list[Any]]]] = defaultdict(dict)
     inside_parts, edge_parts = [], []
+    archive_opens: dict[tuple[str, str], pl.Series | None] = {}  # (归档目录名, 月份) → 该分区已有的 open_time（毫秒）
+
+    def in_archive(vision_symbol: str, month: str) -> pl.Series | None:
+        if (vision_symbol, month) not in archive_opens:
+            path = partition_path(cfg, dataset, month, vision_symbol)
+            archive_opens[(vision_symbol, month)] = (
+                pl.read_parquet(path, columns=["open_time"])["open_time"].dt.replace_time_zone(None).cast(pl.Int64) if path.exists() else None
+            )
+        return archive_opens[(vision_symbol, month)]
 
     def absorb(vision_symbol: str, gap_after_ms: int, resume_ms: int, missing: int, rows: list[list[Any]]) -> None:
         if not rows:  # REST 在这一段里什么都没有（停牌、故障、合约尚未上线）
@@ -164,6 +200,14 @@ def fetch_backfill(
         summary.n_discarded_outside += int(frame.select((~(start | end) & ~pl.col("open_time_ms").is_in([gap_after_ms, resume_ms])).sum()).item())
         inside = frame.filter(start & end)
         edges = frame.filter(pl.col("open_time_ms").is_in([gap_after_ms, resume_ms]))
+        # 「绝不覆盖归档」由这里兜底：缺口表相对分区已经过期时，同一 (标的, open_time) 可能两边都有——以归档为准，回补行丢弃
+        parts = []
+        for (month,), part in inside.group_by(pl.from_epoch(pl.col("open_time_ms"), time_unit="ms").dt.strftime("%Y-%m"), maintain_order=True):
+            opens = in_archive(vision_symbol, month)
+            parts.append(part.filter(~pl.col("open_time_ms").is_in(opens)) if opens is not None else part)
+        kept = pl.concat(parts, how="vertical") if parts else inside
+        summary.n_discarded_in_archive += inside.height - kept.height
+        inside = kept
         if inside.height:
             inside_parts.append(kline_frame(inside, unified_symbol(dataset, vision_symbol), price_only=price_only, source=BACKFILL_SOURCE))
         if edges.height:
@@ -192,6 +236,9 @@ def fetch_backfill(
     for symbol, gaps in raw_by_symbol.items():
         write_json_atomic(gaps, out_dir / f"{symbol}.json")
     frame = pl.concat(inside_parts, how="vertical").sort(["symbol", "open_time"]) if inside_parts else pl.DataFrame(schema=KLINE_SCHEMA)
+    summary.rows = backfill_rows_quality(frame, dataset)
+    if summary.rows["n_dup_keys"]:  # 回补文件与归档分区是读取时直接并起来的：重复键会让读取结果出重复行
+        raise RuntimeError(f"{dataset}：回补行里有 {summary.rows['n_dup_keys']} 个重复的 (标的, open_time)")
     if inside_parts:
         write_parquet_atomic(frame, backfill_path(cfg.root, dataset))
     summary.boundary = boundary_check(cfg, dataset, pl.concat(edge_parts, how="vertical") if edge_parts else pl.DataFrame())
@@ -200,7 +247,9 @@ def fetch_backfill(
     log(f"[backfill] {dataset}：{summary.n_gaps:,} 段缺口共 {summary.n_missing_hours:,} 小时，REST 取回 {summary.n_rows_backfilled:,} 小时"
         f"（补齐 {summary.n_gaps_filled:,} 段、部分补到 {summary.n_gaps_partial:,} 段、REST 也无数据 {summary.n_gaps_empty:,} 段、已下架取不到 "
         f"{summary.n_unavailable:,} 段、失败 {summary.n_failures}），仍缺 {summary.remaining_hours:,} 小时；缺口两端一致性 "
-        f"{summary.boundary.get('n_equal', 0):,} / {summary.boundary.get('n_compared', 0):,}，用时 {summary.elapsed_sec:.0f}s")
+        f"{summary.boundary.get('n_equal', 0):,} / {summary.boundary.get('n_compared', 0):,}；回补行核对 {summary.rows.get('n_rows', 0):,} 行里"
+        f"非整点 {summary.rows.get('n_off_hour', 0)}、close_time 不在整点边界 {summary.rows.get('n_close_time_off_hour', 0)}、"
+        f"OHLC 不合法 {summary.rows.get('n_ohlc_invalid', 0)}，与归档重叠而丢弃 {summary.n_discarded_in_archive}，用时 {summary.elapsed_sec:.0f}s")
     return summary, frame
 
 
@@ -216,8 +265,10 @@ def backfill_dataset(cfg: DataExtConfig, client: HttpClient, dataset: str, *, lo
 
         previous = json.loads(path.read_text(encoding="utf-8"))
         if previous.get("plan_fingerprint") == mark:
-            log(f"[backfill] {dataset}：缺口计划未变，沿用已落盘的回补（{previous['n_rows_backfilled']:,} 小时）")
-            return BackfillSummary(**{key: value for key, value in previous.items() if key not in ("ok", "remaining_hours")})
+            summary = BackfillSummary(**{key: value for key, value in previous.items() if key not in ("ok", "remaining_hours")})
+            summary.rows = backfill_rows_quality(pl.read_parquet(backfill_path(cfg.root, dataset)), dataset)  # 核对的是磁盘上这份回补行
+            log(f"[backfill] {dataset}：缺口计划未变，沿用已落盘的回补（{summary.n_rows_backfilled:,} 小时）")
+            return summary
     summary, _ = fetch_backfill(cfg, client, dataset, plan, log=log)
     write_json_atomic(summary.as_dict(), cfg.manifest_dir / f"{dataset}_backfill_summary.json")
     return summary

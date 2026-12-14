@@ -13,6 +13,7 @@ import polars as pl
 
 US_THRESHOLD = 10**14  # 毫秒纪元现在约 1.7e12、微秒约 1.7e15；毫秒纪元要到公元 5138 年才碰到这条线
 HOUR_MS = 3_600_000
+ON_HOUR_CLOSE_OFFSETS: tuple[int, ...] = (HOUR_MS - 1, HOUR_MS)  # close_time 的两种合法取值：open_time + 1h − 1 毫秒，或 open_time + 1h
 KLINE_COLUMNS: tuple[str, ...] = (
     "open_time", "open", "high", "low", "close", "volume", "close_time", "quote_volume", "count", "taker_buy_volume",
     "taker_buy_quote_volume", "ignore",
@@ -89,7 +90,8 @@ class KlineStats:
     n_unsorted: int  # open_time 比上一行更早的行数
     n_dup_open_time: int
     n_bad_time: int  # open_time 解析不了的行数
-    close_offset_ms: int | None  # 最常见的 close_time - open_time
+    close_offset_ms: int | None  # close_time - open_time 的唯一众数；并列或没有有效值时为 None（不替读者挑一个）
+    n_close_time_off_hour: int  # close_time 不等于 open_time + 1h − 1 毫秒（或 open_time + 1h）的行数，含 close_time 缺失的行
 
 
 def _empty_kline() -> pl.DataFrame:
@@ -113,17 +115,27 @@ def kline_from_strings(frame: pl.DataFrame) -> tuple[pl.DataFrame, KlineStats]:
     if n_bad:
         out = out.filter(pl.col("open_time_ms").is_not_null())
     open_ms, close_ms = out["open_time_ms"], out["close_time_ms"]
+    # 现货在停牌 / 故障前后的最后一根 K 线会提前收盘（close_time 是最后一笔成交的时刻，2021-02-11 全市场故障等），
+    # 所以偏移的众数可能并列、逐行必须精确计数；UM 的四个序列恒为 open_time + 1h − 1 毫秒。
     offset = close_ms - open_ms
     raw_open, raw_close = frame["open_time"].cast(pl.Float64, strict=False), frame["close_time"].cast(pl.Float64, strict=False)
+    mode = offset.drop_nulls().mode()
+    off_hour = int((~offset.is_in(list(ON_HOUR_CLOSE_OFFSETS))).fill_null(True).sum())
     stats = KlineStats(
         header=False, n_rows=n_rows, n_bad_time=n_bad,
         n_open_time_us=int((raw_open >= US_THRESHOLD).sum()),
         n_close_time_us=int((raw_close >= US_THRESHOLD).sum()),
         n_unsorted=int((open_ms.diff() < 0).fill_null(False).sum()),
         n_dup_open_time=int(n_rows - n_bad - open_ms.n_unique()),
-        close_offset_ms=int(offset.drop_nulls().mode().item()) if offset.drop_nulls().len() else None,
+        close_offset_ms=int(mode[0]) if mode.len() == 1 else None,
+        n_close_time_off_hour=off_hour,
     )
     return out, stats
+
+
+CLOSE_TIME_OFF_HOUR: pl.Expr = (
+    (~(pl.col("close_time_ms") - pl.col("open_time_ms")).is_in(list(ON_HOUR_CLOSE_OFFSETS))).fill_null(True)
+)  # 逐行判定：close_time 不在 open_time + 1h 的整点边界上（或缺失）
 
 
 def parse_kline_csv(raw: bytes, *, interval_ms: int = HOUR_MS) -> tuple[pl.DataFrame, KlineStats]:
@@ -215,4 +227,3 @@ def parse_funding_csv(raw: bytes) -> tuple[pl.DataFrame, FundingStats]:
     if legacy and out.height and float(out["funding_rate"].abs().max()) > 1.0:
         raise ArchiveError("两列格式的第二列数值超出 ±1，不能当作资金费率")
     return out, FundingStats(n_rows=out.height, n_bad_time=bad, legacy_two_column=legacy)
-

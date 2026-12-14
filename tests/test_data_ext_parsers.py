@@ -79,6 +79,26 @@ def test_units_can_be_mixed_inside_one_file_and_duplicates_are_counted():
     assert sorted(frame["open_time_ms"].to_list()) == [T0, T0 + HOUR, T0 + HOUR, T0 + 2 * HOUR]
 
 
+def test_tied_close_offsets_are_not_arbitrarily_picked_and_off_hour_rows_are_counted():
+    """现货在停牌 / 故障前后的最后一根 K 线会提前收盘（2021-02-11 全市场故障等）：偏移众数打平时不能崩、也不能替读者挑一个，逐行计数要精确。"""
+    lines = [
+        f"{T0},100,110,90,100,10,{T0 + HOUR - 1},1e6,50,4,4e5,0",
+        f"{T0 + HOUR},100,110,90,100,0,{T0 + HOUR + 62_972},0,0,0,0,0",  # 提前收盘：最后一笔成交在 01:01:02
+        f"{T0 + 2 * HOUR},100,110,90,100,10,,1e6,50,4,4e5,0",  # close_time 缺失
+        f"{T0 + 3 * HOUR},100,110,90,100,10,{T0 + 4 * HOUR},1e6,50,4,4e5,0",  # 另一种合法取值：open_time + 1h
+    ]
+
+    def parse(rows: list[str]):
+        frame = pl.DataFrame([[str(value) for value in row.split(",")] for row in rows], schema=dict.fromkeys(KLINE_COLUMNS, pl.String), orient="row")
+        return kline_from_strings(frame)
+
+    frame, stats = parse(lines)
+    assert stats.close_offset_ms is None and stats.n_close_time_off_hour == 2
+    assert frame["close_time_ms"].to_list() == [T0 + HOUR - 1, T0 + HOUR + 62_972, None, T0 + 4 * HOUR]
+    tie = parse(lines[:2])[1]
+    assert (tie.close_offset_ms, tie.n_close_time_off_hour) == (None, 1)  # 两种偏移 1 : 1 打平
+
+
 def test_unknown_header_layout_and_empty_files_are_rejected():
     with pytest.raises(ArchiveError, match="表头"):
         parse_kline_zip(zipped(b"open_time,close,volume\n1,2,3\n"))

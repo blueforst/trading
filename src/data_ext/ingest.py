@@ -2,6 +2,8 @@
 
 * 断点续传以「状态为 ok 且文件仍在、大小一致」为准；崩溃在落盘与入库之间的文件，重跑时直接从磁盘重新校验，不再下载。
 * ``--force`` 忽略状态全部重下。桶里有键但 GET 404 记 ``missing``；重试耗尽或内容不合规记 ``failed``，都不中断其余文件。
+* Binance 会事后重写历史归档：状态库记下每个归档的内容身份（桶 ETag 的 MD5），重新列举清单后用 :func:`bucket_updated` 认出
+  「桶里已经是另一个版本」的归档；默认只报告不重下（保持已落盘数据的可复现性），``--refresh-updated`` 才更新，``--verify`` 给老记录补身份。
 * 同一数据源同时只有一个采集进程：用锁文件登记 PID，第二个进程直接拒绝启动（跨进程守住并发 ≤ 4 路）。
 * 数据盘剩余空间低于 ``min_free_gb`` 或总容量的 ``min_free_frac`` 时自动暂停，每 60 s 复查一次，恢复后继续。
 """
@@ -143,6 +145,53 @@ def dest_path(cfg: DataExtConfig, ref: ArchiveRef) -> Path:
     return cfg.raw_dir(ref.dataset) / ref.symbol / ref.file_name
 
 
+def bucket_updated(refs: Iterable[ArchiveRef], known: dict[str, dict[str, Any]]) -> list[ArchiveRef]:
+    """桶里已经是另一个版本、本地还是旧版本的归档：状态 ok、两边都记着内容身份（桶 ETag 的 MD5）且不相同。
+
+    Binance 会事后重写历史归档（2026-12 实测：一批 metrics 日度归档在下载 40 分钟后被重写，取值与标签的对应关系都变了），
+    文件大小不变时只看磁盘发现不了。身份未记录的（老状态库，可用 ``ingest.py --verify`` 补）不在这里判断。
+    """
+    return [
+        ref for ref in refs
+        if (record := known.get(ref.key)) and record["status"] == STATUS_OK and record.get("etag") and ref.etag_md5 and record["etag"] != ref.etag_md5
+    ]
+
+
+def verify_local_identity(
+    cfg: DataExtConfig, dataset: str, refs: list[ArchiveRef], state: StateStore, *, log: Callable[[str], None] = print, workers: int = 4,
+) -> dict[str, int]:
+    """给状态库里还没记内容身份的归档补记：读本地文件算 MD5，与清单里的桶 ETag 比对。不联网、不改磁盘上的归档。
+
+    返回 ``n_checked / n_same / n_updated / n_unreadable / n_no_etag``：``n_updated`` 是「桶里已经是另一个版本」的个数——
+    本地那份的身份照样记下（之后 :func:`bucket_updated` 认得出它），要不要换成新版本由 ``--refresh-updated`` 决定。
+    """
+    known = state.ok_keys(dataset)
+
+    def one(ref: ArchiveRef) -> tuple[ArchiveRef, str | None]:
+        try:
+            return ref, hashlib.md5(dest_path(cfg, ref).read_bytes()).hexdigest()  # noqa: S324 - 只用来比对桶里的 ETag，不是安全用途
+        except OSError as e:
+            log(f"[verify] 读不了 {ref.key}: {e}")
+            return ref, None
+
+    todo = [ref for ref in refs if (r := known.get(ref.key)) and r["status"] == STATUS_OK and not r.get("etag")]
+    result = {"n_checked": 0, "n_same": 0, "n_updated": 0, "n_unreadable": 0, "n_no_etag": 0}
+    pairs: list[tuple[str, str]] = []
+    with ThreadPoolExecutor(max_workers=max(1, min(4, workers))) as pool:
+        for ref, digest in pool.map(one, [ref for ref in todo if ref.etag_md5]):
+            result["n_checked"] += 1
+            if digest is None:
+                result["n_unreadable"] += 1
+                continue
+            pairs.append((ref.key, digest))
+            result["n_same" if digest == ref.etag_md5 else "n_updated"] += 1
+    result["n_no_etag"] = len(todo) - result["n_checked"]
+    state.set_etag(dataset, pairs)
+    log(f"[verify] {dataset}：{result['n_checked']:,} 个归档与桶里的 ETag 比对——相同 {result['n_same']:,}、桶里已重写 {result['n_updated']:,}、"
+        f"读不了 {result['n_unreadable']}；桶里没有 MD5 形式 ETag 的 {result['n_no_etag']:,} 个记不了身份")
+    return result
+
+
 @dataclass(frozen=True)
 class FileResult:
     key: str
@@ -154,6 +203,7 @@ class FileResult:
     downloaded: bool = False  # 本次从网络下载（False = 从磁盘重新校验通过）
     error: str = ""
     fetched_at: str = ""
+    etag: str | None = None  # 这份内容对应的桶 ETag（MD5 形式；_check 已核对一致）
 
 
 @dataclass
@@ -166,6 +216,7 @@ class IngestSummary:
     n_downloaded: int = 0
     n_checksum_verified: int = 0
     n_rows: int = 0
+    n_bucket_updated: int = 0  # 桶里已经是另一个版本、本地还是旧版本的归档数（默认不重下）
     elapsed_sec: float = 0.0
     paused_sec: float = 0.0
     interrupted: bool = False
@@ -203,13 +254,15 @@ class ArchiveIngestor:
     """单数据源的断点续传下载器；一个实例顺序处理多个数据集，全程共用 :class:`HttpClient` 的并发闸门。"""
 
     def __init__(
-        self, cfg: DataExtConfig, client: HttpClient, state: StateStore, *, force: bool = False, log: Callable[[str], None] = print,
+        self, cfg: DataExtConfig, client: HttpClient, state: StateStore, *, force: bool = False, refresh_updated: bool = False,
+        log: Callable[[str], None] = print,
         sleeper: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
         disk_usage: Callable[[str], Any] | None = None, pause_sec: float = 60.0, progress_every_sec: float = 20.0,
         check_every: int = 1000, commit_every: int = 200, outage_window: int = 100, outage_failures: int = 60,
         outage_sleep_sec: float = 60.0, outage_sleep_cap_sec: float = 600.0, outage_max_requeues: int = 3,
     ) -> None:
         self.cfg, self.client, self.state, self.force = cfg, client, state, force
+        self.refresh_updated = refresh_updated
         self._log, self._sleep, self._clock = log, sleeper, clock
         self._disk_usage = disk_usage or shutil.disk_usage
         self.paused_sec = 0.0
@@ -248,7 +301,7 @@ class ArchiveIngestor:
             try:
                 blob = dest.read_bytes()
                 n_rows, sha, verified = self._check(blob, ref)
-                return FileResult(ref.key, STATUS_OK, len(blob), n_rows, sha, verified, False, "", fetched_at)
+                return FileResult(ref.key, STATUS_OK, len(blob), n_rows, sha, verified, False, "", fetched_at, etag=ref.etag_md5)
             except (ArchiveError, OSError):
                 blob = None
                 dest.unlink(missing_ok=True)  # 磁盘上的文件已不可信，重下
@@ -266,7 +319,7 @@ class ArchiveIngestor:
         tmp = dest.with_name(f"{dest.name}.part.{threading.get_ident()}")
         tmp.write_bytes(blob)
         os.replace(tmp, dest)  # 同一卷上的原子改名：磁盘上只会出现完整的归档
-        return FileResult(ref.key, STATUS_OK, len(blob), n_rows, sha, verified, True, "", fetched_at)
+        return FileResult(ref.key, STATUS_OK, len(blob), n_rows, sha, verified, True, "", fetched_at, etag=ref.etag_md5)
     # -- 主流程 -------------------------------------------------------------------------
     def _wait_for_disk(self) -> None:
         paused = 0.0
@@ -323,11 +376,19 @@ class ArchiveIngestor:
         """
         self.cfg.root.mkdir(parents=True, exist_ok=True)
         summary = IngestSummary(dataset=dataset, started_at=datetime.now(UTC).isoformat(timespec="seconds"), paused_sec=0.0)
-        tasks = plan_tasks(refs, self.state.ok_keys(dataset), lambda ref: dest_path(self.cfg, ref), force=self.force)
+        known = self.state.ok_keys(dataset)
+        tasks = plan_tasks(refs, known, lambda ref: dest_path(self.cfg, ref), force=self.force)
+        updated = bucket_updated(refs, known)
+        summary.n_bucket_updated = len(updated)
+        if self.refresh_updated:  # 桶里已重写的归档重新下载：清单里的新 ETag 会让 _process 发现磁盘上的旧文件对不上而重下
+            planned = {ref.key for ref in tasks}
+            tasks += [ref for ref in updated if ref.key not in planned]
         summary.n_planned = len(tasks)
         workers = self.client.gate(SOURCE).workers
         self._log(f"[ingest] {dataset}：清单 {len(refs):,} 个归档，本次待处理 {len(tasks):,}（并发 {workers}，"
-                  f"{'强制重下' if self.force else '断点续传'}）")
+                  f"{'强制重下' if self.force else '断点续传'}）"
+                  + (f"；{len(updated):,} 个归档在本地下载之后被 Binance 重写（{'本次更新' if self.refresh_updated else '未更新，加 --refresh-updated 才会重下'}）"
+                     if updated else ""))
         if tasks:
             self.paused_sec = 0.0
             self._wait_for_disk()

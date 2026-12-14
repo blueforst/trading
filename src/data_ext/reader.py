@@ -5,7 +5,7 @@
 * K 线类：``open_time`` 是开盘时间、``available_time`` 是这根已收盘 K 线真正可用的时刻（= ``open_time`` + 1 小时）。
   ``klines()`` 默认按 ``open_time`` 取窗；要做「截至某一时刻只知道什么」，用 ``as_of=``：只返回 ``available_time <= as_of`` 的行，
   天然不会用到未来的 K 线。
-* metrics 5 分钟：``create_time`` 是归档标签（Binance 在 2026-06-25 前后改过它是区间开始还是区间结束），
+* metrics 5 分钟：``create_time`` 是归档标签（多数文件 ``00:00 ~ 23:55`` 记区间开始，少数合约 ``00:05 ~ 次日 00:00`` 记区间结束；Binance 在 2026-06-25 前后还整体改过一次），
   原样返回；:meth:`DataExtReader.metrics_hourly` 用锁定的严格因果规则聚合成 1 小时，决策时刻 ``H+1:00`` 之前零泄露。
 * 资金费率：``calc_time`` 是毫秒级实际结算时间，结算费率在 ``calc_time`` 这一刻才确定。
 缺线不补行：返回的只有交易所实际发布的记录，调用方需要显式处理缺口。
@@ -217,7 +217,7 @@ class DataExtReader:
     def metrics_5m(self, *, start: Any = None, end: Any = None, symbols: Iterable[str] | None = None) -> pl.DataFrame:
         """原始 5 分钟 metrics（列名与官方归档一致，带 ``file_day`` / ``row_in_file`` 溯源），按 ``(create_time, symbol)`` 升序。
 
-        不去重：同一 ``(symbol, create_time)`` 可能出现在两个日度文件里（跨日的 ``00:00:00`` 标签），用
+        不去重：同一个日度文件里同一 ``(symbol, create_time)`` 可能出现两次（2020 ~ 2021 年的文件里常见，极少数跨两个文件），用
         ``aggregate_metrics_hourly`` 聚合时会按锁定规则去重；直接用 5 分钟行时请自行先去重。
         """
         lo, hi = _to_utc(start) or datetime(2000, 1, 1, tzinfo=UTC), _to_utc(end, end=True) or datetime.now(UTC)

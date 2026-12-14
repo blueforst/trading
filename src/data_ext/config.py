@@ -151,7 +151,8 @@ def load_data_ext_config(
     if max_attempts < 1:
         raise ValueError("network.max_attempts 必须 >= 1")
     return DataExtConfig(
-        root=_resolve(resolved_root, "storage.root"), reports_dir=_resolve(run.get("reports_dir", "reports"), "run.reports_dir"),
+        # 汇总报告固定落在 <run.reports_dir>/data_ext/：不与各策略分支的 reports/ 子目录混放（AGENTS.md 第 4 节）
+        root=_resolve(resolved_root, "storage.root"), reports_dir=_resolve(run.get("reports_dir", "reports"), "run.reports_dir") / "data_ext",
         main_repo_root=_resolve(resolved_repo, "reference.main_repo_root"),
         proxy=(str(resolved_proxy) if resolved_proxy else None), timeout_sec=int(network.get("timeout_sec", 60)),
         max_attempts=max_attempts, rate_per_sec=float(network.get("rate_per_sec", 30.0)),

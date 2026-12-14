@@ -15,6 +15,7 @@ from src.data_ext.build import (
 from src.data_ext.discover import MANIFEST_SCHEMA, REGISTRY_SCHEMA, Universe, save_universe
 from src.data_ext.parsers import parse_kline_csv
 from src.data_ext.rest import SNAPSHOT_META, build_tail_partitions
+from src.data_ext.reader import DataExtReader
 from src.data_ext.state import StateStore
 from src.data_ext.vision import DATASETS, archive_key, file_stem
 from test_data_ext_ingest import make_cfg, metrics_zip
@@ -194,14 +195,56 @@ def test_metrics_month_partition_waits_for_every_listed_day(tmp_path: Path):
     assert (fresh.n_built, fresh.n_skipped) == (0, 1)
 
 
+def metrics_day_zip(symbol: str, day: str, *lines: str) -> bytes:
+    """一个只含给定数据行的日度 metrics 归档。"""
+    header = "create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,"
+    header += "sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
+    return zipped((header + "".join(line + "\n" for line in lines)).encode(), f"{symbol}-metrics-{day}.csv")
+
+
+def test_metrics_month_partition_takes_the_rows_by_their_label_month(tmp_path: Path):
+    """标签记区间结束的合约：月末最后一天的归档末尾是下月 1 日 00:00 的那一行。它归下月的分区——按月读取时才不会丢。"""
+    cfg = make_cfg(tmp_path)
+    midnight = "2020-02-01 00:00:00,BTCUSDT,101,5050,1.1,1.2,1.3,0.8"
+    january = {
+        ("BTCUSDT", "2020-01-30"): metrics_day_zip("BTCUSDT", "2020-01-30", "2020-01-30 23:55:00,BTCUSDT,100,5000,1.1,1.2,1.3,0.9"),
+        ("BTCUSDT", "2020-01-31"): metrics_day_zip("BTCUSDT", "2020-01-31", "2020-01-31 23:55:00,BTCUSDT,100.5,5025,1.1,1.2,1.3,0.9", midnight),
+    }
+    lay_out(cfg, "metrics_5m", january)  # 窗口末端：2 月还没有归档
+    assert build_metrics_dataset(cfg, log=lambda message: None).n_built == 1
+    assert pl.read_parquet(partition_path(cfg, "metrics_5m", "2020-01", "BTCUSDT")).height == 2
+    assert not partition_path(cfg, "metrics_5m", "2020-02", "BTCUSDT").exists()  # 那一行先不写：等 2 月的归档处理后再带上
+    world = {**january, ("BTCUSDT", "2020-02-01"): metrics_day_zip("BTCUSDT", "2020-02-01", "2020-02-01 00:05:00,BTCUSDT,102,5100,1.1,1.2,1.3,0.7")}
+    lay_out(cfg, "metrics_5m", world)
+    assert build_metrics_dataset(cfg, log=lambda message: None).n_pending == 0
+    february = partition_path(cfg, "metrics_5m", "2020-02", "BTCUSDT")
+    out = pl.read_parquet(february)
+    assert out.height == 2 and out["create_time"].dt.hour().to_list() == [0, 0] and out["create_time"].dt.minute().to_list() == [0, 5]
+    assert out["file_day"].to_list() == [date(2020, 1, 31), date(2020, 2, 1)] and out["row_in_file"].to_list() == [1, 0]
+    stats = load_stats(cfg, "metrics_5m").sort("period")
+    assert stats["period"].to_list() == ["2020-01", "2020-02"] and stats["n_rows"].to_list() == [2, 2]
+    assert stats["n_files"].to_list() == [2, 2] and stats["incomplete"].to_list() == [False, False]  # 2 月：本月 1 个 + 上月最后 1 个
+    reader = DataExtReader(cfg.root, threads=2)
+    hour = reader.metrics_hourly(start="2020-02-01", end="2020-02-02")
+    assert hour.height == 1 and hour["n_samples_5m"].to_list() == [2] and hour["oi_contracts"].to_list() == [102.0]
+    assert hour["taker_ls_vol_ratio"].to_list() == [0.75]  # (0.8 + 0.7) / 2：00:00 那个样本取到了
+    assert build_metrics_dataset(cfg, log=lambda message: None).n_skipped == 2  # 两个分区都已是最新
+    lay_out(cfg, "metrics_5m", world, statuses={("BTCUSDT", "2020-01-31"): "failed"})  # 上月最后一个归档下载失败、等重试
+    waiting = build_metrics_dataset(cfg, log=lambda message: None)
+    assert (waiting.n_built, waiting.n_pending) == (0, 2) and pl.read_parquet(february).height == 2  # 1 月与 2 月都等重试，旧分区原样留着
+    lay_out(cfg, "metrics_5m", {**world, ("BTCUSDT", "2020-01-31"): None}, statuses={("BTCUSDT", "2020-01-31"): "missing"})
+    rebuilt = build_metrics_dataset(cfg, log=lambda message: None)
+    assert (rebuilt.n_built, rebuilt.n_pending) == (2, 0)
+    stats = load_stats(cfg, "metrics_5m").sort("period")
+    assert stats["incomplete"].to_list() == [True, True] and stats["n_rows"].to_list() == [1, 1] and stats["n_files"].to_list() == [1, 1]
+
+
 def test_metrics_keeps_the_cross_midnight_duplicates_with_their_file_of_origin(tmp_path: Path):
     """次日 00:00:00 的标签同时出现在两个日度文件里（末行 / 首行）：分区原样保留两行并带各自的 ``file_day``，去重留给读取层。"""
     cfg = make_cfg(tmp_path)
 
     def zipped_day(day: str, *lines: str) -> bytes:
-        header = "create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,"
-        header += "sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
-        return zipped((header + "".join(line + "\n" for line in lines)).encode(), f"BTCUSDT-metrics-{day}.csv")
+        return metrics_day_zip("BTCUSDT", day, *lines)
 
     lay_out(cfg, "metrics_5m", {
         ("BTCUSDT", "2020-01-01"): zipped_day("2020-01-01", "2020-01-01 23:55:00,BTCUSDT,100,5000,1.1,1.2,1.3,0.9",

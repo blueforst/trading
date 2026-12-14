@@ -216,10 +216,15 @@ def fetch_funding_info(cfg: DataExtConfig, client: HttpClient, *, as_of: datetim
     return rules
 
 
+def rest_rows_with_stats(rows: list[list[Any]]) -> tuple[pl.DataFrame, KlineStats]:
+    """REST K 线行 → ``(与归档解析相同的中间表, 格式统计)``（官方 12 列布局，字段都是字符串）。"""
+    frame = pl.DataFrame([[str(value) for value in row[:12]] for row in rows], schema=dict.fromkeys(KLINE_COLUMNS, pl.String), orient="row")
+    return kline_from_strings(frame)
+
+
 def rest_rows_to_frame(rows: list[list[Any]]) -> pl.DataFrame:
     """REST K 线行 → 与归档解析相同的中间表（官方 12 列布局，字段都是字符串）。"""
-    frame = pl.DataFrame([[str(value) for value in row[:12]] for row in rows], schema=dict.fromkeys(KLINE_COLUMNS, pl.String), orient="row")
-    return kline_from_strings(frame)[0]
+    return rest_rows_with_stats(rows)[0]
 
 
 def build_tail_partitions(cfg: DataExtConfig, dataset: str, *, log: Any = print) -> BuildSummary:
@@ -258,14 +263,11 @@ def build_tail_partitions(cfg: DataExtConfig, dataset: str, *, log: Any = print)
             summary.n_skipped += 1  # 本月 REST 没有返回任何 K 线（如已进入交割结算的合约）：没有可构建的行
             continue
         try:
-            frame = rest_rows_to_frame(rows).filter(pl.col("open_time_ms") + HOUR_MS <= end_ms)  # 只保留已收盘的 K 线
+            frame, parsed = rest_rows_with_stats(rows)
+            frame = frame.filter(pl.col("open_time_ms") + HOUR_MS <= end_ms)  # 只保留已收盘的 K 线
             if frame.height == 0:
                 summary.n_skipped += 1
                 continue
-            parsed = KlineStats(
-                header=False, n_rows=frame.height, n_open_time_us=0, n_close_time_us=0, n_unsorted=0, n_dup_open_time=0, n_bad_time=0,
-                close_offset_ms=HOUR_MS - 1,
-            )
             out = kline_frame(frame, unified_symbol(dataset, symbol), price_only=price_only, source="rest")
             write_parquet_atomic(out, target)
             rows_out.append(_kline_stats_row(dataset, symbol, period, parsed, out.height, "rest"))

@@ -1,6 +1,6 @@
 """质检（只读已构建的分区，不改任何数据），结果落成 tidy 表（``_manifest/quality/*.parquet``）与一份汇总 JSON。
 
-* K 线类：逐标的行数 / 首末 K 线 / 末次成交 / 缺口 / 冻结值 / 极端收益 / OHLC 合法性 / 零成交；逐小时全市场覆盖；
+* K 线类：逐标的行数 / 首末 K 线 / 末次成交 / 缺口 / 冻结值 / 极端收益 / OHLC 合法性 / 零成交 / ``close_time`` 边界；逐小时全市场覆盖；
   永续成交价、标记价、溢价指数、指数价格四个序列按 ``(symbol, open_time)`` 的对齐情况。
 * metrics 5 分钟：逐标的行数 / 去重后时点数 / 缺口 / 非整点行；逐列缺失与非正值；1H 聚合后的冻结值与异常跳变。
 * 资金费率：结算周期分布与变化、异常类型计数、与 REST 的核对结果、结算标记价覆盖。
@@ -15,6 +15,8 @@
   ``last_traded_open_time``（最后一根有成交的 K 线），其余用 ``last_open_time`` 减去尾部冻结 ``tail_frozen_hours``。只统计，不剔除。
 * 「极端收益 / 异常跳变」= 相邻两行的变化幅度超过阈值。只统计，不剔除：下架砸盘、面值单位变更、同名符号被新资产复用
   （如 LUNA）都可能触发，是否可用要由研究方逐个核对。
+* 「``close_time`` 不在整点边界」= ``close_time`` 不等于 ``open_time + 1h − 1 毫秒``（或 ``open_time + 1h``）。UM 的四个序列恒为前者；
+  现货在停牌 / 故障前后的最后一根 K 线会提前收盘（``close_time`` 是最后一笔成交的时刻），逐行统计并按小时列出，只标注不修改。
 """
 from __future__ import annotations
 
@@ -28,8 +30,9 @@ import polars as pl
 
 from .build import PRICE_ONLY, load_stats
 from .config import DataExtConfig
-from .discover import load_registry
+from .discover import load_manifest, load_registry
 from .funding import DATASET as FUNDING_DATASET, output_path
+from .parsers import ArchiveError, ON_HOUR_CLOSE_OFFSETS
 from .util import connect, write_json_atomic, write_parquet_atomic
 from .vision import DATASETS
 
@@ -45,8 +48,15 @@ KLINE_DATASETS: tuple[str, ...] = (*PERP_SERIES, "spot_klines_1h")
 QC_DIR = "quality"
 
 
-def _sql_path(dataset_dir: Path) -> str:
-    return f"read_parquet('{dataset_dir.resolve().as_posix()}/year=*/month=*/*.parquet', hive_partitioning = false)"
+def _sql_path(dataset_dir: Path, with_backfill: bool = False) -> str:
+    """分区的 DuckDB 读取表达式。``with_backfill=True`` 时并入归档空洞的 REST 回补行（``rest_backfill.parquet``，读取入口默认看到的数据）；
+    缺口统计必须用 ``False``：缺口表是回补的计划，混入回补行会让计划每跑一次就变一次。"""
+    paths = [f"{dataset_dir.resolve().as_posix()}/year=*/month=*/*.parquet"]
+    extra = dataset_dir / "rest_backfill.parquet"
+    if with_backfill and extra.exists():
+        paths.append(extra.resolve().as_posix())
+    quoted = ", ".join(f"'{path}'" for path in paths)
+    return f"read_parquet([{quoted}], hive_partitioning = false)"
 
 
 def _ts(value: datetime | date) -> str:
@@ -81,12 +91,16 @@ def _int(frame: pl.DataFrame) -> pl.DataFrame:
 TIMES: tuple[str, ...] = ("first_open_time", "last_open_time", "last_traded_open_time", "first_create_time", "last_create_time")
 
 
-def kline_quality(con: Any, dataset: str, dataset_dir: Path) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """一个 K 线类数据集 → ``(逐标的质检表, 逐小时覆盖表, 缺口明细, 长冻结明细)``。"""
+def kline_quality(
+    con: Any, dataset: str, dataset_dir: Path,
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """一个 K 线类数据集 → ``(逐标的质检表, 逐小时覆盖表, 缺口明细, 长冻结明细, close_time 不在整点边界的小时)``。"""
     positive, has_volume = dataset != "um_premium_index_1h", dataset not in PRICE_ONLY
     volume = ", volume" if has_volume else ""
     price_ok = "high >= greatest(open, close) and low <= least(open, close)" + (" and low > 0" if positive else "")
-    con.execute(f"create or replace temp table bars as select symbol, open_time, open, high, low, close{volume} from {_sql_path(dataset_dir)}")
+    epoch = "epoch_ms(cast({} as timestamp))"
+    con.execute(f"create or replace temp table bars as select symbol, open_time, close_time, open, high, low, close{volume} from {_sql_path(dataset_dir)}")
+    close_off = f"{epoch.format('close_time')} - {epoch.format('open_time')} not in {ON_HOUR_CLOSE_OFFSETS} or close_time is null"
     # 「冻结」只看时间上也相邻的两行：隔着缺口的相同数值不算
     same = " and ".join(f"{col} = lag({col}) over w" for col in ("open", "high", "low", "close") + (("volume",) if has_volume else ()))
     same += f" and date_diff('millisecond', lag(open_time) over w, open_time) = {HOUR_MS}"
@@ -110,6 +124,8 @@ def kline_quality(con: Any, dataset: str, dataset_dir: Path) -> tuple[pl.DataFra
         from (
             select symbol, count(*) as n_rows, min(open_time) as first_open_time, max(open_time) as last_open_time,
                 count(*) filter (where epoch_ms(cast(open_time as timestamp)) % {HOUR_MS} <> 0) as n_off_hour,
+                count(*) filter (where {close_off}) as n_close_time_off_hour,
+                count(*) filter (where open is null or high is null or low is null or close is null) as n_price_null,
                 count(*) filter (where not ({price_ok})) as n_ohlc_invalid
                 {", count(*) filter (where volume = 0) as n_zero_volume" if has_volume else ""}
                 {", max(open_time) filter (where volume > 0) as last_traded_open_time" if has_volume else ""}
@@ -149,6 +165,12 @@ def kline_quality(con: Any, dataset: str, dataset_dir: Path) -> tuple[pl.DataFra
             max(open_time) = max(max(open_time)) over (partition by symbol) as reaches_end
         from runs group by symbol, grp having count(*) >= {FROZEN_MIN_HOURS} order by symbol, frozen_from
     """).pl()
+    close_time = con.sql(f"""
+        select open_time, cast(count(*) as bigint) as n_rows, cast(count(distinct symbol) as bigint) as n_symbols,
+            min({epoch.format('close_time')} - {epoch.format('open_time')}) as min_offset_ms,
+            max({epoch.format('close_time')} - {epoch.format('open_time')}) as max_offset_ms
+        from bars where {close_off} group by open_time order by open_time
+    """).pl()
     con.execute("drop table if exists runs")
     con.execute("drop table if exists bars")
     table = _int(table).with_columns(
@@ -166,7 +188,7 @@ def kline_quality(con: Any, dataset: str, dataset_dir: Path) -> tuple[pl.DataFra
         (pl.col("n_missing_short") / (pl.col("_span_hours") + 1 - pl.col("n_missing_long"))).alias("short_gap_ratio"),
         (pl.col("max_abs_return") >= SYMBOL_REUSE).fill_null(False).alias("suspect_unit_change_or_symbol_reuse"),
     ).drop("_span_hours")
-    return table, _int(hourly), _int(gaps), _int(frozen)
+    return table, _int(hourly), _int(gaps), _int(frozen), _int(close_time)
 
 
 def market_coverage(table: pl.DataFrame, hourly: pl.DataFrame) -> pl.DataFrame:
@@ -200,7 +222,7 @@ def coverage_episodes(coverage: pl.DataFrame, threshold: float = 0.98) -> pl.Dat
         pl.col("coverage").min().alias("min_coverage"), pl.col("n_present").min().cast(pl.Int64).alias("min_present"),
     ).drop("_run").sort("start")
 def series_alignment(con: Any, dirs: dict[str, Path], start: datetime, end: datetime) -> pl.DataFrame:
-    """永续成交价与另外三个价格序列按 ``(symbol, open_time)`` 对齐：逐标的统计同时在 / 只有一方有行的小时数（含冻结占位行）。"""
+    """永续成交价与其余三个价格序列按 ``(symbol, open_time)`` 对齐：逐标的统计同时在 / 只有一方有行的小时数（含冻结占位行与 REST 回补行）。"""
     base = dirs["um_klines_1h"]
     parts = []
     for series, folder in dirs.items():
@@ -211,9 +233,9 @@ def series_alignment(con: Any, dirs: dict[str, Path], start: datetime, end: date
                 count(*) filter (where a.open_time is not null and b.open_time is not null) as n_both,
                 count(*) filter (where a.open_time is not null and b.open_time is null) as n_only_klines,
                 count(*) filter (where a.open_time is null and b.open_time is not null) as n_only_series
-            from (select distinct symbol, open_time from {_sql_path(base)} where open_time >= TIMESTAMP '{_ts(start)}' and open_time < TIMESTAMP '{_ts(end)}') a
+            from (select distinct symbol, open_time from {_sql_path(base, with_backfill=True)} where open_time >= TIMESTAMP '{_ts(start)}' and open_time < TIMESTAMP '{_ts(end)}') a
             full outer join (
-                select distinct symbol, open_time from {_sql_path(folder)} where open_time >= TIMESTAMP '{_ts(start)}' and open_time < TIMESTAMP '{_ts(end)}'
+                select distinct symbol, open_time from {_sql_path(folder, with_backfill=True)} where open_time >= TIMESTAMP '{_ts(start)}' and open_time < TIMESTAMP '{_ts(end)}'
             ) b on a.symbol = b.symbol and a.open_time = b.open_time
             group by 1
         """).pl())
@@ -305,6 +327,7 @@ def funding_quality(
     latest = events.group_by("symbol").agg(pl.col("interval_segment_h").drop_nulls().last().alias("latest_interval_h"))
     latest_counts = latest["latest_interval_h"].fill_null(-1).value_counts().sort("latest_interval_h")
     n_changes = Counter(changes["symbol"].to_list())
+    n_symbols = events["symbol"].n_unique()
     cap_of = {f"{name[:-4]}/USDT:USDT": float(cap) for name, cap in caps.items()}
     above_cap = (
         events.with_columns(pl.col("symbol").replace_strict(cap_of, default=None, return_dtype=pl.Float64).alias("_cap"))
@@ -320,6 +343,7 @@ def funding_quality(
     )
     return {
         "n_events": events.height, "n_symbols": events["symbol"].n_unique(),
+        "first_calc_time": _jsonable(events["calc_time"].min()), "last_calc_time": _jsonable(events["calc_time"].max()),
         "n_from_archive": int((source != "rest").sum()), "n_rest_only": int((source == "rest").sum()),
         "n_rest_compared": int(match.is_not_null().sum()), "n_rest_matched": int(match.fill_null(False).sum()),
         "n_rest_mismatched": int((~match.fill_null(True)).sum()),
@@ -331,7 +355,9 @@ def funding_quality(
         "segment_count_by_interval_h": {str(k): int(v) for k, v in intervals.group_by("interval_h").len().iter_rows()},
         "symbols_by_latest_interval_h": {str(k): int(v) for k, v in latest_counts.iter_rows()},
         "n_interval_changes": changes.height,
-        "symbols_by_n_changes": dict(sorted({**{"0": 0, "1": 0, "2": 0, "3+": 0}, **Counter("3+" if n >= 3 else str(n) for n in n_changes.values())}.items())),
+        # 「0 次」= 有结算记录但一次周期变化都没有的合约
+        "symbols_by_n_changes": dict(sorted({**{"0": n_symbols - len(n_changes), "1": 0, "2": 0, "3+": 0},
+                                             **Counter("3+" if n >= 3 else str(n) for n in n_changes.values())}.items())),
         "change_transitions": {f"{int(a)}h>{int(b)}h": int(n) for a, b, n in transitions},
         "anomalies_by_type": {str(kind): int(n) for kind, n in anomalies.group_by("type").len().sort("type").iter_rows()} if anomalies.height else {},
         "n_symbols_with_anomalies": anomalies["symbol"].n_unique() if anomalies.height else 0,
@@ -362,21 +388,23 @@ def panel_crosscheck(con: Any, panel_dir: Path, cfg: DataExtConfig, start: datet
         select symbol, timestamp, {cols}, mark_close, funding_rate
         from read_parquet('{panel_dir.as_posix()}/year=*/month=*/*.parquet', hive_partitioning = false) where {window}
     """)
+    # data_ext 一侧并入 REST 回补行：这是读取入口默认看到的数据；回补出来的小时在现有面板里没有，单列成 n_only_ext_backfill
     con.execute(f"""
         create or replace temp table ext_k as
-        select symbol, open_time as timestamp, {cols} from {_sql_path(cfg.dataset_dir("um_klines_1h"))} where {window}
+        select symbol, open_time as timestamp, {cols}, source from {_sql_path(cfg.dataset_dir("um_klines_1h"), with_backfill=True)} where {window}
     """)
     equal_cols = ", ".join(f"(m.{c} is not distinct from k.{c}) as eq_{c}" for c in PANEL_KLINE_COLUMNS)
     con.execute(f"""
         create or replace temp table kj as
-        select m.symbol as ms, k.symbol as ks, m.timestamp is not null as in_main, k.timestamp is not null as in_ext, {equal_cols}
+        select m.symbol as ms, k.symbol as ks, m.timestamp is not null as in_main, k.timestamp is not null as in_ext, k.source, {equal_cols}
         from main_panel m full outer join ext_k k on m.symbol = k.symbol and m.timestamp = k.timestamp
     """)
     mismatch_cols = ", ".join(f"count(*) filter (where in_main and in_ext and not eq_{c}) as mm_{c}" for c in PANEL_KLINE_COLUMNS)
-    names = ["n_both", "n_only_main", "n_only_ext", *[f"mm_{c}" for c in PANEL_KLINE_COLUMNS]]
+    names = ["n_both", "n_only_main", "n_only_ext", "n_only_ext_backfill", *[f"mm_{c}" for c in PANEL_KLINE_COLUMNS]]
     counts = dict(zip(names, con.sql(
         f"select count(*) filter (where in_main and in_ext) as n_both, count(*) filter (where in_main and not in_ext) as n_only_main, "
-        f"count(*) filter (where in_ext and not in_main) as n_only_ext, {mismatch_cols} from kj"
+        f"count(*) filter (where in_ext and not in_main) as n_only_ext, "
+        f"count(*) filter (where in_ext and not in_main and source = 'rest_backfill') as n_only_ext_backfill, {mismatch_cols} from kj"
     ).pl().row(0), strict=True))
 
     n_symbols = (
@@ -394,17 +422,19 @@ def panel_crosscheck(con: Any, panel_dir: Path, cfg: DataExtConfig, start: datet
             count(*) filter (where e.timestamp is not null and m.mark_close is not distinct from e.mark_close) as n_equal
         from (select symbol, timestamp, mark_close from main_panel where mark_close is not null) m
         left join (
-            select symbol, open_time as timestamp, close as mark_close from {_sql_path(cfg.dataset_dir("um_mark_price_1h"))} where {window}
+            select symbol, open_time as timestamp, close as mark_close from {_sql_path(cfg.dataset_dir("um_mark_price_1h"), with_backfill=True)} where {window}
         ) e on m.symbol = e.symbol and m.timestamp = e.timestamp
     """).pl().row(0)
     # 现有面板的 funding_rate 在没有结算的小时是 0（不是空）：只拿非零的行去核对，另把「面板记 0 而 data_ext 有结算」单列出来
-    funding_names = ("n_main_nonzero", "n_main_missing_in_ext", "n_main_rate_differs", "n_ext_extra", "n_ext_extra_rest_only")
+    # （其中再分出费率本身非零的：那才是现有面板漏记的结算；费率为 0 的结算两边一致）
+    funding_names = ("n_main_nonzero", "n_main_missing_in_ext", "n_main_rate_differs", "n_ext_extra", "n_ext_extra_rest_only", "n_ext_extra_nonzero_rate")
     funding_sql = f"""
         select count(*) filter (where m.funding_rate is not null and m.funding_rate <> 0) as n_main_nonzero,
             count(*) filter (where m.funding_rate is not null and m.funding_rate <> 0 and f.timestamp is null) as n_main_missing_in_ext,
             count(*) filter (where m.funding_rate is not null and m.funding_rate <> 0 and f.funding_rate is not null and m.funding_rate <> f.funding_rate) as n_main_rate_differs,
             count(*) filter (where coalesce(m.funding_rate, 0) = 0 and f.timestamp is not null) as n_ext_extra,
-            count(*) filter (where coalesce(m.funding_rate, 0) = 0 and f.source = 'rest') as n_ext_extra_rest_only
+            count(*) filter (where coalesce(m.funding_rate, 0) = 0 and f.source = 'rest') as n_ext_extra_rest_only,
+            count(*) filter (where coalesce(m.funding_rate, 0) = 0 and f.funding_rate <> 0) as n_ext_extra_nonzero_rate
         from main_panel m left join (
             select symbol, date_trunc('hour', calc_time) {{shift}} as timestamp, funding_rate, source
             from read_parquet('{output_path(cfg).resolve().as_posix()}')
@@ -428,6 +458,25 @@ def panel_crosscheck(con: Any, panel_dir: Path, cfg: DataExtConfig, start: datet
     }
 
 
+def coverage_after_backfill(coverage: pl.DataFrame, dataset_dir: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """并入 REST 回补行之后的逐小时覆盖与全市场同步缺口（读取入口默认看到的数据）。
+
+    ``coverage`` 是只按归档分区算出的逐小时表（``<dataset>_hourly_coverage.parquet``）：在市标的数不变，有行标的数加上该小时
+    回补进来的行。没有回补文件时原样返回。
+    """
+    extra = dataset_dir / "rest_backfill.parquet"
+    if not extra.exists():
+        return coverage, coverage_episodes(coverage)
+    added = pl.read_parquet(extra, columns=["open_time"]).group_by("open_time").len()
+    merged = (
+        coverage.join(added, on="open_time", how="left")
+        .with_columns((pl.col("n_present") + pl.col("len").fill_null(0).cast(pl.Int64)).alias("n_present"))
+        .drop("len")
+        .with_columns((pl.col("n_present") / pl.col("n_active")).alias("coverage"))
+    )
+    return merged, coverage_episodes(merged)
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
@@ -446,8 +495,14 @@ def _top(table: pl.DataFrame, by: str, n: int, *cols: str) -> list[dict[str, Any
     ]
 
 
-def summarize_klines(table: pl.DataFrame, coverage: pl.DataFrame, episodes: pl.DataFrame, stats: pl.DataFrame) -> dict[str, Any]:
-    """一个 K 线类数据集的质检汇总（全部数字来自逐标的质检表、逐小时覆盖表与构建统计）。"""
+def summarize_klines(
+    table: pl.DataFrame, coverage: pl.DataFrame, episodes: pl.DataFrame, stats: pl.DataFrame, close_time: pl.DataFrame,
+    *, returns_checked: bool = True,
+) -> dict[str, Any]:
+    """一个 K 线类数据集的质检汇总（全部数字来自逐标的质检表、逐小时覆盖表、close_time 边界表与构建统计）。
+
+    ``returns_checked=False`` 用于溢价指数：它可正可负、围绕 0 波动，相邻两根的「收益率」没有意义，相关计数一律为 0 / 空。
+    """
     total = int(table["n_rows"].sum())
     zero = int(table["n_zero_volume"].sum()) if "n_zero_volume" in table.columns else None
     placeholder = table.filter(pl.col("tail_frozen_hours") >= FROZEN_MIN_HOURS)
@@ -473,16 +528,28 @@ def summarize_klines(table: pl.DataFrame, coverage: pl.DataFrame, episodes: pl.D
             for a, b, c, d, e in episodes.sort("hours", descending=True).head(20).iter_rows()
         ] if episodes.height else [],
         "n_off_hour": int(table["n_off_hour"].sum()), "n_ohlc_invalid": int(table["n_ohlc_invalid"].sum()),
+        "n_price_null": int(table["n_price_null"].sum()),
+        "n_close_time_off_hour": int(table["n_close_time_off_hour"].sum()),
+        "n_symbols_close_time_off_hour": int((table["n_close_time_off_hour"] > 0).sum()),
+        "n_close_time_unusual_hours": close_time.height,
+        "close_time_unusual_top": [
+            {"open_time": _jsonable(a), "n_rows": int(b), "n_symbols": int(c), "min_offset_ms": None if d is None else int(d),
+             "max_offset_ms": None if e is None else int(e)}
+            for a, b, c, d, e in close_time.sort(["n_rows", "open_time"], descending=[True, False]).head(30).iter_rows()
+        ],
         "n_zero_volume": zero, "zero_volume_ratio": (zero / total) if zero is not None else None,
+        "returns_checked": returns_checked,
         "n_extreme_return": int(table["n_extreme_return"].sum()),
         "n_symbols_extreme_return": int((table["n_extreme_return"] > 0).sum()),
         "extreme_return_threshold": EXTREME_RETURN,
         "extreme_top": _top(table, "n_extreme_return", 10, "max_abs_return"),
-        "suspect_unit_change_or_symbol_reuse": _top(table.filter("suspect_unit_change_or_symbol_reuse"), "max_abs_return", 50),
+        "suspect_unit_change_or_symbol_reuse": _top(table.filter("suspect_unit_change_or_symbol_reuse"), "max_abs_return", 50, "n_extreme_return"),
         "n_symbols_frozen_24h": int((table["longest_frozen_hours"] >= FROZEN_MIN_HOURS).sum()),
         "n_frozen_hours": int(table["n_frozen_hours"].sum()),
         "n_symbols_placeholder_tail": placeholder.height,
-        "n_placeholder_tail_rows": int(placeholder["n_rows"].sum()),
+        # 「占位行」只指序列尾部那段冻结行（已下架后仍在发布的行），不是这些标的的全部历史
+        "n_placeholder_tail_rows": int(placeholder["tail_frozen_hours"].sum()),
+        "n_rows_of_placeholder_symbols": int(placeholder["n_rows"].sum()),
         "frozen_top": _top(table, "longest_frozen_hours", 12, "first_open_time", "last_valid_open_time", "tail_frozen_hours", "n_frozen_hours"),
         "missing_top": _top(table, "n_missing", 12, "n_gaps_long", "n_missing_long", "n_missing_short"),
         "by_exchange_status": [
@@ -525,6 +592,10 @@ def run_quality(
     registry = load_registry(cfg)
     con = _qc_connect(cfg.root, cfg.cpu_threads)
     core_end = datetime.combine(cfg.end, datetime.min.time(), tzinfo=UTC) + timedelta(days=1)
+    periods = load_manifest(cfg, "um_klines_1h")["period"]
+    if periods.len():  # 交叉核对与序列对齐只看到月度归档已覆盖的最后一个月为止：--through-yesterday 延长出来的当月尾部不参与
+        year, month = int(str(periods.max())[:4]), int(str(periods.max())[5:7])
+        core_end = min(core_end, datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=UTC))
     summary: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "window": {"start": cfg.start.isoformat(), "end": cfg.end.isoformat(), "core_start": cfg.core_start.isoformat()},
@@ -538,14 +609,16 @@ def run_quality(
             log(f"[quality] {dataset}：磁盘上没有分区，跳过")
             continue
         started = time.perf_counter()
-        table, hourly, gaps, frozen = kline_quality(con, dataset, folder)
+        table, hourly, gaps, frozen, close_time = kline_quality(con, dataset, folder)
         coverage = market_coverage(table, hourly)
         episodes = coverage_episodes(coverage)
         status = registry.filter(pl.col("market") == DATASETS[dataset].market).select("symbol", "exchange_status", "onboard_date")
         table = table.join(status, on="symbol", how="left")
-        for name, frame in (("symbols", table), ("hourly_coverage", coverage), ("gaps", gaps), ("frozen_runs", frozen)):
+        for name, frame in (("symbols", table), ("hourly_coverage", coverage), ("gaps", gaps), ("frozen_runs", frozen), ("close_time", close_time)):
             write_parquet_atomic(frame, out / f"{dataset}_{name}.parquet")
-        summary["klines"][dataset] = summarize_klines(table, coverage, episodes, load_stats(cfg, dataset))
+        summary["klines"][dataset] = summarize_klines(
+            table, coverage, episodes, load_stats(cfg, dataset), close_time, returns_checked=dataset != "um_premium_index_1h",
+        )
         missing, active_gap = summary["klines"][dataset]["n_missing"], summary["klines"][dataset]["n_active_without_row"]
         if missing != active_gap:  # 逐标的缺口合计必须等于逐小时「在市但无行」合计：两套口径互为校验
             raise RuntimeError(f"{dataset}：逐标的缺口合计 {missing} != 逐小时在市但无行 {active_gap}")
@@ -565,7 +638,7 @@ def run_quality(
         )
         summary["alignment"] = {"window": [cfg.core_start.isoformat(), cfg.end.isoformat()], "by_series": totals.to_dicts()}
     if with_metrics and any(cfg.dataset_dir("metrics_5m").glob("year=*/month=*/*.parquet")):
-        summary["metrics"] = metrics_summary(cfg, con, out, log)
+        summary["metrics"] = metrics_summary(cfg, con, out, log, with_panel=with_panel)
     if output_path(cfg).exists():
         summary["funding"] = funding_summary(cfg, out, funding_caps or load_funding_caps(cfg))
     if with_panel and cfg.reference_data("panel").is_dir():
@@ -612,7 +685,207 @@ def funding_summary(cfg: DataExtConfig, out: Path, caps: dict[str, float]) -> di
     return summary
 
 
-def metrics_summary(cfg: DataExtConfig, con: Any, out: Path, log: Any) -> dict[str, Any]:
+FileKey = tuple[str, str]  # (归档目录名, 数据日)
+REWRITE_CLASSIFY_LIMIT = 2000  # 被重写的文件逐个打开两边 zip 比对的上限（多了只看前面这么多）
+PLACEHOLDER_MAX_ROWS = 3  # 合约下架之后归档仍在发布：一天只有 1 ~ 3 行、持仓量为 0 的占位快照
+MISSING_CLASSIFY_LIMIT = 20000  # 主仓库缺的文件逐个打开 data_ext 那份数行数的上限
+
+
+def _is_zero(text: str) -> bool:
+    """归档里的数字是原样字符串（持仓量为 0 时写作 ``0E-16``）：是不是 0。"""
+    try:
+        return float(text) == 0.0
+    except ValueError:
+        return False
+
+
+def metrics_raw_provenance(cfg: DataExtConfig, main: pl.DataFrame) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """主仓库现有 ``data/metrics_raw`` 对归档桶清单的来源对照（只读）——说明 metrics 交叉核对里的差异从哪来。
+
+    对现有面板涉及的每个 (合约, 日)：主仓库那份文件在不在；两边都有时，归档桶里这个对象的最后修改时间是否晚于主仓库那份的
+    下载时间（本地修改时间）——晚于就是「主仓库下载之后被 Binance 重写」。重写过的文件逐个打开两边的 zip 比对标签与取值，
+    分出「只是行序不同」与「取值整体错后一格」。只陈述事实，不判断哪一版正确。返回 ``(可入库的汇总, 内部用的集合)``；
+    主仓库没有这个目录时返回 ``None``。
+    """
+    raw_dir = cfg.reference_data("metrics_raw", "raw")
+    if not raw_dir.is_dir():
+        return None
+    from .parsers import csv_member  # noqa: PLC0415 - 与其他函数一样在使用处导入，避免循环导入
+
+    registry = load_registry(cfg).filter(pl.col("market") == "um")
+    vision_of = dict(zip(registry["symbol"].to_list(), registry["vision_symbol"].to_list(), strict=True))
+    first_day, last_day = main["timestamp"].min().date().isoformat(), main["timestamp"].max().date().isoformat()
+    listed = load_manifest(cfg, "metrics_5m").filter(pl.col("symbol").is_in(list(vision_of.values())))
+    listed = listed.filter((pl.col("period") >= first_day) & (pl.col("period") <= last_day))
+    stamps = {(symbol, period): stamp for symbol, period, stamp in listed.select("symbol", "period", "last_modified").iter_rows()}
+    mtimes: list[datetime] = []
+    present: set[FileKey] = set()
+    for name in sorted(vision_of.values()):
+        folder = raw_dir / name
+        if folder.is_dir():
+            for path in folder.glob(f"{name}-metrics-????-??-??.zip"):
+                if first_day <= path.stem[-10:] <= last_day:
+                    present.add((name, path.stem[-10:]))
+                    mtimes.append(datetime.fromtimestamp(path.stat().st_mtime, tz=UTC))
+    # 只比主仓库下载过归档的合约：其余合约在同一时间范围里的归档主仓库从没下载过、也不在现有面板的范围内，不算「缺」
+    main_symbols = {name for name, _day in present}
+    n_listed_outside_scope = sum(1 for name, _day in stamps if name not in main_symbols)
+    stamps = {key: value for key, value in stamps.items() if key[0] in main_symbols}
+    missing = set(stamps) - present  # 归档桶里有、主仓库没有
+    rewritten: list[tuple[str, str, str]] = []
+    for key in sorted(set(stamps) & present):  # 桶里的最后修改时间晚于主仓库那份的下载时间：主仓库下载之后被重写
+        if not stamps[key]:
+            continue  # 清单里没有修改时间：判断不了
+        modified = datetime.fromisoformat(stamps[key].replace("Z", "+00:00"))
+        if modified - datetime.fromtimestamp((raw_dir / key[0] / f"{key[0]}-metrics-{key[1]}.zip").stat().st_mtime, tz=UTC) > timedelta(seconds=60):
+            rewritten.append((*key, stamps[key]))
+
+    def pairs(blob: bytes) -> dict[str, tuple[str, ...]]:  # create_time → 数值列（原样字符串）
+        return {parts[0]: tuple(parts[2:]) for line in csv_member(blob).decode("utf-8").splitlines()[1:] if len(parts := line.split(",")) >= 3}
+
+    kind = Counter()
+    ext_raw = cfg.raw_dir("metrics_5m")
+
+    def previous(t: str) -> str:  # 前一个 5 分钟标签
+        return (datetime.fromisoformat(t) - timedelta(minutes=5)).isoformat(sep=" ")
+
+    for name, day, _stamp in rewritten[:REWRITE_CLASSIFY_LIMIT]:
+        try:
+            old = pairs((raw_dir / name / f"{name}-metrics-{day}.zip").read_bytes())
+            new = pairs((ext_raw / name / f"{name}-metrics-{day}.zip").read_bytes())
+        except (OSError, ArchiveError):
+            kind["unreadable"] += 1
+            continue
+        if set(old) != set(new):
+            kind["label set differs"] += 1
+        elif all(old[t] == new[t] for t in old):
+            kind["row order only"] += 1
+        else:
+            same_rows = [new[t] == old[previous(t)] for t in new if previous(t) in old]
+            kind["values shifted one step later" if same_rows and all(same_rows) else "other"] += 1
+    # 主仓库缺的文件是什么：打开 data_ext 那份数行数——下架之后的占位快照（一天只有几行、持仓量为 0），还是真有数据的日度归档
+    placeholder, with_data, zero_oi = pl.DataFrame(schema={"symbol": pl.String, "day": pl.String}), [], 0
+    for name, day in sorted(missing)[:MISSING_CLASSIFY_LIMIT]:
+        try:
+            rows_ = [line.split(",") for line in csv_member((ext_raw / name / f"{name}-metrics-{day}.zip").read_bytes()).decode("utf-8").splitlines()[1:]
+                     if line.strip()]
+        except (OSError, ArchiveError):
+            continue
+        if len(rows_) <= PLACEHOLDER_MAX_ROWS:
+            placeholder = placeholder.vstack(pl.DataFrame({"symbol": [name], "day": [day]}))
+            zero_oi += all(_is_zero(row[2]) for row in rows_ if len(row) > 2)
+        else:
+            with_data.append((name, day))
+    after_last_bar = None
+    life_path = cfg.manifest_dir / QC_DIR / "symbol_lifecycle.parquet"  # K 线质检先于 metrics 质检跑，这张表已经在了
+    if placeholder.height and life_path.exists():
+        life = pl.read_parquet(life_path, columns=["vision_symbol", "klines_last_valid"]).with_columns(pl.col("klines_last_valid").dt.date())
+        placed = placeholder.join(life, left_on="symbol", right_on="vision_symbol", how="left").with_columns(pl.col("day").str.to_date())
+        after_last_bar = placed.filter(pl.col("day") > pl.col("klines_last_valid")).height
+
+    def by_month(keys) -> dict[str, int]:
+        return dict(sorted(Counter(day[:7] for _symbol, day in keys).items()))
+
+
+    summary = {
+        "main_raw_dir": str(raw_dir),
+        "main_downloaded": [_jsonable(min(mtimes)), _jsonable(max(mtimes))] if mtimes else None,  # 主仓库那份的本地下载时间范围
+        "n_main_files": len(present), "n_listed": len(stamps), "n_both": len(set(stamps) & present),
+        "n_main_missing": len(missing), "n_ext_missing": len(present - set(stamps)),
+        "n_symbols_main": len(main_symbols), "n_listed_outside_scope": n_listed_outside_scope,
+        "n_rewritten_after_main": len(rewritten),
+        "rewritten_days": [rewritten[0][1], rewritten[-1][1]] if rewritten else None,
+        "rewritten_last_modified": [min(r[2] for r in rewritten), max(r[2] for r in rewritten)] if rewritten else None,
+        "rewritten_by_month": by_month([(s, d) for s, d, _ in rewritten]), "rewrite_kind": dict(sorted(kind.items())),
+        "n_classified": sum(kind.values()),
+        "main_missing_by_month": by_month(missing),
+        "main_missing_top": _top(pl.DataFrame({"symbol": [s for s, _ in missing]}, schema={"symbol": pl.String}).group_by("symbol").len(), "len", 8),
+        "n_main_missing_classified": placeholder.height + len(with_data),
+        "n_main_missing_placeholder": placeholder.height, "n_main_missing_with_data": len(with_data),
+        "n_placeholder_oi_zero": zero_oi, "n_placeholder_after_last_bar": after_last_bar,
+        "main_missing_with_data_top": _top(pl.DataFrame({"symbol": [s for s, _ in with_data], "day": [d for _, d in with_data]}, schema={"symbol": pl.String, "day": pl.String})
+                                          .group_by("symbol").agg(pl.len().alias("len"), pl.col("day").min().alias("first"), pl.col("day").max().alias("last")), "len", 5, "first", "last"),
+    }
+    return summary, {"rewritten": {(s, d) for s, d, _ in rewritten}, "missing": missing, "vision_of": vision_of}
+
+
+def _attribute(keys: pl.DataFrame, source: dict[str, Any]) -> dict[str, int]:
+    """把不一致 / 仅一方有的 (合约, 小时) 归因到原始文件：当天（0 点另看前一天）的日度归档是否属于「被重写」或「主仓库缺」。"""
+    counts = Counter()
+    for symbol, stamp in keys.select("symbol", "timestamp").iter_rows():
+        name, day = source["vision_of"].get(symbol), stamp.date().isoformat()
+        files = [(name, day)] + ([(name, (stamp - timedelta(days=1)).date().isoformat())] if stamp.hour == 0 else [])
+        hit = "+".join(name for name, keys in (("rewritten", source["rewritten"]), ("missing", source["missing"])) if any(f in keys for f in files))
+        counts[hit or "unattributed"] += 1
+    return dict(counts)
+
+
+def metrics_panel_crosscheck(hourly: pl.DataFrame, main: pl.DataFrame, source: dict[str, Any] | None = None) -> dict[str, Any]:
+    """现有 ``data/metrics_panel`` 对 data_ext 自有分区的交叉核对（只读）。
+
+    ``hourly`` 是读取入口按锁定规则从 data_ext 自己下载的 5 分钟分区聚合出的 1H 面板，与现有面板按 ``(symbol, timestamp)`` 逐列比对
+    （现有面板自己的审计见 ``scripts/data_ext/audit.py``：那份用的是主仓库 ``data/metrics_raw`` 里的原始归档，检验的是加工规则；
+    这里检验的是 data_ext 的下载、解析与读取入口能否直接替代现有面板）。只在现有面板的时间范围（首行 ~ 末行）与标的范围内比：
+    范围之外 data_ext 多出的行（更早的年份、其余合约）不算差异，只报行数。两张表的列都取自 :data:`HOURLY_SCHEMA`。
+    ``source`` 是 :func:`metrics_raw_provenance` 的内部集合：给了就把不一致的键归因到原始文件。
+    """
+    columns = [name for name in main.columns if name not in ("symbol", "timestamp")]
+    assert main.select("symbol", "timestamp").n_unique() == main.height, "现有 metrics 面板里有重复的 (symbol, timestamp)"
+    lo, hi = main["timestamp"].min(), main["timestamp"].max()
+    symbols = main["symbol"].unique().to_list()
+    in_time = (pl.col("timestamp") >= lo) & (pl.col("timestamp") <= hi)
+    same_scope = hourly.filter(in_time & pl.col("symbol").is_in(symbols)).select("symbol", "timestamp", *columns)
+    assert same_scope.select("symbol", "timestamp").n_unique() == same_scope.height, "data_ext 的 1H 聚合结果里有重复的 (symbol, timestamp)"
+    joined = main.select("symbol", "timestamp", *columns).with_row_index("_main").join(
+        same_scope.with_row_index("_ext"), on=["symbol", "timestamp"], how="full", suffix="_ext", coalesce=True,
+    )
+    only_main, only_ext = joined.filter(pl.col("_ext").is_null()), joined.filter(pl.col("_main").is_null())
+    both = joined.filter(pl.col("_main").is_not_null() & pl.col("_ext").is_not_null())
+    # 一侧为空时 ``a == b`` 是空值（三值逻辑），必须落成「不一致」：只有两边都是空值才算一致
+    same = {
+        name: ((both[name] == both[f"{name}_ext"]) | (both[name].is_null() & both[f"{name}_ext"].is_null())).fill_null(False) for name in columns
+    }
+    mismatches = {name: int((~flag).sum()) for name, flag in same.items()}
+    one_null = {name: int((both[name].is_null() != both[f"{name}_ext"].is_null()).sum()) for name in columns}
+    max_abs_diff: dict[str, float] = {}
+    rel_diff_median: dict[str, float] = {}  # 不一致的行里相对差的中位数（按现有面板的取值）
+    for name, n in mismatches.items():  # 差异幅度只在两边都有值的行上算；一侧为空的行单独计数
+        valued = both.filter(both[name].is_not_null() & both[f"{name}_ext"].is_not_null() & ~same[name])  # 只在不一致且两边都有值的行上算
+        if n and valued.height:
+            diff = (valued[name].cast(pl.Float64) - valued[f"{name}_ext"].cast(pl.Float64)).abs()
+            max_abs_diff[name] = float(diff.max())
+            rel_diff_median[name] = float((diff / valued[name].abs().clip(lower_bound=1e-300)).quantile(0.5))
+    if both.height:  # 任一列不一致的键
+        flags = pl.DataFrame({f"c{i}": ~flag for i, flag in enumerate(same.values())})
+        bad = flags.select(pl.any_horizontal(pl.all()).alias("bad")).to_series()
+        n_mismatch_rows = int(bad.sum())
+        bad_keys = both.filter(bad).select("symbol", "timestamp")
+    else:
+        n_mismatch_rows, bad_keys = 0, pl.DataFrame(schema={"symbol": pl.String, "timestamp": pl.Datetime("ms", "UTC")})
+    by_month = dict(sorted(Counter(bad_keys["timestamp"].dt.strftime("%Y-%m").to_list()).items()))
+    return {
+        "window": [lo.isoformat(), hi.isoformat()],
+        "n_main_rows": main.height, "n_main_symbols": len(symbols),
+        "n_ext_rows_same_scope": same_scope.height, "n_ext_rows_outside_scope": hourly.height - same_scope.height,
+        "n_both": both.height, "n_only_main": only_main.height, "n_only_ext": only_ext.height,
+        "mismatches": mismatches, "null_vs_value": one_null, "max_abs_diff": max_abs_diff, "rel_diff_median": rel_diff_median,
+        "n_mismatch_rows": n_mismatch_rows, "mismatch_by_month": by_month,
+        "only_ext_ranges": [
+            {name: _jsonable(value) for name, value in row.items()}
+            for row in only_ext.group_by("symbol").agg(pl.col("timestamp").min().alias("first"), pl.col("timestamp").max().alias("last"), pl.len().alias("len"))
+            .sort("len", descending=True).head(5).iter_rows(named=True)
+        ],
+        "mismatch_source": _attribute(bad_keys, source) if source else None,
+        "only_ext_source": _attribute(only_ext.select("symbol", "timestamp"), source) if source else None,
+        "only_main_top": _top(only_main.group_by("symbol").len(), "len", 10),
+        "only_ext_top": _top(only_ext.group_by("symbol").len(), "len", 10),
+        "exact_match": only_main.height == only_ext.height == 0 and not any(mismatches.values()),
+    }
+
+
+def metrics_summary(
+    cfg: DataExtConfig, con: Any, out: Path, log: Any, *, with_panel: bool = True,
+) -> dict[str, Any]:
     """metrics 5 分钟：分区逐标的 / 逐列质检 + 用读取入口的同一套聚合得到 1H 面板后的持仓量冻结与跳变。"""
     from .reader import DataExtReader
 
@@ -629,12 +902,32 @@ def metrics_summary(cfg: DataExtConfig, con: Any, out: Path, log: Any) -> dict[s
         last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
         parts.append(reader.metrics_hourly(start=first, end=last))
     hourly = pl.concat(parts, how="vertical")
+    cross, provenance = None, None
+    panel_dir = cfg.reference_data("metrics_panel")
+    if with_panel and any(panel_dir.glob("year=*/month=*/*.parquet")):
+        from .audit import read_existing_panel  # audit → reader → backfill → quality：只能在使用处导入，避免循环导入
+
+        started = time.perf_counter()
+        main = read_existing_panel(panel_dir)
+        found = metrics_raw_provenance(cfg, main)  # 现有面板的输入（主仓库的原始归档）相对归档桶是否还是最新
+        provenance, source = (found[0], found[1]) if found else (None, None)
+        cross = metrics_panel_crosscheck(hourly, main, source)
+        log(f"[quality] data_ext 的 5 分钟分区经读取入口聚合后对主仓库 data/metrics_panel：共同 {cross['n_both']:,} 行、不一致 {cross['n_mismatch_rows']:,} 行，"
+            f"仅现有面板 {cross['n_only_main']:,} 行、仅 data_ext {cross['n_only_ext']:,} 行，逐键逐列完全一致 = {cross['exact_match']}，"
+            f"用时 {time.perf_counter() - started:.0f}s")
+        if provenance:
+            cross["provenance"] = provenance
+            log(f"[quality] 来源对照：主仓库的原始归档 {provenance['n_main_files']:,} 个（{provenance['n_symbols_main']:,} 个合约），"
+                f"归档桶里同一范围给这些合约列出 {provenance['n_listed']:,} 个（其余合约另有 {provenance['n_listed_outside_scope']:,} 个，不计）；"
+                f"主仓库下载之后被 Binance 重写 {provenance['n_rewritten_after_main']:,} 个、主仓库缺 {provenance['n_main_missing']:,} 个；"
+                f"不一致的归因 {cross['mismatch_source']}，仅 data_ext 有的归因 {cross['only_ext_source']}，用时 {time.perf_counter() - started:.0f}s")
     oi = hourly_oi_quality(hourly)
     write_parquet_atomic(oi, out / "metrics_hourly_oi.parquet")
     stats = load_stats(cfg, "metrics_5m")
     return {
         "n_symbols": symbols.height, "n_rows": total, "n_rows_built": int(stats["n_rows"].sum()), "n_partitions": stats.height,
         "n_incomplete_partitions": int(stats["incomplete"].sum()),
+        "panel_crosscheck": cross,
         "first_create_time": _jsonable(symbols["first_create_time"].min()), "last_create_time": _jsonable(symbols["last_create_time"].max()),
         "n_duplicate_rows": int(symbols["n_duplicate_rows"].sum()), "n_missing": int(symbols["n_missing"].sum()),
         "missing_ratio": float(symbols["n_missing"].sum() / symbols["n_expected"].sum()),
