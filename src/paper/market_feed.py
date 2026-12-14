@@ -231,11 +231,11 @@ def funding_rows(rows: Sequence[dict[str, Any]]) -> pl.DataFrame:
 
 
 def series_rows(rows: Sequence[dict[str, Any]], field: str, *, lag_ms: int = 0) -> pl.DataFrame:
-    """``/futures/data/*`` 的一个字段 → ``(create_time, value)`` 两列表；``create_time`` = REST 的 ``timestamp`` 加上对齐用的 ``lag_ms``。"""
+    """``/futures/data/*`` 的一个字段 → ``(create_time, value)`` 两列表；``create_time`` = REST 的毫秒 ``timestamp`` 加上对齐用的 ``lag_ms``（毫秒）。"""
     if not rows:
         return pl.DataFrame(schema=SERIES_SCHEMA)
     return pl.DataFrame(
-        [[from_ms(int(row["timestamp"]) + timedelta(milliseconds=lag_ms)), float(row[field])] for row in rows], schema=SERIES_SCHEMA, orient="row"
+        [[from_ms(int(row["timestamp"]) + lag_ms), float(row[field])] for row in rows], schema=SERIES_SCHEMA, orient="row"
     )
 
 

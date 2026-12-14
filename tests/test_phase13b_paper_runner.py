@@ -368,6 +368,86 @@ def test_readiness_only_advances_past_hours_whose_data_has_arrived(tmp_path: Pat
         feed.sync_readiness(tmp_path, feed.Candidates(perp=("ZZZ/USDT:USDT",), spot=(), month_start=T0), feed.Window(T0, clock, clock + HOUR))
 
 
+_METRIC_PAYLOADS: dict[str, list[tuple[str, Any]]] = {  # 接口路径 → [(字段, 取值)]：taker 比率的时间戳比归档时标早 5 分钟（2026-12-14 实测）
+    feed.DATA_ROOT + "openInterestHist": [("sumOpenInterest", lambda k: 1e6 + k), ("sumOpenInterestValue", lambda k: 50.0 * (1e6 + k))],
+    feed.DATA_ROOT + "topLongShortAccountRatio": [("longShortRatio", lambda k: 2.0)],
+    feed.DATA_ROOT + "topLongShortPositionRatio": [("longShortRatio", lambda k: 3.0)],
+    feed.DATA_ROOT + "globalLongShortAccountRatio": [("longShortRatio", lambda k: 1.0)],
+    feed.DATA_ROOT + "takerlongshortRatio": [("buySellRatio", lambda k: 1.0 + 0.01 * k)],
+}
+
+
+def _ceil_ms(value: int, step: int) -> int:
+    return -(-value // step) * step
+
+
+class _RestShaped:
+    """REST 形状的假服务器（零外网）：按官方接口的记录格式应答——K 线 12 列字符串、标记价 K 线 7 列、资金费 ``{fundingTime, fundingRate}``、
+    5 分钟 metrics ``{symbol, timestamp, <字段>}``（``openInterestHist`` 一个接口同时给持仓量与持仓额两个字段）。"""
+
+    workers = 2
+
+    def __init__(self) -> None:
+        self.n_requests, self.paths = 0, []
+
+    def get_json(self, url: str, *, group: str = "default") -> list[dict[str, Any]]:
+        parsed = urllib.parse.urlparse(url)
+        query = dict(urllib.parse.parse_qsl(parsed.query))
+        self.n_requests, start, end = self.n_requests + 1, int(query["startTime"]), int(query["endTime"])
+        self.paths.append(parsed.path)
+        if parsed.path in (feed.PERP_KLINES, feed.SPOT_KLINES, feed.MARK_KLINES):
+            rows = []
+            for k, stamp in enumerate(range(_ceil_ms(start, feed.HOUR_MS), end + 1, feed.HOUR_MS)):
+                if parsed.path == feed.MARK_KLINES:
+                    rows.append([stamp, "99", "101", "99", f"{100 + k}", stamp + feed.HOUR_MS - 1, "0", 0, "0", "0", "0"])
+                else:  # 官方 12 列：开盘时间、OHLC、成交量、收盘时间、成交额、笔数、主动买入量、主动买入额、忽略
+                    rows.append([stamp, "99", "101", "99", f"{100 + k}", "12.5", stamp + feed.HOUR_MS - 1, "1250", 7, "6", "600"])
+            return rows  # type: ignore[return-value]  # K 线接口返回的是列表的列表
+        if parsed.path == feed.FUNDING:
+            stamps = range(_ceil_ms(start, 8 * feed.HOUR_MS), end + 1, 8 * feed.HOUR_MS)
+            return [{"symbol": query["symbol"], "fundingTime": stamp, "fundingRate": "0.0001"} for stamp in stamps]
+        route = next((item for item in feed.METRIC_SOURCES.values() if item[0] == parsed.path), None)
+        assert route is not None, parsed.path
+        lag = feed.TAKER_LAG_MS if parsed.path == feed.METRIC_SOURCES[feed.TAKER][0] else 0
+        rows = []
+        for k, stamp in enumerate(range(_ceil_ms(start, feed.STEP_5M_MS), end + 1, feed.STEP_5M_MS)):
+            row: dict[str, Any] = {"symbol": query["symbol"], "timestamp": stamp - lag}
+            for field, value in _METRIC_PAYLOADS[parsed.path]:
+                row[field] = f"{value(k)}"
+            rows.append(row)
+        return rows
+
+
+def test_forward_sync_runs_offline_against_rest_shaped_payloads(tmp_path: Path):
+    """2026-12-15 首次真实补齐在 ``series_rows`` 上崩溃（毫秒整数与 ``timedelta`` 相加）：整条 REST 解析路径必须在离线测试里走通。"""
+    start = T0
+    window = feed.Window(start, start + 6 * HOUR, start + 7 * HOUR)
+    candidates = feed.Candidates(perp=("AAA/USDT:USDT",), spot=("AAA/USDT",), month_start=start)
+    client = _RestShaped()
+    summary = feed.sync_forward(client, tmp_path, candidates, window, log=lambda *_: None)
+    assert summary["n_perp"] == 1 and summary["n_spot"] == 1 and summary["unavailable"] == [] and summary["n_marks_missing"] == 0
+    assert summary["n_rows"] == {"n_klines": 14, "n_marks": 7, "n_funding": 1, "n_metrics": 84} and client.n_requests == 10
+    five = feed.read_cache(tmp_path / "forward" / "metrics_5m" / "AAAUSDT.parquet", feed.FIVE_SCHEMA)
+    assert five.height == 84 and five["symbol"].unique().to_list() == ["AAA/USDT:USDT"]
+    assert five["sum_open_interest"].to_list() == [1e6 + k for k in range(84)] and five["sum_open_interest_value"].to_list() == [50.0 * (1e6 + k) for k in range(84)]
+    assert five["count_toptrader_long_short_ratio"].unique().to_list() == [2.0] and five["count_long_short_ratio"].unique().to_list() == [1.0]
+    assert five[feed.TAKER].head(1).to_list() == [None]  # 它的 REST 时间戳比归档时标早 5 分钟：第一个时标的那条落在取窗之前
+    assert five[feed.TAKER].to_list()[1:] == pytest.approx([1.0 + 0.01 * k for k in range(1, 84)])  # 归档时标 s 上的值 = REST 时间戳 s − 5m 的那条
+    assert feed.series_rows([{"timestamp": feed.to_ms(start), "buySellRatio": "1.5"}], "buySellRatio")["create_time"][0] == start
+    shifted = feed.series_rows([{"timestamp": feed.to_ms(start), "buySellRatio": "1.5"}], "buySellRatio", lag_ms=feed.TAKER_LAG_MS)
+    assert shifted["create_time"][0] == start + timedelta(minutes=5) and shifted["value"][0] == 1.5
+    ready = feed.sync_readiness(tmp_path, candidates, window)
+    assert ready.last_closed == start + 6 * HOUR and ready.stalled == ()
+    forward = feed.load_forward(tmp_path, window)
+    assert forward.perp.height == 7 and forward.perp["mark_close"].to_list() == [100.0 + k for k in range(7)]
+    assert forward.perp["funding_rate"].to_list() == [0.0001] + [0.0] * 6
+    assert forward.metrics.height == 7 and forward.metrics["n_samples_5m"].unique().to_list() == [12]
+    assert forward.metrics["oi_contracts"].to_list() == [1e6 + 12 * (hour + 1) - 1 for hour in range(7)]
+    assert forward.metrics["taker_ls_vol_ratio"].to_list() == pytest.approx(
+        [sum(1.0 + 0.01 * k for k in range(1, 12)) / 11] + [sum(1.0 + 0.01 * k for k in range(12 * hour, 12 * (hour + 1))) / 12 for hour in range(1, 7)]
+    )
+
+
 def test_forward_candidates_and_snapshot_helpers(tmp_path: Path):
     stamps = [T0 + HOUR * k for k in range(24 * 200)]
     panel = pl.concat([_perp([(stamp, 100.0, 101.0, 99.0, 100.0, 0.0) for stamp in stamps], symbol=f"S{index:02d}/USDT:USDT") for index in range(6)])
