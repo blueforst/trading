@@ -76,6 +76,14 @@ sqrt(24), 0.01, 0.30)``：
 过滤发生在状态机之后、账户级约束（净敞口上限 → 组合波动缩放 → 总名义杠杆上限）之前；阈值在全部成本档保持不变，
 不修改训练标签，也不从预测分数里扣减历史费率，账本仍按真实结算计费。
 
+阶段十二-A：横截面 Z-score 映射（docs/PHASE12A_QUAD_AND_TCN_SPEC.md 2.2；``trading.signal_mode: cs_zscore``，默认关闭）
+----------------------------------------------------------------------------------------------------------------------------
+``signal_mode`` 取第三个值 ``cs_zscore`` 时（:func:`zscore_scores`），在同一决策时点的币池有效预测集合 ``V_t`` 上算
+``z = (y_hat − 均值) / 样本标准差``，再送进同一个状态机：开仓 / 反手与平仓的门槛直接复用 ``trading.entry_thresh`` /
+``trading.exit_thresh``（锁定 1.0σ / 0.25σ），所以 ``|z| > 1.0`` 开仓或反手、``|z| < 0.25`` 平仓、其间维持。``|V_t| < 4`` 或
+样本标准差不超过 ``1e-8`` 时这一期不进入状态机（已有持仓顺延，见 :func:`_decision_scores`）。``raw`` / ``cs_demean`` 两条老路径
+的代码与数值不变。
+
 本模块另有一组**只读**事后诊断（不改任何交易，全部是纯函数）：:func:`position_episodes` 把成交明细切成「持仓段」
 （每段从一次开仓或反手新腿开始，到该合约回到空仓或再次反手为止），:func:`funding_bucket_attribution` 按开仓决策时刻的
 历史资金费负担给持仓段分桶，:func:`filter_counterfactual` 给被过滤拦截的开仓 / 反手新腿算一笔反事实的 24 小时损益。
@@ -100,9 +108,11 @@ from .universe import DensePanel
 
 OPEN, REVERSE, EXIT, EXIT_POOL, RESIZE, HOLD, STAY = "open", "reverse", "exit", "exit_pool", "resize", "hold", "stay"
 KEPT = "kept"  # 阶段十：本期没有有效预测、也没有退池的已有持仓（权重照账面值进入缩放流水线）
-RAW, CS_DEMEAN = "raw", "cs_demean"  # trading.signal_mode
+RAW, CS_DEMEAN, CS_ZSCORE = "raw", "cs_demean", "cs_zscore"  # trading.signal_mode（cs_zscore 为阶段十二-A 新增，默认仍是 raw）
 TARGET, MTM = "target", "mtm"  # trading.weight_state_mode
-SIGNAL_MODES: tuple[str, ...] = (RAW, CS_DEMEAN)
+SIGNAL_MODES: tuple[str, ...] = (RAW, CS_DEMEAN, CS_ZSCORE)
+CS_ZSCORE_MIN_MEMBERS = 4  # cs_zscore：截面的差要求至少 4 个有效预测，否则本期不发新信号、已有持仓维持不变
+CS_ZSCORE_STD_FLOOR = 1e-8  # cs_zscore：截面的差不超过它视为退化截面，同样不发新信号
 WEIGHT_STATE_MODES: tuple[str, ...] = (TARGET, MTM)
 ACTIONS: tuple[str, ...] = (OPEN, REVERSE, EXIT, EXIT_POOL, RESIZE)  # 状态机 / 退池给出、必然发指令的动作
 PHASE10_TRADING_KEYS: tuple[str, ...] = (  # 阶段十新增的 trading 键（默认值 = 阶段九原行为）
@@ -261,6 +271,23 @@ def demean_scores(scores: Mapping[int, float]) -> dict[int, float] | None:
         return None
     mean = math.fsum(scores.values()) / len(scores)
     return {j: value - mean for j, value in scores.items()}
+
+
+def zscore_scores(scores: Mapping[int, float]) -> dict[int, float] | None:
+    """``signal_mode: cs_zscore``（阶段十二-A，规格书 2.2）：同一决策时点内对全部有效预测做横截面 Z-score
+    ``z = (y − fsum(y over V_t) / |V_t|) / sigma_t``，``sigma_t`` 是样本标准差（``ddof = 1``）。
+
+    成员不足 :data:`CS_ZSCORE_MIN_MEMBERS` 个，或 ``sigma_t`` 不超过 :data:`CS_ZSCORE_STD_FLOOR` 时返回 None（当期不进入状态机、
+    持仓顺延）。只用当前决策时点的预测截面，不读任何别的时点。
+    """
+    n = len(scores)
+    if n < CS_ZSCORE_MIN_MEMBERS:
+        return None
+    mean = math.fsum(scores.values()) / n
+    sigma = math.sqrt(math.fsum((value - mean) ** 2 for value in scores.values()) / (n - 1))
+    if not sigma > CS_ZSCORE_STD_FLOOR:
+        return None
+    return {j: (value - mean) / sigma for j, value in scores.items()}
 
 
 def cap_net_exposure(weights: Mapping[int, float], cap: float | None) -> dict[int, float]:
@@ -614,12 +641,16 @@ def _book_weights(
 
 
 def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: TradingRules) -> dict[int, tuple[float, float]] | None:
-    """进入状态机的 ``(去均值) 预测, sigma_day)``；``cs_demean`` 下有效预测不足 2 个时返回 None（当期不进入状态机）。"""
+    """进入状态机的 ``(去均值 / 标准化) 预测, sigma_day)``；``cs_demean`` 下有效预测不足 2 个、``cs_zscore`` 下不足 4 个或截面退化的
+    时候返回 None（当期不进入状态机）。"""
     valid = {j: lookup[(i, j)] for j in current if (i, j) in lookup}
     if rules.signal_mode == RAW:
         return valid
-    demeaned = demean_scores({j: hit[0] for j, hit in valid.items()})
-    return None if demeaned is None else {j: (demeaned[j], hit[1]) for j, hit in valid.items()}
+    if rules.signal_mode == CS_ZSCORE:  # 阶段十二-A：横截面 Z-score（开关关闭时走不到这里，cs_demean 的算式不变）
+        scores = zscore_scores({j: hit[0] for j, hit in valid.items()})
+    else:
+        scores = demean_scores({j: hit[0] for j, hit in valid.items()})
+    return None if scores is None else {j: (scores[j], hit[1]) for j, hit in valid.items()}
 
 
 def _phase10_decision(
@@ -1378,7 +1409,8 @@ def filter_reconciliation(counterfactual: pl.DataFrame, *, n_months: float | Non
 
 
 __all__ = [
-    "ACTIONS", "BLOCK_OPEN", "COUNTERFACTUAL_SCHEMA", "COUNT_KEYS", "CS_DEMEAN", "CostSpec", "DEGRADE_REVERSE", "EXIT", "EXIT_POOL",
+    "ACTIONS", "BLOCK_OPEN", "COUNTERFACTUAL_SCHEMA", "COUNT_KEYS", "CS_DEMEAN", "CS_ZSCORE", "CS_ZSCORE_MIN_MEMBERS",
+    "CS_ZSCORE_STD_FLOOR", "CostSpec", "DEGRADE_REVERSE", "EXIT", "EXIT_POOL",
     "EPISODE_SCHEMA", "FILL_SCHEMA", "FILTER_COUNT_KEYS", "FILTER_SCHEMA", "HOLD", "KEPT", "LEDGER_SCHEMA", "MAKER", "MTM", "OPEN",
     "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE11_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
     "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
@@ -1388,5 +1420,5 @@ __all__ = [
     "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",
     "map_targets",
     "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
-    "yearly_multiples",
+    "yearly_multiples", "zscore_scores",
 ]

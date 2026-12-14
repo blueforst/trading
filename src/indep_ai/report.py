@@ -165,11 +165,11 @@ def research_window_note(summary: dict[str, Any]) -> str | None:
     """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明。
 
     冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
-    ``run_id`` 取阶段号：形如 ``p9_*``，或样本盘点的 ``phase9_sample_inventory``。
+    ``run_id`` 取阶段号：形如 ``p9_*``，或样本盘点的 ``phase9_sample_inventory``；阶段号后可以带一个小写字母后缀（``p12a_*``）。
     """
     if summary.get("smoke"):
         return None
-    phase = re.match(r"(?:p|phase)(\d+)_", str(summary.get("run_id") or ""))
+    phase = re.match(r"(?:p|phase)(\d+)(?:[a-z])?_", str(summary.get("run_id") or ""))
     if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
         return None
     start = datetime.fromisoformat(str(summary["window"]["oos_start"]))

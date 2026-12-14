@@ -91,6 +91,7 @@ TCN_PARAM_KEYS: tuple[str, ...] = (
 )
 STAGE_P10 = "阶段十独立 AI 线 Round 1.5"  # 任一阶段十开关开启的运行：summary["stage"]，报告抬头的标题取自它
 STAGE_P11 = "阶段十一独立 AI 线双路归因"  # 任一阶段十一开关开启的运行
+STAGE_P12A = "阶段十二-A 独立 AI 线 R_N2 零重训复活检验"  # run.name 以 p12a_ 开头或开启 cs_zscore 的运行（只改报告抬头的阶段标注）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
@@ -194,7 +195,11 @@ class AiParams:
         """报告抬头里的模型与交易规则一行（阶段十 / 阶段十一开关全关时与阶段九逐字符相同）。"""
         rules = self.rules
         switches = []
-        if rules.signal_mode != bt.RAW:
+        if rules.signal_mode == bt.CS_ZSCORE:  # 阶段十二-A：门槛是 Z-score 的倍数，下面按 σ 写出
+            switches.append(
+                f"预测单时点横截面 Z-score（cs_zscore；至少 {bt.CS_ZSCORE_MIN_MEMBERS} 个有效预测且样本标准差 > {bt.CS_ZSCORE_STD_FLOOR:g}）"
+            )
+        elif rules.signal_mode != bt.RAW:
             switches.append("预测单时点去均值（cs_demean）")
         if rules.weight_state_mode != bt.TARGET:
             switches.append("状态机读盯市权重（mtm）")
@@ -218,9 +223,14 @@ class AiParams:
             size = f" {sizes.pop()} 种子" if len(sizes) == 1 else ""
             ensemble = f"；{len(groups)} 组不重叠{size}原始预测等权集成 {[list(group) for group in groups]}"
         mapping = f"交易映射：{rules.decision_hours}H 决策，" + ("、".join(switches) + "，" if switches else "")
+        thresholds = (
+            f"开仓/反手门槛 |z| > {rules.entry_thresh:g}σ、平仓门槛 |z| < {rules.exit_thresh:g}σ、"
+            if rules.signal_mode == bt.CS_ZSCORE
+            else f"开仓/反手门槛 ±{rules.entry_thresh:.4%}、维持门槛 ±{rules.exit_thresh:.4%}、"
+        )
         return (
             f"{self.model_label}（{self.model_detail()}）；种子 {list(self.seeds)}{ensemble}；{label}{mapping}"
-            f"开仓/反手门槛 ±{rules.entry_thresh:.4%}、维持门槛 ±{rules.exit_thresh:.4%}、"
+            f"{thresholds}"
             f"防抖死区 {rules.rebalance_deadband:.2f}，单币波动率定仓（目标波动 {rules.target_vol_ann:.0%}、N_eff {rules.n_eff:g}、"
             f"单币上限 {rules.max_single_weight:.2f}），账户总杠杆上限 {rules.max_gross_leverage:.2f}，缺线 {rules.stale_hours}h 强平"
         )
@@ -362,10 +372,15 @@ class World:
         return self.folds[-1].test_end
 
 
-def build_world(params: AiParams, *, smoke: bool) -> World:
-    """读面板 → 稠密数组 → 月度币池 → 候选样本 → 折切分（只读本地 ``data/panel/``，零新下载）。"""
+def build_world(params: AiParams, *, smoke: bool, panel: pl.DataFrame | None = None) -> World:
+    """读面板 → 稠密数组 → 月度币池 → 候选样本 → 折切分（只读本地 ``data/panel/``，零新下载）。
+
+    ``panel`` 给出时直接用它铺稠密数组（阶段十二-A 的联合层冒烟：四条腿共用同一份合成行情）；缺省行为不变。
+    """
     started = time.perf_counter()
-    if smoke:
+    if panel is not None:
+        source = "synthetic" if smoke else str(params.panel_dir)
+    elif smoke:
         panel, source = make_synthetic_panel(**SMOKE_PANEL), "synthetic"
     else:
         panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=list(DENSE_COLUMNS))
@@ -1191,6 +1206,8 @@ def run_indep_ai(
         params.run_name.startswith("p11_") or any(key in cfg.get("trading", {}) for key in bt.PHASE11_TRADING_KEYS)
     ):
         summary["stage"] = STAGE_P11
+    if params.run_name.startswith("p12a_") or params.rules.signal_mode == bt.CS_ZSCORE:  # 阶段十二-A 的运行在抬头标阶段十二-A
+        summary["stage"] = STAGE_P12A
     if flat_windows:  # 只读附录：窗口内强制空仓的完整重放（窗口来自诊断命令行，单列在汇总里，不进任何计分）
         summary["flat_window_replay"] = {
             "windows": [(first.isoformat(), last.isoformat()) for first, last in flat_windows],
@@ -1218,6 +1235,7 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 __all__ = [
     "AiParams", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MODEL_KINDS", "MODEL_LABELS", "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS", "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11",
+    "STAGE_P12A",
     "World", "aggregate", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions", "evaluate_predictions", "fit_fold",
     "load_params", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
     "resolve_sources", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions", "smoke_params", "snapshot",

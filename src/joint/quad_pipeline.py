@@ -1,0 +1,958 @@
+"""【联合统一账户层 · 阶段十二-A · 端到端编排】规则三支柱的输入 + 复用的 ``A3`` 样本外预测 → 四支柱统一账户逐小时联合回放
+（5 档成本 × 各集成组）→ 双冲击压力重放 → 四腿归因、相关性与 ``2.2×`` 约束诊断 → 指标与报告
+（docs/PHASE12A_QUAD_AND_TCN_SPEC.md 第 1 节；任务书 docs/TASK_BRIEF_PHASE12A.md）。
+
+脚本入口见 ``scripts/run_phase12a_quad.py``。全部口径来自锁定配置 ``configs/joint/*.yaml``（常数即规格书事前锁定的值），
+本模块不提供任何调参入口；每场正式实验只跑一次。
+
+配置
+----
+一份联合配置 = ``T3_ASVOL`` 的三支柱配置（``run / data / portfolio / cta / carry / oi_rev / cost`` 七段，原样交给
+:func:`src.portfolio.tri_pipeline.load_tri_params`` 校验）+ 一段 ``ai:``：
+
+* ``ai.enabled: false``（``Q0``）：不挂 AI 腿，账户与 ``T3_ASVOL`` 逐小时逐位相同——零回归自检；
+* ``ai.enabled: true``（``Q1 / Q2``）：``ai`` 段的其余键就是一份独立 AI 线的配置（``run / data / universe / folds / window /
+  model / trading / cost / diagnostics``，交给 :func:`src.indep_ai.pipeline.load_params`` 校验），其中 ``data / universe / folds /
+  window / model / seeds`` 六段与预测源逐键一致，交易规则只改风险预算；``ai.reuse_preds`` 列出本地预测源目录。
+
+AI 腿的预测只读复用本地已校验的样本外预测（两道闸与阶段十一的 ``--reuse-preds`` 完全相同：六段配置逐键一致、预测文件完整），
+再按 ``run.ensemble_groups`` 做原始预测等权平均；冒烟模式没有本地预测，改在合成面板上把配置里的模型各训一遍（2 折 × 各种子）。
+
+只读压力重放（不改正式账本，基准成本档，每个集成组各完整重放一遍）
+--------------------------------------------------------------------
+* **AI 强制空仓**：``ai_flat_windows``（含两端的自然日，只能由命令行传入，配置里没有对应的键）内 AI 腿每个决策点全部持仓平掉、
+  不建任何新仓，窗口之外一切照旧；其余三条腿的规则与风险预算不变，仓位随账户权益自然变化；
+* **OI 事件屏蔽**：``T3_ASVOL`` 自身前 2 大 OI 事件——正式模式读阶段十一已公布的
+  ``reports/portfolio/phase11_t3_asvol_audit/t3_asvol_audit.json``，冒烟模式在进程内由不挂 AI 腿的基准档重放归组；屏蔽沿用
+  ``audit_p0`` 的 P0-02 工具（零遗漏断言：被屏蔽时段内不得有任何 OI_Rev 开仓）；
+* **双冲击**：两者同时生效。每次重放后都断言逐小时账务恒等式成立、AI 强制空仓窗口内没有任何开仓 / 反手成交。
+
+产物分两处
+----------
+* ``outputs/<run_id>/``（不入库）：各集成组各成本档的逐小时账本、三条规则腿的逐笔记录与成交明细、AI 腿的成交明细与资金费过滤
+  事件、压力重放的账本与逐笔记录、币池截面；
+* ``reports/joint/<run_id>/``（随代码入库）：运行汇总 ``summary.md`` / ``summary.json`` / ``config_snapshot.yaml``。
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import polars as pl
+import yaml
+from rich.console import Console
+
+from ..carry import backtester as cb
+from ..carry import metrics as cm
+from ..carry import pipeline as lv
+from ..carry import report as cr
+from ..carry.spot_data import SMOKE_HOURS, make_synthetic_markets, read_spot_panel
+from ..config import REPO_ROOT, parse_utc
+from ..cta import pipeline as cp
+from ..data.panel_builder import read_panel
+from ..indep_ai import backtester as bt
+from ..indep_ai import pipeline as ai
+from ..indep_ai import universe as un
+from ..oi_rev import pipeline as ov
+from ..oi_rev.metrics_data import METRICS_COLUMNS, make_synthetic_metrics, read_metrics_panel
+from ..portfolio import audit_p0 as a0
+from ..portfolio import audit_p11 as a11
+from ..portfolio import tri_pillar as tp
+from ..portfolio import tri_pipeline as tq
+from . import quad_pillar as qp
+from . import report as qr
+
+SHARPE_FLOOR = 1.5  # Gate 3（docs/PHASE12A_QUAD_AND_TCN_SPEC.md 1.1：与组合层阶段六的门槛相同）
+MAX_DRAWDOWN_FLOOR = -0.20
+REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
+STAGE = "阶段十二-A 统一账户四支柱联合回放"
+T3_ASVOL = a11.T3_ASVOL  # 规则三腿的来源实验（p9_ctrl_t3_acct_svol）
+TRI_KEYS: tuple[str, ...] = ("run", "data", "portfolio", "cta", "carry", "oi_rev", "cost")  # 联合配置里属于三支柱的七段
+AI_SECTION_KEYS: tuple[str, ...] = ("enabled", "reuse_preds")  # ai 段里阶段十二-A 新增的两个键；其余键是一份独立 AI 线配置
+AI_CONFIG_KEYS: frozenset[str] = frozenset({"run", "data", "universe", "folds", "window", "model", "trading", "cost", "diagnostics"})
+AI_BUDGET_KEYS: tuple[str, ...] = (  # AI 腿的风险预算（汇总里如实登记取值）：规格书 1.1 表里 Q1 的 0.60× 只改前四个键
+    "target_vol_ann", "max_single_weight", "max_gross_leverage", "net_exposure_cap",  # portfolio_vol_target_ann 不在表里，Q1 / Q2 都沿用 A3 的 0.15
+    "portfolio_vol_target_ann",
+)
+RULE_ONLY = "rule"  # 不挂 AI 腿时（Q0）汇总里唯一的「重复单元」代号
+LEVEL_METRICS: tuple[str, ...] = ("total_return", "ann_return", "ann_vol", "sharpe", "sortino", "max_drawdown", "max_drawdown_hourly", "calmar", "win_rate")
+GATE_METRICS: tuple[str, ...] = ("sharpe", "ann_return", "ann_vol", "max_drawdown", "max_drawdown_hourly", "total_return", "calmar")
+SCENARIO_LABELS: dict[str, str] = {
+    "ai_flat": "只屏蔽 AI 腿（强制空仓窗口）", "oi_top2": "只屏蔽 T3_ASVOL 自身前 2 大 OI 事件", "both": "同时屏蔽两者",
+}
+
+
+# --------------------------------------------------------------------------------------
+# 配置
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class QuadParams:
+    """一份联合配置解析后的参数：规则三支柱（与 ``T3_ASVOL`` 同一套解析）+ AI 腿（``None`` = ``ai.enabled: false``）。"""
+
+    tri: tq.TriParams
+    ai: ai.AiParams | None
+    reuse_preds: tuple[Path, ...]
+    cfg_ai: dict[str, Any]  # ai 段的原始配置（写快照用）
+
+    @property
+    def run_id(self) -> str:
+        return self.tri.run_id
+
+    @property
+    def enabled(self) -> bool:
+        return self.ai is not None
+
+    @property
+    def units(self) -> tuple[str, ...]:
+        """汇总里的重复单元：挂了 AI 腿是各集成组的代号（g1 / g2 / g3），否则只有「规则三腿」一个。"""
+        return self.ai.repetitions if self.ai is not None else (RULE_ONLY,)
+
+
+def _check_keys(mapping: Any, allowed: Sequence[str], name: str) -> dict[str, Any]:
+    if mapping is None:
+        mapping = {}
+    if not isinstance(mapping, dict):
+        raise ValueError(f"{name} 必须是映射，得到 {type(mapping).__name__}")
+    unknown = sorted(set(mapping) - set(allowed))
+    if unknown:
+        raise ValueError(f"{name} 含不认识的参数: {unknown}（只允许 {tuple(allowed)}）")
+    return dict(mapping)
+
+
+def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadParams:
+    """把一份联合配置解析成 :class:`QuadParams`：三支柱的七段与 AI 段分别交给各自的解析器校验，再核对窗口、初始净值与面板一致。"""
+    top = _check_keys(cfg, (*TRI_KEYS, "ai"), "配置顶层")
+    section = _check_keys(top.get("ai"), ("enabled", "reuse_preds", *sorted(AI_CONFIG_KEYS)), "ai 段")
+    tri = tq.load_tri_params({key: top[key] for key in TRI_KEYS if key in top}, run_id=run_id)
+    sources = tuple(ai.resolve_sources(section.get("reuse_preds")))
+    if not section.get("enabled", False):
+        if sources:
+            raise ValueError("ai.enabled 为 false 时不应给出 ai.reuse_preds（不挂 AI 腿就不需要预测源）")
+        return QuadParams(tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section))
+    ai_cfg = {key: value for key, value in section.items() if key not in AI_SECTION_KEYS}
+    if not sources:
+        raise ValueError("ai.enabled 为 true 时必须给出 ai.reuse_preds（本地预测源目录，逗号分隔的列表）")
+    params = ai.load_params(ai_cfg, run_id=f"{tri.run_id}_ai")
+    for label, left, right in (
+        ("样本外起点", tri.carry.oos_start, params.folds.oos_start), ("样本外终点", tri.carry.oos_end, params.folds.oos_end),
+    ):
+        if left != right:
+            raise ValueError(f"规则三腿与 AI 腿的{label}必须相同：{left} vs {right}")
+    if params.rules.initial_equity != tri.carry.account.initial_equity:
+        raise ValueError("AI 腿与规则三腿必须共用同一个初始净值（trading.initial_equity 与 carry.account.initial_equity）")
+    if params.panel_dir != tri.carry.perp_panel_dir:
+        raise ValueError(f"AI 腿与规则三腿必须读同一份永续面板：{params.panel_dir} vs {tri.carry.perp_panel_dir}")
+    if params.data_start != tri.carry.panel_start or params.data_end != tri.carry.panel_end:
+        raise ValueError(f"AI 腿与规则三腿的面板读取窗口必须相同：{params.data_start} ~ {params.data_end} vs {tri.carry.panel_start} ~ {tri.carry.panel_end}")
+    if params.ensemble_groups is None:
+        raise ValueError("联合账户的 AI 腿按集成组各出一条账本：ai.run.ensemble_groups 必须给出（如 A3 的 3 组 × 3 种子）")
+    if tri.s_vol_source != tp.S_VOL_SOURCES[0]:
+        raise ValueError("规则三腿的 s_vol 必须沿用 T3_ASVOL 的 portfolio.s_vol_source: account")
+    if cp.spot_used(tri.cta) or tri.oi is None or ov.spot_used(tri.oi):
+        raise ValueError("联合账户只支持 T3_ASVOL 的构成：挂 OI 腿，CTA 与 OI 腿的现货开关全部关闭")
+    return QuadParams(tri=tri, ai=params, reuse_preds=sources, cfg_ai=dict(section))
+
+
+def config_line(params: QuadParams) -> str:
+    """报告抬头的规则摘要：规则三腿（与 T3_ASVOL 同一行）+ AI 腿的风险预算与预测来源。"""
+    line = f"规则三腿（T3_ASVOL 原锁定配置）：{tq.config_line(params.tri)}"
+    if params.ai is None:
+        return line + "；AI 腿未挂载（ai.enabled: false）"
+    rules = params.ai.rules
+    return (
+        line + f"；AI 腿（A3，{len(params.ai.ensemble_groups or ())} 组不重叠的原始预测等权集成）：{rules.decision_hours}H 决策、"
+        f"{rules.signal_mode}、{rules.weight_state_mode}，单币波动率定仓目标 {rules.target_vol_ann:.0%}、单币上限 {rules.max_single_weight:.2f}、"
+        f"账户总杠杆上限 {rules.max_gross_leverage:.2f}、净敞口上限 {rules.net_exposure_cap}、组合波动目标 {rules.portfolio_vol_target_ann:.0%}"
+        f"（读 AI 腿自身归因日收益）、资金费过滤阈值 {rules.funding_filter_24h_cap:.4%}"
+    )
+
+
+# --------------------------------------------------------------------------------------
+# 面板、规则三腿的输入与 AI 腿的预测
+# --------------------------------------------------------------------------------------
+@dataclass
+class Markets:
+    """联合回放用到的三份面板（冒烟模式是合成行情；四条腿共用同一份永续面板）。"""
+
+    perp: pl.DataFrame
+    spot: pl.DataFrame
+    metrics: pl.DataFrame
+
+
+def synthetic_markets(seed: int) -> Markets:
+    """冒烟模式的合成「永续 + 现货」双市场与由它派生的 metrics 面板（成交额放大，让规则腿币池的 ADV 门槛不至于把所有合约挡在外面）。"""
+    perp, spot = make_synthetic_markets(n_symbols=cp.SMOKE_SYMBOLS, n_hours=SMOKE_HOURS, seed=seed)
+    perp = perp.with_columns((pl.col("quote_volume") * ov.SMOKE_VOLUME_SCALE).alias("quote_volume"))
+    spot = spot.with_columns((pl.col("quote_volume") * ov.SMOKE_VOLUME_SCALE).alias("quote_volume"))
+    return Markets(
+        perp=perp, spot=spot, metrics=make_synthetic_metrics(perp, seed=seed, coupling=ov.SMOKE_METRICS_COUPLING, decay=ov.SMOKE_METRICS_DECAY)
+    )
+
+
+def smoke_windows(params: QuadParams, markets: Markets) -> tuple[Markets, QuadParams]:
+    """冒烟模式的窗口：挂了 AI 腿时样本外窗口取 AI 腿冒烟日历的那一段，三份面板裁到窗口终点（四条腿共用同一份合成行情）；
+    不挂 AI 腿时取合成行情预热之后的区间（与三支柱冒烟相同）。"""
+    tri = params.tri
+    if params.ai is not None:
+        first, oos_start, last = markets.perp["timestamp"].min(), ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
+    else:
+        first, last = markets.perp["timestamp"].min(), markets.perp["timestamp"].max()
+        oos_start = first + timedelta(days=tri.carry.smoke_warmup_days)
+
+    def cut(frame: pl.DataFrame) -> pl.DataFrame:
+        return frame.filter(pl.col("timestamp") <= last)
+
+    def fix(part: Any) -> Any:
+        return replace(part, panel_start=first, panel_end=last, oos_start=oos_start, oos_end=last)
+
+    return (
+        Markets(perp=cut(markets.perp), spot=cut(markets.spot), metrics=cut(markets.metrics)),
+        replace(params, tri=replace(tri, cta=fix(tri.cta), carry=fix(tri.carry), oi=fix(tri.oi))),
+    )
+
+
+def load_markets(params: QuadParams) -> Markets:
+    """正式模式：只读本地面板（零新下载），窗口取三支柱配置的 data 段。"""
+    tri = params.tri
+    assert tri.oi is not None
+    return Markets(
+        perp=read_panel(tri.cta.panel_dir, start=tri.cta.panel_start, end=tri.cta.panel_end),
+        spot=read_spot_panel(tri.carry.spot_panel_dir, start=tri.carry.panel_start, end=tri.carry.panel_end, columns=lv.SPOT_COLUMNS),
+        metrics=read_metrics_panel(tri.oi.metrics_panel_dir, start=tri.oi.panel_start, end=tri.oi.panel_end, columns=METRICS_COLUMNS),
+    )
+
+
+def data_info(markets: Markets, *, smoke: bool, source: Any) -> dict[str, Any]:
+    """汇总里的数据小节（与三支柱汇总的 data 段同一组键）。"""
+    first, last = markets.perp["timestamp"].min(), markets.perp["timestamp"].max()
+    return {
+        "smoke": smoke, "source": "synthetic" if smoke else str(source),
+        "n_perp_rows": int(markets.perp.height), "n_perp_symbols": int(markets.perp["symbol"].n_unique()),
+        "n_spot_rows": int(markets.spot.height), "n_spot_symbols": int(markets.spot["spot_symbol"].n_unique()),
+        "n_metrics_rows": int(markets.metrics.height), "n_metrics_symbols": int(markets.metrics["symbol"].n_unique()),
+        "start": first.isoformat(), "end": last.isoformat(),
+    }
+
+
+def rule_inputs(markets: Markets, tri: tq.TriParams) -> dict[str, Any]:
+    """规则三腿的币池 / 信号 / 行情（与三支柱实验、阶段八 / 十一审计同一组调用），键为 ``cta / carry / oi``。"""
+    con = ov.make_quiet_console()
+    assert tri.oi is not None
+    return {
+        "cta": cp.prepare_cta_inputs(markets.perp, tri.cta, console=con),
+        "carry": lv.prepare_carry_inputs(markets.perp, markets.spot, tri.carry, console=con),
+        "oi": ov.prepare_oi_inputs(markets.perp, markets.metrics, tri.oi, console=con),
+    }
+
+
+@dataclass
+class AiInputs:
+    """AI 腿的输入：稠密面板与月度币池、各集成组的样本外预测，以及预测来源的登记信息。"""
+
+    dense: un.DensePanel
+    pools: dict[datetime, list[str]]
+    predictions: dict[str, bt.Predictions]  # 集成组代号 → 等权平均后的样本外预测
+    groups: list[dict[str, Any]]  # 各集成组的成员种子、预测来源与预测行数
+    provenance: dict[str, Any] | None  # --reuse-preds 的登记信息（冒烟模式在本场训练，为 None）
+    info: dict[str, Any]
+    params: ai.AiParams
+
+
+def ai_inputs(params: QuadParams, *, smoke: bool, panel: pl.DataFrame | None = None) -> AiInputs:
+    """AI 腿的预测：正式模式复用本地已校验的样本外预测（两道闸与阶段十一的 ``--reuse-preds`` 相同），冒烟模式在合成面板上
+    把配置里的模型各训一遍；两种模式都按 ``run.ensemble_groups`` 做原始预测等权平均（主键逐条一致才放行）。"""
+    assert params.ai is not None
+    formal, quiet = params.ai, ov.make_quiet_console()
+    settings = ai.smoke_params(formal) if smoke else formal
+    world = ai.build_world(settings, smoke=smoke, panel=panel)
+    table, provenance = world.table, None
+    if smoke:
+        members = {seed: ai.seed_predictions(world, settings, seed, con=quiet) for seed in settings.seeds}
+    else:
+        sources = params.reuse_preds
+        checked = [(source, ai.check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources]
+        members, provenance = ai.load_reused_members(world, formal, checked, smoke=False)
+    predictions: dict[str, bt.Predictions] = {}
+    groups: list[dict[str, Any]] = []
+    for rep, group in zip(settings.repetitions, settings.ensemble_groups or (), strict=True):
+        ensemble = ai.ensemble_predictions(table, [members[seed] for seed in group], seeds=group)
+        rows = np.asarray(ensemble["rows"])
+        predictions[rep] = bt.Predictions(table.hour_idx[rows], table.symbol_idx[rows], ensemble["pred"], table.sigma_day[rows])
+        groups.append({
+            "id": rep, "seeds": list(group), "n_predictions": int(rows.size),
+            "members": [{"seed": seed, "source": members[seed]["source"]} for seed in group],
+        })
+    return AiInputs(
+        dense=world.dense, pools=world.universe.pools, predictions=predictions, groups=groups, provenance=provenance,
+        info={"n_symbols": int(world.dense.n_symbols), "n_hours": int(world.dense.n_hours), "n_rows": int(world.info["n_rows"])},
+        params=settings,
+    )
+
+
+def flat_hours(dense: un.DensePanel, windows: Sequence[tuple[datetime, datetime]]) -> tuple[tuple[int, int], ...]:
+    """只读压力重放的强制空仓窗口 → AI 腿的小时下标 ``[起, 止)``：止日给的是自然日（00:00）时含该日全天。"""
+    return tuple(
+        (dense.hour_index(first), dense.hour_index(last + (timedelta(hours=24) if last.hour == 0 and last.minute == 0 else timedelta(hours=1))))
+        for first, last in windows
+    )
+
+
+def make_leg(settings: ai.AiParams, ai_in: AiInputs, unit: str, cost: bt.CostSpec, flat: Sequence[tuple[int, int]] = ()) -> qp.AiLeg:
+    """新建一条 AI 腿（每遍重放各建一条；状态不跨重放共享）。"""
+    return qp.AiLeg(ai_in.dense, ai_in.pools, ai_in.predictions[unit], settings.rules, cost, flat_windows=flat)
+
+
+def ai_cost(tri: tq.TriParams, tag: str, cost: float) -> bt.CostSpec:
+    """AI 腿在某一档的费率：四档永续单边的缺线强平费率与常规调仓相同；Maker 专项档沿用 T3_ASVOL 配置的常规 / 紧急平仓两个永续费率。"""
+    if tag == bt.MAKER:
+        maker = tri.cta_maker_cost
+        assert maker is not None
+        return bt.CostSpec(maker.fee_one_way, maker.fee_taker_one_way, bt.MAKER)
+    return bt.CostSpec(cost, cost)
+
+
+def tier_tag(cost: float | None) -> str:
+    return bt.MAKER if cost is None else f"{cost:.4%}"
+
+
+# --------------------------------------------------------------------------------------
+# 重放与单档摘要
+# --------------------------------------------------------------------------------------
+def quad_level(
+    inputs: dict[str, Any], tri: tq.TriParams, carry_cost: cb.CarryCost, *, ai_leg: qp.AiLeg | None, cta_cost: float,
+    cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None, tag: str = "stress",
+) -> tq.TriLevel:
+    """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。"""
+    result = qp.run_quad(
+        inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
+        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg,
+    )
+    initial = tri.carry.account.initial_equity
+    check = qp.quad_account_check(result.ledger, initial_equity=initial)
+    if max(check.values()) > a0.RECONSTRUCTION_TOL:
+        raise RuntimeError(f"四支柱账户的逐小时账务恒等式不成立：{check}")
+    metrics = cm.evaluate(
+        result.timestamps, result.equity, inputs["cta"].btc_ret, initial_equity=initial, periods_per_year=tri.carry.periods_per_year
+    )
+    return tq.TriLevel(cta_cost, tag, result, metrics)
+
+
+def replay_tiers(
+    inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs | None, unit: str,
+) -> tuple[dict[float, tq.TriLevel], tq.TriLevel | None]:
+    """四档成本各跑一遍完整回放，外加（配置了的话）小资金 Maker 专项档；AI 腿每遍新建一条。四档按永续单边费率为键（与
+    :func:`src.portfolio.tri_pipeline.run_tri_levels` 相同）。"""
+    tri, cost = params.tri, params.tri.carry.cost
+
+    def leg(tag: str, fee: float) -> qp.AiLeg | None:
+        return None if ai_in is None else make_leg(ai_in.params, ai_in, unit, ai_cost(tri, tag, fee))
+
+    levels = {
+        level: quad_level(inputs, tri, cost.at(level), ai_leg=leg(tier_tag(level), level), cta_cost=level, oi_cost=level)
+        for level in cost.all_levels
+    }
+    maker_cost, maker_cta = cost.maker_cost, tri.cta_maker_cost
+    if maker_cost is None or maker_cta is None:
+        return levels, None
+    maker = quad_level(
+        inputs, tri, maker_cost, ai_leg=leg(bt.MAKER, maker_cta.fee_one_way), cta_cost=maker_cta.fee_one_way,
+        cta_fee_taker=maker_cta.fee_taker_one_way, oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
+    )
+    return levels, maker
+
+
+def _spread(values: Sequence[Any]) -> dict[str, Any]:
+    """一组重复单元上的 ``{median, min, max}``（缺失的单元不参与，全部缺失记 None）。"""
+    numbers = [float(value) for value in values if value is not None and np.isfinite(value)]
+    if not numbers:
+        return {"median": None, "min": None, "max": None}
+    return {"median": float(np.median(numbers)), "min": min(numbers), "max": max(numbers)}
+
+
+def daily_series(level: tq.TriLevel, *, initial_equity: float) -> dict[str, Any]:
+    """某一档的日收益序列（UTC 每日 23:00 的权益对前一日，首日的前值取初始净值），给横向对比做配对区块重采样用。"""
+    dates, daily = cm.daily_equity(level.result.timestamps, level.result.equity)
+    return {"dates": [day.isoformat() for day in dates.to_list()], "returns": cm.daily_returns(daily, initial_equity=initial_equity).tolist()}
+
+
+ACCOUNT_AI_KEYS: tuple[str, ...] = ("max_ai_gross_leverage", "avg_ai_gross_leverage", "n_cap_decisions", "cap_scaled_notional")
+CAP_TOL = 1e-9  # 盘后名义杠杆「超过上限」的比较容差（浮点尾差）
+
+
+def account_block(level: tq.TriLevel, *, leverage: float) -> dict[str, Any]:
+    """某一档的账户与保证金统计：三支柱的全部键 + 盘后名义杠杆相对期货权益的最高值与超限小时数 + AI 腿的名义杠杆与 ``2.2×`` 诊断。"""
+    result, ledger = level.result, level.result.ledger
+    account = lv.account_statistics(ledger, result.carry_result.counts)
+    account.update(
+        max_cta_gross_leverage=cr.finite(ledger["cta_gross_leverage"].max()), avg_cta_gross_leverage=cr.finite(ledger["cta_gross_leverage"].mean()),
+        max_oi_gross_leverage=cr.finite(ledger["oi_gross_leverage"].max()), avg_oi_gross_leverage=cr.finite(ledger["oi_gross_leverage"].mean()),
+        max_attribution_error=qp.quad_account_check(ledger, initial_equity=result.initial_equity)["max_attribution_error"],
+        max_perp_gross_over_futures_equity=cr.finite((ledger["perp_gross_notional"] / ledger["futures_equity"]).max()) if ledger.height else None,
+        hours_perp_gross_above_cap=int(((ledger["perp_gross_notional"] / ledger["futures_equity"]) > leverage * (1.0 + CAP_TOL)).sum()),
+    )
+    if result.ai_result is not None:  # 挂了 AI 腿才有这几项（不挂时键集不变）
+        account.update(
+            max_ai_gross_leverage=cr.finite(ledger["ai_gross_leverage"].max()), avg_ai_gross_leverage=cr.finite(ledger["ai_gross_leverage"].mean()),
+            n_cap_decisions=int(ledger["ai_cap_touched"].sum()), cap_scaled_notional=float(ledger["ai_cap_scaled_notional"].sum()),
+        )
+    return account
+
+
+def ai_leg_block(result: qp.QuadResult, *, n_months: float) -> dict[str, Any]:
+    """AI 腿在四支柱账户里的统计（基准口径同独立 AI 线的 ``evaluate``）：损益拆解、换手、杠杆、波动缩放、资金费过滤与归因日收益。"""
+    leg, ledger = result.ai_result, result.ledger
+    assert leg is not None
+    traded = math.fsum(ledger["ai_traded_notional"])
+    dates, _ = cm.daily_equity(ledger["timestamp"], ledger["equity"].to_numpy())
+    n_days = len(dates)
+    attributed = qp.daily_returns(ledger["timestamp"], ledger["equity"].to_numpy(), ledger, initial_equity=result.initial_equity)["ai_ret"].to_numpy()
+    known = bool(np.isfinite(attributed).all()) and attributed.size > 1
+    block: dict[str, Any] = {
+        "pnl": dict(leg.pnl), "counts": dict(leg.counts), "identity_error": leg.identity_error,
+        "max_target_leverage": leg.max_target_leverage, "max_mtm_leverage": leg.max_mtm_leverage,
+        "turnover": {
+            "one_way_traded_multiple": traded, "monthly_one_way_turnover": traded / n_months if n_months else None,
+            "daily_one_way_turnover": traded / n_days if n_days else None,
+        },
+        "concentration": bt.concentration(leg.symbols),
+        "n_symbols_traded": int(leg.symbols.height),
+        "attributed": {  # AI 腿自身归因日收益（当日损益 / 前一日收盘账户总权益）的全期统计
+            "ann_vol": float(np.std(attributed, ddof=1)) * math.sqrt(365.0) if known else None,
+            "sharpe": cr.finite(bt.sharpe_of(attributed)) if known else None,
+            "sum": float(np.sum(attributed)) if np.isfinite(attributed).all() else None,
+        },
+        "cap": dict(result.ai_cap or {}),
+    }
+    scaled = leg.trace["s_vol"].to_numpy()
+    block["vol_scale"] = {
+        "n_decisions": int(leg.trace.height), "n_scaled": int((scaled < 1.0).sum()), "min": float(scaled.min()),
+        "median": float(np.median(scaled)), "mean": float(scaled.mean()),
+    }
+    if leg.rules.net_exposure_cap is not None:
+        block["max_net_exposure"] = float(np.abs(leg.trace["net_after"].to_numpy()).max(initial=0.0))
+    if leg.funding_filter is not None:
+        block["funding_filter"] = {
+            "cap": leg.funding_filter["cap"], "window_hours": leg.funding_filter["window_hours"], **leg.funding_filter["counts"],
+        }
+    return block
+
+
+def unit_block(levels: dict[str, tq.TriLevel], maker: tq.TriLevel | None, *, leverage: float, n_months: float) -> dict[str, Any]:
+    """一个重复单元（集成组，或不挂 AI 腿时的「规则三腿」）的紧凑摘要：各成本档的指标、笔数、四腿归因、账户统计与日收益序列。"""
+    initial = next(iter(levels.values())).result.initial_equity
+    out: dict[str, Any] = {"levels": {}}
+    for tag, level in [(tier_tag(cost), levels[cost]) for cost in sorted(levels)] + ([(bt.MAKER, maker)] if maker is not None else []):
+        result = level.result
+        assert result.oi_result is not None
+        block: dict[str, Any] = {
+            "cost_perp_one_way": level.cost_perp_one_way, "metrics": {key: level.metrics.get(key) for key in LEVEL_METRICS},
+            "n_trades": {
+                "cta": cp.closed_trades(result.cta_result.trades).height, "carry": lv.closed_trades(result.carry_result.trades).height,
+                "oi": ov.closed_trades(result.oi_result.trades).height,
+                "ai": None if result.ai_result is None else int(result.ai_result.counts["n_fills"]),
+            },
+            "pillars": qp.quad_attribution(result.ledger, initial_equity=initial),
+            "account": account_block(level, leverage=leverage),
+            "daily": daily_series(level, initial_equity=initial),
+        }
+        if result.ai_result is not None:
+            block["ai_leg"] = ai_leg_block(result, n_months=n_months)
+        out["levels"][tag] = block
+    return out
+
+
+def _pick_metric(block: dict[str, Any], tag: str, key: str) -> Any:
+    return block["levels"][tag]["metrics"].get(key)
+
+
+def _pick_pillar(block: dict[str, Any], tag: str, key: str) -> Any:
+    return block["levels"][tag]["pillars"].get(key)
+
+
+def _pick_account(block: dict[str, Any], tag: str, key: str) -> Any:
+    return block["levels"][tag]["account"].get(key)
+
+
+# --------------------------------------------------------------------------------------
+# Q0 零回归自检与 OI 事件窗口
+# --------------------------------------------------------------------------------------
+def zero_regression(
+    params: QuadParams, inputs: dict[str, Any], levels: dict[float, tq.TriLevel], maker: tq.TriLevel | None, *, smoke: bool, root: Path,
+) -> dict[str, Any]:
+    """``ai.enabled: false`` 的运行必须逐小时复现 ``T3_ASVOL``（规格书 0.3）。任何一项对不上直接报错（零回归不成立，后面的实验不能开）。
+
+    冒烟模式在进程内用三支柱原路径（:func:`src.portfolio.tri_pipeline.run_tri_level`）重跑基准档并逐位比较账本与三条腿的逐笔记录；
+    正式模式与已入库的 ``T3_ASVOL`` 汇总逐档比较绩效指标（容差 :data:`src.portfolio.audit_p0.BASELINE_TOL`），并与本地留存的
+    ``hourly_ledger.csv`` / ``daily_nav.csv`` 逐小时、逐日比较权益（必须恰好为 0）。
+    """
+    tri, cost = params.tri, params.tri.carry.cost
+    fee = cost.fee_perp_one_way
+    out: dict[str, Any] = {"reference": f"T3_ASVOL（{T3_ASVOL.run_id}）", "mode": "smoke_in_process" if smoke else "formal"}
+    if smoke:
+        reference = tq.run_tri_level(inputs["cta"], tri, inputs["carry"], cost.at(fee), inputs["oi"], cta_cost=fee, oi_cost=fee)
+        quad = levels[fee].result
+        stored = reference.result.ledger
+        out["max_abs_equity_diff"] = float(np.abs(reference.result.equity - quad.equity).max())
+        out["ledger_identical"] = bool(stored.equals(quad.ledger.select(stored.columns)))
+        out["trades_identical"] = bool(
+            reference.result.cta_result.trades.equals(quad.cta_result.trades) and reference.result.carry_result.trades.equals(quad.carry_result.trades)
+            and reference.result.oi_result is not None and quad.oi_result is not None
+            and reference.result.oi_result.trades.equals(quad.oi_result.trades)
+        )
+        out["max_abs_metric_diff"] = max(abs(float(levels[fee].metrics[key]) - float(reference.metrics[key])) for key in a0.METRIC_KEYS)
+        out["passed"] = out["max_abs_equity_diff"] == 0.0 and out["ledger_identical"] and out["trades_identical"] and out["max_abs_metric_diff"] == 0.0
+    else:
+        path = root / "reports" / "portfolio" / T3_ASVOL.run_id / "summary.json"
+        if not path.exists():
+            raise RuntimeError(f"Q0 零回归自检需要已入库的 T3_ASVOL 运行汇总 {path.as_posix()}，请先跑 configs/portfolio/p9_ctrl_t3_acct_svol.yaml 的正式实验")
+        committed = json.loads(path.read_text(encoding="utf-8"))
+        rows = {tier_tag(row["cost_one_way"]) if row.get("tag") != "maker" else bt.MAKER: row for row in committed["stress"]}
+        if committed.get("maker_stress"):
+            rows[bt.MAKER] = committed["maker_stress"]
+        diffs = {
+            tag: {key: abs(float(level.metrics[key]) - float(rows[tag][key])) for key in a0.METRIC_KEYS if level.metrics.get(key) is not None}
+            for tag, level in [(tier_tag(cost), levels[cost]) for cost in sorted(levels)] + ([(bt.MAKER, maker)] if maker is not None else [])
+        }
+        out["metric_diff"] = diffs
+        out["max_abs_metric_diff"] = max(value for part in diffs.values() for value in part.values())
+        out["committed_metrics_matched"] = out["max_abs_metric_diff"] <= a0.BASELINE_TOL
+        out["local"] = {"hourly_ledger": None, "daily_nav": None}
+        hourly = root / "outputs" / T3_ASVOL.run_id / "hourly_ledger.csv"
+        if hourly.exists():  # 逐小时权益：必须恰好为 0
+            stored = pl.read_csv(hourly, schema_overrides={"timestamp": pl.Datetime("ms", "UTC")})
+            equity = np.asarray(levels[fee].result.equity)
+            same = stored.height == equity.size
+            out["local"]["hourly_ledger"] = {
+                "file": hourly.name, "n_rows": stored.height, "max_abs_equity_diff": float(np.abs(stored["equity"].to_numpy() - equity).max()) if same else None,
+                "matched": bool(same and np.array_equal(stored["equity"].to_numpy(), equity)),
+            }
+        daily = root / "outputs" / T3_ASVOL.run_id / "daily_nav.csv"
+        if daily.exists():  # 各档逐日权益：必须恰好为 0
+            stored = pl.read_csv(daily)
+            cells = {}
+            for tag, level in [(tier_tag(cost), levels[cost]) for cost in sorted(levels)] + ([(bt.MAKER, maker)] if maker is not None else []):
+                column = "portfolio_maker" if tag == bt.MAKER else f"portfolio_{level.cost_perp_one_way:.4f}"
+                ours = cm.daily_equity(level.result.timestamps, level.result.equity)[1]
+                theirs = stored[column].to_numpy().astype(float) if column in stored.columns else np.array([])
+                cells[tag] = {"max_abs_diff": float(np.abs(theirs - ours).max()) if theirs.size == ours.size else None,
+                              "matched": bool(theirs.size == ours.size and np.array_equal(theirs, ours))}
+            out["local"]["daily_nav"] = {"file": daily.name, "levels": cells, "matched": all(cell["matched"] for cell in cells.values())}
+        local = [item for item in out["local"].values() if item is not None]
+        out["passed"] = bool(out["committed_metrics_matched"] and all(item["matched"] for item in local))
+    if not out["passed"]:
+        raise RuntimeError(f"Q0 零回归自检未通过：不挂 AI 腿的联合账户与 T3_ASVOL 对不上（{out}）")
+    return out
+
+
+def oi_top2_windows(root: Path, *, smoke: bool, rule_only: tq.TriLevel | None) -> tuple[list[tuple[datetime, datetime]], dict[str, Any]]:
+    """``T3_ASVOL`` 自身前 2 大 OI 事件的屏蔽窗（首笔 ~ 末笔入场）。正式模式读阶段十一已公布的审计汇总；冒烟模式没有入库产物，
+    由不挂 AI 腿的基准档重放（``rule_only``）归组得到。"""
+    if smoke:
+        if rule_only is None or rule_only.result.oi_result is None:
+            raise ValueError("冒烟模式需要不挂 AI 腿的基准档重放来归组 OI 事件")
+        return a11.top_windows(rule_only.result.oi_result.trades)[2], {"source": "in_process_smoke"}
+    path = root / "reports" / "portfolio" / a11.AUDIT_FOLDER / f"{a11.AUDIT_NAME}.json"
+    if not path.exists():
+        raise RuntimeError(f"缺少阶段十一的 T3_ASVOL 审计汇总 {path.as_posix()}（双冲击压力重放的 OI 事件窗口取自这里）")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    row = next(item for item in payload["replays"]["own"] if item["k"] == 2)
+    windows = [(parse_utc(start), parse_utc(end)) for start, end in row["masked_events"]]
+    return windows, {"source": path.relative_to(root).as_posix(), "published_n_signals_blocked": row["n_signals_blocked"]}
+
+
+# --------------------------------------------------------------------------------------
+# 双冲击联合压力重放（只读，不改正式账本）
+# --------------------------------------------------------------------------------------
+STRESS_PILLARS: tuple[str, ...] = ("total_pnl", "cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl", "attribution_error")
+AI_OPEN_KINDS: tuple[str, ...] = (bt.OPEN, bt.REVERSE, bt.RESIZE)
+
+
+def stress_replays(
+    inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs, unit: str, *, oi_windows: Sequence[tuple[datetime, datetime]],
+    flat: Sequence[tuple[int, int]],
+) -> dict[str, Any]:
+    """一个集成组的双冲击压力重放（基准成本档，每个场景都从初始现金完整重放统一账户）。
+
+    ``oi_windows`` 为空时没有可屏蔽的 OI 事件（两个 OI 场景记 None）；``flat`` 为空时命令行没有给出 AI 强制空仓窗口（两个 AI 场景记
+    None）。每次重放后断言：被屏蔽的 OI 事件时段内没有任何 OI_Rev 开仓、AI 强制空仓窗口内没有任何开仓 / 反手 / 调仓成交、逐小时账务
+    恒等式成立。
+    """
+    tri, cost = params.tri, params.tri.carry.cost
+    fee, initial = cost.fee_perp_one_way, tri.carry.account.initial_equity
+    masked, blocked = a0.mask_signal_windows(inputs["oi"].signals, oi_windows) if oi_windows else (inputs["oi"].signals, 0)
+    variant = {**inputs, "oi": replace(inputs["oi"], signals=masked)} if oi_windows else inputs
+    out: dict[str, Any] = {"scenarios": {}}
+    for name, label in SCENARIO_LABELS.items():
+        use_flat = name in ("ai_flat", "both")
+        use_oi = name in ("oi_top2", "both")
+        if (use_flat and not flat) or (use_oi and not oi_windows):
+            out["scenarios"][name] = None
+            continue
+        leg = make_leg(ai_in.params, ai_in, unit, ai_cost(tri, "", fee), flat if use_flat else ())
+        level = quad_level(variant if use_oi else inputs, tri, cost.at(fee), ai_leg=leg, cta_cost=fee, oi_cost=fee)
+        result = level.result
+        assert result.oi_result is not None and result.ai_result is not None
+        if use_oi and a0.entries_in_windows(result.oi_result.trades["entry_time"], oi_windows):
+            raise RuntimeError(f"{name} 的重放仍有 OI_Rev 开仓落在被屏蔽的事件时段内，屏蔽没有生效")
+        opened = residual = 0
+        if use_flat:
+            stamps = result.ai_result.fills["time"]
+            inside = np.zeros(stamps.len(), dtype=bool)
+            hours = np.zeros(result.ledger.height, dtype=bool)
+            for first, last in flat:
+                inside |= ((stamps >= ai_in.dense.time_of(first)) & (stamps < ai_in.dense.time_of(last))).to_numpy()
+                own = result.ledger["timestamp"]
+                hours |= ((own >= ai_in.dense.time_of(first)) & (own < ai_in.dense.time_of(last))).to_numpy()
+            opened = int((inside & result.ai_result.fills["kind"].is_in(AI_OPEN_KINDS).to_numpy()).sum())
+            residual = int((hours & (result.ledger["ai_gross_notional"].to_numpy() > 0.0)).sum())  # 窗口内缺线顺延、尚未平掉的持仓小时数
+        if opened:
+            raise RuntimeError(f"{name} 的重放在 AI 强制空仓窗口内仍有 {opened} 笔开仓 / 反手 / 调仓成交，重放没有生效")
+        attribution = qp.quad_attribution(result.ledger, initial_equity=initial)
+        out["scenarios"][name] = {
+            "label": label, "n_signals_blocked": blocked if use_oi else 0, "n_ai_opened_inside": opened, "n_ai_hours_holding_inside": residual,
+            "metrics": {key: level.metrics.get(key) for key in GATE_METRICS}, "pillars": {key: attribution[key] for key in STRESS_PILLARS},
+            "level": level,
+        }
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# 汇总
+# --------------------------------------------------------------------------------------
+SHARE_KEYS: tuple[str, ...] = ("cta_share_of_pnl", "carry_share_of_pnl", "oi_share_of_pnl", "ai_share_of_pnl")
+ACCOUNT_SPREAD_KEYS: tuple[str, ...] = (
+    "min_margin_ratio", "margin_guard_hours", "n_halvings", "max_perp_gross_leverage", "max_perp_gross_over_futures_equity",
+    "hours_perp_gross_above_cap", "max_cta_gross_leverage", "max_oi_gross_leverage",
+)
+
+
+def _compact(blocks: dict[str, Any], tag: str, keys: tuple[str, ...], group: str) -> dict[str, Any]:
+    return {key: _spread([blocks[unit]["levels"][tag][group].get(key) for unit in blocks]) for key in keys}
+
+
+def build_summary(
+    params: QuadParams, inputs: dict[str, Any], runs: dict[str, tuple[dict[float, tq.TriLevel], tq.TriLevel | None]], *, smoke: bool,
+    info: dict[str, Any], ai_in: AiInputs | None, zero: dict[str, Any] | None,
+    stress: dict[str, dict[str, Any]] | None, oi_windows: Sequence[tuple[datetime, datetime]] | None, oi_source: dict[str, Any] | None,
+    flat: Sequence[tuple[int, int]], elapsed: float, listing: pl.DataFrame | None,
+) -> dict[str, Any]:
+    """一次运行的汇总字典（``summary.json`` 的内容）。
+
+    顶层各小节是**中位重复单元**（基准档净夏普居中的集成组；不挂 AI 腿时就是规则三腿）的完整三支柱汇总（与 ``T3_ASVOL`` 同一
+    ``build_summary``， pillars / account / yearly 换成四支柱口径）加 AI 腿小节；``groups`` 是各重复单元的紧凑摘要（含日收益序列）；
+    ``aggregate`` 是跨重复单元的中位数与 ``[min, max]``；``gate_3`` 按跨重复单元的中位数判定，另列每个单元是否通过。
+    """
+    tri = params.tri
+    units, fee = params.units, params.tri.carry.cost.fee_perp_one_way
+    initial, leverage = tri.carry.account.initial_equity, tri.carry.account.max_futures_leverage
+    base_tag = tier_tag(fee)
+    blocks = {unit: unit_block(levels, maker, leverage=leverage, n_months=tri.n_months) for unit, (levels, maker) in runs.items()}
+    tags = list(blocks[units[0]]["levels"])
+    median_unit = ai.median_seed(blocks, units, base_tag)
+    levels, maker = runs[median_unit]
+    summary = tq.build_summary(tri, inputs["cta"], inputs["carry"], levels, info, elapsed, inputs["oi"], maker, listing)
+    quad = levels[fee].result
+    summary["pillars"] = {
+        **qp.quad_attribution(quad.ledger, initial_equity=initial),
+        "correlation": qp.pillar_correlation(quad.timestamps, quad.equity, quad.ledger, initial_equity=initial),
+    }
+    summary["account"] = account_block(levels[fee], leverage=leverage)
+    summary["yearly"] = qp.yearly_table(quad.timestamps, quad.equity, quad.ledger, initial_equity=initial)
+    summary["risks"] = qp.pillar_risks(quad.timestamps, quad.equity, quad.ledger, initial_equity=initial)
+    summary["stage"] = STAGE
+    summary["config_line"] = config_line(params)
+    summary["units"], summary["median_unit"] = list(units), median_unit
+    summary["window"]["n_units"] = len(units)
+    summary["ai"] = None if ai_in is None else {
+        "enabled": True, "model": {"kind": ai_in.params.model_kind, "label": ai_in.params.model_label, "detail": ai_in.params.model_detail()},
+        "budget": {key: getattr(ai_in.params.rules, key) for key in AI_BUDGET_KEYS}, "trading": dataclasses.asdict(ai_in.params.rules),
+        "groups": ai_in.groups, "reused_predictions_from": ai_in.provenance, "data": ai_in.info, "s_vol_source": "ai_attributed",
+        "ensemble_groups": [list(group) for group in ai_in.params.ensemble_groups or ()],
+    }
+    summary["ai_leg"] = blocks[median_unit]["levels"][base_tag].get("ai_leg")
+    summary["groups"] = blocks
+    account_keys = ACCOUNT_SPREAD_KEYS + (ACCOUNT_AI_KEYS if ai_in is not None else ())
+    summary["aggregate"] = {
+        "units": list(units), "median_unit": median_unit,
+        "levels": {tag: _compact(blocks, tag, LEVEL_METRICS, "metrics") for tag in tags},
+        "pillars": {tag: _compact(blocks, tag, (*STRESS_PILLARS[:5], *SHARE_KEYS), "pillars") for tag in tags},
+        "account": {tag: _compact(blocks, tag, account_keys, "account") for tag in tags},
+    }
+    aggregate = summary["aggregate"]["levels"][base_tag]
+    every = {}
+    for unit in units:
+        sharpe, drawdown = _pick_metric(blocks[unit], base_tag, "sharpe"), _pick_metric(blocks[unit], base_tag, "max_drawdown")
+        every[unit] = {
+            "sharpe": sharpe, "max_drawdown": drawdown,
+            "passed": bool(sharpe is not None and sharpe >= SHARPE_FLOOR and drawdown is not None and drawdown >= MAX_DRAWDOWN_FLOOR),
+        }
+    summary["gate_3"] = {
+        "sharpe_floor": SHARPE_FLOOR, "max_drawdown_floor": MAX_DRAWDOWN_FLOOR, "cost_tag": base_tag, "median_unit": median_unit,
+        "median_sharpe": aggregate["sharpe"]["median"], "median_max_drawdown": aggregate["max_drawdown"]["median"],
+        "median_sharpe_range": [aggregate["sharpe"]["min"], aggregate["sharpe"]["max"]],
+        "median_max_drawdown_range": [aggregate["max_drawdown"]["min"], aggregate["max_drawdown"]["max"]],
+        "passed": bool(
+            aggregate["sharpe"]["median"] is not None and aggregate["sharpe"]["median"] >= SHARPE_FLOOR
+            and aggregate["max_drawdown"]["median"] is not None and aggregate["max_drawdown"]["median"] >= MAX_DRAWDOWN_FLOOR
+        ),
+        "units": every, "passed_every_unit": all(item["passed"] for item in every.values()),
+    }
+    summary["zero_regression"] = zero
+    summary["stress_replays"] = None if stress is None else {
+        "cost_tag": base_tag, "oi_window_source": oi_source,
+        "oi_windows": [[start.isoformat(), end.isoformat()] for start, end in oi_windows or ()],
+        "ai_flat_windows": [[ai_in.dense.time_of(first).isoformat(), ai_in.dense.time_of(last).isoformat()] for first, last in flat] if flat else [],
+        "scenarios": {},
+    }
+    if stress is not None:
+        assert summary["stress_replays"] is not None
+        for name, label in SCENARIO_LABELS.items():
+            live = {unit: stress[unit]["scenarios"][name] for unit in units if stress[unit]["scenarios"][name] is not None}
+            if not live:
+                summary["stress_replays"]["scenarios"][name] = None  # 没有可屏蔽的窗口（命令行没给 AI 窗口，或 OI 事件不足 2 个）
+                continue
+            summary["stress_replays"]["scenarios"][name] = {
+                "label": label, "units": {unit: {key: value for key, value in item.items() if key != "level"} for unit, item in live.items()},
+                "metrics": {key: _spread([item["metrics"][key] for item in live.values()]) for key in GATE_METRICS},
+                "pillars": {key: _spread([item["pillars"][key] for item in live.values()]) for key in STRESS_PILLARS[:5]},
+            }
+    return summary
+
+
+# --------------------------------------------------------------------------------------
+# 落盘与端到端入口
+# --------------------------------------------------------------------------------------
+def _resolved_cta(params: Any) -> dict[str, Any]:
+    """CTA 腿的解析后参数（与单支柱 CTA 报告的快照同一规则：阶段五 / 七的可选字段未启用时不写）。"""
+    return cr.yamlable(cp.prune_optional(cr.yamlable(dataclasses.asdict(params))))
+
+
+def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
+    """``config_snapshot.yaml`` 的正文：运行时读取的原始配置 + 解析后的全部参数（规则三腿各段经各分支的解析器校验，AI 腿经 AI 线解析）。"""
+    tri = params.tri
+    assert tri.oi is not None
+    resolved: dict[str, Any] = {
+        "cta": _resolved_cta(tri.cta), "carry": lv.resolved_params(tri.carry), "oi_rev": ov.resolved_params(tri.oi),
+        "portfolio": {"s_vol_source": tri.s_vol_source},
+    }
+    if params.ai is not None:
+        settings, rules = params.ai, params.ai.rules
+        resolved["ai"] = cr.yamlable({
+            "run": {"name": settings.run_name, "seeds": list(settings.seeds), "ensemble_groups": [list(group) for group in settings.ensemble_groups or ()]},
+            "data": {"panel_dir": settings.panel_dir, "start": settings.data_start, "end": settings.data_end, "btc_symbol": settings.btc_symbol},
+            "universe": dataclasses.asdict(settings.universe), "folds": dataclasses.asdict(settings.folds), "window": dataclasses.asdict(settings.window),
+            "model": {"kind": settings.model_kind, **dataclasses.asdict(settings.model_params)}, "trading": dataclasses.asdict(rules),
+            "cost": dataclasses.asdict(settings.cost),
+        })
+    document = {
+        "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验，ai 段经 AI 线解析；"
+                "冒烟运行时 resolved 是缩短后的合成日历）",
+        "config": cr.yamlable(cfg), "resolved": resolved,
+    }
+    return yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+
+
+def _write_summary_files(folder: Path, params: QuadParams, summary: dict[str, Any], markdown: str, cfg: dict[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config_snapshot.yaml").write_text(snapshot(cfg, params), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(cr.jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
+    (folder / "summary.md").write_text(markdown, encoding="utf-8")
+
+
+def _file_tag(tag: str) -> str:
+    return tag if tag == bt.MAKER else f"cost{tag.rstrip('%')}"
+
+
+def save_outputs(
+    params: QuadParams, summary: dict[str, Any], runs: dict[str, tuple[dict[float, tq.TriLevel], tq.TriLevel | None]], inputs: dict[str, Any],
+    ai_in: AiInputs | None, stress: dict[str, dict[str, Any]] | None, cfg: dict[str, Any], markdown: str,
+) -> Path:
+    """把汇总与全部明细写入 ``<output_dir>/<run_id>/``（不入库），返回该目录。
+
+    中位重复单元沿用三支柱实验的文件名（账户逐小时账本、各档逐日净值、三条规则腿的逐笔记录与成交明细、币池截面）；其余重复单元
+    与其余成本档各写一份逐小时账本，AI 腿的成交明细与资金费过滤事件按重复单元、成本档各写一份；压力重放每个场景每个重复单元
+    各写一份账本、AI 成交明细与 OI 逐笔记录。
+    """
+    tri, fee = params.tri, params.tri.carry.cost.fee_perp_one_way
+    out_dir = tri.output_dir / tri.run_id
+    _write_summary_files(out_dir, params, summary, markdown, cfg)
+    median = summary["median_unit"]
+    median_levels, median_maker = runs[median]
+    base = median_levels[fee]
+    result = base.result
+    cta_res, carry_res, oi_res = result.cta_result, result.carry_result, result.oi_result
+    assert cta_res is not None and oi_res is not None
+    result.ledger.write_csv(out_dir / "hourly_ledger.csv")
+    nav = pl.DataFrame({"date": cm.daily_equity(result.timestamps, result.equity)[0]})
+    for cost, level in sorted(median_levels.items()):
+        nav = nav.with_columns(pl.Series(f"portfolio_{cost:.4f}", cm.daily_equity(level.result.timestamps, level.result.equity)[1]))
+    if median_maker is not None:
+        nav = nav.with_columns(pl.Series("portfolio_maker", cm.daily_equity(median_maker.result.timestamps, median_maker.result.equity)[1]))
+    nav.write_csv(out_dir / "daily_nav.csv")
+    cta_res.trades.write_csv(out_dir / "cta_trades.csv")
+    cta_res.stops.write_csv(out_dir / "cta_stop_history.csv")
+    if cta_res.fills is not None and cta_res.fills.height:
+        cta_res.fills.write_csv(out_dir / "cta_fills.csv")
+    carry_res.trades.write_csv(out_dir / "carry_trades.csv")
+    carry_res.fills.write_csv(out_dir / "carry_fills.csv")
+    inputs["cta"].pools.write_csv(out_dir / "cta_monthly_pools.csv")
+    inputs["carry"].universes.write_csv(out_dir / "carry_monthly_pools.csv")
+    oi_res.trades.write_csv(out_dir / "oi_trades.csv")
+    oi_res.vol_history.write_csv(out_dir / "oi_vol_scale_history.csv")
+    inputs["oi"].universes.write_csv(out_dir / "oi_monthly_pools.csv")
+    if ai_in is not None:
+        pl.DataFrame({
+            "month_start": list(ai_in.pools), "members": [" ".join(members) for members in ai_in.pools.values()],
+        }).write_csv(out_dir / "ai_monthly_pools.csv")
+    for unit, (levels, maker) in runs.items():
+        for tag, level in [(tier_tag(cost), levels[cost]) for cost in sorted(levels)] + ([(bt.MAKER, maker)] if maker is not None else []):
+            if (unit, tag) != (median, tier_tag(fee)):
+                level.result.ledger.write_csv(out_dir / f"{unit}_hourly_ledger_{_file_tag(tag)}.csv")
+            leg = level.result.ai_result
+            if leg is not None:
+                leg.fills.write_csv(out_dir / f"{unit}_ai_fills_{_file_tag(tag)}.csv")
+                if leg.funding_filter is not None and leg.funding_filter["events"].height:
+                    leg.funding_filter["events"].write_csv(out_dir / f"{unit}_ai_funding_filter_events_{_file_tag(tag)}.csv")
+    for unit, block in (stress or {}).items():
+        for name, scenario in block["scenarios"].items():
+            if scenario is None:
+                continue
+            replay = scenario["level"].result
+            assert replay.ai_result is not None and replay.oi_result is not None
+            replay.ledger.write_csv(out_dir / f"stress_{name}_{unit}_hourly_ledger.csv")
+            replay.ai_result.fills.write_csv(out_dir / f"stress_{name}_{unit}_ai_fills.csv")
+            replay.oi_result.trades.write_csv(out_dir / f"stress_{name}_{unit}_oi_trades.csv")
+    return out_dir
+
+
+def save_report(params: QuadParams, summary: dict[str, Any], markdown: str, cfg: dict[str, Any]) -> Path:
+    """把运行汇总写入 ``<reports_dir>/<run_id>/``（随代码入库；缺省 ``reports/joint/<run_id>/``），返回该目录。"""
+    folder = params.tri.reports_dir / params.tri.run_id
+    _write_summary_files(folder, params, summary, markdown, cfg)
+    return folder
+
+
+def run_phase12a_quad(
+    cfg: dict[str, Any], *, perp: pl.DataFrame | None = None, spot: pl.DataFrame | None = None, metrics: pl.DataFrame | None = None,
+    smoke: bool = False, save: bool = True, run_id: str | None = None, console: Console | None = None, write_report: bool = True,
+    ai_flat_windows: Sequence[tuple[datetime, datetime]] = (), root: Path | str | None = None,
+) -> dict[str, Any]:
+    """跑完整流程并（默认）落盘，返回汇总字典（见 :func:`build_summary`）。
+
+    Args:
+        cfg: ``configs/joint/*.yaml`` 读出的配置。
+        perp / spot / metrics: 直接给入永续 / 现货 / metrics 面板（测试用）；缺省从 ``data.*_panel_dir`` 读取（冒烟模式合成）。
+        smoke: 冒烟模式——用合成行情跑通全流程（挂了 AI 腿时在合成面板上把配置里的模型各训一遍），样本外窗口见 :func:`smoke_windows`。
+        save: 是否落盘。明细与汇总写入 ``outputs/<run_id>/``（不入库）；正式运行的汇总另写入 ``reports/joint/<run_id>/``（随代码入库），
+            冒烟模式的汇总没有实际意义，只留在 ``outputs/``。
+        run_id: 输出子目录名；缺省为 ``<run_name>``。
+        write_report: 是否把运行汇总写入 ``reports/``（命令行 ``--no-reports`` 关闭）。
+        ai_flat_windows: 只读压力重放专用的 AI 强制空仓窗口（含两端的自然日）；只能由诊断命令行传入，配置里没有对应的键，
+            不进入任何正式计分。缺省为空（不做 AI 强制空仓的两个场景）；不挂 AI 腿时给出窗口直接报错。
+        root: 仓库根目录（Q0 自检与压力重放读已入库的 T3_ASVOL 汇总与阶段十一审计；测试时指向临时目录）。
+    """
+    started = time.perf_counter()
+    root = Path(root).resolve() if root is not None else REPO_ROOT
+    con = console or cr.make_console()
+    params = load_quad_params(cfg, run_id=run_id)
+    if ai_flat_windows and not params.enabled:
+        raise ValueError("--ai-flat-window 只对挂了 AI 腿的运行（Q1 / Q2）有意义：本配置 ai.enabled 为 false，没有 AI 腿可以强制空仓")
+    if smoke:
+        if perp is None or spot is None or metrics is None:
+            born = synthetic_markets(params.tri.seed)
+            perp = born.perp if perp is None else perp
+            spot = born.spot if spot is None else spot
+            metrics = born.metrics if metrics is None else metrics
+        markets, params = smoke_windows(params, Markets(perp=perp, spot=spot, metrics=metrics))
+        perp, spot, metrics = markets.perp, markets.spot, markets.metrics
+    elif perp is None or spot is None or metrics is None:
+        markets = load_markets(params)
+        perp, spot, metrics = markets.perp, markets.spot, markets.metrics
+    tri = params.tri
+    assert tri.oi is not None
+    first, last = perp["timestamp"].min(), perp["timestamp"].max()
+    if not (first <= tri.carry.oos_start and last >= tri.carry.oos_end):
+        raise RuntimeError(
+            f"永续面板时间范围 {first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口"
+            f" {tri.carry.oos_start:%Y-%m-%d %H:%M} ~ {tri.carry.oos_end:%Y-%m-%d %H:%M}（data.start / data.end / data.oos_*）"
+        )
+    m_first, m_last = metrics["timestamp"].min(), metrics["timestamp"].max()
+    if not (m_first <= tri.carry.oos_start and m_last >= tri.carry.oos_end):
+        raise RuntimeError(
+            f"metrics 面板时间范围 {m_first:%Y-%m-%d %H:%M} ~ {m_last:%Y-%m-%d %H:%M} UTC 不足以覆盖样本外窗口（请先执行 scripts/build_metrics.py --ingest）"
+        )
+    info = data_info(Markets(perp=perp, spot=spot, metrics=metrics), smoke=smoke, source=tri.cta.panel_dir)
+    con.print(
+        f"[1/6] 面板就绪：永续 {info['n_perp_rows']:,} 行 / {info['n_perp_symbols']} 个合约，现货 {info['n_spot_rows']:,} 行 / "
+        f"{info['n_spot_symbols']} 个现货对，metrics {info['n_metrics_rows']:,} 行 / {info['n_metrics_symbols']} 个合约，"
+        f"{first:%Y-%m-%d %H:%M} ~ {last:%Y-%m-%d %H:%M} UTC" + ("（合成行情）" if smoke else "")
+    )
+    if smoke:
+        con.print("[yellow]冒烟模式：合成数据只用于验证流程跑通，以下指标与验收判定没有实际意义。[/yellow]")
+    con.print(f"[2/6] 规则三腿：月度币池与信号（CTA Top {tri.cta.universe.top_n} / Carry Top {tri.carry.universe.top_n} / OI Top {tri.oi.universe.top_n}）...")
+    inputs = rule_inputs(Markets(perp=perp, spot=spot, metrics=metrics), tri)
+    ai_in = None
+    if params.enabled:
+        assert params.ai is not None
+        con.print(
+            f"      AI 腿：{'在合成面板上训练 ' if smoke else '复用本地预测 '}{params.ai.model_label}，{len(params.ai.repetitions)} 个集成组"
+            + ("" if smoke else f"（{'、'.join(source.as_posix() for source in params.reuse_preds)}）") + " ..."
+        )
+        ai_in = ai_inputs(params, smoke=smoke, panel=perp)
+    fee = tri.carry.cost.fee_perp_one_way
+    tiers = len(tri.carry.cost.all_levels) + int(tri.carry.cost.maker_cost is not None and tri.cta_maker_cost is not None)
+    con.print(
+        f"[3/6] 四支柱统一账户逐小时联合回放 × {tiers} 档费率 × {len(params.units)} 个重复单元（{tri.carry.oos_start:%Y-%m-%d} ~ {tri.carry.oos_end:%Y-%m-%d}）..."
+    )
+    runs = {unit: replay_tiers(inputs, params, ai_in, unit) for unit in params.units}
+    zero = stress = oi_windows = oi_source = None
+    flat: tuple[tuple[int, int], ...] = ()
+    if not params.enabled:
+        con.print("[4/6] Q0 零回归自检：与 T3_ASVOL 逐小时比较 ...")
+        zero = zero_regression(params, inputs, runs[RULE_ONLY][0], runs[RULE_ONLY][1], smoke=smoke, root=root)
+    else:
+        assert ai_in is not None
+        con.print("[4/6] 双冲击压力重放（只读，不改正式账本）...")
+        flat = flat_hours(ai_in.dense, ai_flat_windows)
+        rule_only = quad_level(inputs, tri, tri.carry.cost.at(fee), ai_leg=None, cta_cost=fee, oi_cost=fee) if smoke else None
+        oi_windows, oi_source = oi_top2_windows(root, smoke=smoke, rule_only=rule_only)
+        stress = {unit: stress_replays(inputs, params, ai_in, unit, oi_windows=oi_windows or (), flat=flat) for unit in params.units}
+    con.print("[5/6] 汇总完成")
+    listing = cp.listing_table(perp) if tri.audit_concentration else None
+    summary = build_summary(
+        params, inputs, runs, smoke=smoke, info=info, ai_in=ai_in, zero=zero, stress=stress, oi_windows=oi_windows, oi_source=oi_source,
+        flat=flat, elapsed=time.perf_counter() - started, listing=listing,
+    )
+    summary["elapsed_sec"] = time.perf_counter() - started
+    con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
+    if zero is not None:
+        con.print(f"      Q0 零回归自检通过：与 T3_ASVOL 的最大偏差 {zero.get('max_abs_equity_diff', zero.get('max_abs_metric_diff')):.2e}")
+    con.print("[6/6] 报告完成")
+    for table in cr.rich_tables(qr.report_sections(summary, params)):
+        con.print(table)
+    if save:
+        out_dir = save_outputs(params, summary, runs, inputs, ai_in, stress, cfg, qr.summary_markdown(summary, params))
+        report_dir = None if smoke or not write_report else save_report(params, summary, qr.summary_markdown(summary, params), cfg)
+        con.print(f"全部产物已写入 {out_dir}（不入库）")
+        if report_dir is not None:
+            con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
+        summary["output_dir"] = str(out_dir)
+        if report_dir is not None:
+            summary["report_dir"] = str(report_dir)
+    return summary
+
+
+__all__ = [
+    "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE", "T3_ASVOL",
+    "AiInputs", "Markets", "QuadParams", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
+    "daily_series", "data_info", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows", "quad_level",
+    "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows", "stress_replays",
+    "synthetic_markets", "tier_tag", "unit_block", "zero_regression",
+]

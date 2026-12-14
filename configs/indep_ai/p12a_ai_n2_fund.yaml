@@ -1,0 +1,112 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十二-A 独立 AI 线 R_N2 零重训复活检验：p12a_ai_n2_fund（N2_F：只开 8 bps 资金费过滤）
+# 规格书：docs/PHASE12A_QUAD_AND_TCN_SPEC.md 2.1；任务书：docs/TASK_BRIEF_PHASE12A.md。全部常数是规格书事前锁定的值，本文件不做任何调参。
+# 与 configs/indep_ai/p10_ai_r_n2_tcn100k.yaml（R_N2）除文件头、run.name、run.reports_dir 与 trading.funding_filter_24h_cap 外
+# 逐字符相同（tests/test_phase12a_quad_and_tcn.py 锁定）：data / universe / folds / window / model / seeds 六段原样照抄，
+# 所以 --reuse-preds 的六段签名校验通过，样本外预测直接复用 outputs/p10_ai_r_n2_tcn100k（零重训、零 GPU）。
+# 映射模式：仍是 cs_demean（±20 bps 幅值死区）；唯一改动是阶段十一的历史 24h 方向资金费负担过滤（阈值 0.0008）。
+# 归因比较：N2_F − R_N2（单独验证资金费过滤对 TCN 是否同样立竿见影）。
+# 运行（正式实验只跑一次；附录重放窗口只来自命令行，严禁写进配置）：
+# uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p12a_ai_n2_fund.yaml \
+#     --reuse-preds outputs/p10_ai_r_n2_tcn100k --flat-window-replay 起日/止日   # 附录重放窗口只来自命令行（规格书 2.3 点名的窗口）
+# ==============================================================================
+
+run:
+  name: p12a_ai_n2_fund
+  seeds: [42, 1024, 2026]        # 固定 3 个随机种子（与源运行相同）
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: data/panel
+  start: "2022-11-01"            # 面板读取起点：留出上市 180 天的币池预热，不计入绩效
+  end: "2026-11-30 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+
+universe:                        # 月度成熟 Top-20（每月初只用月初之前的历史，规格书 2.2）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 12 折严格 Purged 滚动切分（规格书 2.5）
+  fit_start: "2023-05-01"        # 拟合段起点固定
+  oos_start: "2023-12-01"        # 历史研究对照窗（P0-05）
+  oos_end: "2026-11-30 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 12
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点决策
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+  label_mode: cs_residual  # 阶段十新增：absolute = 阶段九原口径；cs_residual = 单时间戳横截面去均值
+
+model:                           # N2 因果 TCN（C = 56，首轮主实验；本场不训练，只是签名校验要核对的六段之一）
+  kind: tcn
+  params:
+    channels: 56
+    batch_size: 256              # 训练批次（三档统一）
+    eval_batch_size: 4096
+    max_epochs: 30
+    patience: 6
+    lr: 0.001                    # AdamW(lr=1e-3, weight_decay=1e-2)，梯度裁剪 max_norm=1.0
+    weight_decay: 0.01
+    grad_clip: 1.0
+    t_max: 30                   # CosineAnnealingLR(T_max=30, eta_min=1e-5)
+    eta_min: 0.00001
+    dropout: 0.20
+    huber_delta: 0.05          # HuberLoss(delta=0.05)
+    device: auto               # auto = 有 CUDA 用 GPU，否则回退 CPU
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 0.0020           # 开仓 / 反手门槛 = 双边 16 bps + 4 bps 安全边际（与 R_N2 相同）
+  exit_thresh: 0.0004            # 持仓维持门槛 = 半边成本
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+  signal_mode: cs_demean         # 阶段十：同一决策时点内对币池有效预测去均值后再进状态机（默认 raw）
+  weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重（默认 target）
+  net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧（默认 null）
+  portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标（默认 null）
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+  funding_filter_24h_cap: 0.0008  # 阶段十二-A N2_F 的唯一改动（规格书 2.1）：开仓决策时点之前 24h 的方向资金费负担 >= 8 bps 时空仓新开
+                                 # 被拦截、反手降级为只平旧仓；阈值在全部 5 档成本上不变，不改训练标签（默认 null = 关闭）
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子

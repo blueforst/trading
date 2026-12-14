@@ -1,0 +1,886 @@
+"""【联合统一账户层 · 阶段十二-A】T3_ASVOL（CTA + Carry + OI_Rev 三条规则腿）+ A3（AI 腿）在同一份现金与保证金池里的四支柱
+逐小时联合回放（docs/PHASE12A_QUAD_AND_TCN_SPEC.md 第 1 节）。
+
+本包是仓库里**唯一**可以同时调用 ``src/portfolio/``（规则三支柱的账户、引擎与编排）与 ``src/indep_ai/``（AI 线的交易状态机）
+的顶层包；五个既有分支与 ``src/portfolio/`` 都不反向导入这里（``tests/test_phase12a_quad_and_tcn.py`` 的 AST 隔离测试双向锁定）。
+本模块不改任何引擎：规则三腿用的就是 :class:`src.portfolio.tri_pillar.TriPillarAccount` 的子类 :class:`QuadAccount`，
+AI 腿 :class:`AiLeg` 只读复用 ``src.indep_ai.backtester`` 的纯函数（状态机、映射流水线、资金费过滤、成交与平均成本口径）。
+
+账户
+----
+沿用三支柱的资产负债表并加进第 4 条独立永续腿::
+
+    Total_Equity   = USDT_Cash + Spot_Market_Value + Perp_UPnL(CTA) + Perp_UPnL(Carry) + Perp_UPnL(OI_Rev) + Perp_UPnL(AI)
+    Futures_Equity = USDT_Cash + Perp_UPnL(全部四条永续腿)
+
+* **保守独立计费**：四个子账本各自全额收取手续费并结算真实资金费，CTA / OI_Rev 与 AI 在同一小时对同一合约持相反方向也不撮合；
+* **同小时推进顺序**（CTA 引擎仍是主循环，账户的六个小时钩子依次驱动 Carry → OI_Rev → AI）：
+  ``open`` 时刻先平仓 / 减仓、再开仓 / 加仓；上一小时盘后 ``Futures_Equity / Perp_Gross_Notional < 30%`` 时本小时开盘先按原规则
+  把 Carry 全部配对减半（只动 Carry）；结算小时盘尾各腿结算真实资金费；决策点的排队顺序是 CTA (4H) → Carry (8H) → OI_Rev (4H) →
+  AI（每天 00:00 UTC）；
+* **共享 ``2.2 × Futures_Equity`` 永续名义硬约束**：AI 腿在每个决策点排完队后，账户按「成交后预留开仓费的权益口径」算额度——
+  其它三条腿已持仓与仍在排队的开仓名义 + AI 腿成交后的总名义不得超过 ``2.2 × Futures_Equity``。超出时**只等比缩减 AI 腿当次的
+  新开仓 / 加仓名义**（平仓 / 减仓与缺线强平永不拦截，反手缩到 0 时降级为只平旧仓；绝不强平 Carry）；
+* **各腿波动率定仓**：规则三腿沿用 ``s_vol_source: account``（CTA 与 OI_Rev 的 ``s_vol`` 读四支柱账户总权益的日收益）；
+  AI 腿的组合波动缩放改读**自身归因日收益** ``r_ai,d = AI 当日损益 / 前一日收盘账户总权益``（:meth:`QuadAccount.close_day`）。
+
+口径说明（工程侧确定，请研发团队确认）
+--------------------------------------
+1. **规则腿的开仓额度同样扣掉 AI 腿**：CTA / OI_Rev / Carry 的账户级额度公式里「其它腿已持仓 + 仍在排队的开仓名义」包含 AI 腿
+   （三支柱账户原本就是三条腿互相扣减，这里按同一机制扩成四条腿）。只有这样「账户全部 4 条永续腿的总名义不得超过
+   2.2 × Futures_Equity」才在**每一个**决策点上都成立；否则规则腿在 04:00 / 08:00 … 的决策点可以在 AI 腿持仓之上把总名义顶破
+   上限，进而触发 30% 保证金警戒去减半 Carry。规格书只写明了「超限时仅等比缩减 AI 当次新开仓」，没有写规则腿的额度是否扣 AI，
+   这里取让硬约束名副其实的一种；它意味着 AI 腿持仓很重时规则腿的新开仓会被挤小（简报第 2 问的「规则腿衰减」因此有两个来源）。
+2. **AI 腿定仓与账面权重都按账户总权益**：目标名义 = 目标权重 × 决策时点账户总权益（与三支柱「各腿都按账户总权益定仓」同一口径），
+   ``Q1`` 的 0.60× / ``Q2`` 的 1.00× 是相对账户总权益的风险预算。
+3. **AI 腿的组合波动缩放**：``s_vol_ai = clip(ai_target_vol_ann / sigma_20d, 0.25, 1.00)`` 里的 ``sigma_20d`` 是 ``r_ai,d`` 最近 20 个
+   已闭合日的样本标准差 × √365（不足 15 天或波动近零时取 1），用的仍是 :func:`src.indep_ai.backtester.vol_scale` 同一个函数：
+   归因日收益按日复利还原成一条「权益」序列喂给它，还原出的日收益与 ``r_ai,d`` 之差在 1e-16 量级。
+4. **约束只在决策点检查**：与规则腿的额度公式一样，按上一小时收盘的盯市口径算额度并为 AI 腿自己的成交费预留权益；缺线顺延的
+   指令到成交时仍按决策时点（已缩减后）的目标名义成交，它的名义在别的腿的额度里一直被扣着。盘中价格漂移可以让盘后的名义杠杆
+   略高于决策点的上限（T3_ASVOL 自己也有），另报盘后超限的小时数，不作断言。
+5. **AI 腿的盯市名义杠杆** = AI 腿总名义 / 账户总权益（单跑的 AI 线是除以自己的权益）。
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from ..carry import backtester as cb
+from ..carry import metrics as cm
+from ..carry.signals import HOUR
+from ..cta import backtester as cta
+from ..indep_ai import backtester as bt
+from ..indep_ai.universe import DensePanel
+from ..oi_rev import backtester as ob
+from ..portfolio import tri_pillar as tp
+
+NAN = float("nan")
+AI = "ai"
+QUAD_PILLARS: tuple[str, ...] = (*tp.PILLARS, AI)
+QUAD_LABELS: dict[str, str] = {**tp.PILLAR_LABELS, AI: "AI"}
+AI_LEDGER_COLUMNS: dict[str, pl.DataType] = {
+    "ai_gross_notional": pl.Float64,
+    "ai_unrealized": pl.Float64,
+    "ai_gross_leverage": pl.Float64,  # AI 腿总名义 / 账户总权益
+    "n_ai_long": pl.UInt32,
+    "n_ai_short": pl.UInt32,
+    # 以下四列是该小时内的流量（不是累计值）
+    "ai_realized_pnl": pl.Float64,
+    "ai_fees": pl.Float64,
+    "ai_funding_pnl": pl.Float64,
+    "ai_traded_notional": pl.Float64,
+    # 2.2× 硬约束的诊断：本小时的决策点上 AI 腿的新开 / 加仓是否被等比缩减、被缩减掉的名义（初始净值单位）
+    "ai_cap_touched": pl.Boolean,
+    "ai_cap_scaled_notional": pl.Float64,
+}
+QUAD_LEDGER_SCHEMA: dict[str, pl.DataType] = {**tp.TRI_LEDGER_SCHEMA, **AI_LEDGER_COLUMNS}
+AI_FLAT_ROW: dict[str, Any] = {name: False if dtype == pl.Boolean else 0 for name, dtype in AI_LEDGER_COLUMNS.items()}  # 不挂 AI 腿时 AI 各列记 0
+# 各支柱的累计损益 = (进账列之和 − 出账列之和) 的累计 + 期末浮盈（三条规则腿与 tri_pillar._PILLAR_FLOWS 同一口径）
+QUAD_FLOWS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
+    **tp._PILLAR_FLOWS,
+    AI: (("ai_realized_pnl", "ai_funding_pnl"), ("ai_fees",), "ai_unrealized"),
+}
+_OPEN, _ADD, _REVERSE, _REDUCE = "open", "add", "reverse", "reduce"  # AI 腿排队指令相对现持仓的分类（2.2× 缩减用）
+
+
+@dataclass(frozen=True)
+class CapPlan:
+    """AI 腿全部排队指令成交后的名义关于缩减系数 ``f ∈ [0, 1]`` 的线性表达。
+
+    成交后 AI 腿总名义 = ``fixed_gross + f × new_gross``，成交名义（计费口径，含平旧腿）= ``fixed_traded + f × new_traded``；
+    ``f = 1`` 是状态机给出的原始指令，``f`` 越小当次新开 / 加仓越少。没有新开 / 加仓时 ``new_gross`` 为 0。
+    """
+
+    fixed_gross: float
+    new_gross: float
+    fixed_traded: float
+    new_traded: float
+
+
+class StandaloneAccount:
+    """AI 腿的独立账本：自己的现金、自己的日权益、没有任何额度约束（只给与 :func:`src.indep_ai.backtester.run_backtest`
+    逐项对账的测试用）。方法名与 :class:`QuadAccount` 给 AI 腿的那一组相同；``leg`` 由 :meth:`AiLeg.bind_account` 登记。"""
+
+    leg: AiLeg
+
+    def __init__(self, initial_equity: float) -> None:
+        self.cash = initial_equity
+        self.points: list[float] = []  # 各 UTC 自然日 23:00 的本腿权益（升序）
+
+    def post(self, amount: float) -> None:
+        self.cash += amount
+
+    def equity(self) -> float:
+        return self.cash + bt._unrealized(self.leg.positions)
+
+    def vol_points(self) -> list[float]:
+        return self.points
+
+    def cap_factor(self, leg: AiLeg, plan: CapPlan) -> float:
+        return 1.0
+
+    def close_day(self, leg: AiLeg) -> None:
+        self.points.append(self.equity())
+
+
+class AiLeg:
+    """第 4 条腿：AI 线的净仓位引擎，只持有仓位并通过 ``account`` 记账。
+
+    账户协议（:class:`QuadAccount` 实现同名方法后即可挂载；:class:`StandaloneAccount` 是同一协议的独立账本）：
+    ``post``（现金收支）、``equity``（定仓用的账户总权益）、``vol_points``（组合波动缩放读的日权益序列）、
+    ``cap_factor(leg, plan)``（2.2× 硬约束下 AI 腿当次新开 / 加仓的缩减系数）、``close_day(leg)``（23:00 收账后的日界记账）。
+
+    每个小时 ``t`` 内的事件顺序与独立 AI 线（:func:`src.indep_ai.backtester.run_backtest`）逐步相同：月初刷新币池 → 决策点
+    （退池 / 强制空仓 → 状态机 → 资金费过滤 → 账户级约束 → 2.2× 缩减 → 排队）→ ``open`` 成交（先减后加；缺线的合约顺延到之后
+    第一根有效 1H ``open``）→ 资金费结算 → 盯市与缺线保护 → 日界记账。只支持阶段十映射开启的规则（``A3`` 的 ``mtm`` 等开关）。
+    ``flat_windows`` 是只读压力重放专用的强制空仓窗口（小时下标的 ``[起, 止)``）：窗口内每个决策点全部持仓平掉、不建任何新仓；
+    缺省为空、只能由命令行经编排层传入，配置里没有对应的键，正式账本从不经过它。
+
+    钩子收到的 ``i`` 是账户循环相对**回放窗口起点**的小时序号，而稠密面板从**面板读取起点**铺起（比回放窗口早若干个月的预热段）：
+    本腿读面板一律按时刻 ``t`` 换算面板下标，不使用 ``i``。
+    """
+
+    def __init__(
+        self, dense: DensePanel, pools: Mapping[datetime, Sequence[str]], preds: bt.Predictions, rules: bt.TradingRules, cost: bt.CostSpec, *,
+        account: Any = None, flat_windows: Sequence[tuple[int, int]] = (),
+    ) -> None:
+        if not rules.phase10:
+            raise ValueError("联合账户的 AI 腿只支持阶段十映射开启的交易规则（A3：cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
+        self.dense, self.pools, self.rules, self.cost = dense, pools, rules, cost
+        self.account = StandaloneAccount(rules.initial_equity) if account is None else account
+        self.lookup = preds.lookup()
+        self.index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+        self.stamps = sorted(pools)
+        self.flat = tuple(flat_windows)
+        self.positions: dict[int, bt._Pos] = {}
+        self.pending: dict[int, bt._Order] = {}
+        self.fill_rows: list[tuple] = []
+        self.trace_rows: list[tuple] = []
+        self.filter_rows: list[tuple] = []
+        self.filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
+        self.counts: dict[str, int] = dict.fromkeys(bt.COUNT_KEYS, 0)
+        self.current: list[int] = []
+        self.current_set: set[int] = set()
+        self.pointer = 0
+        self.max_target = self.max_mtm = 0.0
+        self.realized = self.funding = self.fees = 0.0  # 本腿累计（初始净值单位）
+        self.flow = [0.0, 0.0, 0.0]  # 本小时的 [已实现价格损益, 费用, 成交名义]
+        self.funding_flow = 0.0  # 本小时的资金费收支（+ 为收入）
+        self.cap_touched_now = False
+        self.cap_scaled_now = 0.0
+        self.n_cap_hours = 0  # AI 腿的新开 / 加仓被 2.2× 上限缩减的决策点数
+        self.cap_scaled_total = 0.0  # 被缩减掉的新开 / 加仓名义合计（初始净值单位）
+        if account is None:
+            self.bind_account(StandaloneAccount(rules.initial_equity))
+
+    def bind_account(self, account: Any) -> None:
+        """挂账户（统一账户或缺省的独立账本）：独立账本靠 ``leg`` 找回本腿的持仓，统一账户自己持有本腿。"""
+        self.account = account
+        if isinstance(account, StandaloneAccount):
+            account.leg = self
+
+    # ---- 持仓的名义 ----
+    def unrealized(self) -> float:
+        return bt._unrealized(self.positions)
+
+    def gross_notional(self) -> float:
+        return math.fsum(abs(pos.qty) * pos.last_price for pos in self.positions.values() if pos.qty != 0.0)
+
+    def reserved_gross(self) -> float:
+        """别的腿的账户级额度里要扣掉的 AI 名义：已持仓 + 仍在排队的开仓 / 加仓指令将新增的名义（都按最新价）。"""
+        extra = 0.0
+        for j, order in self.pending.items():
+            pos = self.positions.get(j)
+            held = abs(pos.qty * pos.last_price) if pos is not None and pos.qty != 0.0 else 0.0
+            extra += max(0.0, abs(order.target_notional) - held)
+        return self.gross_notional() + extra
+
+    def cap_plan(self) -> tuple[CapPlan, list[tuple[int, str, float, float]]]:
+        """把全部排队指令按相对现持仓的方向分类，并汇总成 :class:`CapPlan`。
+
+        每条指令记 ``(合约, 类别, 现持仓名义, 目标名义)``：空仓开仓 / 反手的新腿整条是「当次新开」；同向加仓只有增量是「当次
+        加仓」，已有部分不动；同向减仓 / 全平永不拦截。没有排队指令的持仓照现值计入固定部分。
+        """
+        orders: list[tuple[int, str, float, float]] = []
+        fixed_gross = new_gross = fixed_traded = new_traded = 0.0
+        for j in sorted(self.pending):
+            order, pos = self.pending[j], self.positions.get(j)
+            target = order.target_notional
+            held = pos.qty * pos.last_price if pos is not None and pos.qty != 0.0 else 0.0
+            if held == 0.0 or target * held < 0.0:  # 空仓开仓 / 反手
+                orders.append((j, _REVERSE if held != 0.0 else _OPEN, held, target))
+                new_gross += abs(target)
+                new_traded += abs(target)
+                fixed_traded += abs(held)
+            elif abs(target) > abs(held):  # 同向加仓
+                orders.append((j, _ADD, held, target))
+                fixed_gross += abs(held)
+                new_gross += abs(target) - abs(held)
+                new_traded += abs(target) - abs(held)
+            else:  # 同向减仓 / 全平
+                orders.append((j, _REDUCE, held, target))
+                fixed_gross += abs(target)
+                fixed_traded += abs(held) - abs(target)
+        fixed_gross += math.fsum(abs(pos.qty) * pos.last_price for j, pos in self.positions.items() if pos.qty != 0.0 and j not in self.pending)
+        return CapPlan(fixed_gross, new_gross, fixed_traded, new_traded), orders
+
+    def _apply_cap(self) -> None:
+        """决策点排完队后向账户要缩减系数；小于 1 时等比改写当次全部新开 / 加仓指令（已有持仓与平仓指令一个比特都不动）。"""
+        plan, orders = self.cap_plan()
+        if plan.new_gross <= 0.0:
+            return
+        factor = self.account.cap_factor(self, plan)
+        if not factor < 1.0:
+            return
+        for j, kind, held, target in orders:
+            if kind == _REDUCE:
+                continue
+            order = self.pending[j]
+            if kind == _ADD:
+                scaled = math.copysign(abs(held) + factor * (abs(target) - abs(held)), target)
+            else:
+                scaled = factor * target
+            weight = order.weight * (scaled / target)
+            name = order.kind if scaled != 0.0 else bt.EXIT  # 反手被缩到 0：降级为只平旧仓
+            self.pending[j] = bt._Order(scaled, order.decision_time, weight, name)
+            self.positions[j].w_cur = weight
+        self.cap_touched_now = True
+        self.cap_scaled_now = (1.0 - factor) * plan.new_gross
+        self.n_cap_hours += 1
+        self.cap_scaled_total += self.cap_scaled_now
+
+    # ---- 钩子 0：小时开始 ----
+    def on_hour_begin(self, t: datetime, i: int) -> None:
+        """月初刷新当月币池（只保留行情数组里有的合约），并清空本小时的资金流。"""
+        while self.pointer < len(self.stamps) and self.stamps[self.pointer] <= t:
+            self.current = [self.index_of[s] for s in self.pools[self.stamps[self.pointer]] if s in self.index_of]
+            self.current_set = set(self.current)
+            self.pointer += 1
+        self.flow = [0.0, 0.0, 0.0]
+        self.funding_flow = 0.0
+        self.cap_touched_now = False
+        self.cap_scaled_now = 0.0
+
+    # ---- 钩子 1：决策 ----
+    def on_decided(self, t: datetime, i: int) -> None:
+        """决策点（排队指令，不动现金）：退池 / 强制空仓 → 状态机与映射流水线（与独立 AI 线同一个函数）→ 2.2× 缩减。"""
+        hour = self.dense.hour_index(t)
+        if not (t.hour == 0 if self.rules.decision_hours == 24 else hour % self.rules.decision_hours == 0):
+            return
+        flat = bool(self.flat) and bt.inside_windows(hour, self.flat)
+        targets: dict[int, tuple[float, str]] = {}
+        for j, pos in self.positions.items():
+            if pos.qty != 0.0 or j in self.pending:
+                if flat:  # 只读压力重放：窗口内的决策点强制空仓
+                    targets[j] = (0.0, bt.EXIT)
+                elif j not in self.current_set:
+                    targets[j] = (0.0, bt.EXIT_POOL)
+        gross, row = bt._phase10_decision(
+            self.positions, self.pending, self.current, self.lookup, hour, t, self.account.equity(), self.rules, self.account.vol_points(),
+            targets, self.counts, self.dense, self.filter_rows, self.filter_fallback, flat,
+        )
+        self.max_target = max(self.max_target, gross)
+        self.counts["n_decisions"] += 1
+        self.counts["n_orders"] += row[-1]
+        self.trace_rows.append(row)
+        self._apply_cap()
+
+    # ---- 钩子 2 / 3：开盘成交（先减后加）----
+    def _fills(self, t: datetime, i: int, *, increase: bool) -> None:
+        """排队指令按 1H ``open`` 成交：``increase`` 为假时只成交减仓 / 全平，为真时只成交开仓 / 加仓 / 反手。
+
+        该小时没有有效 K 线的指令顺延到之后第一根有效 1H ``open``（到那时仍按排队的目标名义成交），顺延的小时数在减仓那一遍里计一次。
+        """
+        dense, positions = self.dense, self.positions
+        hour = self.dense.hour_index(t)  # 账户循环的 i 相对回放窗口起点编号，稠密面板相对面板读取起点编号：一律按时刻 t 换算
+        for j in sorted(self.pending):
+            order = self.pending.get(j)
+            if order is None:
+                continue
+            if not dense.valid[j, hour]:
+                if not increase:
+                    self.counts["n_deferred"] += 1
+                continue
+            pos = positions[j]
+            price = float(dense.open[j, hour])
+            target_qty = order.target_notional / price  # 全平的目标名义为 0 → 目标数量精确为 0
+            opening = pos.qty == 0.0 or pos.qty * target_qty < 0.0 or abs(target_qty) > abs(pos.qty)
+            if opening != increase:
+                continue
+            del self.pending[j]
+            if abs((target_qty - pos.qty) * price) <= 1e-12:  # 目标与现状无差的指令不产生成交
+                continue
+            self._fill(pos, j, t, order.kind, price, target_qty, self.cost.fee_one_way, order.weight, "open")
+            self.counts["n_fills"] += 1
+
+    def _fill(
+        self, pos: bt._Pos, j: int, t: datetime, kind: str, price: float, target_qty: float, rate: float, weight: float, priced_by: str,
+    ) -> None:
+        """以 ``price`` 把合约 ``j`` 的净持仓调到 ``target_qty``：平均成本口径沿用独立 AI 线的函数，成交名义 = 数量变动 × ``price``
+        （计费口径），现金收支 ``已实现损益 − 费用`` 立刻记入账户。"""
+        qty_delta = target_qty - pos.qty
+        notional = qty_delta * price
+        pnl = bt._apply_fill(pos, price, target_qty)
+        fee = abs(notional) * rate
+        pos.realized += pnl
+        pos.fees += fee
+        self.realized += pnl
+        self.fees += fee
+        self.flow[0] += pnl
+        self.flow[1] += fee
+        self.flow[2] += abs(notional)
+        self.account.post(pnl - fee)
+        self.fill_rows.append((t, self.dense.symbols[j], kind, price, qty_delta, notional, rate, fee, weight, priced_by))
+
+    def on_open_reduce(self, t: datetime, i: int) -> None:
+        self._fills(t, i, increase=False)
+
+    def on_open_increase(self, t: datetime, i: int) -> None:
+        self._fills(t, i, increase=True)
+
+    # ---- 钩子 4：资金费结算 ----
+    def on_settled(self, t: datetime, i: int) -> None:
+        """结算小时结束时仍持仓的合约 ``funding_pnl = −qty × close × rate``（正费率下多头付息；本小时开盘才建仓的仓位同样承担，
+        开盘平仓的不承担；K 线无效的小时没有结算）。"""
+        hour = self.dense.hour_index(t)  # 同 _fills：面板下标按时刻换算，不用账户循环的 i
+        for j, pos in self.positions.items():
+            rate = self.dense.funding_rate[j, hour]
+            if pos.qty != 0.0 and rate == rate and rate != 0.0:
+                pnl = -pos.qty * float(self.dense.close[j, hour]) * float(rate)
+                pos.funding += pnl
+                self.funding += pnl
+                self.funding_flow += pnl
+                self.account.post(pnl)
+
+    # ---- 钩子 5：盯市、缺线保护与日界记账 ----
+    def on_hour_end(self, t: datetime, i: int) -> None:
+        """盯市（缺线小时沿用最后有效 ``close``）；连续 ``stale_hours`` 小时没有有效 K 线 → 按最后有效 ``close`` 强平并计 Taker 费用，
+        未成交的指令作废。23:00 小时收账后让账户做 AI 腿的日界记账（``s_vol_ai`` 只用已闭合的完整日）。"""
+        hour = self.dense.hour_index(t)  # 同 _fills：面板下标按时刻换算，不用账户循环的 i
+        for j, pos in list(self.positions.items()):
+            if self.dense.valid[j, hour]:
+                pos.last_price = float(self.dense.close[j, hour])
+                pos.stale = 0
+            else:
+                pos.stale += 1
+            if pos.stale >= self.rules.stale_hours and (pos.qty != 0.0 or j in self.pending):
+                if pos.qty != 0.0:
+                    self._fill(pos, j, t, "stale_close", pos.last_price, 0.0, self.cost.taker_one_way, 0.0, "last_close")
+                    self.counts["n_stale_closes"] += 1
+                self.pending.pop(j, None)
+                pos.w_cur = 0.0
+        equity = self.account.equity()
+        if equity > 0.0:
+            self.max_mtm = max(self.max_mtm, self.gross_notional() / equity)
+        if t.hour == 23:
+            self.account.close_day(self)
+
+    def result(self, *, start: datetime, end: datetime, timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame) -> bt.BacktestResult:
+        """把本腿状态整理成与独立 AI 线同构的 :class:`src.indep_ai.backtester.BacktestResult`。
+
+        ``ledger`` 是四支柱账户账本（:data:`QUAD_LEDGER_SCHEMA`）：本腿账本的权益 / 现金两列是账户口径，持仓与流量各列取 ``ai_*``。
+        ``identity_error`` 是本腿自己的恒等式「累计净损益 −（Σ价格损益 + Σ资金费 − Σ费用 + 期末浮动）」的绝对值。
+        """
+        leg = ledger.select(
+            "timestamp", "equity", pl.col("usdt_cash").alias("cash"), pl.col("ai_unrealized").alias("unrealized"),
+            pl.col("ai_gross_notional").alias("gross_notional"), pl.col("n_ai_long").alias("n_long"), pl.col("n_ai_short").alias("n_short"),
+            pl.col("ai_realized_pnl").alias("price_pnl"), pl.col("ai_funding_pnl").alias("funding_pnl"), pl.col("ai_fees").alias("fees"),
+            pl.col("ai_traded_notional").alias("traded"),
+        )
+        symbol_rows = [
+            (
+                self.dense.symbols[j], pos.realized, pos.funding, pos.fees,
+                pos.qty * (pos.last_price - pos.avg_cost) if pos.qty != 0.0 else 0.0,
+            )
+            for j, pos in sorted(self.positions.items())
+            if pos.qty != 0.0 or pos.realized or pos.funding or pos.fees  # 有过成交、资金费或期末仍持仓的合约
+        ]
+        symbols = pl.DataFrame(
+            [(symbol, a, b, c, d, a + b - c + d) for symbol, a, b, c, d in symbol_rows], schema=bt.SYMBOL_SCHEMA, orient="row"
+        )
+        pnl = {
+            "sum_price_pnl": math.fsum(leg["price_pnl"]), "sum_funding": math.fsum(leg["funding_pnl"]),
+            "sum_fees": math.fsum(leg["fees"]), "unrealized_end": bt._unrealized(self.positions),
+        }
+        pnl["net"] = pnl["sum_price_pnl"] + pnl["sum_funding"] - pnl["sum_fees"] + pnl["unrealized_end"]
+        self.counts["n_open_end"] = sum(1 for pos in self.positions.values() if pos.qty != 0.0)
+        funding_filter = None  # 阶段十一资金费过滤：开关关闭时没有这个键（与独立 AI 线相同）
+        if self.rules.funding_filter_24h_cap is not None:
+            events = pl.DataFrame(self.filter_rows, schema=bt.FILTER_SCHEMA, orient="row")
+            funding_filter = {
+                "cap": self.rules.funding_filter_24h_cap, "window_hours": bt.FUNDING_FILTER_HOURS, "events": events,
+                "counts": {
+                    "n_blocked_open": int((events["action"] == bt.BLOCK_OPEN).sum()) if events.height else 0,
+                    "n_degraded_reverse": int((events["action"] == bt.DEGRADE_REVERSE).sum()) if events.height else 0,
+                    "n_missing_fallback": self.filter_fallback[0], "n_missing_would_block": self.filter_fallback[1],
+                    "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
+                },
+            }
+        return bt.BacktestResult(
+            start=start, end=end, cost=self.cost, rules=self.rules, ledger=leg, fills=pl.DataFrame(self.fill_rows, schema=bt.FILL_SCHEMA, orient="row"),
+            symbols=symbols, equity=np.asarray(equity, dtype=float), timestamps=timestamps, counts=dict(self.counts), pnl=pnl,
+            identity_error=abs(pnl["net"] - (self.realized + self.funding - self.fees + pnl["unrealized_end"])),
+            max_target_leverage=self.max_target, max_mtm_leverage=self.max_mtm,
+            trace=pl.DataFrame(self.trace_rows, schema=bt.TRACE_SCHEMA, orient="row"),
+            funding_filter=funding_filter,
+        )
+
+    def cap_stats(self) -> dict[str, Any]:
+        """2.2× 硬约束的诊断：被缩减的决策点数与被缩减掉的新开 / 加仓名义合计。"""
+        return {"n_cap_decisions": self.n_cap_hours, "cap_scaled_notional": self.cap_scaled_total}
+
+class QuadAccount(tp.TriPillarAccount):
+    """四支柱统一账户：三支柱账户 + 第 4 条 AI 腿（``s_vol_source`` 固定为 ``account``）。
+
+    ``ai`` 为 ``None`` 即不挂 AI 腿（``Q0``）：此时每一个钩子、每条公式都直接走
+    :class:`src.portfolio.tri_pillar.TriPillarAccount` 的原样，账本逐位相同。挂了 AI 腿之后：六个小时钩子在原顺序的末位驱动 AI 腿；
+    资产负债表、期货保证金率与 30% 保证金警戒把 AI 腿的永续浮盈与名义一并计入；三条规则腿的账户级额度都扣掉 AI 腿
+    （已持仓 + 仍在排队的开仓 / 加仓）；AI 腿决策点排完队后由 :meth:`cap_factor` 给出 2.2× 硬约束下的缩减系数；账本多出 ``ai_*`` 各列。
+    """
+
+    def __init__(self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, ai: AiLeg | None = None, *, n_hours: int | None = None) -> None:
+        super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours)
+        self.ai = ai
+        self._ai_points: list[float] = []  # AI 腿归因日收益按日复利还原的「权益」序列（组合波动缩放只读已闭合的日子）
+        self._ai_pnl_prev = 0.0  # 上一日收盘时 AI 腿的累计损益（含浮动）
+        self._ai_day_close = params.initial_equity  # 上一日收盘的账户总权益（首日的前值取初始净值）
+        self._ai_day_full = False  # 当前自然日是否从 00:00 起完整落在窗口里
+
+    # ---- 现金与权益 ----
+    def ai_unrealized(self) -> float:
+        return self.ai.unrealized() if self.ai is not None else 0.0
+
+    def ai_gross_notional(self) -> float:
+        return self.ai.gross_notional() if self.ai is not None else 0.0
+
+    def ai_reserved_gross(self) -> float:
+        """三条规则腿的账户级额度里要扣掉的 AI 名义（已持仓 + 仍在排队的开仓 / 加仓）；不挂 AI 腿时为 0。"""
+        return self.ai.reserved_gross() if self.ai is not None else 0.0
+
+    def _extra_upnl(self) -> float:
+        return super()._extra_upnl() if self.ai is None else super()._extra_upnl() + self.ai.unrealized()
+
+    def _extra_gross(self) -> float:
+        return super()._extra_gross() if self.ai is None else super()._extra_gross() + self.ai.gross_notional()
+
+    def equity(self) -> float:
+        """总权益 = USDT 现金 + 现货市值 + Carry 空头浮盈 + CTA 多空浮盈 + OI_Rev 多空浮盈 + AI 腿浮盈。"""
+        return super().equity() if self.ai is None else super().equity() + self.ai.unrealized()
+
+    def futures_equity(self) -> float:
+        """期货保证金权益 = USDT 现金 + 全部四条永续腿的浮盈。"""
+        return super().futures_equity() if self.ai is None else super().futures_equity() + self.ai.unrealized()
+
+    # ---- 规则腿的账户级额度（扣掉 AI 腿；公式其余部分与三支柱账户逐项相同）----
+    def cta_leverage_cap(self) -> float:
+        if self.ai is None:
+            return super().cta_leverage_cap()
+        leverage, equity = self.params.max_futures_leverage, self.equity()
+        room = (
+            leverage * self.futures_equity() - self.carry.perp_gross_notional() - self.oi_gross_notional() - self.oi_pending_gross()
+            - self.ai_reserved_gross()
+        )
+        fee = self.cta.fee if self.cta is not None else 0.0
+        return max(room, 0.0) / ((1.0 + leverage * fee) * equity) if equity > 0.0 else 0.0
+
+    def oi_leverage_cap(self, engine: Any) -> float:
+        if self.ai is None:
+            return super().oi_leverage_cap(engine)
+        leverage, equity = self.params.max_futures_leverage, self.equity()
+        blocked = (
+            self.carry.perp_gross_notional() + self.carry_pending_gross() + self.cta_gross_notional() + self.cta_pending_gross()
+            + self.ai_reserved_gross()
+        )
+        return max(leverage * self.futures_equity() - blocked, 0.0) / ((1.0 + leverage * engine.fee) * equity) if equity > 0.0 else 0.0
+
+    # ---- AI 腿的协议 ----
+    def vol_points(self) -> list[float]:
+        """AI 腿组合波动缩放读的序列：自身归因日收益 ``r_ai,d`` 按日复利还原（口径见模块文档第 3 条）。"""
+        return self._ai_points
+
+    def close_day(self, leg: AiLeg) -> None:
+        """AI 腿的日界记账（23:00 小时收账后由 AI 腿调用）：``r_ai,d = AI 当日损益 / 前一日收盘账户总权益``；不从 00:00 起的头一天不算。"""
+        pnl = leg.realized + leg.funding - leg.fees + bt._unrealized(leg.positions)
+        if self._ai_day_full:
+            base = self._ai_points[-1] if self._ai_points else self.params.initial_equity
+            self._ai_points.append(base * (1.0 + (pnl - self._ai_pnl_prev) / self._ai_day_close))
+        self._ai_pnl_prev = pnl
+        self._ai_day_close = self.equity()
+
+    def cap_factor(self, leg: AiLeg, plan: CapPlan) -> float:
+        """2.2× 硬约束下 AI 腿当次新开 / 加仓的缩减系数 ``f``（没有新开 / 加仓时为 1）。
+
+        成交后须满足 ``其它三腿（已持仓 + 仍在排队的开仓）+ AI 成交后总名义 <= leverage × 成交后的 Futures_Equity``，左右两边都是
+        ``f`` 的线性函数，解出 ``f`` 后截到 ``[0, 1]``。成交后的期货保证金权益要扣掉本小时全部排队开仓的费用，以及同小时仍在排队的
+        Carry 新开配对买现货占用的现金（现货市值不计入 Futures_Equity，与 :func:`src.carry.backtester.perp_room` 对 Carry 自己
+        新开的处理同一口径）；规则三腿排在 AI 腿前面决策，它们仍在排队的开仓在这里都已计入名义。
+        """
+        if plan.new_gross <= 0.0:
+            return 1.0
+        leverage, fee = self.params.max_futures_leverage, leg.cost.fee_one_way
+        carry_pending, cta_pending, oi_pending = self.carry_pending_gross(), self.cta_pending_gross(), self.oi_pending_gross()
+        others = (
+            self.carry.perp_gross_notional() + carry_pending + self.cta_gross_notional() + cta_pending + self.oi_gross_notional() + oi_pending
+        )
+        cost = self.carry.cost
+        reserved = (  # 排队中的规则腿开仓成交后对期货保证金权益的压缩
+            carry_pending * (1.0 + cost.spot_one_way + cost.fee_perp_one_way)
+            + cta_pending * (self.cta.fee if self.cta is not None else 0.0)
+            + oi_pending * (self.oi.fee if self.oi is not None else 0.0)
+        )
+        room = leverage * (self.futures_equity() - reserved) - others - plan.fixed_gross - leverage * fee * plan.fixed_traded
+        return min(1.0, max(0.0, room / (plan.new_gross + leverage * fee * plan.new_traded)))
+
+    # ---- 小时钩子：先规则三腿（三支柱账户的原顺序），最后 AI 腿 ----
+    def on_hour_begin(self, t: datetime, i: int) -> None:
+        super().on_hour_begin(t, i)
+        if self.ai is not None:
+            if t.hour == 0 or i == 0:
+                self._ai_day_full = t.hour == 0
+            self.ai.on_hour_begin(t, i)
+
+    def on_decided(self, t: datetime, i: int) -> None:
+        super().on_decided(t, i)
+        if self.ai is not None:
+            self.ai.on_decided(t, i)
+
+    def on_open_reduce(self, t: datetime, i: int) -> None:
+        super().on_open_reduce(t, i)
+        if self.ai is not None:
+            self.ai.on_open_reduce(t, i)
+
+    def on_open_increase(self, t: datetime, i: int) -> None:
+        super().on_open_increase(t, i)
+        if self.ai is not None:
+            self.ai.on_open_increase(t, i)
+
+    def on_settled(self, t: datetime, i: int) -> None:
+        super().on_settled(t, i)
+        if self.ai is not None:
+            self.ai.on_settled(t, i)
+
+    def on_hour_end(self, t: datetime, i: int) -> None:
+        """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → AI 盯市与缺线保护 → 记一行账本（含保证金警戒检查）。"""
+        if self.ai is None:
+            return super().on_hour_end(t, i)
+        self.carry.on_hour_end(t, i)
+        if self.oi is not None:
+            self.oi.on_hour_end(t, i)
+        self.ai.on_hour_end(t, i)
+        row: dict[str, Any] = {
+            "timestamp": t,
+            **cb.settle_hour(self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross()),
+            **self._cta_columns(),
+            **self._oi_columns(),
+            **self._ai_columns(),
+        }
+        self.rows.append(row)
+        if self.pillar_daily_returns is not None:
+            self._book_pillar_day(t, i, row)
+
+    def _ai_columns(self) -> dict[str, Any]:
+        leg = self.ai
+        assert leg is not None
+        equity, gross = self.equity(), leg.gross_notional()
+        return {
+            "ai_gross_notional": gross,
+            "ai_unrealized": leg.unrealized(),
+            "ai_gross_leverage": gross / equity if equity > 0.0 else NAN,
+            "n_ai_long": sum(1 for p in leg.positions.values() if p.qty > 0.0),
+            "n_ai_short": sum(1 for p in leg.positions.values() if p.qty < 0.0),
+            "ai_realized_pnl": leg.flow[0],
+            "ai_fees": leg.flow[1],
+            "ai_traded_notional": leg.flow[2],
+            "ai_funding_pnl": leg.funding_flow,
+            "ai_cap_touched": leg.cap_touched_now,
+            "ai_cap_scaled_notional": leg.cap_scaled_now,
+        }
+
+@dataclass(frozen=True)
+class QuadResult:
+    """一次四支柱统一账户回放的结果：规则三腿的部分（与 :class:`src.portfolio.tri_pillar.TriPillarResult` 同构，``tri`` 里的账本
+    就是四支柱账本）+ AI 腿的逐笔记录 + 2.2× 约束的诊断。这里没有的属性原样转给 ``tri``（组合层的汇总函数据此直接复用）。"""
+
+    tri: tp.TriPillarResult
+    ai_result: bt.BacktestResult | None  # None = 未挂 AI 腿
+    ai_cap: dict[str, Any] | None  # {n_cap_decisions, cap_scaled_notional}；None = 未挂 AI 腿
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.tri, name)
+
+
+def run_quad(
+    cta_inputs: Any,
+    cta_params: Any,
+    carry_inputs: Any,
+    carry_params: Any,
+    carry_cost: cb.CarryCost,
+    oi_inputs: Any = None,
+    oi_params: Any = None,
+    *,
+    cta_cost: float = 0.0008,
+    cta_fee_taker: float | None = None,
+    oi_cost: float | None = None,
+    oi_fee_taker: float | None = None,
+    with_cta: bool = True,
+    ai: AiLeg | None = None,
+) -> QuadResult:
+    """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放四条腿（``s_vol_source`` 固定为 ``account``）。
+
+    规则三腿的构造、校验与推进顺序和 :func:`src.portfolio.tri_pillar.run_tri_pillar` 逐项相同；``ai`` 为 ``None`` 即三支柱账户，
+    账本与 ``T3_ASVOL`` 逐位一致。AI 腿的稠密面板须覆盖整个回放窗口。
+    """
+    bars = carry_inputs.bars
+    for label, other in (("CTA", cta_inputs.bars if with_cta else None), ("OI_Rev", oi_inputs.bars if oi_inputs is not None else None)):
+        if other is not None and (other.start != bars.start or other.n_hours != bars.n_hours):
+            raise ValueError(f"{label} 腿与 Carry 腿的回放窗口必须相同（起点与小时数一致）")
+    if cta_params.oos_start != carry_params.oos_start or cta_params.oos_end != carry_params.oos_end:
+        raise ValueError("CTA 与 Carry 的样本外窗口必须相同")
+    if cta_params.engine.initial_equity != carry_params.account.initial_equity:
+        raise ValueError("CTA 与 Carry 必须共用同一个初始净值")
+    if (oi_inputs is None) != (oi_params is None):
+        raise ValueError("oi_inputs 与 oi_params 必须同时给出（挂 OI 腿）或同时为 None（不挂）")
+    if oi_inputs is not None and (
+        oi_params.oos_start != carry_params.oos_start or oi_params.oos_end != carry_params.oos_end
+        or oi_params.engine.initial_equity != carry_params.account.initial_equity
+    ):
+        raise ValueError("OI_Rev 腿的样本外窗口与初始净值必须与 Carry 腿相同")
+    if ai is not None:
+        if ai.rules.initial_equity != carry_params.account.initial_equity:
+            raise ValueError("AI 腿与规则三腿必须共用同一个初始净值")
+        if not (ai.dense.start <= bars.start and ai.dense.hour_index(bars.end) < ai.dense.n_hours):
+            raise ValueError("AI 腿的稠密面板没有覆盖整个回放窗口")
+    carry = cb.CarryEngine(bars, carry_inputs.pools, carry_params.rules, carry_params.account, carry_cost)
+    oi_engine = None
+    if oi_inputs is not None:
+        oi_engine = ob.OiEngine(
+            oi_inputs.bars, oi_inputs.signals, oi_inputs.pools, oi_params.rules, oi_params.sizing, oi_params.engine, oi_cost or 0.0,
+            bar_hours=oi_params.signals.bar_hours, fee_taker=oi_fee_taker,
+        )
+    account = QuadAccount(carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours)
+    carry.account = account
+    if oi_engine is not None:
+        oi_engine.bind_account(account)
+    if ai is not None:
+        ai.bind_account(account)
+    cta_result = None
+    if with_cta:
+        cta_result = cta.run_engine(
+            cta_inputs.bars, cta_inputs.signals, cta_inputs.members, cta_params.rules, cta_params.sizing, cta_params.engine,
+            cta_cost, bar_hours=cta_params.signals.bar_hours, entry_score=cta_params.signals.entry_score,
+            exit_score=cta_params.signals.exit_score, account=account, fee_taker=cta_fee_taker, continuous=cta_params.continuous,
+        )  # CTA 引擎是主循环：每个小时在固定位置调用账户钩子，钩子里依次驱动 Carry、OI 与 AI 引擎
+    else:  # 与 CTA 主循环调用钩子的顺序相同
+        for i in range(bars.n_hours):
+            account.step(bars.start + i * HOUR, i)
+    end_time = bars.end + HOUR
+    carry.finish(end_time)
+    oi_result = None
+    if oi_engine is not None:
+        oi_engine.finish(end_time)
+        oi_result = oi_engine.result()
+    ledger = pl.DataFrame(account.rows if ai is not None else [{**row, **AI_FLAT_ROW} for row in account.rows], schema=QUAD_LEDGER_SCHEMA)
+    timestamps = ledger["timestamp"] if ledger.height else bars.timestamps
+    equity = ledger["equity"].to_numpy() if ledger.height else np.full(bars.n_hours, carry_params.account.initial_equity)
+    carry_result = cb.CarryResult(
+        start=bars.start, end=bars.end, initial_equity=carry_params.account.initial_equity, cost=carry_cost,
+        timestamps=timestamps, equity=equity, ledger=ledger,
+        trades=pl.DataFrame(carry.trade_rows, schema=cb.PAIR_TRADE_SCHEMA, orient="row"),
+        fills=pl.DataFrame(carry.fill_rows, schema=cb.FILL_SCHEMA, orient="row"), counts=dict(carry.counts),
+    )
+    return QuadResult(
+        tri=tp.TriPillarResult(
+            start=bars.start, end=bars.end, initial_equity=carry_params.account.initial_equity, cta_cost=cta_cost,
+            cta_fee_taker=cta_cost if cta_fee_taker is None else cta_fee_taker, carry_cost=carry_cost,
+            oi_cost=None if oi_engine is None else oi_engine.fee, oi_fee_taker=None if oi_engine is None else oi_engine.fee_taker,
+            timestamps=timestamps, equity=equity, ledger=ledger, cta_result=cta_result, carry_result=carry_result, oi_result=oi_result,
+        ),
+        ai_result=None if ai is None else ai.result(start=bars.start, end=bars.end, timestamps=timestamps, equity=equity, ledger=ledger),
+        ai_cap=None if ai is None else ai.cap_stats(),
+    )
+
+
+# --------------------------------------------------------------------------------------
+# 四支柱的归因、相关性与账务自检
+# --------------------------------------------------------------------------------------
+def pillar_series(ledger: pl.DataFrame, pillar: str) -> pl.Series:
+    """某一支柱的累计损益（已实现 − 费用 + 资金费，再加浮动），逐小时，初始净值单位。"""
+    inflow, outflow, floating = QUAD_FLOWS[pillar]
+    net = sum(ledger[column] for column in inflow) - sum(ledger[column] for column in outflow)
+    return net.cum_sum() + ledger[floating]
+
+
+def quad_attribution(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, Any]:
+    """全期损益的四支柱归因（初始净值单位）：各腿的累计损益、占比与来源拆解。
+
+    ``equity_end − E0 = CTA + Carry + OI_Rev + AI``，``attribution_error`` 是这条恒等式逐小时的最大绝对误差。
+    """
+    if ledger.height == 0:
+        return {
+            "total_pnl": 0.0, "attribution_error": 0.0, "funding_net_total": 0.0, "fees_total": 0.0,
+            **{f"{p}_pnl": 0.0 for p in QUAD_PILLARS}, **{f"{p}_share_of_pnl": None for p in QUAD_PILLARS},
+            "cta_sum_realized_pnl": 0.0, "cta_sum_fees": 0.0, "cta_sum_funding_pnl": 0.0, "cta_unrealized_end": 0.0,
+            "carry_sum_basis_pnl": 0.0, "carry_sum_funding_pnl": 0.0, "carry_sum_fees_spot": 0.0, "carry_sum_fees_perp": 0.0,
+            "carry_unrealized_end": 0.0,
+            "oi_sum_realized_pnl": 0.0, "oi_sum_fees": 0.0, "oi_sum_funding_pnl": 0.0, "oi_unrealized_end": 0.0,
+            "ai_sum_realized_pnl": 0.0, "ai_sum_fees": 0.0, "ai_sum_funding_pnl": 0.0, "ai_unrealized_end": 0.0,
+        }
+    pnl = {p: float(pillar_series(ledger, p)[-1]) for p in QUAD_PILLARS}
+    total = float(ledger["equity"][-1]) - initial_equity
+
+    def total_of(*columns: str) -> float:
+        return float(sum(float(ledger[column].sum()) for column in columns))
+
+    def share(value: float) -> float | None:
+        return value / total + 0.0 if total != 0.0 else None  # + 0.0 把 -0.0 归成 0.0
+
+    return {
+        "total_pnl": total,
+        "cta_pnl": pnl["cta"], "carry_pnl": pnl["carry"], "oi_pnl": pnl["oi"], "ai_pnl": pnl["ai"],
+        "cta_share_of_pnl": share(pnl["cta"]), "carry_share_of_pnl": share(pnl["carry"]),
+        "oi_share_of_pnl": share(pnl["oi"]), "ai_share_of_pnl": share(pnl["ai"]),
+        "attribution_error": abs(total - sum(pnl.values())),
+        "cta_sum_realized_pnl": total_of("cta_realized_pnl"), "cta_sum_fees": total_of("cta_fees"), "cta_sum_funding_pnl": total_of("cta_funding_pnl"),
+        "cta_unrealized_end": float(ledger["cta_unrealized"][-1]),
+        "carry_sum_basis_pnl": total_of("carry_realized_pnl"), "carry_sum_funding_pnl": total_of("carry_funding_pnl"),
+        "carry_sum_fees_spot": total_of("carry_fees_spot"), "carry_sum_fees_perp": total_of("carry_fees_perp"),
+        "carry_unrealized_end": float(ledger["carry_unrealized"][-1]),
+        "oi_sum_realized_pnl": total_of("oi_realized_pnl"), "oi_sum_fees": total_of("oi_fees"), "oi_sum_funding_pnl": total_of("oi_funding_pnl"),
+        "oi_unrealized_end": float(ledger["oi_unrealized"][-1]),
+        "ai_sum_realized_pnl": total_of("ai_realized_pnl"), "ai_sum_fees": total_of("ai_fees"), "ai_sum_funding_pnl": total_of("ai_funding_pnl"),
+        "ai_unrealized_end": float(ledger["ai_unrealized"][-1]),
+        "funding_net_total": total_of(*(f"{p}_funding_pnl" for p in QUAD_PILLARS)),
+        "fees_total": total_of("cta_fees", "carry_fees_spot", "carry_fees_perp", "oi_fees", "ai_fees"),
+    }
+
+
+def quad_account_check(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, float]:
+    """账本自检：逐小时资产负债表恒等式 ``equity = USDT_Cash + Spot_MV + Perp_UPnL`` 与四支柱归因恒等式
+    ``equity = E0 + CTA + Carry + OI_Rev + AI`` 的最大绝对误差。"""
+    if ledger.height == 0:
+        return {"max_balance_sheet_error": 0.0, "max_attribution_error": 0.0}
+    balance = (ledger["equity"] - (ledger["usdt_cash"] + ledger["spot_mv"] + ledger["perp_upnl"])).abs().max()
+    total_pnl = sum(pillar_series(ledger, p) for p in QUAD_PILLARS)
+    attribution = (ledger["equity"] - (initial_equity + total_pnl)).abs().max()
+    return {"max_balance_sheet_error": float(balance), "max_attribution_error": float(attribution)}
+
+
+def daily_returns(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame, *, initial_equity: float) -> pl.DataFrame:
+    """四支柱的日收益：``(date, equity, cta_ret, carry_ret, oi_ret, ai_ret)``，各腿当日损益 / 前一日收盘的总权益（首日取初始净值）。"""
+    frame = pl.DataFrame({"timestamp": timestamps, "equity": np.asarray(equity, dtype=float)})
+    for pillar in QUAD_PILLARS:
+        frame = frame.with_columns(pillar_series(ledger, pillar).alias(f"{pillar}_pnl"))
+    if frame.height == 0:
+        return pl.DataFrame(schema={"date": pl.Date, "equity": pl.Float64, **{f"{p}_ret": pl.Float64 for p in QUAD_PILLARS}})
+    days = frame["timestamp"].dt.date()
+    last = (days != days.shift(-1)).fill_null(True)  # 每个 UTC 自然日最后一个小时
+    daily = frame.filter(last).with_columns(days.filter(last).alias("date")).drop("timestamp")
+    prev = daily["equity"].shift(1).fill_null(initial_equity)
+    return daily.select(
+        "date", "equity",
+        *[((daily[f"{p}_pnl"] - daily[f"{p}_pnl"].shift(1).fill_null(0.0)) / prev).alias(f"{p}_ret") for p in QUAD_PILLARS],
+    )
+
+
+def correlation_matrix(daily: pl.DataFrame, pillars: tuple[str, ...] = QUAD_PILLARS) -> dict[str, Any]:
+    """各腿日收益的两两相关系数：``matrix`` 是按 ``pillars`` 排序的方阵（对角线为 1，方差为 0 的腿所在行列记 None），
+    ``pairs`` 是 ``"A|B"`` 键的字典。只取两者都有值的日子。"""
+    columns = {pillar: daily[f"{pillar}_ret"].to_numpy() for pillar in pillars}
+    pairs: dict[str, float | None] = {
+        f"{a}|{b}": tp._pearson(columns[a], columns[b]) for i, a in enumerate(pillars) for b in pillars[i + 1 :]
+    }
+
+    def cell(a: str, b: str) -> float | None:
+        if a == b:
+            return 1.0 if np.isfinite(columns[a]).any() and np.nanvar(columns[a]) > 0.0 else None
+        return pairs[f"{a}|{b}"] if pillars.index(a) < pillars.index(b) else pairs[f"{b}|{a}"]
+
+    return {
+        "labels": [QUAD_LABELS[p] for p in pillars], "matrix": [[cell(a, b) for b in pillars] for a in pillars],
+        "pairs": pairs, "n_days": int(daily.height),
+    }
+
+
+def pillar_correlation(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, Any]:
+    """各腿日收益的相关系数矩阵（全样本与分年度），另报四腿同日都亏损的日子占比（窗口内没有盈亏的腿，相关系数记 None）。"""
+    daily = daily_returns(timestamps, equity, ledger, initial_equity=initial_equity)
+    if daily.height == 0:
+        return {
+            "labels": [QUAD_LABELS[p] for p in QUAD_PILLARS], "matrix": None, "pairs": {}, "n_days": 0, "all_negative_share": None,
+            "rule_negative_share": None, "by_year": [],
+        }
+    by_year = []
+    for (year,), part in daily.with_columns(_year=pl.col("date").dt.year()).group_by("_year", maintain_order=True):
+        block = correlation_matrix(part.drop("_year"))
+        by_year.append({"year": int(year), "n_days": int(part.height), "matrix": block["matrix"], "pairs": block["pairs"]})
+    negative = np.column_stack([(daily[f"{p}_ret"].to_numpy() < 0.0) for p in QUAD_PILLARS])
+    return {
+        **correlation_matrix(daily), "all_negative_share": float(np.mean(negative.all(axis=1))) if len(QUAD_PILLARS) else None,
+        # 规则三腿同日都亏损的日子占比（不挂 AI 腿时 AI 腿没有盈亏，四腿口径恒为 0，报告改读这一项）
+        "rule_negative_share": float(np.mean(negative[:, : len(tp.PILLARS)].all(axis=1))), "by_year": by_year,
+    }
+
+
+def yearly_table(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame, *, initial_equity: float) -> list[dict[str, Any]]:
+    """分年度：净值倍数 + 四条腿各自的贡献（各腿当年损益 / 年初总权益，四者之和 = 倍数 − 1）+ 当年的相关系数矩阵。"""
+    dates, nav = cm.daily_equity(timestamps, equity)
+    labels = {row["year"]: row for row in cm.yearly_multiples(dates, nav, initial_equity=initial_equity)}
+    by_year = {row["year"]: row for row in pillar_correlation(timestamps, equity, ledger, initial_equity=initial_equity)["by_year"]}
+    keys = tuple(f"{p}_contribution" for p in QUAD_PILLARS)
+    frame = pl.DataFrame({"date": timestamps.dt.date(), "equity": ledger["equity"]})
+    for pillar, key in zip(QUAD_PILLARS, keys, strict=True):
+        frame = frame.with_columns(pillar_series(ledger, pillar).alias(key))
+    if frame.height == 0:
+        return []
+    days = frame["date"]
+    daily = frame.filter((days != days.shift(-1)).fill_null(True))
+    rows: list[dict[str, Any]] = []
+    start_equity, start = initial_equity, dict.fromkeys(keys, 0.0)
+    for (year,), part in daily.with_columns(_year=pl.col("date").dt.year()).group_by("_year", maintain_order=True):
+        end_equity, end = float(part["equity"][-1]), {key: float(part[key][-1]) for key in keys}
+        base = labels.get(int(year), {})
+        rows.append({
+            "period": base.get("period", str(year)), "year": int(year), "n_days": base.get("n_days"), "nav": end_equity / start_equity,
+            **{key: (end[key] - start[key]) / start_equity for key in keys}, "start_date": part["date"][0].isoformat(),
+            "end_date": part["date"][-1].isoformat(), "correlation": by_year.get(int(year), {}),
+        })
+        start_equity, start = end_equity, end
+    return rows
+
+
+def pillar_risks(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, Any]:
+    """各腿自身的年化波动与波动贡献占比：``r_p`` = 该腿当日损益 / 前一日收盘总权益，``ann_vol`` 是它的样本标准差 × √365，
+    ``vol_contribution = cov(r_p, r_total) / var(r_total)``（``r_total`` 是账户日收益），四腿之和为 1。"""
+    out: dict[str, Any] = {"n_days": 0, **{p: {"ann_vol": None, "vol_contribution": None} for p in QUAD_PILLARS}}
+    daily = daily_returns(timestamps, equity, ledger, initial_equity=initial_equity)
+    if not daily.height:
+        return out
+    total = daily["equity"].to_numpy()
+    r_total = total / np.r_[initial_equity, total[:-1]] - 1.0
+    variance = float(np.var(r_total))
+    out["n_days"] = int(daily.height)
+    for pillar in QUAD_PILLARS:
+        returns = daily[f"{pillar}_ret"].to_numpy()
+        finite = returns[np.isfinite(returns)]
+        out[pillar] = {
+            "ann_vol": float(np.std(finite, ddof=1)) * math.sqrt(tp.VOL_ANNUALIZATION_DAYS) if finite.size > 1 else None,
+            "vol_contribution": (
+                float(np.mean((returns - returns.mean()) * (r_total - r_total.mean())) / variance)
+                if finite.size == returns.size and variance > 0.0 else None
+            ),
+        }
+    return out
+
+
+__all__ = [
+    "AI", "AI_FLAT_ROW", "AI_LEDGER_COLUMNS", "QUAD_FLOWS", "QUAD_LABELS", "QUAD_LEDGER_SCHEMA", "QUAD_PILLARS", "AiLeg", "CapPlan", "QuadAccount", "QuadResult",
+    "StandaloneAccount", "correlation_matrix", "daily_returns", "pillar_correlation", "pillar_risks", "pillar_series", "quad_account_check",
+    "quad_attribution", "run_quad", "yearly_table",
+]
