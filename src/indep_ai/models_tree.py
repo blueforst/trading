@@ -109,9 +109,13 @@ def fit_predict_ridge(
 
 def fit_predict_lgbm(
     tab: np.ndarray, y: np.ndarray, fit: np.ndarray, val: np.ndarray, test: np.ndarray, params: LgbmParams, seed: int,
-    *, label_clip: float,
+    *, label_clip: float, return_model: bool = False,
 ) -> FoldFit:
-    """B2：LightGBM Huber 目标 + 验证段早停（最佳迭代数用于预测）。"""
+    """B2：LightGBM Huber 目标 + 验证段早停（最佳迭代数用于预测）。
+
+    ``return_model`` 为真时把拟合后的模型一并返回（``FoldFit.model``；阶段十三的前瞻模拟盘冻结权重与特征重要性用），
+    训练与预测本身一个比特都不变；缺省仍返回 ``None``，与阶段九的汇总结构相同。
+    """
     from lightgbm import LGBMRegressor, early_stopping, log_evaluation
 
     started = time.perf_counter()
@@ -134,14 +138,14 @@ def fit_predict_lgbm(
         "n_fit": int(fit.size), "n_val": int(val.size), "n_test": int(test.size), "seed": seed,
         "val_loss": huber_loss(validation, _clip_target(y, val, label_clip), 0.05), "seconds": time.perf_counter() - started,
     }
-    return FoldFit(pred_test=prediction, info=info)
+    return FoldFit(pred_test=prediction, info=info, model=model if return_model else None)
 
 
 def fit_predict_catboost(
     tab: np.ndarray, y: np.ndarray, fit: np.ndarray, val: np.ndarray, test: np.ndarray, params: CatBoostParams, seed: int,
-    *, label_clip: float,
+    *, label_clip: float, return_model: bool = False,
 ) -> FoldFit:
-    """B3：CatBoost Huber 损失 + 验证段早停（自动回到最优迭代）。"""
+    """B3：CatBoost Huber 损失 + 验证段早停（自动回到最优迭代）。``return_model`` 的含义与 :func:`fit_predict_lgbm` 相同。"""
     from catboost import CatBoostRegressor
 
     started = time.perf_counter()
@@ -159,7 +163,7 @@ def fit_predict_catboost(
         "n_fit": int(fit.size), "n_val": int(val.size), "n_test": int(test.size), "seed": seed,
         "val_loss": huber_loss(validation, _clip_target(y, val, label_clip), 0.05), "seconds": time.perf_counter() - started,
     }
-    return FoldFit(pred_test=prediction, info=info)
+    return FoldFit(pred_test=prediction, info=info, model=model if return_model else None)
 
 
 __all__ = [

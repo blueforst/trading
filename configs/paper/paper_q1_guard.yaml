@@ -1,0 +1,39 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十三-B：Q1_GUARD 只读前瞻模拟盘运行器的运行参数
+# 规格书：docs/PHASE13B_PAPER_RUNNER_SPEC.md。策略与风控常数不在这里：全部来自 base_config 指向的联合配置
+# （configs/joint/p12b_quad_q1_guard.yaml，本运行器不改其中任何一项）；本文件只描述运行器自己的路径、窗口、接口与告警阈值。
+#
+# 运行（每一步都只读 Binance 公共行情接口，零私钥、零下单）：
+#   uv run python scripts/run_paper_q1_guard.py --freeze-models                 # 只做一次：冻结 A3 的 9 个种子
+#   uv run python scripts/run_paper_q1_guard.py --catchup-from 2026-12-01      # 首次：从前瞻起点补齐整个窗口（--proxy 见下）
+#   uv run python scripts/run_paper_q1_guard.py --once --live-bookticker       # 之后：每小时跑一次（--proxy http://127.0.0.1:7897）
+#   uv run python scripts/run_paper_q1_guard.py --smoke-test                   # 离线冒烟：合成行情，零外网请求
+# ==============================================================================
+
+run:
+  name: paper_q1_guard
+  base_config: configs/joint/p12b_quad_q1_guard.yaml  # 策略与 AI 线常数的唯一来源（模拟盘不修改其中任何一项）
+  home: outputs/paper_q1_guard                        # 行情缓存 / 冻结模型 / 盘口快照 / 哈希链日志，不入库
+  reports_dir: reports/paper                           # 入库汇总：q1_guard_status.md / q1_guard_catchup_summary.json
+  data_ext: data_ext                                   # 预热行情的只读来源（经联合层的只读适配器导出，只读到前瞻起点前一小时）
+
+paper:
+  warmup_start: "2026-01-01 00:00:00"                  # 预热起点：满足各腿指标与 180 天上市门槛
+  forward_start: "2026-12-01 00:00:00"                 # 前瞻起点 = 实盘前瞻封存起点（代码里断言不早于 FORWARD_SEALED_FROM）
+  initial_equity_usd: 10000                           # 每条虚拟账本的初始权益（引擎仍按初始净值 1.0 记账，展示时放大）
+  rest:                                               # Binance 公共只读 REST
+    proxy: null                                       # 本机代理；直连超时时经命令行 --proxy 传入（不把本机地址写进配置）
+    timeout_sec: 20
+    retries: 5
+    max_workers: 4                                    # 同一数据源并发不超过 4
+    data_rate_per_sec: 2.5                            # /futures/data/* 一组的限速
+    default_rate_per_sec: 8.0
+  candidates:                                         # 前瞻同步的候选标的（每个月初在月初之前的历史上定）
+    min_adv_usd: 20000000
+    top_n: 80
+    listing_slack_bars: 1440                          # 上市门槛比各腿的 4320 根放宽 1440 根（60 天内将达到 180 天）
+  alerts:
+    max_leverage: 2.2                                 # 盘后永续名义杠杆告警线
+    min_margin_ratio: 0.35                            # 保证金率告警线
+    max_gap_hours: 2                                  # 行情连续缺口 / 数据滞后告警线（小时）
+    max_clock_skew_sec: 120                           # 本机时钟与交易所时钟偏差告警线（秒）
