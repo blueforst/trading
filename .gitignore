@@ -2,10 +2,12 @@
 # 注意：必须锚定到仓库根（前导 /），否则会误忽略 src/data/
 # reports/ 不在此列：那里只存运行汇总（summary.* / config_snapshot.yaml / panel_health.*），随代码入库，见 AGENTS.md 第 4、5 节
 /data/
+/data_ext/
 /outputs/
 /logs/
 *.parquet
 *.csv
+*.zip
 *.pkl
 *.pickle
 *.pt

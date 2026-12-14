@@ -25,6 +25,7 @@ configs/
   base.yaml            共享数据底座配置（面板 + 宏观日线），各分支共用
   spot.yaml            现货数据底座配置（候选主流币的 Binance Spot 1H 归档与 data/spot_panel/）
   metrics.yaml         metrics 数据底座配置（候选成熟币的 Binance Vision 永续 5 分钟 metrics 日度归档与 data/metrics_panel/）
+  data_ext.yaml        数据扩展底座配置（全市场 Binance 归档 / REST 下载的资源上限、时间范围与落盘目录 data_ext/；不含任何策略参数）
   cta/                 分支一：纯规则 CTA 的锁定配置（Stage 1：p4_cta_long_short / long_only / ls_fguard；Stage 2：p4s2_cta_r1_slow / r2_micro / r3_partial_tp，以及只供分支二取候选池的 p4_cta_ls_fguard_fulltrain；阶段五：p5_cta_c1_mature_r2 / p5_cta_c2_continuous；阶段七：p7_cta_c3_asym_short；阶段八：p8_cta_s0_spot_matched / p8_cta_s1_spot_confirm）
   meta_ai/             分支二：AI 分支锁定配置（p4s2_ai_a1_filter / p4s2_ai_a2_sizing，同时声明回放用的 CTA 参数）
   carry/               支柱 B：期现套利锁定配置（阶段五 p5_carry_y1_baseline；阶段七 p7_carry_y2_broad 宽池低门槛高滞回）
@@ -35,6 +36,7 @@ configs/
 src/
   config.py            共享配置加载
   data/                共享数据底座：数据接入（ingest）、面板构建（panel_builder）、宏观日线（macro）、合成数据（synthetic）
+  data_ext/            数据扩展底座（独立数据工程线）：全市场 Binance Vision 归档与 REST 的下载（discover / vision / http / ingest / rest）、构建（build / funding）、质检与回补（audit / quality / backfill）、报告（report）与只读入口（reader）；只依赖共享底座，不导入也不被任何策略分支或组合层导入
   judge/               锁定裁判层：币池、标签、Purged 切分、组合、回测账本、指标（逻辑不得修改）
   cta/                 分支一：月度币池、4H 信号（含阶段七可选的 BTC 慢速 EMA 体制与阶段八可选的现货 4H 主动买卖失衡）、逐小时账本（离散突破，可按 BTC 体制门控新开空单、可要求现货订单流同向确认；continuous.py 是阶段五的连续预测 + 惰性缓冲带模式）、端到端编排、横向对比（compare.py 管 Stage 1，compare_s2.py 管 Stage 2 双分支）；读 data/spot_panel/ 时自己实现匹配逻辑，不导入 carry
   meta_ai/             分支二：因果前向 2 态高斯 HMM（hmm）、16 个因果特征（features）、Purged Walk-Forward + LightGBM（train）、端到端编排（pipeline）
@@ -48,6 +50,7 @@ scripts/
   build_spot.py        拉取候选主流币 Binance Spot 1H 归档并构建现货面板（可选 --smoke-test 离线冒烟）
   build_metrics.py     拉取候选成熟币 Binance Vision 永续 metrics 日度归档并构建 1H 面板（--ingest 断点续传，--smoke-test 离线冒烟）
   build_macro.py       拉取宏观日线（QQQ / DXY / VIX）并计算防前视对齐的状态
+  data_ext/            数据扩展底座入口：discover.py（列举归档桶、建立全市场标的注册表）、ingest.py（全市场归档断点续传下载）、tail.py（当前月尾巴与资金费率历史走 REST）、build.py（归档 → 按月分区 Parquet 与资金费率结算表）、audit.py（现有 metrics 面板对原始归档的只读审计）、report.py（质检 + REST 回补归档空洞 + 覆盖 / 质量 / 用法三份报告）
   run_phase4_cta.py    纯规则 CTA 入口（支持 --smoke-test、--entry-multipliers、--no-reports；阶段五的 C1 / C2、阶段七的 C3 与阶段八的 S0 / S1 也走这里）
   compare_cta.py       Stage 1 三场 CTA 横向对比
   run_phase4_meta_ai.py  AI Meta-Labeling 入口：候选池 → 训练 → 乘数表 → 调用分支一命令行回放（支持 --smoke-test）
@@ -69,11 +72,12 @@ scripts/
   compare_phase11.py      阶段十一横向对比（R_B2 预测集成 × 资金费过滤 2×2、R_N3 对 R_N2、7 项 AI 有效基线与逐组结论、三项只读诊断，只读入库汇总与本地明细）
   run_phase12a_quad.py    阶段十二-A 联合统一账户入口：T3_ASVOL + A3 的四支柱逐小时联合回放 × 5 档成本 × 3 个集成组 + 双冲击压力重放（支持 --smoke-test；--ai-flat-window 起日/止日 是只读压力重放的 AI 强制空仓窗口）
   compare_phase12a.py     阶段十二-A 横向对比（Gate 3 裁决、配对区块重采样、四腿归因、双冲击压力表、TCN 零重训复活与相关性，只读入库汇总与本地明细）
-tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、期现套利、统一账户账务、连续缓冲带、metrics 数据底座与支柱 C、三支柱账务、对比报告、阶段七风险平价（门控 / 停牌定价 / 独立波动率定仓 / 已入库汇总逐字节回归）、阶段八（P0 体检手算、现货订单流、大盘择时与现货承接、零前视、预登记裁决、已入库汇总逐字节回归）、阶段九（AST 五分支隔离、12 折 Purged 边界与未来扰动、TCN 参数量与因果性、净仓位账本手算、对比与预登记裁决、已入库汇总逐字节回归）、阶段十（默认关闭零回归黄金值、残差标签与 4 个映射开关的手算与未来扰动、--reuse-preds 两道闸、三条预登记裁决与配对区块重采样、已入库汇总逐字节回归）、阶段十一（默认关闭零回归黄金值、资金费过滤的因果与符号、原始预测等权集成、多源 --reuse-preds、规则审计冒烟、对比在伪造入库树上的手算对照与拒绝路径、已入库汇总逐字节回归）、阶段十二-A（Q0 ≡ T3_ASVOL 零回归、四腿账务与独立计费、2.2× 约束、未来扰动、cs_zscore 真值表与因果性、AST 隔离与红线日期、对比在伪造入库树上的手算对照与拒绝路径、已入库汇总逐字节回归）
-reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、carry/<run_id>/、oi_rev/<run_id>/、portfolio/<run_id>/、indep_ai/<run_id>/；横向对比在 cta/phase4_cta_baseline/、cta/phase4_stage2_dual_branch/、portfolio/phase5_dual_pillar/、portfolio/phase6_tri_pillar/、portfolio/phase7_risk_parity/、portfolio/phase8_micro_audit/；P0 深度体检在 portfolio/phase8_p0_audit/；阶段九的纯规则 2×2 在 portfolio/phase9_rule_2x2/、AI 线首轮对照在 indep_ai/phase9_ai_round1/、12 折样本盘点在 indep_ai/phase9_sample_inventory/；阶段十 Round 1.5 的对照与裁决在 indep_ai/phase10_ai_r15/；阶段十一的 T3_ASVOL P0 审计在 portfolio/phase11_t3_asvol_audit/、双路归因的对比与逐组结论在 indep_ai/phase11_dual_audit/；阶段十二-A 的联合账户汇总在 joint/<run_id>/、对比在 joint/phase12a_quad_and_tcn/；health/ 下是面板、现货面板、metrics 面板与宏观数据体检
+tests/                 防泄露闸门、裁判层账务、数据层、CTA 信号与撮合、AI 分支（HMM / 特征 / Walk-Forward / 分支隔离）、期现套利、统一账户账务、连续缓冲带、metrics 数据底座与支柱 C、三支柱账务、对比报告、阶段七风险平价（门控 / 停牌定价 / 独立波动率定仓 / 已入库汇总逐字节回归）、阶段八（P0 体检手算、现货订单流、大盘择时与现货承接、零前视、预登记裁决、已入库汇总逐字节回归）、阶段九（AST 五分支隔离、12 折 Purged 边界与未来扰动、TCN 参数量与因果性、净仓位账本手算、对比与预登记裁决、已入库汇总逐字节回归）、阶段十（默认关闭零回归黄金值、残差标签与 4 个映射开关的手算与未来扰动、--reuse-preds 两道闸、三条预登记裁决与配对区块重采样、已入库汇总逐字节回归）、阶段十一（默认关闭零回归黄金值、资金费过滤的因果与符号、原始预测等权集成、多源 --reuse-preds、规则审计冒烟、对比在伪造入库树上的手算对照与拒绝路径、已入库汇总逐字节回归）、阶段十二-A（Q0 ≡ T3_ASVOL 零回归、四腿账务与独立计费、2.2× 约束、未来扰动、cs_zscore 真值表与因果性、AST 隔离与红线日期、对比在伪造入库树上的手算对照与拒绝路径、已入库汇总逐字节回归、数据扩展底座（只依赖共享底座与锁定区零改动、归档解析、断点续传、资金费率结算表、构建与读取、质检与报告）
+reports/               运行汇总（随代码入库）：cta/<run_id>/、meta_ai/<run_id>/、carry/<run_id>/、oi_rev/<run_id>/、portfolio/<run_id>/、indep_ai/<run_id>/；横向对比在 cta/phase4_cta_baseline/、cta/phase4_stage2_dual_branch/、portfolio/phase5_dual_pillar/、portfolio/phase6_tri_pillar/、portfolio/phase7_risk_parity/、portfolio/phase8_micro_audit/；P0 深度体检在 portfolio/phase8_p0_audit/；阶段九的纯规则 2×2 在 portfolio/phase9_rule_2x2/、AI 线首轮对照在 indep_ai/phase9_ai_round1/、12 折样本盘点在 indep_ai/phase9_sample_inventory/；阶段十 Round 1.5 的对照与裁决在 indep_ai/phase10_ai_r15/；阶段十一的 T3_ASVOL P0 审计在 portfolio/phase11_t3_asvol_audit/、双路归因的对比与逐组结论在 indep_ai/phase11_dual_audit/；阶段十二-A 的联合账户汇总在 joint/<run_id>/、对比在 joint/phase12a_quad_and_tcn/；health/ 下是面板、现货面板、metrics 面板与宏观数据体检；数据扩展底座的覆盖 / 质量 / 用法报告在 data_ext/
 archive/route_a_xs/    路线 A 只读归档：完整日志、旧规格书与任务书、两份最终对比矩阵
 docs/                  现行规格书与任务书
 data/ outputs/         本地数据与实验明细（不入库）
+data_ext/              数据扩展底座的落盘目录（全市场原始归档与清洗后 Parquet，不入库；不改写 data/ 下的任何面板）
 ```
 
 ## 环境初始化
@@ -95,9 +99,16 @@ uv run python scripts/build_metrics.py --ingest                # 阶段六：拉
 uv run python scripts/build_metrics.py                         # 只用本地已有归档重建 metrics 面板与体检汇总
 uv run --extra macro python scripts/build_macro.py --proxy http://127.0.0.1:7897   # 拉取宏观日线；Yahoo 直连不通时走本机代理
 uv run --extra macro python scripts/build_macro.py --rebuild-only                   # 不联网：只用已落盘的日线重算状态与体检
+# 数据扩展底座（独立数据工程线）：全市场（含已下架）数据落盘到 data_ext/，不接入任何策略分支，也不改写 data/ 下的面板
+uv run --extra ingest python scripts/data_ext/discover.py --proxy http://127.0.0.1:7897  # 列举归档桶，建立全市场标的注册表与归档清单（只发列举请求）
+uv run --extra ingest python scripts/data_ext/ingest.py --proxy http://127.0.0.1:7897    # 归档断点续传下载（--root 指定落盘根目录；直连不通时加 --proxy）；每次都会报出「下载之后又被 Binance 重写」的归档数，--refresh-updated 才更新，--verify 给老状态库补记内容身份
+uv run --extra ingest python scripts/data_ext/tail.py --proxy http://127.0.0.1:7897      # 当前月未入归档的尾巴与资金费率历史走官方 REST
+uv run --extra ingest python scripts/data_ext/build.py                                  # 归档 → 按月分区 Parquet 与原始资金费率结算表（默认只构建有新下载的分区）
+uv run --extra ingest python scripts/data_ext/audit.py --main-repo-root .                # 现有 metrics 1H 面板对主仓库原始归档的只读审计（任务 1，约 10 分钟）
+uv run --extra ingest python scripts/data_ext/report.py --proxy http://127.0.0.1:7897    # 质检 + REST 回补归档空洞 + 覆盖 / 质量 / 用法三份报告（汇总入库在 reports/data_ext/；--no-backfill 完全不联网）
 ```
 
-数据配方（下载起始日、合约类型、宏观对齐口径）只在 `configs/base.yaml` 声明。体检汇总入库在 `reports/health/`，明细在 `outputs/`（不入库）。
+数据配方（下载起始日、合约类型、宏观对齐口径）只在 `configs/base.yaml` 声明。体检汇总入库在 `reports/health/`，明细在 `outputs/`（不入库）。数据扩展底座的采集范围与资源上限只在 `configs/data_ext.yaml` 声明，三份报告在 `reports/data_ext/`（每个数据集的状态只取六种口径之一，接口可访问不等于已下载）；它不接入任何策略分支，策略分支要用须先经研发团队决定并入共享底座。Binance 会事后重写历史归档（2026-12 实测：一批 metrics 日度归档在下载 40 分钟后被重写，取值与标签的对应关系都变了）：data_ext 落盘的是下载当时的版本，`ingest.py` 每次都会报出「本地下载之后又被重写」的归档数并默认不换版本，`--refresh-updated` 才换成桶里的新版本（会改变历史取值，先经研发团队确认）。
 
 ## Phase 4 CTA：运行与对比
 

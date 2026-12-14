@@ -81,11 +81,18 @@ uv run python scripts/run_phase12a_quad.py --config configs/joint/p12a_quad_q0_r
 uv run python scripts/run_phase12a_quad.py --config configs/joint/p12a_quad_q1_ai06.yaml --run-id p12a_quad_q1_ai06 --ai-flat-window 起日/止日   # Q1（AI 腿 0.60×，约 6.5 分钟）；Q2 同理（configs/joint/p12a_quad_q2_ai10.yaml，约 6.7 分钟）；强制空仓窗口只来自命令行
 uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p12a_ai_n2_fund.yaml --reuse-preds outputs/p10_ai_r_n2_tcn100k --flat-window-replay 起日/止日   # 阶段十二-A N2_F（零重训，约 2 分钟）；N2_ZF 同理（configs/indep_ai/p12a_ai_n2_zscore_fund.yaml，约 1.5 分钟）
 uv run python scripts/compare_phase12a.py --gate-1 passed --gate-1-note "uv run pytest -q → <测试数> passed"   # 阶段十二-A：Gate 3 裁决 + 配对区块重采样 + 四腿归因 + 双冲击压力表 + TCN 零重训复活与相关性（只读入库汇总）
+uv run --extra ingest python scripts/data_ext/discover.py --proxy http://127.0.0.1:7897 --through-yesterday   # 数据扩展底座：列举 Binance 归档桶，建立全市场标的注册表（含已下架）与归档清单
+uv run --extra ingest python scripts/data_ext/ingest.py --proxy http://127.0.0.1:7897 --through-yesterday      # 全市场归档断点续传下载到 data_ext/（metrics 日度归档 587,152 个，本机约 7.0 小时）
+uv run --extra ingest python scripts/data_ext/tail.py --proxy http://127.0.0.1:7897                          # 当月未入归档的尾巴与资金费率全历史走 REST（约 41 分钟）
+uv run --extra ingest python scripts/data_ext/build.py --through-yesterday                                  # 归档 → 按月分区 Parquet 与原始资金费率结算表
+uv run --extra ingest python scripts/data_ext/audit.py --main-repo-root .                                   # 现有 metrics 1H 面板对主仓库原始归档的只读审计（任务 1）
+uv run --extra ingest python scripts/data_ext/report.py --proxy http://127.0.0.1:7897 --through-yesterday    # 质检 + REST 回补归档空洞 + 覆盖 / 质量 / 用法三份报告（约 16 分钟；汇总入库在 reports/data_ext/）
 ```
 
 - 产物位置：全部明细在 `outputs/<run_id>/`（不入库）；**运行汇总**在 `reports/cta/<run_id>/`（纯规则分支）、`reports/meta_ai/<run_id>/`（AI 分支）、`reports/carry/<run_id>/`（期现套利）、`reports/oi_rev/<run_id>/`（OI 反转单支柱）与 `reports/portfolio/<run_id>/`（统一账户组合）与 `reports/indep_ai/<run_id>/`（独立 AI 线，阶段九 ~ 阶段十一），随代码入库；横向对比在 `reports/cta/phase4_cta_baseline/`（Stage 1）、`reports/cta/phase4_stage2_dual_branch/`（Stage 2）、`reports/portfolio/phase5_dual_pillar/`（阶段五）、`reports/portfolio/phase6_tri_pillar/`（阶段六）与 `reports/portfolio/phase7_risk_parity/`（阶段七）、`reports/portfolio/phase8_p0_audit/`（阶段八 P0 体检）与 `reports/portfolio/phase8_micro_audit/`（阶段八对比与预登记裁决）、`reports/portfolio/phase9_rule_2x2/`（阶段九 Part A 的 2×2 归因）、`reports/indep_ai/phase9_ai_round1/`（阶段九六组 AI 模型对照与预登记裁决）、`reports/indep_ai/phase10_ai_r15/`（阶段十映射修复 + 残差标签对照与预登记裁决）、`reports/portfolio/phase11_t3_asvol_audit/`（阶段十一的 `T3_ASVOL` P0 深度审计）与 `reports/indep_ai/phase11_dual_audit/`（阶段十一双路归因：2×2、`R_N3` 配对、7 项基线与逐组结论）、`reports/joint/<run_id>/`（联合统一账户层，阶段十二-A）与 `reports/joint/phase12a_quad_and_tcn/`（阶段十二-A 的 Gate 3 裁决、四腿归因、双冲击压力表与 TCN 零重训复活）；阶段九的样本盘点在 `reports/indep_ai/phase9_sample_inventory/`；面板、现货面板、metrics 面板与宏观数据的体检汇总在 `reports/health/`（规则见 `AGENTS.md` 第 4、5 节）。
 - 不带 `--run-id` 时，输出目录名是 `<run_name>_<UTC 时间>`；入库的汇总对应上面带 `--run-id` 的命令。
 - 阶段九的独立 AI 线需要可选依赖组 `indep_ai`（`uv sync --extra indep_ai`：`torch` 的 CUDA 轮子 + `catboost`，都只在函数内惰性导入）；TCN 有 CUDA 时用本地 GPU、没有时自动用 CPU。
+- 数据扩展底座（`src/data_ext/`，独立数据工程线，分支 `feat/data-ext`）不接入任何策略分支，也不改写 `data/` 下的任何面板：数据落盘到 `data_ext/`（不入库），三份报告在 `reports/data_ext/`；环境与主仓库的数据构建相同（`uv sync --extra ingest`，不需要 torch），同一数据源并发下载 ≤ 4、转换线程 ≤ 4。在非 `E:\E_workspace\trading` 的检出路径（如 worktree）里跑全量测试时，既有的 30 个「已入库汇总逐字节复现」用例会因快照里嵌着检出目录的绝对路径而失败（未改动的 `main` 在同级 worktree 里同样如此），不是回归。
 
 ## 2. 里程碑状态
 
@@ -103,8 +110,86 @@ uv run python scripts/compare_phase12a.py --gate-1 passed --gate-1-note "uv run 
 | 阶段十（独立 AI 线 Round 1.5） | 交易映射修复（Group M：M_B1 / M_B2 / M_B3 / M_N2）+ 横截面残差标签对照（Group R：R_B2 / R_B3 / R_N2）与预登记裁决；5 个默认关闭的开关与 `--reuse-preds` | 已跑完（2026-12-13）；Gate 1 通过（902 passed）；映射修复未完全有效（波动 / 杠杆 / 回撤 / Beta 都达标，但 `M_N2` 中位净夏普 -0.47 未转正、`M_B3` 由 0.64 降到 0.09）；Round 1.5 有效基线不成立（0 / 7 场，最接近的 `R_B2` 0.48 只差夏普一项）；残差标签三对的净夏普差点估计为正（+0.23 / +0.24 / +0.73）但 90% 区间都含 0；等待研发团队裁决方向与 14 条口径 |
 | 阶段十一（P0 审计 + 双路归因） | `T3_ASVOL` P0 深度审计（OI 事件屏蔽的完整统一账户重放、CTA / Carry 利润来源）+ 独立 AI 线双路归因（`R_B2` 预测集成 × 资金费过滤 2×2：`A0` ~ `A3`；`R_N3` 对 `R_N2`）；2 个默认关闭的开关与三项只读诊断 | 已跑完（2026-12-13）；Gate 1 通过（965 passed）；`T3_ASVOL` 去掉自身前 3 大 OI 事件后净夏普 1.26 → 0.97（前 1 / 2 大：1.15 / 1.05），没有跌破研究警戒参考；7 项 AI 有效基线成立（3 / 6 组：`A1` / `A2` / `A3` 继续；`A0` / `R_N2` / `R_N3` 只差夏普一项、证据不足）；`R_N3` 不保留；AI 的收益高度集中在少数冲击日；等待研发团队裁决方向与 15 条口径 |
 | 阶段十二-A（联合统一账户 + TCN 零重训复活） | 顶层编排包 `src/joint/`：`T3_ASVOL` + `A3` 的四支柱统一账户逐小时联合回放（`Q0` / `Q1` / `Q2`，Gate 3）+ 独立 AI 线默认关闭的 `trading.signal_mode: cs_zscore` 与 `R_N2` 零重训复活检验（`N2_F` / `N2_ZF`） | 已跑完（2026-12-14）；Gate 1 通过（1023 passed）；`Q0` 与 `T3_ASVOL` 逐小时逐位一致；Gate 3 按跨集成组中位数通过（`Q1` 净夏普 1.55、回撤 -11.25%；`Q2` 1.65、-10.07%），但自身没过的集成组 `Q1` 是 g1、`Q2` 是 g1，相对 `T3_ASVOL` 的配对区间都含 0；TCN 零重训复活不成立（`N2_F` / `N2_ZF` 各 6 / 7，净夏普 0.19 / 0.17）；等待研发团队裁决前向验证与盲测名单、15 条口径 |
+| 数据扩展底座 Batch 1（独立数据工程线，分支 `feat/data-ext`） | 全市场 Binance 归档 + 官方 REST：永续 / 现货 1H 成交 K 线、标记价格 / 溢价指数 / 指数价格 1H、原始资金费率结算表、5 分钟 metrics；现有 `metrics_panel` 对原始归档的审计；质检 + REST 回补 + 覆盖 / 质量 / 用法报告；只读入口 `src/data_ext/reader.py` | 已落盘并质检（2026-12-14）：7 个数据集全部「已完整下载并验证」，合计 18.93 GiB；现有 `metrics_panel` 由主仓库原始归档逐键逐列复现，但 data_ext 自有归档聚合后有 36,812 行（0.71%）与它不同——Binance 在主仓库下载后重写了 1,793 个日度归档；现有面板 `funding_rate` 列另有 723 个非零结算被漏记。两项都等待研发团队确认口径；不接入任何策略分支，等待验收 |
 
 ## 3. 收工记录
+
+### 2026-12-14 — 数据扩展底座 Batch 1（独立数据工程线 `data_ext`：Binance 全市场归档 + 官方 REST，任务 1 ~ 4）
+
+- 背景与依据：按任务书以**独立数据工程 Agent** 的身份扩展数据底座——0 元预算，只用合法公开免费接口与官方归档，实际下载、清洗、质检并落盘（不是报告或空脚本）；与研究 Agent 并行但完全隔离，代码只在分支 `feat/data-ext` 的 worktree 里开发。新增文件一律在 `src/data_ext/`、`scripts/data_ext/`、`tests/test_data_ext_*.py` 与 `configs/data_ext.yaml`；**锁定的共享底座（`src/data/`、`src/judge/`、`configs/base.yaml`、`tests/test_anti_leakage.py`）与所有策略 / 模型 / 回测 / 报告文件一行未改**，主仓库现有的 `data/panel/`、`data/spot_panel/`、`data/metrics_panel/` 只读参照、没有写入任何字节（AST 隔离测试与「锁定区相对 `main` 分叉点零改动」测试双向锁定）。全部新增数据落盘在主仓库 `data_ext/binance/<dataset>/`（不入库，`.gitignore` 与主仓库 `.git/info/exclude` 都已忽略），时间一律 UTC。Batch 2（Deribit DVOL / DefiLlama、OKX → Bybit 跨交易所 1H、Binance 5 分钟 K 线）按任务书留待 Batch 1 验收之后。
+- 完成内容：
+  1. **采集底座**：标的注册表（含已下架 / 更名后留档的合约，防幸存者偏差）、归档桶列举、断点续传下载（zip CRC + 字节数 + ETag MD5 + 抽样 sha256 四层校验，同一数据源并发 ≤ 4、统一限流与指数退避）、SQLite 状态库、原子落盘、磁盘剩余低于 100 GB 或 20% 自动暂停；代理只经 `--proxy` 传入。
+  2. **任务 2 · 永续与现货 1H 成交 K 线**：`um_klines_1h` 682 个标的、22,675 个月度归档；`spot_klines_1h` 477 个标的、21,749 个归档（另有 701 个 2020 年以前的月份在窗口外未下载）；当月尾巴走 REST 快照。上线时间 = 首根 K 线、最后有效时间 = 最后一根有成交的 K 线，逐标的记在 `symbol_lifecycle.parquet`。
+  3. **任务 3 · 标记价格 / 溢价指数 / 指数价格 1H**：`um_mark_price_1h` 683、`um_premium_index_1h` 682、`um_index_price_1h` 683 个标的；归档空洞逐段向 REST 定点回补、单独落盘并标注 `source = 'rest_backfill'`；四个永续价格序列按 `(symbol, open_time)` 的对齐情况成表。
+  4. **任务 4 · 原始资金费率结算表**：683 个合约、2,879,974 条逐笔结算（毫秒级 `calc_time`、实际结算费率、REST 给出的结算时刻标记价 2,378,326 条）；结算周期逐段反推（不假设 8 小时），漏结算 / 离整点 / 公布值不符等逐条标注。
+  5. **任务 1 · 现有 `data/metrics_panel` 审计 + 原始粒度落盘**：按锁定聚合规则从原始 5 分钟归档重算 1H 面板并与现有面板逐键逐列比对；另把全市场 5 分钟 metrics 原始行落盘（`metrics_5m`，680 个标的、164,294,505 行，2020-09-01 ~ 2026-12-12；分区按标签所在月存放）。
+  6. **质检、回补与报告**：`scripts/data_ext/report.py` 一条命令完成质检 → 归档空洞的 REST 回补 → 三份入库报告（`reports/data_ext/DATA_COVERAGE_REPORT.md`、`DATA_QUALITY_REPORT.md`、`USAGE_FOR_RESEARCH_AGENT.md` 与两份 JSON）；只读入口 `src/data_ext/reader.py`（`klines` / `funding` / `metrics_5m` / `metrics_hourly`，默认最多 4 线程、8 GB）。
+  7. **归档更新检测**：状态库给每个归档记下内容身份（桶 ETag 的 MD5），`ingest.py` 每次运行都报出「本地下载之后又被 Binance 重写」的归档数、默认不换版本（已落盘的数据保持可复现）；`ingest.py --verify` 读本地文件补记身份（本轮已对 719,163 个归档全量核对：与桶里的 ETag 全部一致、下载之后被重写 0 个），`--refresh-updated` 才换成桶里的新版本。
+- 落盘与状态（每个数据集的状态只取六种口径之一；「已完整下载并验证」= 窗口内列出的归档全部落盘、四层校验通过、构建与质检 0 失败）：
+
+| 数据集 | 内容 | 状态 | 标的数 | 时间范围（UTC） | 记录数 | 缺口（回补前 → 后） | 磁盘 |
+| :--- | :--- | :--- | ---: | :--- | ---: | :--- | ---: |
+| `um_klines_1h` | USDT 永续 1H 成交 K 线 | 已完整下载并验证 | 682 | 2020-01-01 00:00 ~ 2026-12-13 23:00 | 16,495,734 | 7,883 → 2,195 小时（回补前占 0.0478%） | 1.50 GiB |
+| `spot_klines_1h` | 对应现货 1H 成交 K 线 | 已完整下载并验证 | 477 | 2020-01-01 00:00 ~ 2026-12-13 23:00 | 15,809,788 | 21,365 → 21,365 小时（回补前占 0.1350%） | 1.51 GiB |
+| `um_mark_price_1h` | USDT 永续 1H 标记价格 K 线 | 已完整下载并验证 | 683 | 2020-01-01 00:00 ~ 2026-12-13 23:00 | 16,678,757 | 50,928 → 408 小时（回补前占 0.3044%） | 0.97 GiB |
+| `um_premium_index_1h` | USDT 永续 1H 溢价指数 OHLC | 已完整下载并验证 | 682 | 2020-01-01 00:00 ~ 2026-12-13 23:00 | 15,340,427 | 80,838 → 29,742 小时（回补前占 0.5242%） | 0.82 GiB |
+| `um_index_price_1h` | USDT 永续 1H 指数价格 OHLC | 已完整下载并验证 | 683 | 2020-01-01 00:00 ~ 2026-12-13 23:00 | 15,994,394 | 37,717 → 6,565 小时（回补前占 0.2353%） | 1.01 GiB |
+| `um_funding_rate` | USDT 永续资金费率原始结算表 | 已完整下载并验证 | 683 | 2020-01-01 00:00 ~ 2026-12-14 00:00 | 2,879,974 | — | 0.44 GiB |
+| `metrics_5m` | USDT 永续 5 分钟 metrics（原始粒度） | 已完整下载并验证 | 680 | 2020-09-01 00:00 ~ 2026-12-12 23:55 | 164,294,505 | 10,261,084 个 5 分钟槽位（5.8809%） | 12.68 GiB |
+
+  合计磁盘 18.93 GiB；窗口内归档共 719,163 个，全部落盘（失败 0、桶里列出但取不到 0），其中 14,886 个另做了 sha256 抽样核对；全部 719,163 个归档事后又按内容逐个与桶里的 ETag 核对过，一致。
+- 测试：`uv run pytest -q`（worktree，`uv sync --extra ingest --locked`，不装 torch）→ **30 failed, 1030 passed, 22 skipped, 62 warnings in 552.94s (0:09:12)**；`uvx ruff check --select F,E9,B` → `src/data_ext/`、`scripts/data_ext/` 与全部测试 0 问题（仓库基线的 6 条 B905 仍只在锁定的 `src/judge/`）。**30 个失败是既有的「已入库汇总 / 黄金摘要逐字节复现」用例，与本分支无关**：它们比对的是嵌着检出目录绝对路径的快照，只有检出在 `E:\E_workspace\trading` 时才通过；在另一个同级 worktree 里对**未改动的 `main`（`a48f81a`）**跑同一条命令得到完全相同的 30 个失败（30 failed, 914 passed, 22 skipped, 62 warnings in 567.00s (0:09:27)），失败集逐项相同、本分支没有任何独有失败；本分支新增的 116 个测试全部通过。本分支相对 `main` 的改动只在 `src/data_ext/`、`scripts/data_ext/`、`configs/data_ext.yaml`、`tests/test_data_ext_*.py`、`reports/data_ext/`、`.gitignore` 与三份文档，这 30 个用例不读其中任何文件——合回 `main`（规范检出路径）后它们照旧通过。
+- 质量结论（全部只统计、不修改、不补行；逐标的明细表在 `data_ext/binance/_manifest/quality/`）：
+  1. **完整性**：五个 K 线类数据集全部行都在整点网格上、OHLC 全部合法、没有空价格；逐标的缺口合计与逐小时「在市但无行」合计在每个数据集上都相等（质检时断言）。
+  2. **归档空洞与 REST 回补**：永续成交价 7,883 → 2,195 小时（REST 取回 5,688）、标记价格 50,928 → 408（取回 50,520）、溢价指数 80,838 → 29,742（取回 51,096）、指数价格 37,717 → 6,565（取回 31,152）。缺口两端相邻 K 线上 REST 与归档逐列一致（11,388 / 11,388）；回补行里非整点 0、OHLC 不合法 0、重复键 0、与归档同一根而丢弃 0。**现货的 21,365 小时缺口 REST 也没有数据**（2,059 段全部取不到）：其中 4,670 小时是流动性差的小时没有成交、16,695 小时是停牌 / 下架（最长的一段是 FTT/USDT 7,467 小时）与全市场故障；另行独立抽查 27 段，REST 同样没有这些 K 线。
+  3. **已下架合约的冻结占位行**：下架后归档仍按小时发布「价格不变、成交量为 0」的行，可持续数年（BTCST/USDT:USDT 46,486 小时、SC/USDT:USDT 39,375 小时、FTT/USDT:USDT 35,779 小时、RAY/USDT:USDT 35,755 小时）。永续成交价里尾部至今仍是占位行的标的 154 个、1,504,559 行（占 9.12%）；零成交 K 线共 1,577,333 根（9.56%）。**归档的最后一行不是下架时间**，请用 `last_traded_open_time` / `last_valid_open_time`。
+  4. **现货 `close_time` 提前**：现货在停牌 / 故障前后的最后一根 K 线会提前收盘（`close_time` 是最后一笔成交的时刻，正常应为开盘 + 1 小时 − 1 毫秒）——共 1,244 行、11 个整点、267 个标的（2020-02-19、2020-03-04、2020-12-21、2021-02-11、2021-04-25、2021-08-13、2021-12-24、2022-05-13、2022-11-15、2023-03-24、2026-11-03）；UM 的四个序列没有这样的行。`available_time` 仍取保守的 `open_time + 1h`。
+  5. **同名符号复用 / 面值单位变更**：相邻两根收盘价变动 ≥ 10 倍的标的——指数价格 `LUNA/USDT:USDT`（最大小时变动 168,899 倍）、现货 `LUNA/USDT`（171,115 倍）与 `COCOS/USDT`（977 倍）；只标注不剔除，做收益前必须在断点处截断。
+  6. **四个永续价格序列的对齐（核心窗 2022-11-01 ~ 2026-12-13，含回补行）**：标记价格与成交价两边都有行 13,917,219 小时、只有成交价有行 98；指数价格 13,129,620 / 787,697；溢价指数 12,764,784 / 1,152,533。不要假设四个序列天然对齐。
+  7. **资金费率**：2,879,974 条结算里 2,833,699 条来自月度归档、46,275 条只有 REST 有（主要是当月尾部）；与 REST 重叠的 2,828,952 条**逐条一致（对不上 0 条）**。周期变化 590 次，涉及 218 个合约（从未变过周期的 465 个）；按合约最近一段确认周期：1 小时 11 个、2 小时 2 个、4 小时 509 个、8 小时 161 个。费率最小 / 最大 -0.0400 / 0.0400，为零 0.15%、为负 19.12%。异常标注 1,134 条（missed_settlements 524、published_mismatch 558、transient 47、unknown_interval 5），涉及 438 个合约。
+  8. **metrics 5 分钟**：去重后缺口 10,261,084 个 5 分钟槽位（5.8809%），重复行（同一个日度文件里同一标签出现两次）75,257、非整点行 56,994；严格因果的 1H 聚合面板 13,680,440 行、679 个标的。
+  9. **历史归档不是发布后就不变的**：归档桶里 metrics 的日度归档有 450,830 个（76.8%）在数据日 2 天之后还被修改过（修改日期 2023-06-16 ~ 2026-12-12；最多的几个数据月：2026-01 17,522、2025-12 17,320、2026-05 17,262、2026-03 17,155、2026-06 16,897、2026-04 16,770）；K 线类的月度归档是 48.8% ~ 69.3%、资金费率归档是 57.6%——K 线类与主仓库更早下载的那一批在现有面板范围内逐列一致（改写没有改变取值），而 metrics 上面那批 2026-06 的文件连取值与标签的对应关系都变了。
+- 任务 1 的审计结论：用主仓库自己的原始归档（`data/metrics_raw`，即现有面板的输入）按锁定规则重算 1H 面板，与现有 `data/metrics_panel`（207 个合约、5,152,617 行；原始 61,825,990 行 / 214,861 个文件）**逐键逐列完全一致**（不一致 0 行，仅一方有的键 0 / 0）——现有面板没有加工错误。1H 聚合本身有信息损失：持仓量小时内的相对波动中位数 0.33%、P95 2.05%，主动买卖比的方差有 91.64% 在小时之内；原始行里的缺失（空字符串，聚合时按无值处理）count_toptrader_long_short_ratio 1,088,439、sum_toptrader_long_short_ratio 1,078,986、count_long_short_ratio 6,934、sum_taker_long_short_vol_ratio 30,464。现有面板的小时标签与 K 线对齐（主流币 1H 收益对 1H 持仓量变动的相关系数 lag 0 为 0.35 ~ 0.75，相邻滞后都很小）。
+- 任务 1 的第二份核对（换数据来源；真实数据才暴露的问题）：再换用 data_ext **独立下载、独立解析**的全市场 5 分钟归档、经只读入口 `reader.metrics_hourly()` 聚合后与现有面板比对（2022-11-01 ~ 2026-11-30，现有面板的 207 个合约）：共同 5,152,617 行里**有 36,812 行（0.71%）不一致**，另有 569 行仅 data_ext 有（仅现有面板有的 0 行）。逐行追到原始文件，**每一行都对得上原因**：
+  * **Binance 会事后重写历史归档。**主仓库的原始归档下载于 2026-12-11 20:37 ~ 2026-12-11 22:54；两边都有的 214,861 个日度文件里，**1,793 个在归档桶里的最后修改时间晚于主仓库那份的下载时间**（数据日 2026-06-19 ~ 2026-06-30，最后修改于 2026-12-11 21:20 ~ 2026-12-12 02:58）。把这 1,793 个文件逐个打开、与 data_ext 那份比对：1,533 个取值整体错后一格、258 个只是行序不同、2 个标签集合不同（取值错后一格 = 新文件里标签 T 的那一行，是旧文件里 T−5 分钟的那一行）。data_ext 落盘的是重写后的当前版本，所以这一段「小时内最后一个有效样本」取到的快照与现有面板不同——36,812 行，持仓量相对差中位数 0.031%、主动买卖比 4.447%。
+  * 主仓库的原始归档还缺 3,433 个归档桶里有的日度文件：其中 3,401 个是合约下架之后的占位快照（3,399 个在最后一根有效 K 线之后；每天只有 1 ~ 3 行，3,386 个持仓量为 0），真有数据的是 32 个（AERGOUSDT 23 个（2026-07-01 ~ 2026-07-23）、WAVESUSDT 7 个（2024-07-09 ~ 2024-07-15）、MINAUSDT 1 个（2023-02-06 ~ 2023-02-06））。现有面板因此少了上面那 569 个小时（AERGO/USDT:USDT 2026-07-01 ~ 2026-07-23、ALPACA/USDT:USDT 2025-05-11 ~ 2025-10-03、MINA/USDT:USDT 2023-02-06 ~ 2023-02-06 等）——这些 data_ext 都有。
+  * 聚合规则本身没有问题（主仓库归档 → 现有面板、data_ext 归档 → 读取入口用的是同一个函数）。交易所不保留归档的原始发布记录，**重写前后哪一版为准没有免费渠道可以判定**，请研发团队确认口径（见下面的「口径说明」第 2 条）。
+- 与主仓库现有 `data/panel` 的交叉核对（只读，核心窗 2022-11-01 ~ 2026-11-30）：两边共同 13,917,317 个 `(symbol, timestamp)` 键、671 个标的，OHLCV / 成交笔数 / 主动买卖量逐列不一致 0 行，`mark_close` 不一致 0 行——**data_ext 逐行复现了现有面板的行情部分**。`funding_rate` 列挂在结算时刻所在的那根 K 线上，现有面板里的非零值 data_ext 都能复现（缺 0 行、数值不同 0 行）。
+- **口径说明，请研发团队确认**（都只报告、不改任何现有数据）：
+  1. **现有面板的 `funding_rate` 列漏记了 723 个 (合约, 小时) 的非零结算**（集中在 2022-11 ~ 2023-02 的 BNX、TLM 等少数合约）：月度资金费率归档里没有这些结算，REST 有（已抽样向 REST 直接核对 6 条，全部存在）；现有面板因此记 0。另有 2,471 个小时是费率本身为 0 的结算，两边一致。是否要用 data_ext 的结算表修正现有面板，属于锁定区（`src/data/`），由研发团队决定。
+  2. **Binance 会事后重写历史归档**：1,793 个 metrics 日度归档（数据日 2026-06-19 ~ 2026-06-30）在主仓库下载之后被重写，其中取值整体错后一格的 1,533 个、只是行序不同的 258 个、标签集合不同的 2 个。要确认两件事：data_ext 已落盘的版本要不要跟进桶里的最新版本（`ingest.py --refresh-updated`，会改变历史取值；默认不跟进），以及现有 `data/metrics_panel` 的这一段按哪一版算。本轮 data_ext 落盘的归档与桶里的当前版本逐个核对一致（被重写 0 个）。
+  3. 现有面板同样含已下架合约的冻结占位行（同一批归档）；做市值 / 成交额筛选时应先过滤 `volume > 0`。
+  4. 现货停牌前最后一根 K 线的 `close_time` 提前；`available_time` 统一取 `open_time + 1h`（保守）。
+  5. 标记价格 / 溢价指数 / 指数价格对部分已下架合约仍在更新（并非全部冻结成占位行），最后有效时间按「末行减去尾部冻结」逐标的给出。
+  6. 「免费渠道不可获得」清单：历史资金费率上下限（cap / floor）变更记录、2023-10-31 之前的结算时刻标记价（REST 字段为空；已用小时级标记价格近似）、已下架合约的官方上线日期、带时间戳的历史 `exchangeInfo`、早于 2020-09-01 的 5 分钟 metrics、现货的持仓量 / 多空比 metrics、被重写之前的归档原样（交易所不保留发布记录）。
+- 正式运行之前抓到并修好的问题 / 真实数据才暴露的问题：
+  1. REST `/fapi/v1/fundingRate` 不带 `startTime` 时每个合约最多只回最近 500 条——第一版向回翻页只拿到 BTC 最近 4 天；改成从窗口起点按 `startTime` 向前翻页后才拿到全历史（2,879,974 条），并用测试锁住。
+  2. 现货在停牌前最后一根 K 线的 `close_time` 提前，使「close_time 偏移的众数」在一页 REST 结果里并列，`mode().item()` 直接抛错、整条回补流水线中断——改成逐行精确计数，并由此发现第 4 条质量结论。
+  3. 回补的「绝不覆盖归档」保护第一次写成按单键分组取键，拿到的是 1 元组，保护静默失效（测试写出来才暴露）；修正后由测试锁定。
+  4. 报告把结算标记价的起点（datetime）当字符串切片而崩溃；覆盖报告的表格紧贴列表项缺空行；报告曾被直接写进 `reports/` 根目录而不是 `reports/data_ext/`——都已修正并各加一条渲染自检 / 测试。
+  5. 通读第一版报告时发现并修正：「占位行数」误统计成「尾部有占位行的标的的全部行」（以永续成交价为例：4,057,810 行 → 实际占位行 1,504,559 行）；资金费率「按周期变化次数分合约」漏了「0 次」一桶（465 个合约）；质量报告里一句写死的「2024-02-03 之前 markPrice 为空」与表里实测的 2023-10-31 04:00 矛盾；时间对齐与全市场同步缺口两张表原先没算 REST 回补行。
+  6. 新加的「data_ext 自有归档 → 读取入口 → 现有 metrics 面板」全量核对第一次在真实数据上跑就报出 36,849 行不一致（先前只在 BTC / ETH 的一个月上试过，恰好完全一致）；逐文件比对追到 Binance 在主仓库下载之后重写了 1,793 个日度归档。顺带发现增量更新的一个缺口：断点续传只看「本地有文件且大小一致」，被重写的归档永远不会重新下载——补上内容身份的记录、`--verify`、`--refresh-updated`、报告里的归档更新检测，并把来源对照做进质检。
+  7. 交叉核对里的空值比较：一侧为空时 `a == b` 是空值，再 `| False` 还是空值，`.sum()` 直接跳过——会把「一侧为空」漏记成一致；手写的一侧为空的用例抓到，补 `fill_null(False)`。
+  8. 质检模块在文件顶部导入审计模块会形成 quality → audit → reader → backfill → quality 的循环导入；改成在使用处导入。
+  9. 来源对照的一句报告文字把相邻字面量接到了 `+` 链上，在带「被重写的归档」的合成世界里测试先跑出来才修掉（没有这份测试，真实数据上会在最后一步崩）。
+  10. PROGRESS 条目由脚本从落盘 JSON 插值，预跑抓到自己写错的断言与键名 4 处（把「极端收益总数 = 榜首个数」当不变量、变量先用后定义、资金费率分桶的键名、时间格式笔误）。
+  11. data_ext 自己的 metrics 分区原先按「归档文件所在月」存放：少数合约的日度归档从 00:05 记到次日 00:00（标签记区间结束），月末最后一天的末行是下月 1 日 00:00，读取入口按标签月份挑分区时会漏掉它——每月 1 日 00:00 那个小时少一个样本。交叉核对里正好有 37 行归不到「被重写 / 主仓库缺」上，逐行追到这一处。改成按标签所在月分区后全量重建（20,242 个分区里只有 20 个的行数变了、涉及 9 个合约，总行数不变 164,294,505），并补了测试；修好后对不来源的行是 0 行。
+- 运行（worktree，落盘根目录指向主仓库；海外源经本机代理）：
+
+```bash
+uv run --extra ingest python scripts/data_ext/discover.py --root E:/E_workspace/trading/data_ext --proxy http://127.0.0.1:7897 --through-yesterday
+uv run --extra ingest python scripts/data_ext/ingest.py   --root E:/E_workspace/trading/data_ext --proxy http://127.0.0.1:7897 --through-yesterday   # 全部归档，断点续传
+uv run --extra ingest python scripts/data_ext/tail.py     --root E:/E_workspace/trading/data_ext --proxy http://127.0.0.1:7897                      # 当月尾巴 + 资金费率全历史
+uv run --extra ingest python scripts/data_ext/build.py    --root E:/E_workspace/trading/data_ext --through-yesterday
+uv run --extra ingest python scripts/data_ext/audit.py    --root E:/E_workspace/trading/data_ext --main-repo-root E:/E_workspace/trading          # 任务 1 审计
+uv run --extra ingest python scripts/data_ext/report.py   --root E:/E_workspace/trading/data_ext --proxy http://127.0.0.1:7897 --main-repo-root E:/E_workspace/trading --through-yesterday
+```
+
+  耗时（本机，数字取自 `data_ext/binance/_logs/` 与各步汇总）：永续 5 分钟 metrics 日度归档 587,152 个、4 路并发、约 23.2 个 / 秒，2026-12-13 17:31 ~ 2026-12-14 00:33 UTC 共 7.0 小时（0 失败）；K 线类与资金费率的月度归档每个数据集 13 ~ 19 分钟；五个 K 线数据集当月尾巴的 REST 快照约 5 分钟，资金费率 REST 全历史约 36 分钟；五个 K 线数据集的质检（含与主面板的交叉核对）约 12 分钟，归档空洞的 REST 回补首轮约 13 分钟（缺口计划不变时直接沿用）；metrics 构建（4 线程）累计约 55 分钟；带 metrics 1H 聚合质检、来源对照的最终报告流水线约 16 分钟；`ingest.py --verify` 给 719,163 个归档补记内容身份约 9 分钟。
+- 下一步待办：
+  1. 请研发团队验收 Batch 1 并就上面的「口径说明」逐条确认——尤其是两件事：现有面板 `funding_rate` 的 723 个漏记结算，以及 Binance 事后重写归档之后 data_ext 与现有 `metrics_panel` 各按哪一版（2026-06-19 ~ 2026-06-30）；策略分支要用这批数据，须先决定是否并入共享底座 `src/data/`（在此之前只能由研究脚本直接调用只读入口）。
+  2. Batch 2（验收后）：Deribit DVOL 与 DefiLlama；OKX → Bybit 的跨交易所 1H K 线（显式符号映射）；Binance 5 分钟 K 线（动态 Top-50 并集，先估算磁盘）。
+  3. 增量：每月归档发布后重跑 `discover → ingest → tail → build → report`（命令见 `reports/data_ext/DATA_COVERAGE_REPORT.md` 第 9 节）；`ingest.py` 会报出被重写的归档数，要不要跟进由研发团队决定。
 
 ### 2026-12-14 — 阶段十二-A：统一账户四支柱联合回放（`T3_ASVOL` + `A3`：`Q0` / `Q1` / `Q2`，Gate 3）+ 独立 AI 线 `R_N2` 零重训复活检验（`N2_F` / `N2_ZF`）
 

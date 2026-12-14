@@ -1,0 +1,3894 @@
+{
+ "generated_at": "2026-12-14T06:28:30+00:00",
+ "window": {
+  "start": "2020-01-01",
+  "end": "2026-12-13",
+  "core_start": "2022-11-01"
+ },
+ "registry": {
+  "n_perps": 683,
+  "n_perps_by_status": {
+   "ARCHIVED": 29,
+   "PENDING_TRADING": 1,
+   "SETTLING": 136,
+   "TRADING": 517
+  },
+  "n_perps_trading": 517,
+  "n_perps_with_spot": 477,
+  "n_perps_with_multiplier": 7,
+  "n_spots": 477,
+  "n_spots_by_status": {
+   "BREAK": 104,
+   "TRADING": 373
+  },
+  "n_perps_with_onboard_date": 654
+ },
+ "datasets": {
+  "um_klines_1h": {
+   "title": "USDT 永续 1H 成交 K 线",
+   "status": "已完整下载并验证",
+   "granularity": "1 小时",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 682,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-13T23:00:00+00:00",
+   "n_rows": 16495734,
+   "missing_ratio": 0.0004776528684590778,
+   "bucket": {
+    "n_dirs": 1094,
+    "n_target_symbols": 682,
+    "n_archives_total": 22675,
+    "n_symbols_with_archives": 682,
+    "first_period": "2020-01",
+    "last_period": "2026-11",
+    "total_bytes": 663632056,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 22675,
+    "n_ok": 22675,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 440,
+    "n_rows_archives": 16291998,
+    "n_identity_known": 22675,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 22675,
+    "n_late_modified": 11067,
+    "late_modified_min": "2021-06-09",
+    "late_modified_max": "2026-11-11",
+    "late_by_period": {
+     "2026-10": 653,
+     "2025-06": 482,
+     "2025-04": 441,
+     "2025-03": 420,
+     "2025-02": 399,
+     "2025-01": 390,
+     "2024-12": 369,
+     "2024-11": 343
+    },
+    "n_periods_with_late": 59
+   },
+   "rest": {
+    "dataset": "um_klines_1h",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_klines_1h\\raw\\rest\\20261214T003714Z",
+    "as_of": "2026-12-14T00:37:14+00:00",
+    "n_symbols": 683,
+    "n_ok": 678,
+    "n_unavailable": 5,
+    "n_rows": 204389,
+    "failures": [],
+    "unavailable": [
+     "AERGOUSDT",
+     "BDXNUSDT",
+     "BTCSTUSDT",
+     "GAIBUSDT",
+     "SXPUSDT"
+    ],
+    "ok": true
+   },
+   "build": {
+    "dataset": "um_klines_1h",
+    "n_built": 0,
+    "n_skipped": 22675,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 0,
+    "n_rows": 0,
+    "elapsed_sec": 3.7477735000429675,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": {
+    "dataset": "um_klines_1h",
+    "plan_fingerprint": "31eacc60f470d4bc",
+    "n_gaps": 112,
+    "n_missing_hours": 7883,
+    "n_rows_backfilled": 5688,
+    "n_gaps_filled": 95,
+    "n_gaps_partial": 0,
+    "n_gaps_empty": 16,
+    "n_unavailable": 1,
+    "n_failures": 0,
+    "n_discarded_outside": 0,
+    "n_discarded_in_archive": 0,
+    "boundary": {
+     "n_boundary_rows": 201,
+     "n_compared": 201,
+     "n_equal": 201,
+     "n_unequal": 0
+    },
+    "rows": {
+     "n_rows": 5688,
+     "n_off_hour": 0,
+     "n_close_time_off_hour": 0,
+     "n_ohlc_invalid": 0,
+     "n_dup_keys": 0
+    },
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_klines_1h\\raw\\rest_backfill\\20261213T213527Z",
+    "elapsed_sec": 11.676331099995878,
+    "failures": [],
+    "ok": true,
+    "remaining_hours": 2195
+   },
+   "quality": {
+    "n_symbols": 682,
+    "n_rows": 16495734,
+    "first_open_time": "2020-01-01T00:00:00+00:00",
+    "last_open_time": "2026-12-13T23:00:00+00:00",
+    "n_missing": 7883,
+    "n_missing_long": 1852,
+    "n_missing_short": 6031,
+    "n_gaps": 112,
+    "n_gaps_long": 3,
+    "n_symbols_with_missing": 60,
+    "missing_ratio": 0.0004776528684590778,
+    "n_active_without_row": 7883,
+    "n_hours_without_any_row": 0,
+    "n_hours_coverage_below_98pct": 120,
+    "coverage_episodes": [
+     {
+      "start": "2022-02-26T00:00:00+00:00",
+      "end": "2022-02-28T23:00:00+00:00",
+      "hours": 72,
+      "min_coverage": 0.6521739130434783,
+      "min_present": 90
+     },
+     {
+      "start": "2022-04-01T00:00:00+00:00",
+      "end": "2022-04-02T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.6524822695035462,
+      "min_present": 92
+     }
+    ],
+    "n_off_hour": 0,
+    "n_ohlc_invalid": 0,
+    "n_price_null": 0,
+    "n_close_time_off_hour": 0,
+    "n_symbols_close_time_off_hour": 0,
+    "n_close_time_unusual_hours": 0,
+    "close_time_unusual_top": [],
+    "n_zero_volume": 1577333,
+    "zero_volume_ratio": 0.09562066168137774,
+    "returns_checked": true,
+    "n_extreme_return": 266,
+    "n_symbols_extreme_return": 163,
+    "extreme_return_threshold": 0.5,
+    "extreme_top": [
+     {
+      "symbol": "BULLA/USDT:USDT",
+      "n_extreme_return": 11,
+      "max_abs_return": 0.8065948002536463
+     },
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "n_extreme_return": 7,
+      "max_abs_return": 3.8236580516898604
+     },
+     {
+      "symbol": "SIREN/USDT:USDT",
+      "n_extreme_return": 6,
+      "max_abs_return": 1.2945995145631066
+     },
+     {
+      "symbol": "AIN/USDT:USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 0.7819961091788009
+     },
+     {
+      "symbol": "SLERF/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.8654792196776928
+     },
+     {
+      "symbol": "PUMPBTC/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 1.3333333333333335
+     },
+     {
+      "symbol": "LIGHT/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 1.2411093715052561
+     },
+     {
+      "symbol": "Q/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.8299900254904133
+     },
+     {
+      "symbol": "LAB/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.9224070267239766
+     },
+     {
+      "symbol": "ALPACA/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.8548254055540283
+     }
+    ],
+    "suspect_unit_change_or_symbol_reuse": [],
+    "n_symbols_frozen_24h": 165,
+    "n_frozen_hours": 1577003,
+    "n_symbols_placeholder_tail": 154,
+    "n_placeholder_tail_rows": 1504559,
+    "n_rows_of_placeholder_symbols": 4057810,
+    "frozen_top": [
+     {
+      "symbol": "BTCST/USDT:USDT",
+      "longest_frozen_hours": 46486,
+      "first_open_time": "2021-03-04T07:00:00+00:00",
+      "last_valid_open_time": "2021-03-12T01:00:00+00:00",
+      "tail_frozen_hours": 46486,
+      "n_frozen_hours": 46486
+     },
+     {
+      "symbol": "SC/USDT:USDT",
+      "longest_frozen_hours": 39375,
+      "first_open_time": "2021-04-12T07:00:00+00:00",
+      "last_valid_open_time": "2022-06-17T08:00:00+00:00",
+      "tail_frozen_hours": 39375,
+      "n_frozen_hours": 39375
+     },
+     {
+      "symbol": "FTT/USDT:USDT",
+      "longest_frozen_hours": 35779,
+      "first_open_time": "2022-04-15T03:00:00+00:00",
+      "last_valid_open_time": "2022-11-14T04:00:00+00:00",
+      "tail_frozen_hours": 35779,
+      "n_frozen_hours": 35779
+     },
+     {
+      "symbol": "RAY/USDT:USDT",
+      "longest_frozen_hours": 35755,
+      "first_open_time": "2021-08-20T03:00:00+00:00",
+      "last_valid_open_time": "2022-11-15T04:00:00+00:00",
+      "tail_frozen_hours": 35755,
+      "n_frozen_hours": 35755
+     },
+     {
+      "symbol": "STRAX/USDT:USDT",
+      "longest_frozen_hours": 24087,
+      "first_open_time": "2023-10-11T02:00:00+00:00",
+      "last_valid_open_time": "2024-03-15T08:00:00+00:00",
+      "tail_frozen_hours": 24087,
+      "n_frozen_hours": 24087
+     },
+     {
+      "symbol": "DGB/USDT:USDT",
+      "longest_frozen_hours": 23678,
+      "first_open_time": "2021-04-21T03:00:00+00:00",
+      "last_valid_open_time": "2024-04-01T09:00:00+00:00",
+      "tail_frozen_hours": 23678,
+      "n_frozen_hours": 23678
+     },
+     {
+      "symbol": "STPT/USDT:USDT",
+      "longest_frozen_hours": 22671,
+      "first_open_time": "2023-10-18T14:00:00+00:00",
+      "last_valid_open_time": "2024-05-13T08:00:00+00:00",
+      "tail_frozen_hours": 22671,
+      "n_frozen_hours": 22671
+     },
+     {
+      "symbol": "SNT/USDT:USDT",
+      "longest_frozen_hours": 22671,
+      "first_open_time": "2023-11-02T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-13T08:00:00+00:00",
+      "tail_frozen_hours": 22671,
+      "n_frozen_hours": 22671
+     },
+     {
+      "symbol": "RAD/USDT:USDT",
+      "longest_frozen_hours": 22646,
+      "first_open_time": "2023-05-10T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-14T09:00:00+00:00",
+      "tail_frozen_hours": 22646,
+      "n_frozen_hours": 22646
+     },
+     {
+      "symbol": "GLMR/USDT:USDT",
+      "longest_frozen_hours": 22622,
+      "first_open_time": "2023-09-26T01:00:00+00:00",
+      "last_valid_open_time": "2024-05-15T09:00:00+00:00",
+      "tail_frozen_hours": 22622,
+      "n_frozen_hours": 22622
+     },
+     {
+      "symbol": "IDEX/USDT:USDT",
+      "longest_frozen_hours": 22622,
+      "first_open_time": "2023-05-03T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-15T09:00:00+00:00",
+      "tail_frozen_hours": 22622,
+      "n_frozen_hours": 22622
+     },
+     {
+      "symbol": "WAVES/USDT:USDT",
+      "longest_frozen_hours": 21975,
+      "first_open_time": "2020-08-12T07:00:00+00:00",
+      "last_valid_open_time": "2024-06-11T08:00:00+00:00",
+      "tail_frozen_hours": 21975,
+      "n_frozen_hours": 21975
+     }
+    ],
+    "missing_top": [
+     {
+      "symbol": "TLM/USDT:USDT",
+      "n_missing": 708,
+      "n_gaps_long": 1,
+      "n_missing_long": 708,
+      "n_missing_short": 0
+     },
+     {
+      "symbol": "BNX/USDT:USDT",
+      "n_missing": 638,
+      "n_gaps_long": 1,
+      "n_missing_long": 518,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "ICP/USDT:USDT",
+      "n_missing": 626,
+      "n_gaps_long": 1,
+      "n_missing_long": 626,
+      "n_missing_short": 0
+     },
+     {
+      "symbol": "LIT/USDT:USDT",
+      "n_missing": 137,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 137
+     },
+     {
+      "symbol": "KNC/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "MANA/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "UNFI/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "MASK/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "TRB/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "OGN/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     },
+     {
+      "symbol": "IOTA/USDT:USDT",
+      "n_missing": 120,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 120
+     }
+    ],
+    "by_exchange_status": [
+     {
+      "exchange_status": "ARCHIVED",
+      "n_symbols": 29,
+      "n_placeholder_tail": 18,
+      "n_missing": 251,
+      "latest_last_valid": "2026-06-30T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "SETTLING",
+      "n_symbols": 136,
+      "n_placeholder_tail": 136,
+      "n_missing": 1958,
+      "latest_last_valid": "2026-10-28T08:00:00+00:00"
+     },
+     {
+      "exchange_status": "TRADING",
+      "n_symbols": 517,
+      "n_placeholder_tail": 0,
+      "n_missing": 5674,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     }
+    ],
+    "format": {
+     "n_partitions_monthly": 22675,
+     "n_partitions_rest": 653,
+     "n_rows_built": 16495734,
+     "n_header_files": 20703,
+     "n_open_time_us": 0,
+     "n_close_time_us": 0,
+     "n_close_time_off_hour": 0,
+     "n_unsorted": 0,
+     "n_dup_open_time": 0,
+     "n_bad_time": 0,
+     "n_incomplete": 0
+    },
+    "n_hours_coverage_below_98pct_after_backfill": 0,
+    "coverage_episodes_after_backfill": []
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 699445791,
+    "backfill_bytes": 263940,
+    "total_bytes": 1614312526,
+    "partition_bytes": 914602795
+   }
+  },
+  "spot_klines_1h": {
+   "title": "对应现货 1H 成交 K 线",
+   "status": "已完整下载并验证",
+   "granularity": "1 小时",
+   "n_symbols_registry": 477,
+   "n_symbols_with_data": 477,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-13T23:00:00+00:00",
+   "n_rows": 15809788,
+   "missing_ratio": 0.0013495542617773955,
+   "bucket": {
+    "n_dirs": 3788,
+    "n_target_symbols": 477,
+    "n_archives_total": 22450,
+    "n_symbols_with_archives": 476,
+    "first_period": "2017-08",
+    "last_period": "2026-11",
+    "total_bytes": 722106669,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 701
+   },
+   "window": {
+    "n_listed": 21749,
+    "n_ok": 21749,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 441,
+    "n_rows_archives": 15693448,
+    "n_identity_known": 21749,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 21749,
+    "n_late_modified": 15064,
+    "late_modified_min": "2021-06-22",
+    "late_modified_max": "2026-12-08",
+    "late_by_period": {
+     "2026-04": 399,
+     "2026-03": 398,
+     "2025-12": 392,
+     "2025-10": 388,
+     "2026-06": 385,
+     "2026-07": 382,
+     "2026-08": 381,
+     "2025-09": 380
+    },
+    "n_periods_with_late": 60
+   },
+   "rest": {
+    "dataset": "spot_klines_1h",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\spot_klines_1h\\raw\\rest\\20261214T004148Z",
+    "as_of": "2026-12-14T00:41:48+00:00",
+    "n_symbols": 477,
+    "n_ok": 477,
+    "n_unavailable": 0,
+    "n_rows": 116715,
+    "failures": [],
+    "unavailable": [],
+    "ok": true
+   },
+   "build": {
+    "dataset": "spot_klines_1h",
+    "n_built": 0,
+    "n_skipped": 21749,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 701,
+    "n_rows": 0,
+    "elapsed_sec": 1.7725866000400856,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": {
+    "dataset": "spot_klines_1h",
+    "plan_fingerprint": "f0fa84972d6d00ef",
+    "n_gaps": 2059,
+    "n_missing_hours": 21365,
+    "n_rows_backfilled": 0,
+    "n_gaps_filled": 0,
+    "n_gaps_partial": 0,
+    "n_gaps_empty": 2059,
+    "n_unavailable": 0,
+    "n_failures": 0,
+    "n_discarded_outside": 0,
+    "n_discarded_in_archive": 0,
+    "boundary": {
+     "n_boundary_rows": 3981,
+     "n_compared": 3981,
+     "n_equal": 3981,
+     "n_unequal": 0
+    },
+    "rows": {
+     "n_rows": 0,
+     "n_off_hour": 0,
+     "n_close_time_off_hour": 0,
+     "n_ohlc_invalid": 0,
+     "n_dup_keys": 0
+    },
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\spot_klines_1h\\raw\\rest_backfill\\20261214T062450Z",
+    "elapsed_sec": 213.0725206999923,
+    "failures": [],
+    "ok": true,
+    "remaining_hours": 21365
+   },
+   "quality": {
+    "n_symbols": 477,
+    "n_rows": 15809788,
+    "first_open_time": "2020-01-01T00:00:00+00:00",
+    "last_open_time": "2026-12-13T23:00:00+00:00",
+    "n_missing": 21365,
+    "n_missing_long": 16695,
+    "n_missing_short": 4670,
+    "n_gaps": 2059,
+    "n_gaps_long": 7,
+    "n_symbols_with_missing": 270,
+    "missing_ratio": 0.0013495542617773955,
+    "n_active_without_row": 21365,
+    "n_hours_without_any_row": 31,
+    "n_hours_coverage_below_98pct": 180,
+    "coverage_episodes": [
+     {
+      "start": "2023-02-16T03:00:00+00:00",
+      "end": "2023-02-22T07:00:00+00:00",
+      "hours": 149,
+      "min_coverage": 0.9798387096774194,
+      "min_present": 243
+     },
+     {
+      "start": "2020-02-19T12:00:00+00:00",
+      "end": "2020-02-19T16:00:00+00:00",
+      "hours": 5,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-08-13T02:00:00+00:00",
+      "end": "2021-08-13T05:00:00+00:00",
+      "hours": 4,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-06-28T02:00:00+00:00",
+      "end": "2020-06-28T04:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-12-21T15:00:00+00:00",
+      "end": "2020-12-21T17:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-04-25T05:00:00+00:00",
+      "end": "2021-04-25T07:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-04-25T02:00:00+00:00",
+      "end": "2020-04-25T03:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-04-20T02:00:00+00:00",
+      "end": "2021-04-20T03:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-09-29T07:00:00+00:00",
+      "end": "2021-09-29T08:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-02-09T02:00:00+00:00",
+      "end": "2020-02-09T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-03-04T10:00:00+00:00",
+      "end": "2020-03-04T10:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-11-30T06:00:00+00:00",
+      "end": "2020-11-30T06:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-12-25T02:00:00+00:00",
+      "end": "2020-12-25T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-02-11T04:00:00+00:00",
+      "end": "2021-02-11T04:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-03-06T02:00:00+00:00",
+      "end": "2021-03-06T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2023-03-24T13:00:00+00:00",
+      "end": "2023-03-24T13:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ],
+    "n_off_hour": 0,
+    "n_ohlc_invalid": 0,
+    "n_price_null": 0,
+    "n_close_time_off_hour": 1244,
+    "n_symbols_close_time_off_hour": 267,
+    "n_close_time_unusual_hours": 11,
+    "close_time_unusual_top": [
+     {
+      "open_time": "2023-03-24T12:00:00+00:00",
+      "n_rows": 258,
+      "n_symbols": 258,
+      "min_offset_ms": 2379953,
+      "max_offset_ms": 2388553
+     },
+     {
+      "open_time": "2021-12-24T04:00:00+00:00",
+      "n_rows": 207,
+      "n_symbols": 207,
+      "min_offset_ms": 3592470,
+      "max_offset_ms": 3602501
+     },
+     {
+      "open_time": "2021-08-13T01:00:00+00:00",
+      "n_rows": 185,
+      "n_symbols": 185,
+      "min_offset_ms": 3599000,
+      "max_offset_ms": 3599000
+     },
+     {
+      "open_time": "2021-04-25T04:00:00+00:00",
+      "n_rows": 163,
+      "n_symbols": 163,
+      "min_offset_ms": 57080,
+      "max_offset_ms": 63050
+     },
+     {
+      "open_time": "2021-02-11T03:00:00+00:00",
+      "n_rows": 149,
+      "n_symbols": 149,
+      "min_offset_ms": 2453799,
+      "max_offset_ms": 2459339
+     },
+     {
+      "open_time": "2020-12-21T14:00:00+00:00",
+      "n_rows": 137,
+      "n_symbols": 137,
+      "min_offset_ms": -759479,
+      "max_offset_ms": -754085
+     },
+     {
+      "open_time": "2020-03-04T09:00:00+00:00",
+      "n_rows": 72,
+      "n_symbols": 72,
+      "min_offset_ms": 1306694,
+      "max_offset_ms": 1310455
+     },
+     {
+      "open_time": "2020-02-19T11:00:00+00:00",
+      "n_rows": 70,
+      "n_symbols": 70,
+      "min_offset_ms": 2132286,
+      "max_offset_ms": 2138980
+     },
+     {
+      "open_time": "2022-05-13T00:00:00+00:00",
+      "n_rows": 1,
+      "n_symbols": 1,
+      "min_offset_ms": 2399999,
+      "max_offset_ms": 2399999
+     },
+     {
+      "open_time": "2022-11-15T04:00:00+00:00",
+      "n_rows": 1,
+      "n_symbols": 1,
+      "min_offset_ms": 1799999,
+      "max_offset_ms": 1799999
+     },
+     {
+      "open_time": "2026-11-03T03:00:00+00:00",
+      "n_rows": 1,
+      "n_symbols": 1,
+      "min_offset_ms": 374476,
+      "max_offset_ms": 374476
+     }
+    ],
+    "n_zero_volume": 1587,
+    "zero_volume_ratio": 0.00010038085267177523,
+    "returns_checked": true,
+    "n_extreme_return": 239,
+    "n_symbols_extreme_return": 142,
+    "extreme_return_threshold": 0.5,
+    "extreme_top": [
+     {
+      "symbol": "LUNA/USDT",
+      "n_extreme_return": 12,
+      "max_abs_return": 171114.99999999997
+     },
+     {
+      "symbol": "ONG/USDT",
+      "n_extreme_return": 8,
+      "max_abs_return": 1.0699300699300696
+     },
+     {
+      "symbol": "ALPACA/USDT",
+      "n_extreme_return": 8,
+      "max_abs_return": 0.8469945355191255
+     },
+     {
+      "symbol": "KEY/USDT",
+      "n_extreme_return": 6,
+      "max_abs_return": 0.8060163058757381
+     },
+     {
+      "symbol": "HIVE/USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 0.8655235935950121
+     },
+     {
+      "symbol": "VIDT/USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 0.9469245402663284
+     },
+     {
+      "symbol": "ANC/USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 1.5175438596491229
+     },
+     {
+      "symbol": "D/USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.7152209492635024
+     },
+     {
+      "symbol": "NKN/USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.8694035188098985
+     },
+     {
+      "symbol": "QUICK/USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.999183692722372
+     }
+    ],
+    "suspect_unit_change_or_symbol_reuse": [
+     {
+      "symbol": "LUNA/USDT",
+      "max_abs_return": 171114.99999999997,
+      "n_extreme_return": 12
+     },
+     {
+      "symbol": "COCOS/USDT",
+      "max_abs_return": 977.4172661870505,
+      "n_extreme_return": 1
+     }
+    ],
+    "n_symbols_frozen_24h": 0,
+    "n_frozen_hours": 0,
+    "n_symbols_placeholder_tail": 0,
+    "n_placeholder_tail_rows": 0,
+    "n_rows_of_placeholder_symbols": 0,
+    "frozen_top": [
+     {
+      "symbol": "IOTX/USDT",
+      "longest_frozen_hours": 5,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "BTS/USDT",
+      "longest_frozen_hours": 3,
+      "first_open_time": "2020-02-06T10:00:00+00:00",
+      "last_valid_open_time": "2023-12-07T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "NKN/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-02-13T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "NMR/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-08-19T12:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "KEY/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2024-12-10T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "COS/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-06-19T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "NULS/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2025-04-16T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "ONG/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "FUN/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-04-23T02:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "COCOS/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2023-05-29T07:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "FTT/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     },
+     {
+      "symbol": "MTL/USDT",
+      "longest_frozen_hours": 2,
+      "first_open_time": "2020-01-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 0
+     }
+    ],
+    "missing_top": [
+     {
+      "symbol": "FTT/USDT",
+      "n_missing": 7497,
+      "n_gaps_long": 1,
+      "n_missing_long": 7467,
+      "n_missing_short": 30
+     },
+     {
+      "symbol": "USDC/USDT",
+      "n_missing": 4026,
+      "n_gaps_long": 1,
+      "n_missing_long": 3995,
+      "n_missing_short": 31
+     },
+     {
+      "symbol": "CVC/USDT",
+      "n_missing": 3731,
+      "n_gaps_long": 1,
+      "n_missing_long": 3701,
+      "n_missing_short": 30
+     },
+     {
+      "symbol": "KEY/USDT",
+      "n_missing": 708,
+      "n_gaps_long": 1,
+      "n_missing_long": 677,
+      "n_missing_short": 31
+     },
+     {
+      "symbol": "LUNA/USDT",
+      "n_missing": 456,
+      "n_gaps_long": 1,
+      "n_missing_long": 437,
+      "n_missing_short": 19
+     },
+     {
+      "symbol": "VIDT/USDT",
+      "n_missing": 224,
+      "n_gaps_long": 1,
+      "n_missing_long": 221,
+      "n_missing_short": 3
+     },
+     {
+      "symbol": "STRAX/USDT",
+      "n_missing": 216,
+      "n_gaps_long": 1,
+      "n_missing_long": 197,
+      "n_missing_short": 19
+     },
+     {
+      "symbol": "BNX/USDT",
+      "n_missing": 150,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 150
+     },
+     {
+      "symbol": "COCOS/USDT",
+      "n_missing": 127,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 127
+     },
+     {
+      "symbol": "SUN/USDT",
+      "n_missing": 115,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 115
+     },
+     {
+      "symbol": "BTCST/USDT",
+      "n_missing": 109,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 109
+     },
+     {
+      "symbol": "QUICK/USDT",
+      "n_missing": 104,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 104
+     }
+    ],
+    "by_exchange_status": [
+     {
+      "exchange_status": "BREAK",
+      "n_symbols": 104,
+      "n_placeholder_tail": 0,
+      "n_missing": 2550,
+      "latest_last_valid": "2026-11-03T03:00:00+00:00"
+     },
+     {
+      "exchange_status": "TRADING",
+      "n_symbols": 373,
+      "n_placeholder_tail": 0,
+      "n_missing": 18815,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     }
+    ],
+    "format": {
+     "n_partitions_monthly": 21749,
+     "n_partitions_rest": 373,
+     "n_rows_built": 15809788,
+     "n_header_files": 0,
+     "n_open_time_us": 6214002,
+     "n_close_time_us": 6214002,
+     "n_close_time_off_hour": 1244,
+     "n_unsorted": 1,
+     "n_dup_open_time": 2,
+     "n_bad_time": 0,
+     "n_incomplete": 0
+    },
+    "n_hours_coverage_below_98pct_after_backfill": 180,
+    "coverage_episodes_after_backfill": [
+     {
+      "start": "2023-02-16T03:00:00+00:00",
+      "end": "2023-02-22T07:00:00+00:00",
+      "hours": 149,
+      "min_coverage": 0.9798387096774194,
+      "min_present": 243
+     },
+     {
+      "start": "2020-02-19T12:00:00+00:00",
+      "end": "2020-02-19T16:00:00+00:00",
+      "hours": 5,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-08-13T02:00:00+00:00",
+      "end": "2021-08-13T05:00:00+00:00",
+      "hours": 4,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-06-28T02:00:00+00:00",
+      "end": "2020-06-28T04:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-12-21T15:00:00+00:00",
+      "end": "2020-12-21T17:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-04-25T05:00:00+00:00",
+      "end": "2021-04-25T07:00:00+00:00",
+      "hours": 3,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-04-25T02:00:00+00:00",
+      "end": "2020-04-25T03:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-04-20T02:00:00+00:00",
+      "end": "2021-04-20T03:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-09-29T07:00:00+00:00",
+      "end": "2021-09-29T08:00:00+00:00",
+      "hours": 2,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-02-09T02:00:00+00:00",
+      "end": "2020-02-09T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-03-04T10:00:00+00:00",
+      "end": "2020-03-04T10:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-11-30T06:00:00+00:00",
+      "end": "2020-11-30T06:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2020-12-25T02:00:00+00:00",
+      "end": "2020-12-25T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-02-11T04:00:00+00:00",
+      "end": "2021-02-11T04:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-03-06T02:00:00+00:00",
+      "end": "2021-03-06T02:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2023-03-24T13:00:00+00:00",
+      "end": "2023-03-24T13:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ]
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 724343127,
+    "backfill_bytes": 0,
+    "total_bytes": 1622580034,
+    "partition_bytes": 898236907
+   }
+  },
+  "um_mark_price_1h": {
+   "title": "USDT 永续 1H 标记价格 K 线",
+   "status": "已完整下载并验证",
+   "granularity": "1 小时",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 683,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-13T23:00:00+00:00",
+   "n_rows": 16678757,
+   "missing_ratio": 0.003044169689985197,
+   "bucket": {
+    "n_dirs": 1082,
+    "n_target_symbols": 683,
+    "n_archives_total": 22959,
+    "n_symbols_with_archives": 683,
+    "first_period": "2020-01",
+    "last_period": "2026-11",
+    "total_bytes": 351097420,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 22959,
+    "n_ok": 22959,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 442,
+    "n_rows_archives": 16472525,
+    "n_identity_known": 22959,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 22959,
+    "n_late_modified": 11346,
+    "late_modified_min": "2021-03-29",
+    "late_modified_max": "2026-11-09",
+    "late_by_period": {
+     "2026-10": 657,
+     "2025-06": 496,
+     "2025-04": 454,
+     "2025-03": 433,
+     "2025-02": 412,
+     "2025-01": 403,
+     "2024-12": 382,
+     "2024-11": 356
+    },
+    "n_periods_with_late": 57
+   },
+   "rest": {
+    "dataset": "um_mark_price_1h",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_mark_price_1h\\raw\\rest\\20261214T003822Z",
+    "as_of": "2026-12-14T00:38:22+00:00",
+    "n_symbols": 683,
+    "n_ok": 683,
+    "n_unavailable": 0,
+    "n_rows": 206893,
+    "failures": [],
+    "unavailable": [],
+    "ok": true
+   },
+   "build": {
+    "dataset": "um_mark_price_1h",
+    "n_built": 0,
+    "n_skipped": 22959,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 0,
+    "n_rows": 0,
+    "elapsed_sec": 2.5482799999881536,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": {
+    "dataset": "um_mark_price_1h",
+    "plan_fingerprint": "68aaa9ef35116ccd",
+    "n_gaps": 1174,
+    "n_missing_hours": 50928,
+    "n_rows_backfilled": 50520,
+    "n_gaps_filled": 1156,
+    "n_gaps_partial": 0,
+    "n_gaps_empty": 18,
+    "n_unavailable": 0,
+    "n_failures": 0,
+    "n_discarded_outside": 0,
+    "n_discarded_in_archive": 0,
+    "boundary": {
+     "n_boundary_rows": 2319,
+     "n_compared": 2319,
+     "n_equal": 2319,
+     "n_unequal": 0
+    },
+    "rows": {
+     "n_rows": 50520,
+     "n_off_hour": 0,
+     "n_close_time_off_hour": 0,
+     "n_ohlc_invalid": 0,
+     "n_dup_keys": 0
+    },
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_mark_price_1h\\raw\\rest_backfill\\20261213T213539Z",
+    "elapsed_sec": 121.90700039995136,
+    "failures": [],
+    "ok": true,
+    "remaining_hours": 408
+   },
+   "quality": {
+    "n_symbols": 683,
+    "n_rows": 16678757,
+    "first_open_time": "2020-01-01T00:00:00+00:00",
+    "last_open_time": "2026-12-13T23:00:00+00:00",
+    "n_missing": 50928,
+    "n_missing_long": 17592,
+    "n_missing_short": 33336,
+    "n_gaps": 1174,
+    "n_gaps_long": 4,
+    "n_symbols_with_missing": 669,
+    "missing_ratio": 0.003044169689985197,
+    "n_active_without_row": 50928,
+    "n_hours_without_any_row": 48,
+    "n_hours_coverage_below_98pct": 216,
+    "coverage_episodes": [
+     {
+      "start": "2021-07-24T00:00:00+00:00",
+      "end": "2021-07-27T23:00:00+00:00",
+      "hours": 96,
+      "min_coverage": 0.37815126050420167,
+      "min_present": 45
+     },
+     {
+      "start": "2021-07-01T00:00:00+00:00",
+      "end": "2021-07-01T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.3813559322033898,
+      "min_present": 45
+     },
+     {
+      "start": "2022-07-31T00:00:00+00:00",
+      "end": "2022-07-31T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.704225352112676,
+      "min_present": 100
+     },
+     {
+      "start": "2022-10-02T00:00:00+00:00",
+      "end": "2022-10-02T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2023-02-24T00:00:00+00:00",
+      "end": "2023-02-24T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0058823529411764705,
+      "min_present": 1
+     },
+     {
+      "start": "2026-06-29T00:00:00+00:00",
+      "end": "2026-06-29T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ],
+    "n_off_hour": 0,
+    "n_ohlc_invalid": 0,
+    "n_price_null": 0,
+    "n_close_time_off_hour": 0,
+    "n_symbols_close_time_off_hour": 0,
+    "n_close_time_unusual_hours": 0,
+    "close_time_unusual_top": [],
+    "n_zero_volume": null,
+    "zero_volume_ratio": null,
+    "returns_checked": true,
+    "n_extreme_return": 490,
+    "n_symbols_extreme_return": 196,
+    "extreme_return_threshold": 0.5,
+    "extreme_top": [
+     {
+      "symbol": "SLERF/USDT:USDT",
+      "n_extreme_return": 126,
+      "max_abs_return": 3.190978919439379
+     },
+     {
+      "symbol": "PUMPBTC/USDT:USDT",
+      "n_extreme_return": 43,
+      "max_abs_return": 2.816277923784494
+     },
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "n_extreme_return": 12,
+      "max_abs_return": 3.365719838776145
+     },
+     {
+      "symbol": "BULLA/USDT:USDT",
+      "n_extreme_return": 11,
+      "max_abs_return": 0.8020533905635447
+     },
+     {
+      "symbol": "ALPACA/USDT:USDT",
+      "n_extreme_return": 8,
+      "max_abs_return": 0.869973334740239
+     },
+     {
+      "symbol": "SIREN/USDT:USDT",
+      "n_extreme_return": 6,
+      "max_abs_return": 1.2489432989690719
+     },
+     {
+      "symbol": "ANC/USDT:USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 1.239757649148176
+     },
+     {
+      "symbol": "AIN/USDT:USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 0.783494299683573
+     },
+     {
+      "symbol": "LAB/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.9348773401866697
+     },
+     {
+      "symbol": "EVAA/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.7878832711207999
+     }
+    ],
+    "suspect_unit_change_or_symbol_reuse": [],
+    "n_symbols_frozen_24h": 156,
+    "n_frozen_hours": 1077675,
+    "n_symbols_placeholder_tail": 149,
+    "n_placeholder_tail_rows": 567250,
+    "n_rows_of_placeholder_symbols": 3839601,
+    "frozen_top": [
+     {
+      "symbol": "OCEAN/USDT:USDT",
+      "longest_frozen_hours": 17458,
+      "first_open_time": "2020-11-02T08:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 21466
+     },
+     {
+      "symbol": "AGIX/USDT:USDT",
+      "longest_frozen_hours": 17295,
+      "first_open_time": "2023-02-15T12:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 21303
+     },
+     {
+      "symbol": "UNFI/USDT:USDT",
+      "longest_frozen_hours": 14008,
+      "first_open_time": "2021-02-01T00:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 18016
+     },
+     {
+      "symbol": "KLAY/USDT:USDT",
+      "longest_frozen_hours": 14007,
+      "first_open_time": "2021-10-11T10:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 18039
+     },
+     {
+      "symbol": "DAR/USDT:USDT",
+      "longest_frozen_hours": 12923,
+      "first_open_time": "2022-04-29T02:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 16931
+     },
+     {
+      "symbol": "FTM/USDT:USDT",
+      "longest_frozen_hours": 12759,
+      "first_open_time": "2020-09-23T10:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 16767
+     },
+     {
+      "symbol": "DOTECO/USDT:USDT",
+      "longest_frozen_hours": 11952,
+      "first_open_time": "2021-01-20T06:00:00+00:00",
+      "last_valid_open_time": "2021-03-01T07:00:00+00:00",
+      "tail_frozen_hours": 11952,
+      "n_frozen_hours": 11952
+     },
+     {
+      "symbol": "KEY/USDT:USDT",
+      "longest_frozen_hours": 11415,
+      "first_open_time": "2023-05-23T13:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 15423
+     },
+     {
+      "symbol": "BLZ/USDT:USDT",
+      "longest_frozen_hours": 11415,
+      "first_open_time": "2020-09-16T12:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 15423
+     },
+     {
+      "symbol": "REN/USDT:USDT",
+      "longest_frozen_hours": 11415,
+      "first_open_time": "2020-10-13T02:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 15423
+     },
+     {
+      "symbol": "REEF/USDT:USDT",
+      "longest_frozen_hours": 11389,
+      "first_open_time": "2021-02-22T05:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 15397
+     },
+     {
+      "symbol": "BNX/USDT:USDT",
+      "longest_frozen_hours": 11223,
+      "first_open_time": "2022-04-05T00:00:00+00:00",
+      "last_valid_open_time": "2026-06-30T00:00:00+00:00",
+      "tail_frozen_hours": 4008,
+      "n_frozen_hours": 15231
+     }
+    ],
+    "missing_top": [
+     {
+      "symbol": "BDXN/USDT:USDT",
+      "n_missing": 5856,
+      "n_gaps_long": 1,
+      "n_missing_long": 5856,
+      "n_missing_short": 0
+     },
+     {
+      "symbol": "SXP/USDT:USDT",
+      "n_missing": 4560,
+      "n_gaps_long": 1,
+      "n_missing_long": 4392,
+      "n_missing_short": 168
+     },
+     {
+      "symbol": "BTCST/USDT:USDT",
+      "n_missing": 3744,
+      "n_gaps_long": 1,
+      "n_missing_long": 3672,
+      "n_missing_short": 72
+     },
+     {
+      "symbol": "AERGO/USDT:USDT",
+      "n_missing": 3707,
+      "n_gaps_long": 1,
+      "n_missing_long": 3672,
+      "n_missing_short": 35
+     },
+     {
+      "symbol": "CTK/USDT:USDT",
+      "n_missing": 227,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 227
+     },
+     {
+      "symbol": "COMP/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "DENT/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "REEF/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "ANKR/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "NEO/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "LINK/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "KAVA/USDT:USDT",
+      "n_missing": 216,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 216
+     }
+    ],
+    "by_exchange_status": [
+     {
+      "exchange_status": "ARCHIVED",
+      "n_symbols": 29,
+      "n_placeholder_tail": 23,
+      "n_missing": 19715,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "PENDING_TRADING",
+      "n_symbols": 1,
+      "n_placeholder_tail": 1,
+      "n_missing": 24,
+      "latest_last_valid": "2026-06-30T00:00:00+00:00"
+     },
+     {
+      "exchange_status": "SETTLING",
+      "n_symbols": 136,
+      "n_placeholder_tail": 125,
+      "n_missing": 6984,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "TRADING",
+      "n_symbols": 517,
+      "n_placeholder_tail": 0,
+      "n_missing": 24205,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     }
+    ],
+    "format": {
+     "n_partitions_monthly": 22959,
+     "n_partitions_rest": 661,
+     "n_rows_built": 16678757,
+     "n_header_files": 20597,
+     "n_open_time_us": 0,
+     "n_close_time_us": 0,
+     "n_close_time_off_hour": 0,
+     "n_unsorted": 0,
+     "n_dup_open_time": 0,
+     "n_bad_time": 0,
+     "n_incomplete": 0
+    },
+    "n_hours_coverage_below_98pct_after_backfill": 48,
+    "coverage_episodes_after_backfill": [
+     {
+      "start": "2022-10-02T00:00:00+00:00",
+      "end": "2022-10-02T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9733333333333334,
+      "min_present": 146
+     },
+     {
+      "start": "2023-02-24T00:00:00+00:00",
+      "end": "2023-02-24T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9764705882352941,
+      "min_present": 166
+     }
+    ]
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 390144587,
+    "backfill_bytes": 957088,
+    "total_bytes": 1038729022,
+    "partition_bytes": 647627347
+   }
+  },
+  "um_premium_index_1h": {
+   "title": "USDT 永续 1H 溢价指数 OHLC",
+   "status": "已完整下载并验证",
+   "granularity": "1 小时",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 682,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-13T23:00:00+00:00",
+   "n_rows": 15340427,
+   "missing_ratio": 0.005241982418433248,
+   "bucket": {
+    "n_dirs": 1024,
+    "n_target_symbols": 682,
+    "n_archives_total": 21294,
+    "n_symbols_with_archives": 682,
+    "first_period": "2020-01",
+    "last_period": "2026-11",
+    "total_bytes": 294059650,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 21294,
+    "n_ok": 21294,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 438,
+    "n_rows_archives": 15179123,
+    "n_identity_known": 21294,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 21294,
+    "n_late_modified": 10781,
+    "late_modified_min": "2021-03-29",
+    "late_modified_max": "2026-11-09",
+    "late_by_period": {
+     "2026-10": 532,
+     "2025-06": 487,
+     "2025-04": 445,
+     "2025-03": 423,
+     "2025-02": 402,
+     "2025-01": 393,
+     "2024-12": 372,
+     "2024-11": 346
+    },
+    "n_periods_with_late": 56
+   },
+   "rest": {
+    "dataset": "um_premium_index_1h",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_premium_index_1h\\raw\\rest\\20261214T003931Z",
+    "as_of": "2026-12-14T00:39:31+00:00",
+    "n_symbols": 683,
+    "n_ok": 682,
+    "n_unavailable": 1,
+    "n_rows": 161821,
+    "failures": [],
+    "unavailable": [
+     "GAIBUSDT"
+    ],
+    "ok": true
+   },
+   "build": {
+    "dataset": "um_premium_index_1h",
+    "n_built": 0,
+    "n_skipped": 21294,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 0,
+    "n_rows": 0,
+    "elapsed_sec": 3.4584435999859124,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": {
+    "dataset": "um_premium_index_1h",
+    "plan_fingerprint": "f58ff68c33557c43",
+    "n_gaps": 1248,
+    "n_missing_hours": 80838,
+    "n_rows_backfilled": 51096,
+    "n_gaps_filled": 1149,
+    "n_gaps_partial": 0,
+    "n_gaps_empty": 99,
+    "n_unavailable": 0,
+    "n_failures": 0,
+    "n_discarded_outside": 0,
+    "n_discarded_in_archive": 0,
+    "boundary": {
+     "n_boundary_rows": 2460,
+     "n_compared": 2460,
+     "n_equal": 2460,
+     "n_unequal": 0
+    },
+    "rows": {
+     "n_rows": 51096,
+     "n_off_hour": 0,
+     "n_close_time_off_hour": 0,
+     "n_ohlc_invalid": 0,
+     "n_dup_keys": 0
+    },
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_premium_index_1h\\raw\\rest_backfill\\20261213T213741Z",
+    "elapsed_sec": 142.72466569999233,
+    "failures": [],
+    "ok": true,
+    "remaining_hours": 29742
+   },
+   "quality": {
+    "n_symbols": 682,
+    "n_rows": 15340427,
+    "first_open_time": "2020-01-01T00:00:00+00:00",
+    "last_open_time": "2026-12-13T23:00:00+00:00",
+    "n_missing": 80838,
+    "n_missing_long": 40999,
+    "n_missing_short": 39839,
+    "n_gaps": 1248,
+    "n_gaps_long": 51,
+    "n_symbols_with_missing": 584,
+    "missing_ratio": 0.005241982418433248,
+    "n_active_without_row": 80838,
+    "n_hours_without_any_row": 145,
+    "n_hours_coverage_below_98pct": 1057,
+    "coverage_episodes": [
+     {
+      "start": "2026-06-11T00:00:00+00:00",
+      "end": "2026-06-22T23:00:00+00:00",
+      "hours": 288,
+      "min_coverage": 0.9659090909090909,
+      "min_present": 507
+     },
+     {
+      "start": "2026-06-03T00:00:00+00:00",
+      "end": "2026-06-09T23:00:00+00:00",
+      "hours": 168,
+      "min_coverage": 0.9530685920577617,
+      "min_present": 528
+     },
+     {
+      "start": "2026-06-24T00:00:00+00:00",
+      "end": "2026-06-29T23:00:00+00:00",
+      "hours": 144,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2021-07-24T00:00:00+00:00",
+      "end": "2021-07-27T23:00:00+00:00",
+      "hours": 96,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2026-05-24T00:00:00+00:00",
+      "end": "2026-05-27T23:00:00+00:00",
+      "hours": 96,
+      "min_coverage": 0.9764492753623188,
+      "min_present": 539
+     },
+     {
+      "start": "2026-05-31T00:00:00+00:00",
+      "end": "2026-06-01T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.9746835443037974,
+      "min_present": 539
+     },
+     {
+      "start": "2021-07-01T00:00:00+00:00",
+      "end": "2021-07-01T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2022-10-02T00:00:00+00:00",
+      "end": "2022-10-02T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.3581081081081081,
+      "min_present": 53
+     },
+     {
+      "start": "2023-02-24T00:00:00+00:00",
+      "end": "2023-02-24T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.6586826347305389,
+      "min_present": 110
+     },
+     {
+      "start": "2023-04-09T00:00:00+00:00",
+      "end": "2023-04-09T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.43333333333333335,
+      "min_present": 78
+     },
+     {
+      "start": "2026-05-04T00:00:00+00:00",
+      "end": "2026-05-04T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9562043795620438,
+      "min_present": 524
+     },
+     {
+      "start": "2026-05-12T00:00:00+00:00",
+      "end": "2026-05-12T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9727272727272728,
+      "min_present": 535
+     },
+     {
+      "start": "2026-05-17T00:00:00+00:00",
+      "end": "2026-05-17T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9782608695652174,
+      "min_present": 540
+     },
+     {
+      "start": "2026-05-21T00:00:00+00:00",
+      "end": "2026-05-21T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9764492753623188,
+      "min_present": 539
+     },
+     {
+      "start": "2026-05-29T00:00:00+00:00",
+      "end": "2026-05-29T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9746835443037974,
+      "min_present": 539
+     },
+     {
+      "start": "2020-12-01T23:00:00+00:00",
+      "end": "2020-12-01T23:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ],
+    "n_off_hour": 0,
+    "n_ohlc_invalid": 0,
+    "n_price_null": 0,
+    "n_close_time_off_hour": 0,
+    "n_symbols_close_time_off_hour": 0,
+    "n_close_time_unusual_hours": 0,
+    "close_time_unusual_top": [],
+    "n_zero_volume": null,
+    "zero_volume_ratio": null,
+    "returns_checked": false,
+    "n_extreme_return": 0,
+    "n_symbols_extreme_return": 0,
+    "extreme_return_threshold": 0.5,
+    "extreme_top": [
+     {
+      "symbol": "RLS/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "BMT/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "PENGU/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "BERA/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "MEGA/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "HEMI/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "ADA/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "DAR/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "ZAMA/USDT:USDT",
+      "n_extreme_return": 0
+     },
+     {
+      "symbol": "INJ/USDT:USDT",
+      "n_extreme_return": 0
+     }
+    ],
+    "suspect_unit_change_or_symbol_reuse": [],
+    "n_symbols_frozen_24h": 230,
+    "n_frozen_hours": 486687,
+    "n_symbols_placeholder_tail": 164,
+    "n_placeholder_tail_rows": 406317,
+    "n_rows_of_placeholder_symbols": 3087251,
+    "frozen_top": [
+     {
+      "symbol": "STRAX/USDT:USDT",
+      "longest_frozen_hours": 11571,
+      "first_open_time": "2023-10-11T02:00:00+00:00",
+      "last_valid_open_time": "2024-03-15T09:00:00+00:00",
+      "tail_frozen_hours": 11571,
+      "n_frozen_hours": 11571
+     },
+     {
+      "symbol": "BLUEBIRD/USDT:USDT",
+      "longest_frozen_hours": 11307,
+      "first_open_time": "2022-11-02T12:00:00+00:00",
+      "last_valid_open_time": "2024-03-26T09:00:00+00:00",
+      "tail_frozen_hours": 11307,
+      "n_frozen_hours": 11307
+     },
+     {
+      "symbol": "FOOTBALL/USDT:USDT",
+      "longest_frozen_hours": 11307,
+      "first_open_time": "2022-09-01T03:00:00+00:00",
+      "last_valid_open_time": "2024-03-26T09:00:00+00:00",
+      "tail_frozen_hours": 11307,
+      "n_frozen_hours": 11307
+     },
+     {
+      "symbol": "DGB/USDT:USDT",
+      "longest_frozen_hours": 11162,
+      "first_open_time": "2021-04-21T03:00:00+00:00",
+      "last_valid_open_time": "2024-04-01T10:00:00+00:00",
+      "tail_frozen_hours": 11162,
+      "n_frozen_hours": 11162
+     },
+     {
+      "symbol": "MBL/USDT:USDT",
+      "longest_frozen_hours": 10155,
+      "first_open_time": "2023-11-14T15:00:00+00:00",
+      "last_valid_open_time": "2024-05-13T09:00:00+00:00",
+      "tail_frozen_hours": 10155,
+      "n_frozen_hours": 10155
+     },
+     {
+      "symbol": "STPT/USDT:USDT",
+      "longest_frozen_hours": 10155,
+      "first_open_time": "2023-10-18T14:00:00+00:00",
+      "last_valid_open_time": "2024-05-13T09:00:00+00:00",
+      "tail_frozen_hours": 10155,
+      "n_frozen_hours": 10155
+     },
+     {
+      "symbol": "SNT/USDT:USDT",
+      "longest_frozen_hours": 10155,
+      "first_open_time": "2023-11-02T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-13T09:00:00+00:00",
+      "tail_frozen_hours": 10155,
+      "n_frozen_hours": 10155
+     },
+     {
+      "symbol": "RAD/USDT:USDT",
+      "longest_frozen_hours": 10131,
+      "first_open_time": "2023-05-10T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-14T09:00:00+00:00",
+      "tail_frozen_hours": 10131,
+      "n_frozen_hours": 10131
+     },
+     {
+      "symbol": "CVX/USDT:USDT",
+      "longest_frozen_hours": 10131,
+      "first_open_time": "2022-09-22T12:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 10131
+     },
+     {
+      "symbol": "SLP/USDT:USDT",
+      "longest_frozen_hours": 10107,
+      "first_open_time": "2023-10-31T14:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 10131
+     },
+     {
+      "symbol": "IDEX/USDT:USDT",
+      "longest_frozen_hours": 10107,
+      "first_open_time": "2023-05-03T12:00:00+00:00",
+      "last_valid_open_time": "2024-05-15T09:00:00+00:00",
+      "tail_frozen_hours": 10107,
+      "n_frozen_hours": 10107
+     },
+     {
+      "symbol": "GLMR/USDT:USDT",
+      "longest_frozen_hours": 10106,
+      "first_open_time": "2023-09-26T01:00:00+00:00",
+      "last_valid_open_time": "2024-05-15T10:00:00+00:00",
+      "tail_frozen_hours": 10106,
+      "n_frozen_hours": 10106
+     }
+    ],
+    "missing_top": [
+     {
+      "symbol": "CVC/USDT:USDT",
+      "n_missing": 15918,
+      "n_gaps_long": 1,
+      "n_missing_long": 15725,
+      "n_missing_short": 193
+     },
+     {
+      "symbol": "TLM/USDT:USDT",
+      "n_missing": 6413,
+      "n_gaps_long": 1,
+      "n_missing_long": 6269,
+      "n_missing_short": 144
+     },
+     {
+      "symbol": "LIT/USDT:USDT",
+      "n_missing": 4154,
+      "n_gaps_long": 1,
+      "n_missing_long": 3986,
+      "n_missing_short": 168
+     },
+     {
+      "symbol": "ICP/USDT:USDT",
+      "n_missing": 2011,
+      "n_gaps_long": 1,
+      "n_missing_long": 1843,
+      "n_missing_short": 168
+     },
+     {
+      "symbol": "CFG/USDT:USDT",
+      "n_missing": 1392,
+      "n_gaps_long": 3,
+      "n_missing_long": 1248,
+      "n_missing_short": 144
+     },
+     {
+      "symbol": "CHIP/USDT:USDT",
+      "n_missing": 1368,
+      "n_gaps_long": 4,
+      "n_missing_long": 1176,
+      "n_missing_short": 192
+     },
+     {
+      "symbol": "BASED/USDT:USDT",
+      "n_missing": 1320,
+      "n_gaps_long": 4,
+      "n_missing_long": 1104,
+      "n_missing_short": 216
+     },
+     {
+      "symbol": "EDGE/USDT:USDT",
+      "n_missing": 1320,
+      "n_gaps_long": 3,
+      "n_missing_long": 720,
+      "n_missing_short": 600
+     },
+     {
+      "symbol": "XAUT/USDT:USDT",
+      "n_missing": 1296,
+      "n_gaps_long": 5,
+      "n_missing_long": 1104,
+      "n_missing_short": 192
+     },
+     {
+      "symbol": "BSB/USDT:USDT",
+      "n_missing": 1272,
+      "n_gaps_long": 4,
+      "n_missing_long": 864,
+      "n_missing_short": 408
+     },
+     {
+      "symbol": "OPG/USDT:USDT",
+      "n_missing": 1248,
+      "n_gaps_long": 2,
+      "n_missing_long": 720,
+      "n_missing_short": 528
+     },
+     {
+      "symbol": "GENIUS/USDT:USDT",
+      "n_missing": 1248,
+      "n_gaps_long": 3,
+      "n_missing_long": 696,
+      "n_missing_short": 552
+     }
+    ],
+    "by_exchange_status": [
+     {
+      "exchange_status": "ARCHIVED",
+      "n_symbols": 29,
+      "n_placeholder_tail": 28,
+      "n_missing": 2312,
+      "latest_last_valid": "2026-06-30T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "SETTLING",
+      "n_symbols": 136,
+      "n_placeholder_tail": 136,
+      "n_missing": 4718,
+      "latest_last_valid": "2026-10-28T09:00:00+00:00"
+     },
+     {
+      "exchange_status": "TRADING",
+      "n_symbols": 517,
+      "n_placeholder_tail": 0,
+      "n_missing": 73808,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     }
+    ],
+    "format": {
+     "n_partitions_monthly": 21294,
+     "n_partitions_rest": 517,
+     "n_rows_built": 15340427,
+     "n_header_files": 18945,
+     "n_open_time_us": 0,
+     "n_close_time_us": 0,
+     "n_close_time_off_hour": 0,
+     "n_unsorted": 0,
+     "n_dup_open_time": 0,
+     "n_bad_time": 0,
+     "n_incomplete": 0
+    },
+    "n_hours_coverage_below_98pct_after_backfill": 145,
+    "coverage_episodes_after_backfill": [
+     {
+      "start": "2021-07-24T00:00:00+00:00",
+      "end": "2021-07-27T23:00:00+00:00",
+      "hours": 96,
+      "min_coverage": 0.9745762711864406,
+      "min_present": 115
+     },
+     {
+      "start": "2021-07-01T00:00:00+00:00",
+      "end": "2021-07-01T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9743589743589743,
+      "min_present": 114
+     },
+     {
+      "start": "2022-10-02T00:00:00+00:00",
+      "end": "2022-10-02T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.972972972972973,
+      "min_present": 144
+     },
+     {
+      "start": "2020-12-01T23:00:00+00:00",
+      "end": "2020-12-01T23:00:00+00:00",
+      "hours": 1,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ]
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 326651739,
+    "backfill_bytes": 1099562,
+    "total_bytes": 877156302,
+    "partition_bytes": 549405001
+   }
+  },
+  "um_index_price_1h": {
+   "title": "USDT 永续 1H 指数价格 OHLC",
+   "status": "已完整下载并验证",
+   "granularity": "1 小时",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 683,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-13T23:00:00+00:00",
+   "n_rows": 15994394,
+   "missing_ratio": 0.0023525909969061465,
+   "bucket": {
+    "n_dirs": 1020,
+    "n_target_symbols": 682,
+    "n_archives_total": 22066,
+    "n_symbols_with_archives": 682,
+    "first_period": "2020-01",
+    "last_period": "2026-11",
+    "total_bytes": 371127217,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 22066,
+    "n_ok": 22066,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 467,
+    "n_rows_archives": 15826959,
+    "n_identity_known": 22066,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 22066,
+    "n_late_modified": 11106,
+    "late_modified_min": "2021-03-29",
+    "late_modified_max": "2026-11-09",
+    "late_by_period": {
+     "2026-10": 562,
+     "2025-06": 495,
+     "2025-04": 453,
+     "2025-03": 432,
+     "2025-02": 411,
+     "2025-01": 402,
+     "2024-12": 381,
+     "2024-11": 355
+    },
+    "n_periods_with_late": 56
+   },
+   "rest": {
+    "dataset": "um_index_price_1h",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_index_price_1h\\raw\\rest\\20261214T004039Z",
+    "as_of": "2026-12-14T00:40:39+00:00",
+    "n_symbols": 683,
+    "n_ok": 683,
+    "n_unavailable": 0,
+    "n_rows": 167971,
+    "failures": [],
+    "unavailable": [],
+    "ok": true
+   },
+   "build": {
+    "dataset": "um_index_price_1h",
+    "n_built": 0,
+    "n_skipped": 22066,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 0,
+    "n_rows": 0,
+    "elapsed_sec": 4.226180600002408,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": {
+    "dataset": "um_index_price_1h",
+    "plan_fingerprint": "4beddbf85b2c4ed0",
+    "n_gaps": 1229,
+    "n_missing_hours": 37717,
+    "n_rows_backfilled": 31152,
+    "n_gaps_filled": 1209,
+    "n_gaps_partial": 0,
+    "n_gaps_empty": 20,
+    "n_unavailable": 0,
+    "n_failures": 0,
+    "n_discarded_outside": 0,
+    "n_discarded_in_archive": 0,
+    "boundary": {
+     "n_boundary_rows": 2427,
+     "n_compared": 2427,
+     "n_equal": 2427,
+     "n_unequal": 0
+    },
+    "rows": {
+     "n_rows": 31152,
+     "n_off_hour": 0,
+     "n_close_time_off_hour": 0,
+     "n_ohlc_invalid": 0,
+     "n_dup_keys": 0
+    },
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_index_price_1h\\raw\\rest_backfill\\20261213T214003Z",
+    "elapsed_sec": 305.9326753000496,
+    "failures": [],
+    "ok": true,
+    "remaining_hours": 6565
+   },
+   "quality": {
+    "n_symbols": 683,
+    "n_rows": 15994394,
+    "first_open_time": "2020-01-01T00:00:00+00:00",
+    "last_open_time": "2026-12-13T23:00:00+00:00",
+    "n_missing": 37717,
+    "n_missing_long": 5975,
+    "n_missing_short": 31742,
+    "n_gaps": 1229,
+    "n_gaps_long": 2,
+    "n_symbols_with_missing": 611,
+    "missing_ratio": 0.0023525909969061465,
+    "n_active_without_row": 37717,
+    "n_hours_without_any_row": 48,
+    "n_hours_coverage_below_98pct": 360,
+    "coverage_episodes": [
+     {
+      "start": "2022-07-24T00:00:00+00:00",
+      "end": "2022-07-25T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.6283783783783784,
+      "min_present": 93
+     },
+     {
+      "start": "2022-07-27T00:00:00+00:00",
+      "end": "2022-07-28T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.8445945945945946,
+      "min_present": 125
+     },
+     {
+      "start": "2022-07-30T00:00:00+00:00",
+      "end": "2022-07-31T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.013513513513513514,
+      "min_present": 2
+     },
+     {
+      "start": "2023-04-07T00:00:00+00:00",
+      "end": "2023-04-08T23:00:00+00:00",
+      "hours": 48,
+      "min_coverage": 0.8518518518518519,
+      "min_present": 161
+     },
+     {
+      "start": "2022-04-17T00:00:00+00:00",
+      "end": "2022-04-17T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9133333333333333,
+      "min_present": 137
+     },
+     {
+      "start": "2022-04-27T00:00:00+00:00",
+      "end": "2022-04-27T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.82,
+      "min_present": 123
+     },
+     {
+      "start": "2022-05-10T00:00:00+00:00",
+      "end": "2022-05-10T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9735099337748344,
+      "min_present": 147
+     },
+     {
+      "start": "2022-10-02T00:00:00+00:00",
+      "end": "2022-10-02T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0,
+      "min_present": 0
+     },
+     {
+      "start": "2023-02-13T00:00:00+00:00",
+      "end": "2023-02-13T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.8977272727272727,
+      "min_present": 158
+     },
+     {
+      "start": "2023-02-24T00:00:00+00:00",
+      "end": "2023-02-24T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.005649717514124294,
+      "min_present": 1
+     },
+     {
+      "start": "2026-06-29T00:00:00+00:00",
+      "end": "2026-06-29T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.0,
+      "min_present": 0
+     }
+    ],
+    "n_off_hour": 0,
+    "n_ohlc_invalid": 0,
+    "n_price_null": 0,
+    "n_close_time_off_hour": 0,
+    "n_symbols_close_time_off_hour": 0,
+    "n_close_time_unusual_hours": 0,
+    "close_time_unusual_top": [],
+    "n_zero_volume": null,
+    "zero_volume_ratio": null,
+    "returns_checked": true,
+    "n_extreme_return": 792,
+    "n_symbols_extreme_return": 218,
+    "extreme_return_threshold": 0.5,
+    "extreme_top": [
+     {
+      "symbol": "SLERF/USDT:USDT",
+      "n_extreme_return": 333,
+      "max_abs_return": 4.585125921375921
+     },
+     {
+      "symbol": "PUMPBTC/USDT:USDT",
+      "n_extreme_return": 88,
+      "max_abs_return": 5.195519713261649
+     },
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "n_extreme_return": 14,
+      "max_abs_return": 168899.0
+     },
+     {
+      "symbol": "BULLA/USDT:USDT",
+      "n_extreme_return": 10,
+      "max_abs_return": 0.7956838187945308
+     },
+     {
+      "symbol": "ALPACA/USDT:USDT",
+      "n_extreme_return": 8,
+      "max_abs_return": 0.9029077392013418
+     },
+     {
+      "symbol": "ANC/USDT:USDT",
+      "n_extreme_return": 7,
+      "max_abs_return": 1.4676549615135794
+     },
+     {
+      "symbol": "SIREN/USDT:USDT",
+      "n_extreme_return": 6,
+      "max_abs_return": 1.2400173368562708
+     },
+     {
+      "symbol": "SRM/USDT:USDT",
+      "n_extreme_return": 6,
+      "max_abs_return": 0.8803324099722993
+     },
+     {
+      "symbol": "AIN/USDT:USDT",
+      "n_extreme_return": 5,
+      "max_abs_return": 0.7846561063255422
+     },
+     {
+      "symbol": "LAB/USDT:USDT",
+      "n_extreme_return": 4,
+      "max_abs_return": 0.595099278343177
+     }
+    ],
+    "suspect_unit_change_or_symbol_reuse": [
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "max_abs_return": 168899.0,
+      "n_extreme_return": 14
+     }
+    ],
+    "n_symbols_frozen_24h": 154,
+    "n_frozen_hours": 232850,
+    "n_symbols_placeholder_tail": 148,
+    "n_placeholder_tail_rows": 210411,
+    "n_rows_of_placeholder_symbols": 3104225,
+    "frozen_top": [
+     {
+      "symbol": "DOTECO/USDT:USDT",
+      "longest_frozen_hours": 9547,
+      "first_open_time": "2021-01-20T06:00:00+00:00",
+      "last_valid_open_time": "2021-06-09T12:00:00+00:00",
+      "tail_frozen_hours": 9547,
+      "n_frozen_hours": 9547
+     },
+     {
+      "symbol": "OCEAN/USDT:USDT",
+      "longest_frozen_hours": 8975,
+      "first_open_time": "2020-11-01T00:00:00+00:00",
+      "last_valid_open_time": "2024-07-01T13:00:00+00:00",
+      "tail_frozen_hours": 8975,
+      "n_frozen_hours": 8975
+     },
+     {
+      "symbol": "AGIX/USDT:USDT",
+      "longest_frozen_hours": 8812,
+      "first_open_time": "2023-02-15T12:00:00+00:00",
+      "last_valid_open_time": "2024-07-08T08:00:00+00:00",
+      "tail_frozen_hours": 8812,
+      "n_frozen_hours": 8812
+     },
+     {
+      "symbol": "GAL/USDT:USDT",
+      "longest_frozen_hours": 8547,
+      "first_open_time": "2022-05-05T12:00:00+00:00",
+      "last_valid_open_time": "2024-07-19T09:00:00+00:00",
+      "tail_frozen_hours": 8547,
+      "n_frozen_hours": 8547
+     },
+     {
+      "symbol": "FRONT/USDT:USDT",
+      "longest_frozen_hours": 7484,
+      "first_open_time": "2023-09-22T00:00:00+00:00",
+      "last_valid_open_time": "2024-09-01T16:00:00+00:00",
+      "tail_frozen_hours": 7484,
+      "n_frozen_hours": 7553
+     },
+     {
+      "symbol": "UNFI/USDT:USDT",
+      "longest_frozen_hours": 5524,
+      "first_open_time": "2021-02-01T00:00:00+00:00",
+      "last_valid_open_time": "2024-11-22T08:00:00+00:00",
+      "tail_frozen_hours": 5524,
+      "n_frozen_hours": 5524
+     },
+     {
+      "symbol": "KLAY/USDT:USDT",
+      "longest_frozen_hours": 5523,
+      "first_open_time": "2021-10-01T00:00:00+00:00",
+      "last_valid_open_time": "2024-11-22T09:00:00+00:00",
+      "tail_frozen_hours": 5523,
+      "n_frozen_hours": 5548
+     },
+     {
+      "symbol": "DAR/USDT:USDT",
+      "longest_frozen_hours": 4440,
+      "first_open_time": "2022-04-01T00:00:00+00:00",
+      "last_valid_open_time": "2025-01-06T12:00:00+00:00",
+      "tail_frozen_hours": 4440,
+      "n_frozen_hours": 4440
+     },
+     {
+      "symbol": "FTM/USDT:USDT",
+      "longest_frozen_hours": 4275,
+      "first_open_time": "2020-09-01T00:00:00+00:00",
+      "last_valid_open_time": "2025-01-13T09:00:00+00:00",
+      "tail_frozen_hours": 4275,
+      "n_frozen_hours": 4275
+     },
+     {
+      "symbol": "ANC/USDT:USDT",
+      "longest_frozen_hours": 3748,
+      "first_open_time": "2022-03-01T00:00:00+00:00",
+      "last_valid_open_time": "2023-02-25T00:00:00+00:00",
+      "tail_frozen_hours": 3748,
+      "n_frozen_hours": 4244
+     },
+     {
+      "symbol": "BTCST/USDT:USDT",
+      "longest_frozen_hours": 3748,
+      "first_open_time": "2021-03-01T00:00:00+00:00",
+      "last_valid_open_time": "2023-02-25T00:00:00+00:00",
+      "tail_frozen_hours": 3748,
+      "n_frozen_hours": 5258
+     },
+     {
+      "symbol": "LIT/USDT:USDT",
+      "longest_frozen_hours": 3608,
+      "first_open_time": "2021-02-08T03:00:00+00:00",
+      "last_valid_open_time": "2026-12-13T23:00:00+00:00",
+      "tail_frozen_hours": 1,
+      "n_frozen_hours": 3608
+     }
+    ],
+    "missing_top": [
+     {
+      "symbol": "LIT/USDT:USDT",
+      "n_missing": 4635,
+      "n_gaps_long": 1,
+      "n_missing_long": 4539,
+      "n_missing_short": 96
+     },
+     {
+      "symbol": "EOS/USDT:USDT",
+      "n_missing": 1570,
+      "n_gaps_long": 1,
+      "n_missing_long": 1436,
+      "n_missing_short": 134
+     },
+     {
+      "symbol": "ANKR/USDT:USDT",
+      "n_missing": 360,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 360
+     },
+     {
+      "symbol": "API3/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "AVAX/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "ATA/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "AUDIO/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "AXS/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "AR/USDT:USDT",
+      "n_missing": 336,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 336
+     },
+     {
+      "symbol": "AKRO/USDT:USDT",
+      "n_missing": 312,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 312
+     },
+     {
+      "symbol": "BLZ/USDT:USDT",
+      "n_missing": 312,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 312
+     },
+     {
+      "symbol": "BNB/USDT:USDT",
+      "n_missing": 312,
+      "n_gaps_long": 0,
+      "n_missing_long": 0,
+      "n_missing_short": 312
+     }
+    ],
+    "by_exchange_status": [
+     {
+      "exchange_status": "ARCHIVED",
+      "n_symbols": 29,
+      "n_placeholder_tail": 22,
+      "n_missing": 3813,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "PENDING_TRADING",
+      "n_symbols": 1,
+      "n_placeholder_tail": 1,
+      "n_missing": 0,
+      "latest_last_valid": "2026-04-14T10:00:00+00:00"
+     },
+     {
+      "exchange_status": "SETTLING",
+      "n_symbols": 136,
+      "n_placeholder_tail": 125,
+      "n_missing": 4896,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     },
+     {
+      "exchange_status": "TRADING",
+      "n_symbols": 517,
+      "n_placeholder_tail": 0,
+      "n_missing": 29008,
+      "latest_last_valid": "2026-12-13T23:00:00+00:00"
+     }
+    ],
+    "format": {
+     "n_partitions_monthly": 22066,
+     "n_partitions_rest": 538,
+     "n_rows_built": 15994394,
+     "n_header_files": 19707,
+     "n_open_time_us": 0,
+     "n_close_time_us": 0,
+     "n_close_time_off_hour": 0,
+     "n_unsorted": 0,
+     "n_dup_open_time": 0,
+     "n_bad_time": 0,
+     "n_incomplete": 0
+    },
+    "n_hours_coverage_below_98pct_after_backfill": 24,
+    "coverage_episodes_after_backfill": [
+     {
+      "start": "2022-07-31T00:00:00+00:00",
+      "end": "2022-07-31T23:00:00+00:00",
+      "hours": 24,
+      "min_coverage": 0.9797297297297297,
+      "min_present": 145
+     }
+    ]
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 401347300,
+    "backfill_bytes": 953020,
+    "total_bytes": 1079853947,
+    "partition_bytes": 677553627
+   }
+  },
+  "um_funding_rate": {
+   "title": "USDT 永续资金费率原始结算表",
+   "status": "已完整下载并验证",
+   "granularity": "逐次结算",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 683,
+   "first_time": "2020-01-01T00:00:00+00:00",
+   "last_time": "2026-12-14T00:00:00+00:00",
+   "n_rows": 2879974,
+   "missing_ratio": null,
+   "bucket": {
+    "n_dirs": 1025,
+    "n_target_symbols": 683,
+    "n_archives_total": 21268,
+    "n_symbols_with_archives": 683,
+    "first_period": "2020-01",
+    "last_period": "2026-11",
+    "total_bytes": 22151927,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 21268,
+    "n_ok": 21268,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 841,
+    "n_rows_archives": 2833699,
+    "n_identity_known": 21268,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 21268,
+    "n_late_modified": 12248,
+    "late_modified_min": "2023-05-09",
+    "late_modified_max": "2025-07-16",
+    "late_by_period": {
+     "2025-06": 485,
+     "2025-05": 467,
+     "2025-04": 444,
+     "2025-03": 422,
+     "2025-02": 401,
+     "2025-01": 392,
+     "2024-12": 371,
+     "2024-11": 345
+    },
+    "n_periods_with_late": 66
+   },
+   "rest": {
+    "dataset": "um_funding_rate",
+    "snapshot_dir": "E:\\E_workspace\\trading\\data_ext\\binance\\um_funding_rate\\raw\\rest\\20261214T004236Z",
+    "as_of": "2026-12-14T00:42:36+00:00",
+    "n_symbols": 683,
+    "n_ok": 683,
+    "n_unavailable": 0,
+    "n_rows": 2875227,
+    "failures": [],
+    "unavailable": [],
+    "ok": true
+   },
+   "build": {
+    "n_events": 2879974,
+    "n_symbols": 683,
+    "n_from_archive": 2833699,
+    "n_rest_only": 46275,
+    "n_rest_compared": 2828952,
+    "n_rest_matched": 2828952,
+    "n_mark_price_rest": 2378326,
+    "n_intervals": 1675,
+    "n_interval_changes": 590,
+    "anomalies": {
+     "missed_settlements": 524,
+     "published_mismatch": 558,
+     "transient": 47,
+     "unknown_interval": 5
+    },
+    "first_mark_price": "2023-10-31T04:00:00+00:00",
+    "last_mark_price": "2026-12-14T00:00:00+00:00",
+    "elapsed_sec": 62.87760890001664,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": null,
+   "quality": null,
+   "funding": {
+    "n_events": 2879974,
+    "n_symbols": 683,
+    "first_calc_time": "2020-01-01T00:00:00+00:00",
+    "last_calc_time": "2026-12-14T00:00:00+00:00",
+    "n_from_archive": 2833699,
+    "n_rest_only": 46275,
+    "n_rest_compared": 2828952,
+    "n_rest_matched": 2828952,
+    "n_rest_mismatched": 0,
+    "n_mark_price": 2378326,
+    "mark_price_first": "2023-10-31T04:00:00+00:00",
+    "mark_price_last": "2026-12-14T00:00:00+00:00",
+    "mark_price_coverage_since_first": 0.9992470961523756,
+    "n_interval_segments": 1675,
+    "segment_count_by_interval_h": {
+     "4": 1141,
+     "1": 260,
+     "8": 251,
+     "2": 23
+    },
+    "symbols_by_latest_interval_h": {
+     "1": 11,
+     "2": 2,
+     "4": 509,
+     "8": 161
+    },
+    "n_interval_changes": 590,
+    "symbols_by_n_changes": {
+     "0": 465,
+     "1": 30,
+     "2": 119,
+     "3+": 69
+    },
+    "change_transitions": {
+     "1h>4h": 248,
+     "4h>1h": 213,
+     "8h>4h": 42,
+     "8h>1h": 36,
+     "4h>2h": 15,
+     "2h>4h": 10,
+     "2h>8h": 9,
+     "8h>2h": 8,
+     "4h>8h": 7,
+     "2h>1h": 2
+    },
+    "anomalies_by_type": {
+     "missed_settlements": 524,
+     "published_mismatch": 558,
+     "transient": 47,
+     "unknown_interval": 5
+    },
+    "n_symbols_with_anomalies": 438,
+    "rate_min": -0.04,
+    "rate_max": 0.04,
+    "rate_mean": -4.41026562739802e-06,
+    "rate_share_zero": 0.0015475834156836138,
+    "rate_share_negative": 0.1912083234084752,
+    "rate_by_year": {
+     "2020": {
+      "n": 43405,
+      "mean": 0.00013120236170948048
+     },
+     "2021": {
+      "n": 125349,
+      "mean": 0.0003173605271681465
+     },
+     "2022": {
+      "n": 157984,
+      "mean": -4.7191018077780025e-05
+     },
+     "2023": {
+      "n": 226160,
+      "mean": 3.6838568933498405e-05
+     },
+     "2024": {
+      "n": 438290,
+      "mean": 8.068731695909102e-05
+     },
+     "2025": {
+      "n": 881755,
+      "mean": -5.1809357724084355e-05
+     },
+     "2026": {
+      "n": 1007031,
+      "mean": -4.839412336859541e-05
+     }
+    },
+    "n_above_current_cap": 154,
+    "n_symbols_with_cap_info": 798,
+    "rest_only_by_month": {
+     "2020-01": 37,
+     "2020-02": 31,
+     "2020-05": 32,
+     "2020-06": 90,
+     "2020-09": 49,
+     "2020-10": 93,
+     "2020-11": 13,
+     "2020-12": 33,
+     "2021-01": 93,
+     "2021-05": 62,
+     "2021-06": 90,
+     "2021-07": 140,
+     "2021-08": 186,
+     "2021-09": 180,
+     "2021-10": 186,
+     "2021-11": 180,
+     "2021-12": 186,
+     "2022-01": 186,
+     "2022-02": 168,
+     "2022-03": 187,
+     "2022-04": 270,
+     "2022-05": 279,
+     "2022-06": 270,
+     "2022-07": 279,
+     "2022-08": 279,
+     "2022-09": 180,
+     "2022-10": 186,
+     "2022-11": 180,
+     "2022-12": 273,
+     "2023-01": 187,
+     "2023-02": 84,
+     "2023-04": 37,
+     "2023-05": 45,
+     "2025-04": 2,
+     "2026-04": 15,
+     "2026-05": 186,
+     "2026-06": 265,
+     "2026-07": 557,
+     "2026-08": 558,
+     "2026-09": 540,
+     "2026-10": 558,
+     "2026-11": 540,
+     "2026-12": 38283
+    },
+    "n_changes_by_symbol_top": [
+     {
+      "symbol": "RIVER/USDT:USDT",
+      "n_changes": 10
+     },
+     {
+      "symbol": "T/USDT:USDT",
+      "n_changes": 10
+     },
+     {
+      "symbol": "ORCA/USDT:USDT",
+      "n_changes": 10
+     },
+     {
+      "symbol": "ARK/USDT:USDT",
+      "n_changes": 9
+     },
+     {
+      "symbol": "BULLA/USDT:USDT",
+      "n_changes": 8
+     },
+     {
+      "symbol": "ZKP/USDT:USDT",
+      "n_changes": 8
+     },
+     {
+      "symbol": "MYX/USDT:USDT",
+      "n_changes": 8
+     },
+     {
+      "symbol": "LAYER/USDT:USDT",
+      "n_changes": 8
+     },
+     {
+      "symbol": "SOPH/USDT:USDT",
+      "n_changes": 7
+     },
+     {
+      "symbol": "IRYS/USDT:USDT",
+      "n_changes": 6
+     },
+     {
+      "symbol": "GUA/USDT:USDT",
+      "n_changes": 6
+     },
+     {
+      "symbol": "ESPORTS/USDT:USDT",
+      "n_changes": 6
+     }
+    ]
+   },
+   "disk": {
+    "raw_bytes": 441106186,
+    "backfill_bytes": 0,
+    "total_bytes": 473669797,
+    "partition_bytes": 32563611
+   }
+  },
+  "metrics_5m": {
+   "title": "USDT 永续 5 分钟 metrics（原始粒度）",
+   "status": "已完整下载并验证",
+   "granularity": "5 分钟",
+   "n_symbols_registry": 683,
+   "n_symbols_with_data": 680,
+   "first_time": "2020-09-01T00:00:00+00:00",
+   "last_time": "2026-12-12T23:55:00+00:00",
+   "n_rows": 164294505,
+   "missing_ratio": 0.058809402082063894,
+   "bucket": {
+    "n_dirs": 1073,
+    "n_target_symbols": 680,
+    "n_archives_total": 587152,
+    "n_symbols_with_archives": 680,
+    "first_period": "2020-09-01",
+    "last_period": "2026-12-12",
+    "total_bytes": 6393009828,
+    "n_without_checksum": 0,
+    "n_without_etag_md5": 0,
+    "n_outside_window": 0
+   },
+   "window": {
+    "n_listed": 587152,
+    "n_ok": 587152,
+    "n_missing": 0,
+    "n_failed": 0,
+    "n_unprocessed": 0,
+    "n_checksum_verified": 11817,
+    "n_rows_archives": 164294505,
+    "n_identity_known": 587152,
+    "n_bucket_updated": 0
+   },
+   "rewrites": {
+    "grace_days": 2,
+    "n_listed": 587152,
+    "n_late_modified": 450830,
+    "late_modified_min": "2023-06-16",
+    "late_modified_max": "2026-12-12",
+    "late_by_period": {
+     "2026-01": 17522,
+     "2025-12": 17320,
+     "2026-05": 17262,
+     "2026-03": 17155,
+     "2026-06": 16897,
+     "2026-04": 16770,
+     "2025-11": 16431,
+     "2025-10": 16312
+    },
+    "n_periods_with_late": 70
+   },
+   "rest": {},
+   "build": {
+    "dataset": "metrics_5m",
+    "n_built": 20242,
+    "n_skipped": 0,
+    "n_failed": 0,
+    "n_pending": 0,
+    "n_outside_window": 0,
+    "n_rows": 164294505,
+    "elapsed_sec": 1042.1697473999811,
+    "failures": [],
+    "ok": true
+   },
+   "backfill": null,
+   "quality": {
+    "n_symbols": 680,
+    "n_rows": 164294505,
+    "n_rows_built": 164294505,
+    "n_partitions": 20242,
+    "n_incomplete_partitions": 0,
+    "panel_crosscheck": {
+     "window": [
+      "2022-11-01T00:00:00+00:00",
+      "2026-11-30T23:00:00+00:00"
+     ],
+     "n_main_rows": 5152617,
+     "n_main_symbols": 207,
+     "n_ext_rows_same_scope": 5153186,
+     "n_ext_rows_outside_scope": 8527254,
+     "n_both": 5152617,
+     "n_only_main": 0,
+     "n_only_ext": 569,
+     "mismatches": {
+      "oi_contracts": 36794,
+      "oi_value_usd": 36809,
+      "top_ls_acc_ratio": 34157,
+      "top_ls_pos_ratio": 36792,
+      "all_ls_acc_ratio": 35789,
+      "taker_ls_vol_ratio": 36810,
+      "n_samples_5m": 2
+     },
+     "null_vs_value": {
+      "oi_contracts": 0,
+      "oi_value_usd": 0,
+      "top_ls_acc_ratio": 0,
+      "top_ls_pos_ratio": 0,
+      "all_ls_acc_ratio": 0,
+      "taker_ls_vol_ratio": 0,
+      "n_samples_5m": 0
+     },
+     "max_abs_diff": {
+      "oi_contracts": 3872939806.0,
+      "oi_value_usd": 74578233.80088997,
+      "top_ls_acc_ratio": 0.6614734900000006,
+      "top_ls_pos_ratio": 1.0550170000000003,
+      "all_ls_acc_ratio": 0.6292727300000003,
+      "taker_ls_vol_ratio": 2868.769351083333,
+      "n_samples_5m": 1.0
+     },
+     "rel_diff_median": {
+      "oi_contracts": 0.0003132500234129725,
+      "oi_value_usd": 0.0013011653654679367,
+      "top_ls_acc_ratio": 0.001851854449153969,
+      "top_ls_pos_ratio": 0.0007067676231044391,
+      "all_ls_acc_ratio": 0.00193236579053249,
+      "taker_ls_vol_ratio": 0.04447486494871608,
+      "n_samples_5m": 1.0
+     },
+     "n_mismatch_rows": 36812,
+     "mismatch_by_month": {
+      "2026-06": 36812
+     },
+     "only_ext_ranges": [
+      {
+       "symbol": "AERGO/USDT:USDT",
+       "first": "2026-07-01T00:00:00+00:00",
+       "last": "2026-07-23T23:00:00+00:00",
+       "len": 552
+      },
+      {
+       "symbol": "ALPACA/USDT:USDT",
+       "first": "2025-05-11T01:00:00+00:00",
+       "last": "2025-10-03T13:00:00+00:00",
+       "len": 3
+      },
+      {
+       "symbol": "MINA/USDT:USDT",
+       "first": "2023-02-06T02:00:00+00:00",
+       "last": "2023-02-06T03:00:00+00:00",
+       "len": 2
+      },
+      {
+       "symbol": "FLM/USDT:USDT",
+       "first": "2026-10-15T10:00:00+00:00",
+       "last": "2026-10-15T10:00:00+00:00",
+       "len": 1
+      },
+      {
+       "symbol": "IP/USDT:USDT",
+       "first": "2026-10-15T10:00:00+00:00",
+       "last": "2026-10-15T10:00:00+00:00",
+       "len": 1
+      }
+     ],
+     "mismatch_source": {
+      "rewritten": 36812
+     },
+     "only_ext_source": {
+      "missing": 569
+     },
+     "only_main_top": [],
+     "only_ext_top": [
+      {
+       "symbol": "AERGO/USDT:USDT",
+       "len": 552
+      },
+      {
+       "symbol": "ALPACA/USDT:USDT",
+       "len": 3
+      },
+      {
+       "symbol": "MINA/USDT:USDT",
+       "len": 2
+      },
+      {
+       "symbol": "HIGH/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "IP/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "DEGO/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "PERP/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "OM/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "ICX/USDT:USDT",
+       "len": 1
+      },
+      {
+       "symbol": "STORJ/USDT:USDT",
+       "len": 1
+      }
+     ],
+     "exact_match": false,
+     "provenance": {
+      "main_raw_dir": "E:\\E_workspace\\trading\\data\\metrics_raw\\raw",
+      "main_downloaded": [
+       "2026-12-11T20:37:13.281272+00:00",
+       "2026-12-11T22:54:59.199949+00:00"
+      ],
+      "n_main_files": 214861,
+      "n_listed": 218294,
+      "n_both": 214861,
+      "n_main_missing": 3433,
+      "n_ext_missing": 0,
+      "n_symbols_main": 207,
+      "n_listed_outside_scope": 315470,
+      "n_rewritten_after_main": 1793,
+      "rewritten_days": [
+       "2026-06-19",
+       "2026-06-30"
+      ],
+      "rewritten_last_modified": [
+       "2026-12-11T21:20:48.000Z",
+       "2026-12-12T02:58:01.000Z"
+      ],
+      "rewritten_by_month": {
+       "2026-06": 1793
+      },
+      "rewrite_kind": {
+       "label set differs": 2,
+       "row order only": 258,
+       "values shifted one step later": 1533
+      },
+      "n_classified": 1793,
+      "main_missing_by_month": {
+       "2023-02": 1,
+       "2023-03": 3,
+       "2023-11": 8,
+       "2023-12": 10,
+       "2024-06": 14,
+       "2024-07": 7,
+       "2024-08": 8,
+       "2024-09": 39,
+       "2024-10": 36,
+       "2024-11": 70,
+       "2024-12": 122,
+       "2025-01": 197,
+       "2025-02": 203,
+       "2025-03": 142,
+       "2025-04": 122,
+       "2025-05": 165,
+       "2025-06": 83,
+       "2025-07": 55,
+       "2025-08": 36,
+       "2025-09": 87,
+       "2025-10": 183,
+       "2025-11": 199,
+       "2025-12": 297,
+       "2026-01": 264,
+       "2026-02": 114,
+       "2026-03": 44,
+       "2026-04": 53,
+       "2026-05": 87,
+       "2026-06": 112,
+       "2026-07": 196,
+       "2026-08": 185,
+       "2026-09": 235,
+       "2026-10": 56
+      },
+      "main_missing_top": [
+       {
+        "symbol": "ALPACAUSDT",
+        "len": 332
+       },
+       {
+        "symbol": "FRONTUSDT",
+        "len": 199
+       },
+       {
+        "symbol": "DEGOUSDT",
+        "len": 166
+       },
+       {
+        "symbol": "VINEUSDT",
+        "len": 159
+       },
+       {
+        "symbol": "LEVERUSDT",
+        "len": 142
+       },
+       {
+        "symbol": "OMUSDT",
+        "len": 138
+       },
+       {
+        "symbol": "MKRUSDT",
+        "len": 137
+       },
+       {
+        "symbol": "REEFUSDT",
+        "len": 134
+       }
+      ],
+      "n_main_missing_classified": 3433,
+      "n_main_missing_placeholder": 3401,
+      "n_main_missing_with_data": 32,
+      "n_placeholder_oi_zero": 3386,
+      "n_placeholder_after_last_bar": 3399,
+      "main_missing_with_data_top": [
+       {
+        "symbol": "AERGOUSDT",
+        "len": 23,
+        "first": "2026-07-01",
+        "last": "2026-07-23"
+       },
+       {
+        "symbol": "WAVESUSDT",
+        "len": 7,
+        "first": "2024-07-09",
+        "last": "2024-07-15"
+       },
+       {
+        "symbol": "MINAUSDT",
+        "len": 1,
+        "first": "2023-02-06",
+        "last": "2023-02-06"
+       },
+       {
+        "symbol": "TLMUSDT",
+        "len": 1,
+        "first": "2023-03-05",
+        "last": "2023-03-05"
+       }
+      ]
+     }
+    },
+    "first_create_time": "2020-09-01T00:00:00+00:00",
+    "last_create_time": "2026-12-12T23:55:00+00:00",
+    "n_duplicate_rows": 75257,
+    "n_missing": 10261084,
+    "missing_ratio": 0.058809402082063894,
+    "n_symbols_with_missing": 577,
+    "n_off_grid": 56994,
+    "n_label_other_day": 1963,
+    "missing_top": [
+     {
+      "symbol": "BTCST/USDT:USDT",
+      "n_missing": 258323,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.9367504940801045
+     },
+     {
+      "symbol": "CVC/USDT:USDT",
+      "n_missing": 258285,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.48793412223431265
+     },
+     {
+      "symbol": "KEEP/USDT:USDT",
+      "n_missing": 237718,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.914982717874106
+     },
+     {
+      "symbol": "LUNA/USDT:USDT",
+      "n_missing": 221570,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.8253801509428339
+     },
+     {
+      "symbol": "SC/USDT:USDT",
+      "n_missing": 215902,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.7829117228975081
+     },
+     {
+      "symbol": "1000BTTC/USDT:USDT",
+      "n_missing": 209569,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.9061933815612527
+     },
+     {
+      "symbol": "DODO/USDT:USDT",
+      "n_missing": 195213,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.7917753324869905
+     },
+     {
+      "symbol": "YFII/USDT:USDT",
+      "n_missing": 191839,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.8341805342366277
+     },
+     {
+      "symbol": "AKRO/USDT:USDT",
+      "n_missing": 178627,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.7767303118192136
+     },
+     {
+      "symbol": "RAY/USDT:USDT",
+      "n_missing": 174291,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.6320203939543384
+     },
+     {
+      "symbol": "OCEAN/USDT:USDT",
+      "n_missing": 165006,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.3786504013548307
+     },
+     {
+      "symbol": "FTT/USDT:USDT",
+      "n_missing": 161574,
+      "n_duplicate_rows": 0,
+      "missing_ratio": 0.6821901150958851
+     }
+    ],
+    "columns": [
+     {
+      "metric": "sum_open_interest",
+      "n_null": 0,
+      "n_nonfinite": 0,
+      "n_nonpositive": 107712,
+      "value_min": 0.0,
+      "value_median": 27988170.7,
+      "value_max": 712428584242.0,
+      "n_rows": 164294505
+     },
+     {
+      "metric": "sum_open_interest_value",
+      "n_null": 0,
+      "n_nonfinite": 0,
+      "n_nonpositive": 111229,
+      "value_min": 0.0,
+      "value_median": 5085923.22672176,
+      "value_max": 12767006555.5914,
+      "n_rows": 164294505
+     },
+     {
+      "metric": "count_toptrader_long_short_ratio",
+      "n_null": 12941700,
+      "n_nonfinite": 0,
+      "n_nonpositive": 3907,
+      "value_min": 0.0,
+      "value_median": 2.084014,
+      "value_max": 15.048603929679421,
+      "n_rows": 164294505
+     },
+     {
+      "metric": "sum_toptrader_long_short_ratio",
+      "n_null": 12906526,
+      "n_nonfinite": 0,
+      "n_nonpositive": 5295,
+      "value_min": 0.0,
+      "value_median": 1.473297,
+      "value_max": 51.989991,
+      "n_rows": 164294505
+     },
+     {
+      "metric": "count_long_short_ratio",
+      "n_null": 849700,
+      "n_nonfinite": 0,
+      "n_nonpositive": 345,
+      "value_min": 0.0,
+      "value_median": 1.96570645,
+      "value_max": 19.596660808435853,
+      "n_rows": 164294505
+     },
+     {
+      "metric": "sum_taker_long_short_vol_ratio",
+      "n_null": 5208420,
+      "n_nonfinite": 0,
+      "n_nonpositive": 52529,
+      "value_min": 0.0,
+      "value_median": 0.975777,
+      "value_max": 89338652.785388,
+      "n_rows": 164294505
+     }
+    ],
+    "hourly": {
+     "n_rows": 13680440,
+     "n_symbols": 679,
+     "n_oi_null": 0,
+     "n_symbols_oi_frozen_24h": 8,
+     "n_oi_frozen_hours": 350670,
+     "frozen_top": [
+      {
+       "symbol": "TLM/USDT:USDT",
+       "longest_oi_frozen_hours": 401,
+       "n_hours": 37357,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "BZRX/USDT:USDT",
+       "longest_oi_frozen_hours": 277,
+       "n_hours": 711,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "SC/USDT:USDT",
+       "longest_oi_frozen_hours": 193,
+       "n_hours": 4949,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "AGIX/USDT:USDT",
+       "longest_oi_frozen_hours": 150,
+       "n_hours": 12016,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "SLP/USDT:USDT",
+       "longest_oi_frozen_hours": 150,
+       "n_hours": 17044,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "OCEAN/USDT:USDT",
+       "longest_oi_frozen_hours": 149,
+       "n_hours": 22604,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "ICP/USDT:USDT",
+       "longest_oi_frozen_hours": 89,
+       "n_hours": 36999,
+       "n_oi_frozen_runs": 2
+      },
+      {
+       "symbol": "RAY/USDT:USDT",
+       "longest_oi_frozen_hours": 33,
+       "n_hours": 8412,
+       "n_oi_frozen_runs": 1
+      },
+      {
+       "symbol": "AKRO/USDT:USDT",
+       "longest_oi_frozen_hours": 19,
+       "n_hours": 4266,
+       "n_oi_frozen_runs": 0
+      },
+      {
+       "symbol": "DODO/USDT:USDT",
+       "longest_oi_frozen_hours": 19,
+       "n_hours": 4269,
+       "n_oi_frozen_runs": 0
+      },
+      {
+       "symbol": "BTC/USDT:USDT",
+       "longest_oi_frozen_hours": 18,
+       "n_hours": 55025,
+       "n_oi_frozen_runs": 0
+      },
+      {
+       "symbol": "BTS/USDT:USDT",
+       "longest_oi_frozen_hours": 16,
+       "n_hours": 6259,
+       "n_oi_frozen_runs": 0
+      }
+     ],
+     "n_oi_jumps": 2721,
+     "n_symbols_oi_jumps": 605,
+     "oi_jump_threshold": 0.5,
+     "jumps_top": [
+      {
+       "symbol": "1000XEC/USDT:USDT",
+       "n_oi_jumps": 30,
+       "n_hours": 44093
+      },
+      {
+       "symbol": "T/USDT:USDT",
+       "n_oi_jumps": 23,
+       "n_hours": 33841
+      },
+      {
+       "symbol": "UMA/USDT:USDT",
+       "n_oi_jumps": 22,
+       "n_hours": 31466
+      },
+      {
+       "symbol": "OGN/USDT:USDT",
+       "n_oi_jumps": 20,
+       "n_hours": 44093
+      },
+      {
+       "symbol": "NMR/USDT:USDT",
+       "n_oi_jumps": 19,
+       "n_hours": 30458
+      },
+      {
+       "symbol": "SPELL/USDT:USDT",
+       "n_oi_jumps": 19,
+       "n_hours": 37370
+      },
+      {
+       "symbol": "STORJ/USDT:USDT",
+       "n_oi_jumps": 19,
+       "n_hours": 41488
+      },
+      {
+       "symbol": "CVC/USDT:USDT",
+       "n_oi_jumps": 18,
+       "n_hours": 22544
+      },
+      {
+       "symbol": "ANKR/USDT:USDT",
+       "n_oi_jumps": 17,
+       "n_hours": 44093
+      },
+      {
+       "symbol": "API3/USDT:USDT",
+       "n_oi_jumps": 16,
+       "n_hours": 42098
+      },
+      {
+       "symbol": "MTL/USDT:USDT",
+       "n_oi_jumps": 16,
+       "n_hours": 44093
+      },
+      {
+       "symbol": "ARPA/USDT:USDT",
+       "n_oi_jumps": 14,
+       "n_hours": 44093
+      }
+     ]
+    },
+    "elapsed_sec": 26.5352657000185
+   },
+   "funding": null,
+   "disk": {
+    "raw_bytes": 6393009828,
+    "backfill_bytes": 0,
+    "total_bytes": 13615663422,
+    "partition_bytes": 7222653594
+   }
+  }
+ },
+ "funding_quality": {
+  "n_events": 2879974,
+  "n_symbols": 683,
+  "first_calc_time": "2020-01-01T00:00:00+00:00",
+  "last_calc_time": "2026-12-14T00:00:00+00:00",
+  "n_from_archive": 2833699,
+  "n_rest_only": 46275,
+  "n_rest_compared": 2828952,
+  "n_rest_matched": 2828952,
+  "n_rest_mismatched": 0,
+  "n_mark_price": 2378326,
+  "mark_price_first": "2023-10-31T04:00:00+00:00",
+  "mark_price_last": "2026-12-14T00:00:00+00:00",
+  "mark_price_coverage_since_first": 0.9992470961523756,
+  "n_interval_segments": 1675,
+  "segment_count_by_interval_h": {
+   "4": 1141,
+   "1": 260,
+   "8": 251,
+   "2": 23
+  },
+  "symbols_by_latest_interval_h": {
+   "1": 11,
+   "2": 2,
+   "4": 509,
+   "8": 161
+  },
+  "n_interval_changes": 590,
+  "symbols_by_n_changes": {
+   "0": 465,
+   "1": 30,
+   "2": 119,
+   "3+": 69
+  },
+  "change_transitions": {
+   "1h>4h": 248,
+   "4h>1h": 213,
+   "8h>4h": 42,
+   "8h>1h": 36,
+   "4h>2h": 15,
+   "2h>4h": 10,
+   "2h>8h": 9,
+   "8h>2h": 8,
+   "4h>8h": 7,
+   "2h>1h": 2
+  },
+  "anomalies_by_type": {
+   "missed_settlements": 524,
+   "published_mismatch": 558,
+   "transient": 47,
+   "unknown_interval": 5
+  },
+  "n_symbols_with_anomalies": 438,
+  "rate_min": -0.04,
+  "rate_max": 0.04,
+  "rate_mean": -4.41026562739802e-06,
+  "rate_share_zero": 0.0015475834156836138,
+  "rate_share_negative": 0.1912083234084752,
+  "rate_by_year": {
+   "2020": {
+    "n": 43405,
+    "mean": 0.00013120236170948048
+   },
+   "2021": {
+    "n": 125349,
+    "mean": 0.0003173605271681465
+   },
+   "2022": {
+    "n": 157984,
+    "mean": -4.7191018077780025e-05
+   },
+   "2023": {
+    "n": 226160,
+    "mean": 3.6838568933498405e-05
+   },
+   "2024": {
+    "n": 438290,
+    "mean": 8.068731695909102e-05
+   },
+   "2025": {
+    "n": 881755,
+    "mean": -5.1809357724084355e-05
+   },
+   "2026": {
+    "n": 1007031,
+    "mean": -4.839412336859541e-05
+   }
+  },
+  "n_above_current_cap": 154,
+  "n_symbols_with_cap_info": 798,
+  "rest_only_by_month": {
+   "2020-01": 37,
+   "2020-02": 31,
+   "2020-05": 32,
+   "2020-06": 90,
+   "2020-09": 49,
+   "2020-10": 93,
+   "2020-11": 13,
+   "2020-12": 33,
+   "2021-01": 93,
+   "2021-05": 62,
+   "2021-06": 90,
+   "2021-07": 140,
+   "2021-08": 186,
+   "2021-09": 180,
+   "2021-10": 186,
+   "2021-11": 180,
+   "2021-12": 186,
+   "2022-01": 186,
+   "2022-02": 168,
+   "2022-03": 187,
+   "2022-04": 270,
+   "2022-05": 279,
+   "2022-06": 270,
+   "2022-07": 279,
+   "2022-08": 279,
+   "2022-09": 180,
+   "2022-10": 186,
+   "2022-11": 180,
+   "2022-12": 273,
+   "2023-01": 187,
+   "2023-02": 84,
+   "2023-04": 37,
+   "2023-05": 45,
+   "2025-04": 2,
+   "2026-04": 15,
+   "2026-05": 186,
+   "2026-06": 265,
+   "2026-07": 557,
+   "2026-08": 558,
+   "2026-09": 540,
+   "2026-10": 558,
+   "2026-11": 540,
+   "2026-12": 38283
+  },
+  "n_changes_by_symbol_top": [
+   {
+    "symbol": "RIVER/USDT:USDT",
+    "n_changes": 10
+   },
+   {
+    "symbol": "T/USDT:USDT",
+    "n_changes": 10
+   },
+   {
+    "symbol": "ORCA/USDT:USDT",
+    "n_changes": 10
+   },
+   {
+    "symbol": "ARK/USDT:USDT",
+    "n_changes": 9
+   },
+   {
+    "symbol": "BULLA/USDT:USDT",
+    "n_changes": 8
+   },
+   {
+    "symbol": "ZKP/USDT:USDT",
+    "n_changes": 8
+   },
+   {
+    "symbol": "MYX/USDT:USDT",
+    "n_changes": 8
+   },
+   {
+    "symbol": "LAYER/USDT:USDT",
+    "n_changes": 8
+   },
+   {
+    "symbol": "SOPH/USDT:USDT",
+    "n_changes": 7
+   },
+   {
+    "symbol": "IRYS/USDT:USDT",
+    "n_changes": 6
+   },
+   {
+    "symbol": "GUA/USDT:USDT",
+    "n_changes": 6
+   },
+   {
+    "symbol": "ESPORTS/USDT:USDT",
+    "n_changes": 6
+   }
+  ]
+ },
+ "kline_cross_mismatch": 0,
+ "disk_total_bytes": 20321965050,
+ "statuses": [
+  "已完整下载并验证",
+  "已部分下载",
+  "正在下载",
+  "仅完成接口验证",
+  "免费渠道不可获得",
+  "按计划暂缓（Batch 2 或二期）"
+ ]
+}
