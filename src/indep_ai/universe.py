@@ -26,6 +26,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -61,6 +62,22 @@ POOL_REASONS: tuple[str, ...] = (REASON_LISTING, REASON_MISSING, REASON_ADV, REA
 # 参数
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
+class TierWeights:
+    """训练池分层样本加权（阶段十三-A2，docs/PHASE13A2_SPEC.md 2.2）：交易池成员的样本权重与只属于训练扩展池的样本权重。
+
+    判定严格因果：样本 ``(t, 合约)`` 的合约在 ``t`` 所在月份的因果 Top-20 交易池里取 ``trade_pool``（锁定 1.0），只在 21–50 训练扩展池里取
+    ``extra_pool``（锁定 0.3）；拟合段与早停验证段用同一套权重。
+    """
+
+    trade_pool: float
+    extra_pool: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.trade_pool) and math.isfinite(self.extra_pool)) or min(self.trade_pool, self.extra_pool) <= 0.0:
+            raise ValueError("train_tier_weights 的 trade_pool / extra_pool 必须是正的有限数")
+
+
+@dataclass(frozen=True)
 class UniverseParams:
     min_list_bars: int = 4320
     adv_window_bars: int = 720
@@ -72,6 +89,8 @@ class UniverseParams:
     # ---- 阶段十三-A：训练 / 交易币池解耦（默认关闭 = 都为 None，训练池就是交易池；docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 1）----
     train_top_n: int | None = None  # 训练池的 Top-N（拟合 / 验证段的样本按它铺）
     train_min_adv_usd: float | None = None  # 训练池的 ADV 门槛（必须 <= min_adv_usd，训练池才是交易池的超集）
+    # ---- 阶段十三-A2：训练池分层样本加权（默认关闭 = None 即等权；docs/PHASE13A2_SPEC.md 2.2）----
+    train_tier_weights: TierWeights | None = None  # 只在训练 / 交易币池解耦且训练池严格更宽（train_top_n > top_n）时才有意义
 
     def __post_init__(self) -> None:
         if min(self.min_list_bars, self.adv_window_bars, self.missing_window_bars, self.top_n) < 1:
@@ -84,6 +103,8 @@ class UniverseParams:
             raise ValueError("train_top_n 与 train_min_adv_usd 必须同时给出（训练 / 交易币池解耦）或同时缺省")
         if self.train_top_n is not None and (self.train_top_n < self.top_n or not 0 < self.train_min_adv_usd <= self.min_adv_usd):
             raise ValueError("训练池必须是交易池的超集：需要 train_top_n >= top_n 且 0 < train_min_adv_usd <= min_adv_usd")
+        if self.train_tier_weights is not None and (self.train_top_n is None or self.train_top_n <= self.top_n):
+            raise ValueError("train_tier_weights 只在训练 / 交易币池解耦且训练池严格更宽时才有意义（需要 train_top_n > top_n）")
 
 
 # --------------------------------------------------------------------------------------
@@ -319,6 +340,6 @@ def pool_shortfall(month: pl.DataFrame, top_n: int) -> dict[str, int]:
 
 __all__ = [
     "DENSE_COLUMNS", "DensePanel", "HOUR", "POOL_REASONS", "POOL_SCHEMA", "REASON_ADV", "REASON_LISTING",
-    "REASON_MISSING", "REASON_NONE", "REASON_RANK", "UniverseParams", "UniverseResult", "build_dense", "is_valid_bar",
+    "REASON_MISSING", "REASON_NONE", "REASON_RANK", "TierWeights", "UniverseParams", "UniverseResult", "build_dense", "is_valid_bar",
     "month_floor", "month_starts", "monthly_cross_section", "monthly_pools", "next_month", "pool_shortfall", "valid_bars",
 ]

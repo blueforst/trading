@@ -226,10 +226,13 @@ def _predict(model, x, device: str, batch: int) -> np.ndarray:
     return np.concatenate(out).astype(np.float64) if out else np.array([], dtype=np.float64)
 
 
-def huber_loss(pred: np.ndarray, target: np.ndarray, delta: float) -> float:
-    """``torch.nn.HuberLoss`` 的同一公式（NumPy 版，float64）：误差不超过 ``delta`` 时 ``0.5 e²``，否则 ``delta (|e| − 0.5 delta)``。"""
+def huber_loss(pred: np.ndarray, target: np.ndarray, delta: float, *, weight: np.ndarray | None = None) -> float:
+    """``torch.nn.HuberLoss`` 的同一公式（NumPy 版，float64）：误差不超过 ``delta`` 时 ``0.5 e²``，否则 ``delta (|e| − 0.5 delta)``。
+
+    ``weight`` 给出时（阶段十三-A2 的分层样本权重，只用于树模型的加权验证损失诊断）取逐样本损失的加权和 ÷ 权重和；不给时是不加权的均值。"""
     error = np.abs(np.asarray(pred, dtype=np.float64) - np.asarray(target, dtype=np.float64))
-    return float(np.where(error <= delta, 0.5 * error * error, delta * (error - 0.5 * delta)).mean())
+    loss = np.where(error <= delta, 0.5 * error * error, delta * (error - 0.5 * delta))
+    return float(loss.mean()) if weight is None else float(np.average(loss, weights=np.asarray(weight, dtype=np.float64)))
 
 
 def section_rank_ic(scores: np.ndarray, targets: np.ndarray, sections: np.ndarray) -> float | None:

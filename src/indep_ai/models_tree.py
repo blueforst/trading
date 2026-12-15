@@ -118,12 +118,16 @@ def fit_predict_ridge(
 
 def fit_predict_lgbm(
     tab: np.ndarray, y: np.ndarray, fit: np.ndarray, val: np.ndarray, test: np.ndarray, params: LgbmParams, seed: int,
-    *, label_clip: float, return_model: bool = False,
+    *, label_clip: float, return_model: bool = False, sample_weight: np.ndarray | None = None, eval_weight: np.ndarray | None = None,
 ) -> FoldFit:
     """B2：LightGBM Huber 目标 + 验证段早停（最佳迭代数用于预测）。
 
     ``return_model`` 为真时把拟合后的模型一并返回（``FoldFit.model``；阶段十三的前瞻模拟盘冻结权重与特征重要性用），
     训练与预测本身一个比特都不变；缺省仍返回 ``None``，与阶段九的汇总结构相同。
+
+    阶段十三-A2 的分层样本加权（规格书 2.2）：``sample_weight``（拟合段，与 ``fit`` 等长）传给 ``LGBMRegressor.fit``，
+    ``eval_weight``（验证段，与 ``val`` 等长）传给 ``eval_sample_weight``，早停盯的是加权后的 Huber 验证损失。两个都不给时
+    走阶段九的原调用（逐字相同）。``val_loss`` 仍是不加权的 Huber 验证损失（跨场可比的诊断量）；加权后的另记 ``val_loss_weighted``。
     """
     from lightgbm import LGBMRegressor, early_stopping, log_evaluation
 
@@ -135,10 +139,17 @@ def fit_predict_lgbm(
         reg_lambda=params.reg_lambda, n_estimators=params.n_estimators, random_state=seed, deterministic=True,
         force_col_wise=True, verbosity=-1,
     )
-    model.fit(
-        tab[fit], _clip_target(y, fit, label_clip), eval_set=[(tab[val], _clip_target(y, val, label_clip))], eval_metric="huber",
-        callbacks=[early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)],
-    )
+    if sample_weight is None and eval_weight is None:
+        model.fit(
+            tab[fit], _clip_target(y, fit, label_clip), eval_set=[(tab[val], _clip_target(y, val, label_clip))], eval_metric="huber",
+            callbacks=[early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)],
+        )
+    else:  # 阶段十三-A2：拟合段与早停验证段同权（验证段权重缺省时不传 eval_sample_weight）
+        weighted = {"sample_weight": sample_weight, **({"eval_sample_weight": [eval_weight]} if eval_weight is not None else {})}
+        model.fit(
+            tab[fit], _clip_target(y, fit, label_clip), eval_set=[(tab[val], _clip_target(y, val, label_clip))], eval_metric="huber",
+            callbacks=[early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)], **weighted,
+        )
     best = int(model.best_iteration_ or params.n_estimators)
     prediction = model.predict(tab[test], num_iteration=best).astype(np.float64)
     validation = model.predict(tab[val], num_iteration=best).astype(np.float64)
@@ -147,14 +158,21 @@ def fit_predict_lgbm(
         "n_fit": int(fit.size), "n_val": int(val.size), "n_test": int(test.size), "seed": seed,
         "val_loss": huber_loss(validation, _clip_target(y, val, label_clip), 0.05), "seconds": time.perf_counter() - started,
     }
+    if eval_weight is not None:
+        info["val_loss_weighted"] = huber_loss(validation, _clip_target(y, val, label_clip), 0.05, weight=eval_weight)
     return FoldFit(pred_test=prediction, info=info, model=model if return_model else None)
 
 
 def fit_predict_catboost(
     tab: np.ndarray, y: np.ndarray, fit: np.ndarray, val: np.ndarray, test: np.ndarray, params: CatBoostParams, seed: int,
-    *, label_clip: float, return_model: bool = False,
+    *, label_clip: float, return_model: bool = False, sample_weight: np.ndarray | None = None, eval_weight: np.ndarray | None = None,
 ) -> FoldFit:
-    """B3：CatBoost Huber 损失 + 验证段早停（自动回到最优迭代）。``return_model`` 的含义与 :func:`fit_predict_lgbm` 相同。"""
+    """B3：CatBoost Huber 损失 + 验证段早停（自动回到最优迭代）。``return_model`` 的含义与 :func:`fit_predict_lgbm` 相同。
+
+    阶段十三-A2 的分层样本加权（规格书 2.2）：``sample_weight`` 传给 ``CatBoostRegressor.fit``；验证段的权重 ``eval_weight``
+    经 ``Pool(..., weight=)`` 作为 ``eval_set`` 传入（CatBoost 的验证集权重只能放在 Pool 里），早停盯的是加权后的 Huber 验证损失。
+    两个都不给时走阶段九的原调用（逐字相同）；``val_loss`` 仍是不加权的，加权后的另记 ``val_loss_weighted``。
+    """
     from catboost import CatBoostRegressor
 
     started = time.perf_counter()
@@ -163,7 +181,17 @@ def fit_predict_catboost(
         l2_leaf_reg=params.l2_leaf_reg, subsample=params.subsample, iterations=params.iterations,
         early_stopping_rounds=params.early_stopping_rounds, random_seed=seed, verbose=False, allow_writing_files=False,
     )
-    model.fit(tab[fit], _clip_target(y, fit, label_clip), eval_set=(tab[val], _clip_target(y, val, label_clip)))
+    if sample_weight is None and eval_weight is None:
+        model.fit(tab[fit], _clip_target(y, fit, label_clip), eval_set=(tab[val], _clip_target(y, val, label_clip)))
+    elif eval_weight is None:
+        model.fit(tab[fit], _clip_target(y, fit, label_clip), eval_set=(tab[val], _clip_target(y, val, label_clip)), sample_weight=sample_weight)
+    else:  # 阶段十三-A2：拟合段与早停验证段同权
+        from catboost import Pool
+
+        model.fit(
+            tab[fit], _clip_target(y, fit, label_clip), eval_set=Pool(tab[val], label=_clip_target(y, val, label_clip), weight=eval_weight),
+            sample_weight=sample_weight,
+        )
     best = int(model.get_best_iteration()) + 1
     prediction = model.predict(tab[test]).astype(np.float64)
     validation = model.predict(tab[val]).astype(np.float64)
@@ -172,6 +200,8 @@ def fit_predict_catboost(
         "n_fit": int(fit.size), "n_val": int(val.size), "n_test": int(test.size), "seed": seed,
         "val_loss": huber_loss(validation, _clip_target(y, val, label_clip), 0.05), "seconds": time.perf_counter() - started,
     }
+    if eval_weight is not None:
+        info["val_loss_weighted"] = huber_loss(validation, _clip_target(y, val, label_clip), 0.05, weight=eval_weight)
     return FoldFit(pred_test=prediction, info=info, model=model if return_model else None)
 
 

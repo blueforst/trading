@@ -45,6 +45,12 @@
 ---------------------------------------------------------------
 * **封存断言**：配置 ``data.sealed_from``（``p13_*`` 及以后阶段的运行必须声明，且等于 ``DEV_SEALED_FROM``）给出后，面板读取窗口的右端
   与读到的面板都必须严格早于它，否则在数据入口直接 ``ValueError``；阶段十二及以前的配置没有这个键，不经过断言，数值与快照逐位不变。
+
+阶段十三-A2（docs/PHASE13A2_SPEC.md）
+-------------------------------------
+* 三个默认关闭的开关：``folds.rolling_fit_months``（滑动训练窗）、``universe.train_tier_weights``（训练池分层样本加权，拟合与早停同权）、
+  ``window.extended_feature_groups``（只追加选中的扩展特征维度组）；截面 Z-score 信号 ``trading.signal_mode: cs_zscore`` 沿用阶段十二-A 的实现。
+  全关时走阶段十三-A 原代码路径，阶段九 ~ 十三-A 已入库的汇总与快照逐字节复现（新键只在该配置声明了它们时才写进快照的 resolved 段）。
 """
 from __future__ import annotations
 
@@ -73,12 +79,12 @@ from . import backtester as bt
 from . import models_tree as tr
 from . import report as rp
 from .dataset import (
-    AUX_FEATURES, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools, WindowParams, FoldParams, build_aux,
-    build_folds, build_samples, feature_names, feature_width, fold_row, rank_gauss_scale, read_aux_panel, residual_labels, sample_inventory,
-    split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
+    AUX_GROUP_NAMES, AUX_GROUPS, AUX_GROUP_LABELS, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools,
+    WindowParams, FoldParams, build_aux, build_folds, build_samples, extended_names, feature_names, fold_row, rank_gauss_scale,
+    read_aux_panel, residual_labels, sample_inventory, split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
 )
 from .models_tcn import TCN, TcnParams, param_count, peak_rss_mb, save_tcn, train_tcn_fold
-from .universe import DENSE_COLUMNS, HOUR, DensePanel, UniverseParams, UniverseResult, build_dense, monthly_pools
+from .universe import DENSE_COLUMNS, HOUR, DensePanel, TierWeights, UniverseParams, UniverseResult, build_dense, monthly_pools
 
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
@@ -102,11 +108,18 @@ STAGE_P10 = "阶段十独立 AI 线 Round 1.5"  # 任一阶段十开关开启的
 STAGE_P11 = "阶段十一独立 AI 线双路归因"  # 任一阶段十一开关开启的运行
 STAGE_P12A = "阶段十二-A 独立 AI 线 R_N2 零重训复活检验"  # run.name 以 p12a_ 开头或开启 cs_zscore 的运行（只改报告抬头的阶段标注）
 STAGE_P13 = "阶段十三-A 独立 AI 线特征、币池与风控升级"  # 任一阶段十三-A 开关开启的运行
+STAGE_P13A2 = "阶段十三-A2 独立 AI 线三点精准手术"  # 任一阶段十三-A2 开关开启、或 run.name 以 p13a2_ 开头的运行（只改报告抬头的阶段标注）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
 PHASE13_DATA_KEYS: tuple[str, ...] = ("aux_panel_dir",)  # 阶段十三-A 新增的 data 键（缺省 None = 不读扩展面板）
 PHASE13_DIAGNOSTIC_KEYS: tuple[str, ...] = ("feature_importance",)  # 阶段十三-A 新增的 diagnostics 键（缺省 False）
+PHASE13A2_FOLD_KEYS: tuple[str, ...] = ("rolling_fit_months",)  # 阶段十三-A2 新增的 folds 键（缺省 None = 扩张窗）
+PHASE13A2_UNIVERSE_KEYS: tuple[str, ...] = ("train_tier_weights",)  # 阶段十三-A2 新增的 universe 键（缺省 None = 等权）
+PHASE13A2_WINDOW_KEYS: tuple[str, ...] = ("extended_feature_groups",)  # 阶段十三-A2 新增的 window 键（缺省 None = 全部 20 维）
+TIER_WEIGHT_KEYS: tuple[str, ...] = ("trade_pool", "extra_pool")  # universe.train_tier_weights 里允许的键
+WEIGHTED_MODELS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST, tr.BLEND)  # 分层样本权重只定义在这几类模型上（岭回归与 TCN 不加权）
+PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：p12a_ / p13a_ / p13a2_ 这类带字母、数字后缀的阶段名都认
 CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
@@ -204,11 +217,24 @@ class AiParams:
 
     @property
     def phase13(self) -> bool:
-        """任一阶段十三-A 开关开启（训练池解耦 / 崩盘防线 / 扩展特征 / 排序高斯标签 / 双树集成）；全关时与阶段十二逐位一致。"""
+        """任一阶段十三-A / A2 开关开启（训练池解耦 / 崩盘防线 / 扩展特征 / 排序高斯标签 / 双树集成 / 滑动窗 / 分层加权 / 特征分组）；全关时与阶段十二逐位一致。"""
         return (
             self.universe.train_top_n is not None or self.rules.phase13 or self.window.extended_features
-            or self.window.label_mode == LABEL_RANK_GAUSS or self.model_kind == tr.BLEND
+            or self.window.label_mode == LABEL_RANK_GAUSS or self.model_kind == tr.BLEND or self.phase13a2
         )
+
+    @property
+    def phase13a2(self) -> bool:
+        """任一阶段十三-A2 开关开启（滑动训练窗 / 训练池分层加权 / 扩展特征分组）。"""
+        return (
+            self.folds.rolling_fit_months is not None or self.universe.train_tier_weights is not None
+            or self.window.extended_feature_groups is not None
+        )
+
+    @property
+    def n_extended(self) -> tuple[str, ...]:
+        """实际追加的扩展特征列（``extended_features`` 关闭时为空；开启且未分组时是全部 20 维，分组时只有选中的维度组）。"""
+        return extended_names(self.window.extended_feature_groups) if self.window.extended_features else ()
 
     @property
     def needs_aux(self) -> bool:
@@ -260,7 +286,18 @@ class AiParams:
                 f"训练池 Top-{self.universe.train_top_n}（ADV ≥ {self.universe.train_min_adv_usd / 1e6:.0f}M）与交易池 Top-{self.universe.top_n} 解耦"
             )
         if self.window.extended_features:
-            switches.append(f"+{len(AUX_FEATURES)} 维扩展特征（横截面排名参照池 {self.window.cs_rank_pool}）")
+            ranks = f"横截面排名参照池 {self.window.cs_rank_pool}"
+            if self.window.extended_feature_groups is None:  # 阶段十三-A：全部 20 维（原文不变）
+                detail = f"（{ranks}）"
+            else:  # 阶段十三-A2：只列选中的维度组
+                picked = [f"{AUX_GROUP_LABELS[name]} {len(AUX_GROUPS[name])}" for name in self.window.extended_feature_groups]
+                detail = f"（{' / '.join(picked)}" + (f"；{ranks}" if "cs_rank" in self.window.extended_feature_groups else "") + "）"
+            switches.append(f"+{len(self.n_extended)} 维扩展特征{detail}")
+        if self.folds.rolling_fit_months is not None:  # 阶段十三-A2
+            switches.append(f"滑动训练窗 {self.folds.rolling_fit_months} 个自然月（历史不足的折截断在 folds.fit_start）")
+        if self.universe.train_tier_weights is not None:
+            tiers = self.universe.train_tier_weights
+            switches.append(f"训练池分层加权（交易池 {tiers.trade_pool:g} / 扩展池 {tiers.extra_pool:g}，拟合与早停同权）")
         groups = self.ensemble_groups
         if groups is None:
             ensemble = ""
@@ -360,13 +397,47 @@ def _ensemble_groups(value: Any, seeds: tuple[int, ...]) -> tuple[tuple[int, ...
     return groups
 
 
+def _rolling_months(value: Any) -> int | None:
+    """``folds.rolling_fit_months``：缺省 / null 即扩张窗；给出时必须是正整数（规格书 2.1 锁定 24）。"""
+    if value is None:
+        return None
+    months = int(value)
+    if isinstance(value, bool) or months != value or months < 1:
+        raise ValueError(f"folds.rolling_fit_months 必须是正整数或 null，得到 {value!r}")
+    return months
+
+
+def _feature_groups(value: Any) -> tuple[str, ...] | None:
+    """``window.extended_feature_groups``：登记过的维度组名的非空子集 → 固定先后 ``btc_rel → cs_rank → basis → micro_5m``。
+
+    缺省 / null 即全部 4 组 20 维（阶段十三-A 原行为）。写成什么先后都一样：列序只由 :data:`AUX_GROUP_NAMES` 定。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"window.extended_feature_groups 必须是维度组名的列表（{AUX_GROUP_NAMES} 的非空子集），得到 {value!r}")
+    groups = tuple(str(name) for name in value)
+    if not groups or len(set(groups)) != len(groups) or set(groups) - set(AUX_GROUP_NAMES):
+        raise ValueError(f"window.extended_feature_groups 必须是 {AUX_GROUP_NAMES} 的非空子集（不重复），得到 {list(groups)!r}")
+    return tuple(name for name in AUX_GROUP_NAMES if name in groups)
+
+
+def _tier_weights(value: Any) -> TierWeights | None:
+    """``universe.train_tier_weights``：缺省 / null 即等权；给出时恰好是 ``{trade_pool, extra_pool}`` 两个正数（规格书 2.2 锁定 1.0 / 0.3）。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != set(TIER_WEIGHT_KEYS):
+        raise ValueError(f"universe.train_tier_weights 必须恰好是 {{{', '.join(TIER_WEIGHT_KEYS)}}} 两个正数，得到 {value!r}")
+    return TierWeights(trade_pool=float(value["trade_pool"]), extra_pool=float(value["extra_pool"]))
+
+
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
     data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS})
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
-    window = _section(cfg, "window", set(WindowParams.__dataclass_fields__))
+    window = dict(_section(cfg, "window", set(WindowParams.__dataclass_fields__)))
     model = _section(cfg, "model", {"kind", "params"})
     trading = _section(cfg, "trading", set(bt.TradingRules.__dataclass_fields__))
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
@@ -385,6 +456,11 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     trading = {key: value for key, value in trading.items() if key not in bt.PHASE13_TRADING_KEYS}
     rules = bt.TradingRules(**trading, crash_guard=crash_guard)
     aux_dir = resolve_path(data["aux_panel_dir"]) if data.get("aux_panel_dir") is not None else None
+    tiers = _tier_weights(universe.get("train_tier_weights"))
+    if tiers is not None and kind not in WEIGHTED_MODELS:  # 分层样本权重只定义在树模型上（规格书 2.2：LGBMRegressor / CatBoostRegressor）
+        raise ValueError(f"universe.train_tier_weights 只支持 {WEIGHTED_MODELS}，得到 model.kind = {kind!r}（岭回归与 TCN 不加权）")
+    if "extended_feature_groups" in window:  # 阶段十三-A2：null 即缺省（全部 20 维）
+        window["extended_feature_groups"] = _feature_groups(window["extended_feature_groups"])
     if (rules.phase13 or window.get("extended_features")) and aux_dir is None:
         raise ValueError("data.aux_panel_dir：扩展特征或崩盘防线开启时必须给出扩展特征面板目录（scripts/build_p13a_dev_panels.py 的 aux_panel/）")
     return AiParams(
@@ -399,12 +475,14 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             stablecoin_bases=frozenset(str(base) for base in bases) if bases is not None else UniverseParams().stablecoin_bases,
             train_top_n=None if universe.get("train_top_n") is None else int(universe["train_top_n"]),
             train_min_adv_usd=None if universe.get("train_min_adv_usd") is None else float(universe["train_min_adv_usd"]),
+            train_tier_weights=tiers,
         ),
         window=WindowParams(**window),
         folds=FoldParams(
             fit_start=_datetime(folds["fit_start"], "folds.fit_start"), oos_start=_datetime(folds["oos_start"], "folds.oos_start"),
             oos_end=_datetime(folds["oos_end"], "folds.oos_end"), test_months=int(folds["test_months"]), n_folds=int(folds["n_folds"]),
             val_days=int(folds["val_days"]), purge_hours=int(folds["purge_hours"]),
+            rolling_fit_months=_rolling_months(folds.get("rolling_fit_months")),
         ),
         model_kind=kind, model_params=model_params, rules=rules,
         cost=CostParams(
@@ -426,7 +504,7 @@ def smoke_params(params: AiParams) -> AiParams:
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
         folds=FoldParams(
             fit_start=SMOKE_FIT_START, oos_start=SMOKE_OOS_START, oos_end=SMOKE_OOS_END, test_months=1, n_folds=2, val_days=10,
-            purge_hours=params.folds.purge_hours,
+            purge_hours=params.folds.purge_hours, rolling_fit_months=params.folds.rolling_fit_months,
         ),
         model_params=model_params,
     )
@@ -514,8 +592,9 @@ def build_world(
     universe = monthly_pools(dense, params.folds.fit_start, params.folds.oos_end, params.universe)
     train = None
     if params.universe.train_top_n is not None:  # 训练池：同一套上市 / 缺线条件，更宽的 ADV 门槛与更大的 Top-N
+        # 训练池自己的参数里不再带分层权重（它是 Top-50 对自己，没有「扩展池」可言；样本权重在 fit_fold 里按交易池成员标记另算）
         wide = dataclasses.replace(
-            params.universe, min_adv_usd=params.universe.train_min_adv_usd, top_n=params.universe.train_top_n
+            params.universe, min_adv_usd=params.universe.train_min_adv_usd, top_n=params.universe.train_top_n, train_tier_weights=None
         )
         pools_ = monthly_pools(dense, params.folds.fit_start, params.folds.oos_end, wide)
         for stamp, members in universe.pools.items():  # 交易池必须是训练池的子集（否则交易池成员会没有样本行）
@@ -587,6 +666,19 @@ def run_sample_inventory(
 # --------------------------------------------------------------------------------------
 # 逐折训练与样本外预测
 # --------------------------------------------------------------------------------------
+def tier_weights(table: SampleTable, tiers: TierWeights | None) -> np.ndarray | None:
+    """阶段十三-A2 的分层样本权重（规格书 2.2）：交易池成员（:attr:`SampleTable.in_trade_pool`，当月因果构建的 Top-20）取 ``trade_pool``，
+    只在训练扩展池里的行取 ``extra_pool``。判定只看样本所在月份的币池（月初只用月初之前的历史构建），严格因果。
+
+    ``tiers`` 为 None（开关关闭）时返回 None：调用方走不加权的原路径，逐位不变。训练 / 交易币池没有解耦时没有「扩展池」可言，直接报错。
+    """
+    if tiers is None:
+        return None
+    if table.in_trade_pool is None:
+        raise ValueError("universe.train_tier_weights 需要先解耦训练 / 交易币池（universe.train_top_n 与 train_min_adv_usd）")
+    return np.where(table.in_trade_pool, tiers.trade_pool, tiers.extra_pool)
+
+
 def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False, importance: bool = False):
     """训练第 ``fold`` 折：返回 ``(测试行下标, 测试段预测, 训练诊断, 模型)``。
 
@@ -594,12 +686,18 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
     缺省不带，已入库的阶段九 / 阶段十汇总结构不变。``importance`` 为真（阶段十三-A 的只读诊断）时，LightGBM / CatBoost 的训练诊断
     另带各特征的 gain 占比 ``feature_importance``（需要 :func:`src.indep_ai.models_tree.gain_share`）。
     ``cs_rank_gauss`` 标签的折内缩放在这里乘上（只看本折拟合段的标签）。
+
+    阶段十三-A2：``universe.train_tier_weights`` 开启时树模型的拟合段与早停验证段同权（:func:`tier_weights`），逐折诊断另带
+    ``tier_counts`` / ``weight_sum_fit`` / ``weight_sum_val`` / ``val_loss_weighted``（只描述）；关闭时这些键都不出现。
     """
     table = world.table
     fit, val, test = split_indices(table, world.codes, fold)
     clip, spec, target = params.window.label_clip, params.model_params, table.y_fit  # 训练目标：绝对 / 残差 / 排序高斯标签
     if params.window.label_mode == LABEL_RANK_GAUSS:  # Z 值 × 折内尺度 = 原始 24H 标签在拟合段各决策时点横截面标准差的中位数（回到收益量纲）
         target = target * rank_gauss_scale(table.hour_idx, table.y, fit)
+    weight = tier_weights(table, params.universe.train_tier_weights)
+    if weight is not None and params.model_kind not in WEIGHTED_MODELS:
+        raise ValueError(f"分层样本权重只定义在 {WEIGHTED_MODELS} 上，得到 {params.model_kind!r}")
     if params.model_kind == TCN:  # 序列标准化统计量只在本折拟合段上估计
         mu, sigma = seq_statistics(table.seq, fit)
         result = train_tcn_fold(standardize_seq(table.seq, mu, sigma, params.window), target, fit, val, test, table.hour_idx, spec, seed, label_clip=clip)
@@ -607,7 +705,10 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
         result = tr.fit_predict_ridge(table.tab, target, fit, val, test, spec, seed, label_clip=clip, table_clip=params.window.table_clip)
     elif params.model_kind in (tr.LGBM, tr.CATBOOST):
         fitter = tr.fit_predict_lgbm if params.model_kind == tr.LGBM else tr.fit_predict_catboost
-        result = fitter(table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance)
+        result = fitter(
+            table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance,
+            sample_weight=None if weight is None else weight[fit], eval_weight=None if weight is None else weight[val],
+        )
     else:
         raise ValueError(f"fit_fold 只拟合单个模型，不拟合集成 {params.model_kind!r}（集成在 run_indep_ai 里逐个子模型调用）")
     info = result.info
@@ -618,6 +719,14 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
         "peak_rss_mb": info.get("peak_rss_mb") or peak_rss_mb(),
         **{key: info.get(key) for key in ("device", "torch_version", "cuda_version", "device_name")},
     }
+    if weight is not None:  # 阶段十三-A2：分层权重的逐折登记（交易池 / 扩展池的样本数与权重和；早停实际盯的加权验证损失）
+        trade = table.in_trade_pool
+        row["tier_counts"] = {
+            "fit_trade": int(trade[fit].sum()), "fit_extra": int(fit.size - trade[fit].sum()),
+            "val_trade": int(trade[val].sum()), "val_extra": int(val.size - trade[val].sum()),
+        }
+        row["weight_sum_fit"], row["weight_sum_val"] = float(weight[fit].sum()), float(weight[val].sum())
+        row["val_loss_weighted"] = info.get("val_loss_weighted")
     history, best = info.get("history"), info.get("best_epoch")
     if telemetry and history and best:  # TCN：最佳训练轮上的训练损失（树模型没有逐轮历史，不记）
         row["train_loss"] = history[int(best) - 1]["train_loss"]
@@ -982,7 +1091,8 @@ def aggregate(
 def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     info: dict[str, Any] = {
         "kind": params.model_kind, "label": params.model_label, "epoch_label": EPOCH_LABELS[params.model_kind],
-        "detail": params.model_detail(), "params": dataclasses.asdict(params.model_params), "n_features": feature_width(params.window.extended_features),
+        "detail": params.model_detail(), "params": dataclasses.asdict(params.model_params),
+        "n_features": len(TABLE_FEATURES) + len(params.n_extended),
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
     }
     if params.model_kind == TCN:
@@ -1002,7 +1112,7 @@ def _feature_importance(params: AiParams, public: dict[str, Any]) -> dict[str, A
     （双树集成的 LightGBM 与 CatBoost 各占一半权重，规格书 4.5 的「跨折平均 gain 占比」）。CatBoost 没有 gain 接口，
     它的占比来自 ``PredictionValuesChange``（见 :func:`src.indep_ai.models_tree.gain_share`）。
     """
-    names = list(feature_names(params.window.extended_features))
+    names = list(feature_names(params.window.extended_features, params.window.extended_feature_groups))
     vectors: dict[str, list[np.ndarray]] = {}
 
     def collect(folds: list[dict[str, Any]], kind: str) -> None:
@@ -1022,8 +1132,14 @@ def _feature_importance(params: AiParams, public: dict[str, Any]) -> dict[str, A
 
 
 def is_phase13(params: AiParams) -> bool:
-    """阶段十三-A 的运行：任一升级开关开启，或运行名是 ``p13<字母>_`` 形式的对照组（P13_BASE 开关全关，同样登记并标阶段）。"""
-    return params.phase13 or re.match(r"^p13[a-z]?_", params.run_name) is not None
+    """阶段十三-A 的运行：任一升级开关开启，或运行名是 ``p13<字母>_`` 形式的对照组（P13_BASE 开关全关，同样登记并标阶段）；
+    ``p13a2_`` 这类带数字后缀的阶段名（十三-A2）同样算，阶段抬头的标注见 :func:`is_phase13a2`。"""
+    return params.phase13 or re.match(r"^p13[a-z]+\d*_", params.run_name) is not None
+
+
+def is_phase13a2(params: AiParams) -> bool:
+    """阶段十三-A2 的运行：任一十三-A2 开关开启（滑动窗 / 分层加权 / 特征分组），或运行名以 ``p13a2_`` 开头。"""
+    return params.phase13a2 or params.run_name.startswith("p13a2_")
 
 
 def build_summary(
@@ -1094,13 +1210,20 @@ def build_summary(
             },
             "crash_guard": None if rules.crash_guard is None else {**dataclasses.asdict(rules.crash_guard), "window_hours": bt.CRASH_GUARD_HOURS},
             "extended_features": None if not params.window.extended_features else {
-                "n_base": len(TABLE_FEATURES), "n_extended": len(AUX_FEATURES), "names": list(AUX_FEATURES), "cs_rank_pool": params.window.cs_rank_pool,
+                "n_base": len(TABLE_FEATURES), "n_extended": len(params.n_extended), "names": list(params.n_extended),
+                "cs_rank_pool": params.window.cs_rank_pool,
             },
             "label_mode": params.window.label_mode,
             "blend": None if params.model_kind != tr.BLEND else {
                 "members": list(BLEND_MEMBERS), "weight": BLEND_WEIGHT, "demeaned_within": "decision_timestamp",
             },
         }
+        if is_phase13a2(params):  # 阶段十三-A2：三个手术开关的登记（关着的记 None；逐折的实际拟合段起点见 summary["folds"]）
+            summary["upgrade"].update(
+                rolling_fit_months=params.folds.rolling_fit_months,
+                tier_weights=None if params.universe.train_tier_weights is None else dataclasses.asdict(params.universe.train_tier_weights),
+                feature_groups=None if params.window.extended_feature_groups is None else list(params.window.extended_feature_groups),
+            )
     if params.feature_importance:
         summary["feature_importance"] = _feature_importance(params, public)
     if read_only:
@@ -1116,7 +1239,8 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     """从快照的 ``{"universe", "window", "trading"}`` 三段里去掉该配置没有声明的阶段十三-A 开关键（就地修改并返回）。
 
     缺省值即原行为：老配置与快照都没有这些键，联合层的快照函数（顶层编排包调用本函数）与 AI 线自己的 :func:`snapshot` 都经这里，
-    用当前代码重新渲染阶段九 ~ 十二的快照仍逐字节相同。
+    用当前代码重新渲染阶段九 ~ 十二的快照仍逐字节相同。阶段十三-A2 的 ``universe`` / ``window`` 键（``train_tier_weights`` /
+    ``extended_feature_groups``）同理；``folds`` 段见 :func:`fold_section`。
     """
     declared = {name: cfg.get(name) or {} for name in ("window", "trading", "universe")}
     for key in PHASE13_WINDOW_KEYS:
@@ -1128,7 +1252,21 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE13_TRADING_KEYS:
         if key not in declared["trading"]:
             sections["trading"].pop(key)
+    for key in PHASE13A2_WINDOW_KEYS:
+        if key not in declared["window"]:
+            sections["window"].pop(key, None)
+    for key in PHASE13A2_UNIVERSE_KEYS:
+        if key not in declared["universe"]:
+            sections["universe"].pop(key, None)
     return sections
+
+
+def fold_section(cfg: dict[str, Any], folds: FoldParams) -> dict[str, Any]:
+    """配置快照的 ``folds`` 段：阶段十三-A2 的 ``rolling_fit_months`` 只在该配置声明了它时才列入（AI 线与联合层的快照函数共用）。"""
+    out = dataclasses.asdict(folds)
+    if "rolling_fit_months" not in (cfg.get("folds") or {}):
+        out.pop("rolling_fit_months", None)
+    return out
 
 
 def resolved_switch_sections(cfg: dict[str, Any], params: AiParams) -> dict[str, dict[str, Any]]:
@@ -1173,7 +1311,7 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         "run": run,
         "data": data,
         "universe": universe, "window": window,
-        "folds": dataclasses.asdict(params.folds), "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params)},
+        "folds": fold_section(cfg, params.folds), "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params)},
         "trading": trading, "cost": dataclasses.asdict(params.cost),
         "diagnostics": diagnostics,
     }
@@ -1184,6 +1322,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         note += "；阶段十一新增的 trading / run 键同样只在该配置声明了它们时才列入 resolved"
     if params.phase13:
         note += "；阶段十三-A 新增的 universe / window / trading / data / diagnostics 键同样只在该配置声明了它们时才列入 resolved"
+    if params.phase13a2:
+        note += "；阶段十三-A2 新增的 folds / universe / window 键同理"
     document = {"note": note, "config": cfg, "resolved": resolved}
     return yaml.safe_dump(rp.yamlable(document), allow_unicode=True, sort_keys=False)
 
@@ -1413,7 +1553,7 @@ def run_indep_ai(
     """
     started = time.perf_counter()
     formal = load_params(cfg)
-    if (phase := re.match(r"^p(\d+)[a-z]?_", formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
+    if (phase := PHASE_RUN_ID.match(formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
         raise ValueError(
             f"{formal.run_name} 是 Phase 13+ 的运行：data 段必须显式声明 sealed_from = {DEV_SEALED_FROM.isoformat()}"
             "（开发验证池的右端之外是封存盲测集；AGENTS.md 第 6.3 节）"
@@ -1500,8 +1640,8 @@ def run_indep_ai(
             con.print(f"      集成组 {rep}：种子 {list(group)} 的原始预测等权平均（{ensemble['rows'].size:,} 行，主键逐条一致）→ 一条账本")
     con.print("[3/4] 汇总（中位重复单元 + 区间）...")
     summary = build_summary(params, world, inventory, runs, smoke=smoke, reused=provenance, read_only=read_only)
-    if is_phase13(params):  # 阶段十三-A 的运行（含开关全关的对照组 P13_BASE）在抬头标阶段十三-A
-        summary["stage"] = STAGE_P13
+    if is_phase13(params):  # 阶段十三-A 的运行（含开关全关的对照组 P13_BASE）在抬头标阶段十三-A；十三-A2 的手术另标
+        summary["stage"] = STAGE_P13A2 if is_phase13a2(params) else STAGE_P13
     elif summary.get("stage") != STAGE_P11 and (  # 阶段十一的运行（开关登记为关的对照臂 A0、只换种子 / 通道数的配对场）在报告抬头同样标阶段十一，不冒充阶段十的运行
         params.run_name.startswith("p11_") or any(key in cfg.get("trading", {}) for key in bt.PHASE11_TRADING_KEYS)
     ):
@@ -1536,13 +1676,15 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 
 __all__ = [
     "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MODEL_KINDS", "MODEL_LABELS",
-    "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS", "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PREDICTION_COLUMNS", "REPORT_FILES",
-    "REUSE_SECTIONS", "RUN_KEYS", "SEEDS", "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11",
-    "STAGE_P12A", "STAGE_P13",
+    "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
+    "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
+    "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2",
+    "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
-    "evaluate_predictions", "fit_fold",
+    "evaluate_predictions", "fit_fold", "fold_section",
+    "is_phase13", "is_phase13a2",
     "load_params", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
-    "is_phase13", "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions",
-    "smoke_params", "snapshot", "strip_phase13_keys",
+    "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions",
+    "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights",
     "window_info", "write_summary_files",
 ]

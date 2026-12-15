@@ -879,13 +879,14 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
     if params.ai is not None:
         settings, rules = params.ai, params.ai.rules
         # 阶段十三-A 的开关键只在该配置声明了它们时才写入：阶段十二的配置与快照都没有这些键，重新渲染仍逐字节相同
+        # （阶段十三-A2 的 folds / universe / window 新键同理，folds 段经 AI 线的 fold_section 裁剪）
         switches = ai.strip_phase13_keys(
             params.cfg_ai, {"universe": dataclasses.asdict(settings.universe), "window": dataclasses.asdict(settings.window), "trading": dataclasses.asdict(rules)}
         )
         resolved["ai"] = cr.yamlable({
             "run": {"name": settings.run_name, "seeds": list(settings.seeds), "ensemble_groups": [list(group) for group in settings.ensemble_groups or ()]},
             "data": {"panel_dir": settings.panel_dir, "start": settings.data_start, "end": settings.data_end, "btc_symbol": settings.btc_symbol},
-            "universe": switches["universe"], "folds": dataclasses.asdict(settings.folds), "window": switches["window"],
+            "universe": switches["universe"], "folds": ai.fold_section(params.cfg_ai, settings.folds), "window": switches["window"],
             "model": {"kind": settings.model_kind, **dataclasses.asdict(settings.model_params)}, "trading": switches["trading"],
             "cost": dataclasses.asdict(settings.cost),
         })

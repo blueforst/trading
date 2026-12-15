@@ -40,6 +40,16 @@
   截面内的百分位排名 6 维、来自扩展面板 ``aux_panel`` 的溢价 / 基差 4 维与 5m 微结构聚合 6 维；aux 只读 ``[t − 168h, t − 1h]``
   （:class:`AuxPanel`、:func:`extended_features`、:func:`cross_section_ranks`），缺失原样留 NaN。
 
+阶段十三-A2 的三个默认关闭开关（docs/PHASE13A2_SPEC.md 第 2 节；全关时与阶段十三-A 逐位一致）
+----------------------------------------------------------------------------------------
+* **滑动训练窗**（``folds.rolling_fit_months``）：第 k 折的拟合段起点 = ``max(folds.fit_start, val_start − M 个自然月)``（:func:`build_folds`），
+  历史不足 M 个月的折自然截断在 ``folds.fit_start``；拟合段右端与验证段不变；
+* **训练池分层样本加权**（``universe.train_tier_weights``）：:class:`SampleTable.in_trade_pool` 为真的行（当月因果 Top-20 交易池成员）权重
+  ``trade_pool``，只在训练扩展池里的行权重 ``extra_pool``；拟合段与早停验证段同权（:func:`src.indep_ai.models_tree`）；
+* **扩展特征分组**（``window.extended_feature_groups``）：只追加 :data:`AUX_GROUPS` 里选中的维度组（:func:`extended_names`），留下的列与 20 维全开时逐位相同。
+
+截面 Z-score 信号（``trading.signal_mode: cs_zscore``）沿用阶段十二-A 已落地的实现（:func:`src.indep_ai.backtester.zscore_scores`）。
+
 
 12 折严格 Purged 滚动切分
 ------------------------
@@ -49,8 +59,10 @@
 """
 from __future__ import annotations
 
+import calendar
 import dataclasses
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -98,6 +110,11 @@ MICRO_FEATURES: tuple[str, ...] = (
     "oi_chg_4h", "oi_chg_24h", "oi_5m_max_drop_24h", "taker_5m_tail_imb_24h", "ls_smart_retail_div_24h", "ls_top_pos_chg_24h",
 )
 AUX_FEATURES: tuple[str, ...] = (*BTC_REL_FEATURES, *CS_RANK_FEATURES, *BASIS_FEATURES, *MICRO_FEATURES)  # 20 维，追加在 28 维之后
+# ---- 阶段十三-A2：扩展特征的四个维度组（docs/PHASE13A2_SPEC.md 2.3；window.extended_feature_groups 只选其中几组，缺省 = 全部）----
+AUX_GROUPS: dict[str, tuple[str, ...]] = {"btc_rel": BTC_REL_FEATURES, "cs_rank": CS_RANK_FEATURES, "basis": BASIS_FEATURES, "micro_5m": MICRO_FEATURES}
+AUX_GROUP_NAMES: tuple[str, ...] = tuple(AUX_GROUPS)  # 固定先后：btc_rel → cs_rank → basis → micro_5m（与 AUX_FEATURES 的列序一致）
+AUX_GROUP_OF: dict[str, str] = {name: group for group, members in AUX_GROUPS.items() for name in members}
+AUX_GROUP_LABELS: dict[str, str] = {"btc_rel": "BTC 相对强弱", "cs_rank": "横截面排名", "basis": "期现基差", "micro_5m": "5 分钟微结构"}  # 报告里的中文组名
 AUX_COLUMNS: tuple[str, ...] = (
     "mark_close", "premium_close", "index_close", "m5_oi_close", "m5_oi_min_step_chg", "m5_taker_ratio_q90_q10",
     "m5_top_ls_acc_close", "m5_global_ls_acc_close", "m5_top_ls_pos_close",
@@ -110,13 +127,23 @@ GAUSS_CLIP = 2.5  # cs_rank_gauss：clip(Φ⁻¹(u), ±2.5)
 FEATURE_CHUNK_ROWS = 100_000  # 表格特征按行分块计算（每行只看自己的窗口，分块不改变任何一个数）
 
 
-def feature_names(extended: bool) -> tuple[str, ...]:
-    """表格特征的列名：28 维，``extended`` 时另带 20 维扩展特征。"""
-    return (*TABLE_FEATURES, *AUX_FEATURES) if extended else TABLE_FEATURES
+def extended_names(groups: Sequence[str] | None = None) -> tuple[str, ...]:
+    """选中的扩展特征列，固定按 :data:`AUX_FEATURES` 的先后；``groups`` 为 None（缺省）时是全部 20 维（阶段十三-A 原行为）。
+
+    阶段十三-A2（规格书 2.3）：``groups`` 给出维度组名（:data:`AUX_GROUP_NAMES` 的子集）时只保留这些组的列——与配置里书写的先后无关，
+    每一列的取值与 20 维全开时逐位相同（各列独立计算，这里只是挑列）。"""
+    if groups is None:
+        return AUX_FEATURES
+    return tuple(name for name in AUX_FEATURES if AUX_GROUP_OF[name] in set(groups))
 
 
-def feature_width(extended: bool) -> int:
-    return len(feature_names(extended))
+def feature_names(extended: bool, groups: Sequence[str] | None = None) -> tuple[str, ...]:
+    """表格特征的列名：28 维，``extended`` 时另带扩展特征（``groups`` 选出的那些；缺省 20 维）。"""
+    return (*TABLE_FEATURES, *extended_names(groups)) if extended else TABLE_FEATURES
+
+
+def feature_width(extended: bool, groups: Sequence[str] | None = None) -> int:
+    return len(feature_names(extended, groups))
 
 
 # --------------------------------------------------------------------------------------
@@ -145,6 +172,8 @@ class WindowParams:
     # ---- 阶段十三-A（默认关闭；docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 2）----
     extended_features: bool = False  # 28 维之后另带 20 维扩展特征（需要 data.aux_panel_dir）
     cs_rank_pool: str = CS_RANK_TRAIN  # 横截面排名 6 维的参照池：train = 样本表在 t 时刻的全部行（训练池）；trade = 只看交易池成员
+    # ---- 阶段十三-A2（默认关闭；docs/PHASE13A2_SPEC.md 2.3）----
+    extended_feature_groups: tuple[str, ...] | None = None  # 只追加哪几个维度组（AUX_GROUP_NAMES 的非空子集）；None = 全部 4 组 20 维
 
     def __post_init__(self) -> None:
         if self.label_mode not in LABEL_MODES:
@@ -153,6 +182,12 @@ class WindowParams:
             raise ValueError(f"cs_rank_pool 只能是 {CS_RANK_POOLS} 之一，得到 {self.cs_rank_pool!r}")
         if self.cs_rank_pool != CS_RANK_TRAIN and not self.extended_features:
             raise ValueError("cs_rank_pool 只在 extended_features 开启时才有意义（横截面排名特征是扩展特征的一部分）")
+        if self.extended_feature_groups is not None:  # 阶段十三-A2：维度组是登记过的名字、不重复、不为空，且只在扩展特征开启时有意义
+            groups = self.extended_feature_groups
+            if not self.extended_features:
+                raise ValueError("extended_feature_groups 只在 extended_features 开启时才有意义（它是从 20 维扩展特征里挑维度组）")
+            if not groups or len(set(groups)) != len(groups) or set(groups) - set(AUX_GROUP_NAMES):
+                raise ValueError(f"extended_feature_groups 必须是 {AUX_GROUP_NAMES} 的非空子集（不重复），得到 {list(groups)!r}")
         if self.window_bars < 2 or not 1 <= self.min_valid_bars <= self.window_bars:
             raise ValueError("需要 window_bars >= 2 且 1 <= min_valid_bars <= window_bars")
         if self.decision_hours < 1 or 24 % self.decision_hours:
@@ -174,10 +209,14 @@ class FoldParams:
     n_folds: int = 12
     val_days: int = 30
     purge_hours: int = 24
+    rolling_fit_months: int | None = None  # 阶段十三-A2：滑动训练窗的月数（None = 从 fit_start 起的扩张窗，原行为）
 
     def __post_init__(self) -> None:
         if min(self.test_months, self.n_folds, self.val_days, self.purge_hours) < 1:
             raise ValueError("test_months / n_folds / val_days / purge_hours 必须 >= 1")
+        months = self.rolling_fit_months
+        if months is not None and (isinstance(months, bool) or not isinstance(months, int) or months < 1):
+            raise ValueError("rolling_fit_months 必须是 >= 1 的整数或 null（不滑动）")
 
 
 @dataclass(frozen=True)
@@ -189,7 +228,7 @@ class Fold:
     test_end: datetime  # 含：该折最后一个决策时点
     val_start: datetime  # 含
     val_end: datetime  # 含：= test_start - purge_hours
-    fit_start: datetime  # 含：固定为 FoldParams.fit_start
+    fit_start: datetime  # 含：扩张窗时固定为 FoldParams.fit_start；滑动窗时 = max(folds.fit_start, val_start − rolling_fit_months 个自然月)
     fit_end: datetime  # 含：= val_start - purge_hours
 
 
@@ -199,8 +238,17 @@ def _shift_months(ts: datetime, delta: int) -> datetime:
     return ts.replace(year=year, month=month)
 
 
+def _minus_months(ts: datetime, months: int) -> datetime:
+    """``ts`` 往前 ``months`` 个自然月：日与时刻不变，目标月没有这一天时取该月最后一天（规格书 2.1 的 ``add_months(val_start, -M)``）。"""
+    year, month = add_months(ts.year, ts.month, -months)
+    return ts.replace(year=year, month=month, day=min(ts.day, calendar.monthrange(year, month)[1]))
+
+
 def build_folds(params: FoldParams) -> list[Fold]:
-    """``n_folds`` 折，每折 ``test_months`` 个自然月，恰好铺满 ``[oos_start, oos_end]``；不铺满时直接报错。"""
+    """``n_folds`` 折，每折 ``test_months`` 个自然月，恰好铺满 ``[oos_start, oos_end]``；不铺满时直接报错。
+
+    阶段十三-A2（``rolling_fit_months = M``，规格书 2.1）：第 k 折的拟合段起点改为 ``max(fit_start, val_start − M 个自然月)``——历史不足
+    M 个月的折自然截断在 ``fit_start``；拟合段右端（``val_start − purge``）与验证段不变。缺省（None）仍是固定起点的扩张窗，逐位不变。"""
     purge = timedelta(hours=params.purge_hours)
     folds: list[Fold] = []
     for k in range(params.n_folds):
@@ -210,10 +258,11 @@ def build_folds(params: FoldParams) -> list[Fold]:
         if not test_start <= test_end < next_start:
             raise ValueError(f"第 {k} 折的测试段 [{test_start}, {test_end}] 不落在其自然月内")
         val_start = test_start - timedelta(days=params.val_days)
+        fit_start = params.fit_start if params.rolling_fit_months is None else max(params.fit_start, _minus_months(val_start, params.rolling_fit_months))
         folds.append(
             Fold(
                 index=k, test_start=test_start, test_end=test_end, val_start=val_start, val_end=test_start - purge,
-                fit_start=params.fit_start, fit_end=val_start - purge,
+                fit_start=fit_start, fit_end=val_start - purge,
             )
         )
     if folds[-1].test_end != params.oos_end:
@@ -257,7 +306,7 @@ class SampleTable:
     y: np.ndarray  # [n] 24H 含资金费持有收益（缺失或不合格时为 NaN）
     sigma_day: np.ndarray  # [n] 过去 72h 已实现波动折算的日波动（未截断；不合格样本为 NaN）
     seq: np.ndarray  # [n, 6, L] float32：未标准化的原始序列通道（不合格样本全 0）
-    tab: np.ndarray  # [n, 28] float64：同源表格特征（不合格样本全 NaN；window.extended_features 开启时是 [n, 48]）
+    tab: np.ndarray  # [n, 28] float64：同源表格特征（不合格样本全 NaN；window.extended_features 开启时是 [n, 48]，或只带选中维度组的 [n, 28 + 列数]）
     y_residual: np.ndarray | None = None  # [n] 或 None：cs_residual 标签（单时间戳去均值；absolute 模式为 None）
     in_trade_pool: np.ndarray | None = None  # [n] bool 或 None：训练 / 交易币池解耦时每一行是否在交易池内（不解耦为 None）
     y_rank_gauss: np.ndarray | None = None  # [n] 或 None：cs_rank_gauss 标签的 Z 值（折内缩放在 fit_fold 里乘；其他模式为 None）
@@ -339,7 +388,8 @@ def window_features(
 
     调用方须先确认入窗资格（窗口完整、有效 K 线达标且最后一根有效）；全部计算只用 ``[hour - L, hour)`` 的槽位。
     ``params.extended_features`` 开启时另需 ``aux``（扩展面板）与 ``btc``（:func:`btc_context` 的输出），表格特征变为 ``[n, 48]``
-    （横截面排名 6 维留给 :func:`build_samples` 对整张表填入）；关闭时走阶段九原代码路径，逐位不变。
+    （横截面排名 6 维留给 :func:`build_samples` 对整张表填入）；关闭时走阶段九原代码路径，逐位不变。阶段十三-A2 的
+    ``params.extended_feature_groups`` 给出时，20 维先全部算出、再只留选中维度组的列（``[n, 28 + 选中列数]``），留下的列逐位不变。
     """
     length, n = params.window_bars, sym.size
     m = _window(dense.valid, sym, hour, length).astype(np.float64)
@@ -389,7 +439,10 @@ def window_features(
     if params.extended_features:
         if aux is None or btc is None:
             raise ValueError("window.extended_features 开启时必须给出扩展面板 aux 与 BTC 同步特征 btc")
-        tab = np.column_stack([tab, extended_features(dense, aux, sym, hour, feats, btc, params)])
+        extra = extended_features(dense, aux, sym, hour, feats, btc, params)
+        if params.extended_feature_groups is not None:  # 阶段十三-A2：只留选中维度组的列（先全算再挑列，留下的列一个比特都不变）
+            extra = extra[:, [AUX_FEATURES.index(name) for name in extended_names(params.extended_feature_groups)]]
+        tab = np.column_stack([tab, extra])
     seq = np.stack(
         [
             np.clip(r, -params.clip_r_1h, params.clip_r_1h), np.clip(hl, 0.0, params.clip_hl_range),
@@ -460,7 +513,7 @@ def build_samples(
     )
     eligible = full & (n_valid >= params.min_valid_bars) & dense.valid[sym, end]
     seq = np.zeros((n, N_CHANNELS, length), dtype=np.float32)
-    tab = np.full((n, feature_width(params.extended_features)), np.nan)
+    tab = np.full((n, feature_width(params.extended_features, params.extended_feature_groups)), np.nan)
     sigma, y = np.full(n, np.nan), np.full(n, np.nan)
     rows = np.flatnonzero(eligible)
     btc = btc_context(dense, btc_symbol, hour[rows], params) if params.extended_features else None
@@ -474,10 +527,12 @@ def build_samples(
         in_trade = np.zeros(n, dtype=bool)
         for m, stamp in enumerate(stamps):
             in_trade |= (month == m) & np.isin(sym, [index_of[s] for s in trade_pools.get(stamp, []) if s in index_of])
-    if params.extended_features:  # 横截面排名 6 维：对整张表在同一决策时点内计算后填入（参照池见 window.cs_rank_pool）
-        base, members = N_FEATURES + len(BTC_REL_FEATURES), in_trade if params.cs_rank_pool == CS_RANK_TRADE else None
-        for k, source in enumerate(CS_RANK_SOURCES):
-            tab[:, base + k] = cross_section_ranks(tab[:, TABLE_FEATURES.index(source)], hour, members)
+    if params.extended_features:  # 横截面排名 6 维：对整张表在同一决策时点内计算后填入（参照池见 window.cs_rank_pool；列的位置随选中的维度组走）
+        members = in_trade if params.cs_rank_pool == CS_RANK_TRADE else None
+        names = extended_names(params.extended_feature_groups)
+        for name, source in zip(CS_RANK_FEATURES, CS_RANK_SOURCES, strict=True):
+            if name in names:  # 阶段十三-A2 没选 cs_rank 维度组时没有这些列
+                tab[:, N_FEATURES + names.index(name)] = cross_section_ranks(tab[:, TABLE_FEATURES.index(source)], hour, members)
     residual = residual_labels(hour, y) if params.label_mode == LABEL_RESIDUAL else None
     rank = rank_gauss_labels(hour, y) if params.label_mode == LABEL_RANK_GAUSS else None
     return SampleTable(
@@ -576,7 +631,9 @@ def btc_context(dense: DensePanel, symbol: str, hour: np.ndarray, params: Window
     rows = np.flatnonzero(full & (n_valid >= params.min_valid_bars) & dense.valid[j, end])
     tab = np.full((hours.size, N_FEATURES), np.nan)
     if rows.size:  # BTC 自己只需要 28 维同源特征：关掉扩展开关再算，不读扩展面板
-        _, tab[rows], _ = window_features(dense, np.full(rows.size, j), hours[rows], dataclasses.replace(params, extended_features=False, cs_rank_pool=CS_RANK_TRAIN))
+        _, tab[rows], _ = window_features(
+            dense, np.full(rows.size, j), hours[rows], dataclasses.replace(params, extended_features=False, extended_feature_groups=None, cs_rank_pool=CS_RANK_TRAIN)
+        )
     return hours, tab
 
 
@@ -945,11 +1002,12 @@ def _weighted_pool_avg(rows: list[dict], name: str) -> float | None:
     return slots / clocks if clocks else None
 
 __all__ = [
-    "AUX_COLUMNS", "AUX_FEATURES", "AuxPanel", "BASIS_FEATURES", "BTC_REL_FEATURES", "CS_RANK_FEATURES", "CS_RANK_POOLS", "CS_RANK_SOURCES",
-    "CS_RANK_TRADE", "CS_RANK_TRAIN", "Fold", "FoldFit", "FoldParams", "LABEL_ABSOLUTE", "LABEL_MODES", "LABEL_RANK_GAUSS", "LABEL_RESIDUAL",
-    "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS", "SPLIT_NAMES", "SPLIT_NONE",
-    "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "WindowParams", "btc_context", "build_aux",
-    "build_folds", "build_samples", "candidate_pairs", "cross_section_ranks", "extended_features", "feature_names", "feature_width",
-    "fold_row", "forward_labels", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels", "sample_inventory",
-    "split_codes", "split_indices", "seq_statistics", "standardize_seq", "synthetic_aux", "window_features",
+    "AUX_COLUMNS", "AUX_FEATURES", "AUX_GROUP_LABELS", "AUX_GROUP_NAMES", "AUX_GROUP_OF", "AUX_GROUPS", "AuxPanel", "BASIS_FEATURES",
+    "BTC_REL_FEATURES", "CS_RANK_FEATURES",
+    "CS_RANK_POOLS", "CS_RANK_SOURCES", "CS_RANK_TRADE", "CS_RANK_TRAIN", "Fold", "FoldFit", "FoldParams", "LABEL_ABSOLUTE", "LABEL_MODES",
+    "LABEL_RANK_GAUSS", "LABEL_RESIDUAL", "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS",
+    "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "WindowParams",
+    "btc_context", "build_aux", "build_folds", "build_samples", "candidate_pairs", "cross_section_ranks", "extended_features", "extended_names",
+    "feature_names", "feature_width", "fold_row", "forward_labels", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels",
+    "sample_inventory", "split_codes", "split_indices", "seq_statistics", "standardize_seq", "synthetic_aux", "window_features",
 ]

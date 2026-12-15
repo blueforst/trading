@@ -1,0 +1,145 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十三-A2 独立 AI 线三点精准手术：p13a2_s3_rank_blend_zscore（实验 3 · P13A2_S3：排序高斯标签 + 双树集成，在滑动窗 / 分层权重 / Z-score 保护下）
+# 规格书：docs/PHASE13A2_SPEC.md；任务书：docs/TASK_BRIEF_PHASE13A2.md。全部常数是规格书事前锁定的值，本文件不做任何调参；
+# 与 configs/indep_ai/p13a2_s2_pruned_zscore.yaml（P13A2_S2）除文件头、run.name、window.label_mode 与 model 段外逐字符相同
+# （tests/test_phase13a2_precision_upgrade.py 锁定）。
+# 继承 P13A2_S2 的全部设置（精简 14 维扩展特征、Top-50 训练池 / Top-20 交易池、崩盘防线、24 个月滑动训练窗、分层样本加权 1.0 / 0.3、
+# 截面 Z-score 门槛、资金费过滤），只做一项目标 / 模型升级（规格书 3，零超参网格搜索）：
+#   window.label_mode: cs_rank_gauss——每个 4H 决策时点的训练池内把有效标签映射成均匀分位 u ∈ (0, 1)，经截断标准正态
+#     分位函数 clip(Φ⁻¹(u), ±2.5) 后乘以折内 fit 段标签横截面标准差的中位数；
+#   model.kind: lgbm_catboost_blend——3 组种子内部各训练 3 种子 LightGBM + 3 种子 CatBoost（两个子模型都传分层样本权重），各自在决策
+#     时点的 Top-20 交易池内横截面去均值后按 50% + 50% 等权合成，再做截面 Z-score、进状态机。
+#
+# 运行（正式实验只跑一次）：
+# uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p13a2_s3_rank_blend_zscore.yaml
+# ==============================================================================
+
+run:
+  name: p13a2_s3_rank_blend_zscore
+  seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]  # 3 组 × 3 个不重叠的种子（与阶段十三-A 四场共用同一套 3×3 种子集成）
+  ensemble_groups:              # 3 组互不重叠的 3 种子原始预测等权平均，每组唯一一条账本
+    - [42, 1042, 2042]          # Group 1
+    - [1024, 2024, 3024]        # Group 2
+    - [2026, 3026, 4026]        # Group 3
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: outputs/p13a_dev_panels/panel  # 阶段十三-A 开发验证面板（与 data/panel 同构，由 data_ext 只读导出；本轮原样复用）
+  start: "2020-01-01"            # 面板读取起点：给 180 天上市门槛与 30 天 ADV 预热留足空间，不计入绩效
+  end: "2026-05-31 23:00:00"     # 开发与内部验证池的右端（含）
+  aux_panel_dir: outputs/p13a_dev_panels/aux_panel  # 阶段十三-A 扩展特征面板（溢价指数 / 指数价格 / 5m 微结构的小时聚合；本轮原样复用）
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"  # 封存盲测集的起点；数据入口断言面板 max(timestamp) 早于它（2026-06-01 起一个字节都不读）
+
+universe:                        # 月度成熟 Top-20 交易池（每月初只用月初之前的历史，规格书 2.2 / 3）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  train_top_n: 50              # 阶段十三-A：训练 / 交易币池解耦——拟合与验证段按成熟 Top-50 训练池铺样本
+  train_min_adv_usd: 20000000  # 训练池的 ADV 门槛 2,000 万 USDT（交易池仍是上面的 Top-20 / 5,000 万；测试段预测与交易只看交易池）
+  train_tier_weights:          # 阶段十三-A2 新增：训练池分层样本加权（规格书 2.2；只在 train_top_n > top_n 时有意义）
+    trade_pool: 1.0            #   样本所在月份的因果 Top-20 交易池成员：权重 1.0
+    extra_pool: 0.3            #   只在 21–50 训练扩展池里的样本：权重 0.3；拟合段与早停验证段同权（LightGBM 与 CatBoost 两个子模型都传）
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 21 折严格 Purged 滚动切分（规格书 2.1）：每折 3 个自然月，精确铺满 2021-03 ~ 2026-05
+  fit_start: "2020-07-01"        # 拟合段起点下限（2020-01 ~ 2020-06 只作币池与指标预热）
+  rolling_fit_months: 24         # 阶段十三-A2 新增：滑动训练窗（规格书 2.1）——第 k 折拟合段起点 = max(fit_start, val_start − 24 个自然月)
+  oos_start: "2021-03-01"
+  oos_end: "2026-05-31 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 21
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带（与 Phase 9–13A 相同）
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点的样本时钟
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+  extended_features: true      # 阶段十三-A 新增：28 维之后追加扩展特征（总维数由下面的 extended_feature_groups 决定）
+  extended_feature_groups: [btc_rel, cs_rank, basis]  # 阶段十三-A2 新增（规格书 2.3）：只追加 BTC 相对强弱 4 / 横截面排名 6 / 期现基差 4 = 14 维，剔除 5 分钟微结构 6 维
+  cs_rank_pool: train          # 横截面排名的参照池：样本表在 t 时刻的全部行（训练池；与阶段十三-A 的 P13_F2 / P13_F3 相同）
+  label_mode: cs_rank_gauss      # 阶段十三-A：横截面排序高斯化目标（当期训练池内的均匀分位 → 截断标准正态分位，再乘折内缩放）
+
+model:                           # 阶段十三-A：LightGBM + CatBoost 异构双树集成（规格书 3 实验 3；各沿用 B2 / B3 的锁定超参）
+  kind: lgbm_catboost_blend
+  params:
+    lgbm:                       # 3 个种子的 LightGBM（B2）
+      objective: huber
+      alpha: 0.05
+      learning_rate: 0.03
+      num_leaves: 15
+      max_depth: 5
+      min_child_samples: 100
+      subsample: 0.8
+      subsample_freq: 1
+      colsample_bytree: 0.8
+      reg_alpha: 1.0
+      reg_lambda: 10.0
+      n_estimators: 1000
+      early_stopping_rounds: 50
+    catboost:                   # 3 个种子的 CatBoost（B3）
+      loss_function: Huber:delta=0.05
+      learning_rate: 0.03
+      depth: 5
+      l2_leaf_reg: 10.0
+      subsample: 0.8
+      iterations: 1500
+      early_stopping_rounds: 50
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 1.0              # 阶段十三-A2：cs_zscore 下是 |z| > 1.0σ 开仓 / 反手（约截面前后各 16%，Top-20 里约 3 多 3 空）
+  exit_thresh: 0.25              # 阶段十三-A2：cs_zscore 下是 |z| < 0.25σ 平仓离场（持仓维持死区，防止微弱波动反复翻仓）
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+  signal_mode: cs_zscore         # 阶段十三-A2（规格书 2.4）：同一决策时点的币池有效预测做横截面 Z-score 后进状态机（阶段十二-A 已落地的实现）
+  weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重
+  net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧
+  portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+  funding_filter_24h_cap: 0.0008  # 阶段十一新增：开仓决策时点之前 24h 的方向资金费负担 >= 0.08%（8 bps）时空仓新开被拦截、
+                                 # 反手降级为只平旧仓；阈值在全部 5 档成本上不变（规格书 2.3 锁定）
+  crash_guard:                 # 阶段十三-A 新增：因果崩盘 / 脱锚接飞刀防线（规格书 3 实验 1；只用已闭合的 [t − 72h, t − 1h]）
+    enabled: true              #   任一条件触发即拦截该标的新开多仓、反手做多降级为只平空仓；空头开仓与已有多仓的退出不受影响
+    drop_24h: -0.25            #   24h 收益率 <= −25%
+    drawdown_72h: -0.35        #   相对 72h 高点回撤 <= −35%
+    depeg: 0.03                #   |标记价 − 指数价| / 指数价 >= 3%（aux_panel 缺指数价的那一项跳过）
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
+  feature_importance: true       # 阶段十三-A 只读诊断（规格书 4.5）：逐折记录树模型各特征的 gain 占比，供横向对比的 Top-15 表使用

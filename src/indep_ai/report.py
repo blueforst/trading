@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.table import Table
 
 from ..config import UTC
+from .dataset import AUX_GROUPS, AUX_GROUP_LABELS, AUX_GROUP_NAMES  # 阶段十三-A2 的扩展特征维度组（只取组名与维数用于报告，不含计算）
 
 
 @dataclass(frozen=True)
@@ -165,11 +166,11 @@ def research_window_note(summary: dict[str, Any]) -> str | None:
     """阶段八及以后的正式运行，样本外窗口碰到「历史研究对照窗」时，返回报告抬头用的窗口性质说明。
 
     冒烟（合成行情）、更早阶段的运行与完全落在对照窗之后的窗口返回 None。只影响 Markdown 报告的抬头：汇总 JSON 与任何计算都不变。
-    ``run_id`` 取阶段号：形如 ``p9_*``，或样本盘点的 ``phase9_sample_inventory``；阶段号后可以带一个小写字母后缀（``p12a_*``）。
+    ``run_id`` 取阶段号：形如 ``p9_*``，或样本盘点的 ``phase9_sample_inventory``；阶段号后可以带字母、数字后缀（``p12a_*``、``p13a2_*``）。
     """
     if summary.get("smoke"):
         return None
-    phase = re.match(r"(?:p|phase)(\d+)(?:[a-z])?_", str(summary.get("run_id") or ""))
+    phase = re.match(r"(?:p|phase)(\d+)(?:[a-z]+\d*)?_", str(summary.get("run_id") or ""))
     if phase is None or int(phase.group(1)) < RESEARCH_WINDOW_FROM_PHASE:
         return None
     start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
@@ -723,9 +724,28 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
                 "反手做多降级为只平旧仓、未成交的做多建腿指令撤销（阈值在全部成本档上相同；只作开仓风控，不改训练标签；空头开仓不经过这道防线）"
             )
         if feats := block["extended_features"]:
+            ranks = f"，排名特征的参照池 = {'训练池（样本表在决策时点的全部行）' if feats['cs_rank_pool'] == 'train' else '交易池成员'}"
+            if "feature_groups" in block:  # 阶段十三-A2：只列选中的维度组（登记的就是选中的），另点名未选入的组
+                chosen = " / ".join(f"{AUX_GROUP_LABELS[name]} {len(AUX_GROUPS[name])}" for name in block["feature_groups"])
+                skipped = "、".join(f"{AUX_GROUP_LABELS[name]} {len(AUX_GROUPS[name])}" for name in AUX_GROUP_NAMES if name not in block["feature_groups"])
+                extra.append(
+                    f"- 扩展特征：在 {feats['n_base']} 维之上加 {feats['n_extended']} 维（{chosen}）{ranks if 'cs_rank' in block['feature_groups'] else ''}；"
+                    f"未选入的维度组：{skipped or '无'}（`window.extended_feature_groups`）"
+                )
+            else:
+                extra.append(
+                    f"- 扩展特征：在 {feats['n_base']} 维之上加 {feats['n_extended']} 维（BTC 相对强弱 4 / 横截面排名 6 / 期现基差 4 / 5 分钟微结构 6）"
+                    f"{ranks}"
+                )
+        if months := block.get("rolling_fit_months"):  # 阶段十三-A2：滑动训练窗
             extra.append(
-                f"- 扩展特征：在 {feats['n_base']} 维之上加 {feats['n_extended']} 维（BTC 相对强弱 4 / 横截面排名 6 / 期现基差 4 / 5 分钟微结构 6），"
-                f"排名特征的参照池 = {'训练池（样本表在决策时点的全部行）' if feats['cs_rank_pool'] == 'train' else '交易池成员'}"
+                f"- 滑动训练窗：每折的拟合段只取验证段起点之前 {months} 个自然月（`max(folds.fit_start, val_start − {months} 个月)`；"
+                "历史不足的折自然截断在拟合起点），拟合段右端与验证段不变；逐折的实际拟合段起点见逐折样本盘点"
+            )
+        if tiers := block.get("tier_weights"):  # 阶段十三-A2：训练池分层样本加权
+            extra.append(
+                f"- 训练池分层加权：拟合与早停同权——样本所在月份的交易池成员权重 {tiers['trade_pool']:g}、只在训练扩展池里的样本权重 "
+                f"{tiers['extra_pool']:g}（判定只看样本所在月份、用月初之前的历史因果构建的币池；早停盯的是加权后的验证损失）"
             )
         if blend := block["blend"]:
             extra.append(
