@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
 import io
 import json
@@ -521,6 +522,8 @@ def test_entry_script_rejects_meaningless_flag_combinations(capsys):
     for argv in (
         [], ["--live-bookticker"], ["--proxy", "http://127.0.0.1:7897"], ["--smoke-test", "--once"], ["--smoke-test", "--freeze-models"],
         ["--smoke-test", "--catchup-from", "2026-12-01"], ["--smoke-test", "--live-bookticker"], ["--live-bookticker", "--freeze-models"],
+        ["--smoke-test", "--replay-booked"], ["--replay-booked", "--live-bookticker"], ["--replay-booked", "--once"],
+        ["--replay-booked", "--freeze-models"], ["--replay-booked", "--catchup-from", "2026-12-01"],
     ):
         with pytest.raises(SystemExit) as raised:
             entry.main(argv)
@@ -888,6 +891,63 @@ def test_ai_positions_are_net_quantity_episodes_with_average_cost_and_dust_is_dr
     assert [(row["leg"], row["qty"]) for row in positions] == [("ai", 1.0), ("cta", 0.005)]  # CTA 的数量是降杠杆之后的剩余数量
     result.deleverage = None
     assert [row["qty"] for row in rp.open_positions(result) if row["leg"] == "cta"] == [0.01]
+
+
+def test_open_ai_positions_show_the_window_end_close_and_fall_back_to_the_last_fill():
+    """阶段十三-A2 的看板修正（docs/PHASE13A2_SPEC.md 5）：未平仓 AI 持仓的「最新价」= 窗口期末最新一根**有效**收盘价；
+    该合约没有收盘价（或调用方没给面板）才回退到最后一笔成交价。只改显示：成交表、账本与权益都不经过它。"""
+    y = "Y/USDT:USDT"
+    fills = pl.DataFrame({
+        "time": [T0, T0 + HOUR, T0 + 24 * HOUR, T0], "symbol": [X, X, X, y], "qty_delta": [0.1, 0.1, -0.05, 0.2], "price": [10.0, 12.0, 14.0, 5.0],
+    }).with_columns(pl.col("time").cast(pl.Datetime("ms", "UTC")))
+    last_closed = T0 + 30 * HOUR
+
+    def panel(*rows: tuple[datetime, str, float]) -> pl.DataFrame:
+        return pl.DataFrame({"timestamp": [row[0] for row in rows], "symbol": [row[1] for row in rows], "close": [row[2] for row in rows]},
+                            schema={"timestamp": pl.Datetime("ms", "UTC"), "symbol": pl.String, "close": pl.Float64})
+
+    perp = panel(  # 行故意乱序：期末那一根是 NaN，不能当收盘价，要取它之前最近的一根有效收盘（29h 的 20.0）
+        (T0 + 28 * HOUR, X, 19.0), (last_closed, X, float("nan")), (last_closed, "Z/USDT:USDT", 7.0), (T0 + 29 * HOUR, X, 20.0),
+        (last_closed + HOUR, X, 99.0),  # 窗口之后的行不取
+    )
+    closes = rp.latest_closes(perp, [X, y, "Z/USDT:USDT"], last_closed)
+    assert closes == {X: 20.0, "Z/USDT:USDT": 7.0} and rp.latest_closes(perp, [], last_closed) == {}  # y 不在面板里：没有收盘价
+    assert rp.latest_closes(panel((T0 + 30 * HOUR, X, 21.0)), [X], last_closed) == {X: 21.0}  # 期末那一根本身有效：含右端
+    rows = {row["symbol"]: row for row in rp._ai_episodes(fills, closes)}
+    assert rows[X]["last_price"] == 20.0 and rows[X]["entry_price"] == 11.0 and rows[X]["qty"] == pytest.approx(0.15)  # 平均成本 (10×0.1 + 12×0.1)/0.2
+    assert rows[y]["last_price"] == 5.0  # 没有收盘价：回退到最后一笔成交价
+    assert {row["symbol"]: row["last_price"] for row in rp._ai_episodes(fills)} == {X: 14.0, y: 5.0}  # 不给收盘价：原行为不变
+    empty = SimpleNamespace(trades=_trades())
+    result = SimpleNamespace(deleverage=None, cta_result=empty, oi_result=empty, carry_result=empty, ai_result=SimpleNamespace(fills=fills))
+    shown = rp.open_positions(result, closes=closes)
+    assert [(row["symbol"], row["last_price"]) for row in shown] == [(X, 20.0), (y, 5.0)]  # 按腿、合约排序：X 在前
+    assert [row["last_price"] for row in rp.open_positions(result)] == [14.0, 5.0]
+    unit = runner.UnitReplay(unit="g1", result=result, orders=[], shadow=None, taker=None, maker=None, identity=0.0)
+    assert [(row["unit"], row["symbol"], row["last_price"]) for row in runner.positions_of([unit], perp=perp, last_closed=last_closed)] == [
+        ("g1", X, 20.0), ("g1", y, 5.0),
+    ]
+    assert [row["last_price"] for row in runner.positions_of([unit])] == [14.0, 5.0]
+    assert [row["last_price"] for row in runner.positions_of([unit], perp=perp)] == [14.0, 5.0]  # 没给窗口右端：同样回退
+    assert fills.height == 4 and fills["price"].to_list() == [10.0, 12.0, 14.0, 5.0]  # 成交表原样：没有任何数字被改写
+
+
+def test_a_booked_replay_report_says_it_did_not_sync_and_does_not_alert_on_clock_lag(smoke):
+    """``--replay-booked`` 的看板：如实写明本次没有同步、只读重放已入账的小时；窗口右端故意停在最后一个已入账小时，所以不报「数据滞后」。"""
+    summary = copy.deepcopy(smoke["first"])
+    common = dict(accounts=summary["accounts"], gaps=pl.DataFrame(schema=feed.GAP_SCHEMA), max_gap_hours=2.0, max_leverage=1.5, min_margin_ratio=0.3)
+    last_closed, late = datetime.fromisoformat(summary["window"]["last_closed"]), datetime.fromisoformat(summary["generated_at"])
+    lagged = rp.collect_alerts(**common, last_closed=last_closed, now=late + 12 * HOUR)
+    assert any(row["item"] == "数据滞后" for row in lagged)  # 同步过的运行：窗口落后时钟 12 小时要报
+    quiet = rp.collect_alerts(**common, last_closed=last_closed, now=late + 12 * HOUR, clock_lag=False)
+    assert all(row["item"] != "数据滞后" for row in quiet) and [row for row in lagged if row["item"] != "数据滞后"] == quiet  # 其余告警照报
+    replayed = {**copy.deepcopy(summary), "smoke": False, "alerts": quiet, "data": {**summary["data"], "sync": None}}
+    text = rp.status_markdown(replayed)
+    assert "只读重放已入账小时（本地行情缓存，零外网请求）" in text and "本次未同步：只读重放已入账的小时" in text
+    assert "真实前瞻" not in text and "离线冒烟" not in text and "数据滞后" not in text
+    synced = {**replayed, "alerts": lagged, "data": {**replayed["data"], "sync": {"n_perp": 3, "n_spot": 2, "n_requests": 5, "elapsed_sec": 1.5, "unavailable": []}}}
+    formal = rp.status_markdown(synced)
+    assert "真实前瞻（Binance 公共只读 REST）" in formal and "3 个永续 + 2 个现货；REST 不认 0 个；5 次请求，2 秒" in formal and "数据滞后" in formal
+    assert "离线冒烟：无外网请求" in rp.status_markdown(summary)  # 冒烟的原文不变
 
 
 # ======================================================================================

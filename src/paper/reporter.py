@@ -19,7 +19,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -193,9 +193,31 @@ def shadow_attribution(shadow: Any) -> dict[str, Any]:
     return {**pnl, "total_pnl": total, "fees_total": math.fsum(book.fees for book in shadow.books.values())}
 
 
-def _ai_episodes(fills: pl.DataFrame) -> list[dict[str, Any]]:
+def latest_closes(perp: pl.DataFrame, symbols: Sequence[str], last_closed: datetime) -> dict[str, float]:
+    """窗口期末（``timestamp <= last_closed``）各永续合约最新一根有效 K 线的 ``close``；没有有效收盘价的合约不在返回里。
+
+    只读行情面板（与回放同一份 ``markets.perp``），只供看板显示未平仓 AI 持仓的「最新价」，不进任何账本、盯市或权益计算。
+    """
+    wanted = sorted(set(symbols))
+    if not wanted or not perp.height:
+        return {}
+    rows = (
+        perp.filter(pl.col("symbol").is_in(wanted) & (pl.col("timestamp") <= last_closed))
+        .select("symbol", "timestamp", "close")
+        .filter(pl.col("close").is_finite() & (pl.col("close") > 0.0))
+        .sort(["symbol", "timestamp"])
+        .group_by("symbol", maintain_order=True)
+        .agg(pl.col("close").last())
+    )
+    return dict(zip(rows["symbol"].to_list(), rows["close"].to_list(), strict=True))
+
+
+def _ai_episodes(fills: pl.DataFrame, closes: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
     """AI 腿按净数量口径的持仓段：从一次开仓（或反手的新腿）到回到空仓为止；入场价是该段的平均成本（与引擎的成交入账同一套算术）。
-    净数量绝对值不超过 :data:`QTY_DUST` 一律视为空仓（全平之后残留的浮点尾差不算持仓）。"""
+    净数量绝对值不超过 :data:`QTY_DUST` 一律视为空仓（全平之后残留的浮点尾差不算持仓）。
+
+    未平仓段的 ``last_price`` 是窗口期末的最新收盘价（:func:`latest_closes` 的 ``closes``）；该合约没有有效收盘价、或调用方没有给
+    ``closes`` 时，回退到这个合约最后一笔成交价。它只是看板的显示口径，不改任何账本数字。"""
     rows: list[dict[str, Any]] = []
     for (symbol,), part in fills.sort("time").group_by("symbol", maintain_order=True):
         net = avg = 0.0
@@ -213,15 +235,19 @@ def _ai_episodes(fills: pl.DataFrame) -> list[dict[str, Any]]:
                 if abs(net) <= QTY_DUST:
                     net, avg, entry_time = 0.0, 0.0, None
         if abs(net) > QTY_DUST:
+            last = None if closes is None else closes.get(symbol)
             rows.append({
                 "leg": "ai", "market": "perp", "symbol": symbol, "side": "long" if net > 0.0 else "short", "qty": abs(net),
-                "entry_price": avg, "entry_time": str(entry_time), "last_price": float(part["price"][-1]),
+                "entry_price": avg, "entry_time": str(entry_time),
+                "last_price": float(part["price"][-1] if last is None else last),
             })
     return rows
 
 
-def open_positions(result: Any) -> list[dict[str, Any]]:
-    """账本 A 期末仍持有的虚拟仓位（初始净值单位）：CTA / OI_Rev / Carry 的未平仓段（数量是降杠杆之后的剩余数量）+ AI 腿的持仓段。"""
+def open_positions(result: Any, *, closes: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
+    """账本 A 期末仍持有的虚拟仓位（初始净值单位）：CTA / OI_Rev / Carry 的未平仓段（数量是降杠杆之后的剩余数量）+ AI 腿的持仓段。
+
+    ``closes``（:func:`latest_closes`）给出时，未平仓 AI 持仓的 ``last_price`` 取窗口期末的最新收盘价（缺失才回退到最后一笔成交价）。"""
     rows: list[dict[str, Any]] = []
     events = list(((result.deleverage or {}).get("events")) or [])
     for leg, trades in (("cta", result.cta_result), ("oi", result.oi_result)):
@@ -245,7 +271,7 @@ def open_positions(result: Any) -> list[dict[str, Any]]:
                 "last_price": float(row["exit_perp_price"]),
             })
     if result.ai_result is not None and result.ai_result.fills.height:
-        rows.extend(_ai_episodes(result.ai_result.fills))
+        rows.extend(_ai_episodes(result.ai_result.fills, closes))
     return sorted(rows, key=lambda row: (row["leg"], row["symbol"]))
 
 
@@ -271,9 +297,11 @@ def book_ticker_stats(snapshots: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 def collect_alerts(
     *, accounts: dict[str, Any], gaps: Any, max_gap_hours: float, max_leverage: float, min_margin_ratio: float,
-    last_closed: datetime, now: datetime, extra: Sequence[str] = (),
+    last_closed: datetime, now: datetime, extra: Sequence[str] = (), clock_lag: bool = True,
 ) -> list[dict[str, Any]]:
-    """告警栏：盘后杠杆超限、保证金率过低、行情缺口、时钟 / 数据滞后，以及调用方给的额外条目。"""
+    """告警栏：盘后杠杆超限、保证金率过低、行情缺口、时钟 / 数据滞后，以及调用方给的额外条目。
+
+    ``clock_lag`` 为假（只读重放已入账的小时：窗口右端故意停在最后一个已入账小时）时不报「数据滞后」——那一项衡量的是同步是否跟上时钟。"""
     alerts: list[dict[str, Any]] = []
     for unit, account in accounts.items():
         for kind in ("taker", "maker"):
@@ -287,7 +315,7 @@ def collect_alerts(
         for row in worst.head(10).iter_rows(named=True):
             alerts.append({"level": "medium", "item": "行情缺口", "detail": f"{row['symbol']} 最长连续缺 {row['max_gap_hours']:.0f} 小时（共缺 {row['n_hours_missing']} 小时）"})
     lag = (now - (last_closed + timedelta(hours=1))).total_seconds() / 3600.0
-    if lag > max_gap_hours:
+    if clock_lag and lag > max_gap_hours:
         alerts.append({"level": "medium", "item": "数据滞后", "detail": f"最新闭合小时落后当前时间 {lag:.1f} 小时"})
     alerts.extend({"level": "medium", "item": "运行", "detail": text} for text in extra)
     return alerts
@@ -397,15 +425,17 @@ def status_markdown(summary: dict[str, Any]) -> str:
     """入库的状态看板：汇总 JSON 的纯函数（数字全部来自 JSON，Markdown 里不另算）。"""
     window, data, ledger, scale = summary["window"], summary["data"], summary["ledger_log"], summary["window"]["scale"]
     sync, gaps, book = data.get("sync") or {}, data["gaps"], data.get("book_ticker") or {}
+    replayed = not summary["smoke"] and not sync  # 只读重放已入账的小时：本次没有同步，窗口右端故意停在最后一个已入账小时
     worst = "；".join(f"{row['symbol']} 缺 {row['max_gap_hours']:.0f} 小时" for row in gaps["worst"]) or "无"
     sync_text = (
         f"{sync['n_perp']} 个永续 + {sync['n_spot']} 个现货；REST 不认 {len(sync['unavailable'])} 个；{sync['n_requests']:,} 次请求，"
-        f"{sync['elapsed_sec']:.0f} 秒" if sync else "离线冒烟：无外网请求"
+        f"{sync['elapsed_sec']:.0f} 秒" if sync else
+        "离线冒烟：无外网请求" if summary["smoke"] else "本次未同步：只读重放已入账的小时，行情全部来自本地缓存（零外网请求）"
     )
     lines = [
         "# Q1_GUARD 只读前瞻模拟盘 · 状态看板", "",
         f"- 生成时间：{summary['generated_at']}（UTC）；代码提交：`{summary['git_commit'][:12]}`；"
-        f"运行类型：{'离线冒烟（合成行情）' if summary['smoke'] else '真实前瞻（Binance 公共只读 REST）'}",
+        f"运行类型：{'离线冒烟（合成行情）' if summary['smoke'] else '只读重放已入账小时（本地行情缓存，零外网请求）' if replayed else '真实前瞻（Binance 公共只读 REST）'}",
         f"- 策略与风控常数：`{summary['strategy']['config']}`（配置 SHA-256 `{summary['strategy']['config_sha256'][:16]}…`）；"
         f"AI 腿权重冻结于 {summary['strategy']['frozen_at']}，训练数据右端 {summary['strategy']['train_end_utc']}，"
         f"早于实盘前瞻封存起点 {summary['strategy']['sealed_from']}",
@@ -500,6 +530,6 @@ def save_reports(reports_dir: Path, summary: dict[str, Any], markdown: str) -> t
 
 __all__ = [
     "GENESIS", "LEDGER_NAME", "STATUS_NAME", "SUMMARY_NAME", "VIEW", "account_block", "baseline_view", "book_ticker_stats", "clean",
-    "collect_alerts", "open_positions", "record_hash", "save_reports", "shadow_attribution", "shadow_view", "skew_alerts", "status_markdown",
-    "update_ledger", "verify_chain",
+    "collect_alerts", "latest_closes", "open_positions", "record_hash", "save_reports", "shadow_attribution", "shadow_view", "skew_alerts",
+    "status_markdown", "update_ledger", "verify_chain",
 ]

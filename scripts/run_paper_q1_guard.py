@@ -9,12 +9,15 @@
     --catchup-from 2026-12-01     首次：从前瞻起点把整个窗口补齐到最新「数据到齐」的闭合小时（之后每次运行都从零重算整条账本，
                                   与哈希链日志逐条比对后只追加新小时，所以它与 --once 是同一条流程）
     --once                        之后：跑一次（定时任务每小时调用一次；--live-bookticker 另给持仓池 + 候选池采一次盘口）
+    --replay-booked               只读重放：不同步、零外网请求，用本地已入账的行情缓存把账本重放到日志里最后一个已入账小时并重新
+                                  生成汇总与看板（哈希链日志逐条比对、不追加任何小时；只用于看板显示口径的修正）
     --smoke-test                  离线冒烟：合成行情走同一条流程，写 outputs/_smoke_paper/<时间戳>/，零外网请求、不写 reports/
 
 用法：
     uv run python scripts/run_paper_q1_guard.py --freeze-models
     uv run python scripts/run_paper_q1_guard.py --catchup-from 2026-12-01 --proxy http://127.0.0.1:7897
     uv run python scripts/run_paper_q1_guard.py --once --live-bookticker --proxy http://127.0.0.1:7897
+    uv run python scripts/run_paper_q1_guard.py --replay-booked
     uv run python scripts/run_paper_q1_guard.py --smoke-test
 
 退出码：流程跑完即为 0；冻结模型校验不过、行情缓存或配置变了导致历史账本无法复现、账务恒等式不成立等一律非零退出。
@@ -35,7 +38,7 @@ from src.carry.report import make_console  # noqa: E402
 from src.config import REPO_ROOT  # noqa: E402
 from src.paper import runner  # noqa: E402
 
-FORMAL_STEPS = ("freeze_models", "catchup_from", "once")
+FORMAL_STEPS = ("freeze_models", "catchup_from", "once", "replay_booked")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,16 +47,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catchup-from", metavar="YYYY-MM-DD", help="从这天 00:00 UTC 起补齐整个前瞻窗口；只接受配置锁定的前瞻起点")
     parser.add_argument("--once", action="store_true", help="跑一次前瞻回放（定时任务每次调用一次）")
     parser.add_argument("--live-bookticker", action="store_true", help="本次运行给持仓池 + 候选池采一次 bookTicker（需外网）")
+    parser.add_argument(
+        "--replay-booked", action="store_true",
+        help="只读重放已入账的小时：不同步、零外网请求，回放到哈希链日志里最后一个已入账小时并重新生成汇总与看板（不追加任何小时）",
+    )
     parser.add_argument("--proxy", default=None, help="Binance 公共 REST 走的本机代理，如 http://127.0.0.1:7897（只经命令行传入）")
     parser.add_argument("--smoke-test", action="store_true", help="离线冒烟：合成行情走同一条流程，写 outputs/_smoke_paper/<时间戳>/")
     parser.add_argument("--config", default=runner.CONFIG, help="运行器配置（默认 configs/paper/paper_q1_guard.yaml）")
     args = parser.parse_args(argv)
-    if args.smoke_test and (args.freeze_models or args.catchup_from or args.once or args.live_bookticker):
-        parser.error("--smoke-test 不能与 --freeze-models / --catchup-from / --once / --live-bookticker 同用")
+    if args.smoke_test and any(getattr(args, step) or args.live_bookticker for step in FORMAL_STEPS):
+        parser.error("--smoke-test 不能与 --freeze-models / --catchup-from / --once / --replay-booked / --live-bookticker 同用")
     if not args.smoke_test and not any(getattr(args, step) for step in FORMAL_STEPS):
-        parser.error("需要 --freeze-models、--catchup-from 或 --once 之一")
+        parser.error("需要 --freeze-models、--catchup-from、--once 或 --replay-booked 之一")
     if args.live_bookticker and not (args.once or args.catchup_from):
         parser.error("--live-bookticker 只与 --once 或 --catchup-from 同用")
+    if args.replay_booked and (args.freeze_models or args.catchup_from or args.once):
+        parser.error("--replay-booked 是独立的只读重放：不能与 --freeze-models / --catchup-from / --once 同用")
     console = make_console()
     params = runner.load_paper_params(args.config)
     if args.smoke_test:
@@ -65,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         catchup = datetime.strptime(args.catchup_from, "%Y-%m-%d") if args.catchup_from else None
         summary = runner.run_paper(
-            params, catchup_from=catchup, freeze_models=args.freeze_models, live=args.live_bookticker, proxy=args.proxy, log=console.print
+            params, catchup_from=catchup, freeze_models=args.freeze_models, live=args.live_bookticker, replay_booked=args.replay_booked,
+            proxy=args.proxy, log=console.print,
         )
     for unit, account in summary["accounts"].items():
         console.print(

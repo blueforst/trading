@@ -292,10 +292,22 @@ def account_summaries(replays: Sequence[UnitReplay], *, scale: float, periods_pe
     return accounts
 
 
-def positions_of(replays: Sequence[UnitReplay]) -> list[dict[str, Any]]:
-    """各集成组账本 A 期末仍持有的虚拟仓位（初始净值单位），带集成组标记。"""
+def positions_of(
+    replays: Sequence[UnitReplay], *, perp: pl.DataFrame | None = None, last_closed: datetime | None = None
+) -> list[dict[str, Any]]:
+    """各集成组账本 A 期末仍持有的虚拟仓位（初始净值单位），带集成组标记。
+
+    给出 ``perp``（回放用的永续行情面板）与 ``last_closed`` 时，未平仓 AI 持仓的 ``last_price`` 是窗口期末的最新有效收盘价
+    （:func:`src.paper.reporter.latest_closes`；只改看板的显示，不改任何账本数字）；不给时回退到各合约最后一笔成交价。"""
+    closes = None
+    if perp is not None and last_closed is not None:
+        symbols = [
+            symbol for item in replays if item.result is not None and item.result.ai_result is not None
+            for symbol in item.result.ai_result.fills["symbol"].unique()
+        ]
+        closes = rp.latest_closes(perp, symbols, last_closed)
     return sorted(
-        ({**row, "unit": item.unit} for item in replays for row in rp.open_positions(item.result)),
+        ({**row, "unit": item.unit} for item in replays for row in rp.open_positions(item.result, closes=closes)),
         key=lambda row: (row["unit"], row["leg"], row["symbol"]),
     )
 
@@ -377,7 +389,7 @@ def replay_and_report(
     # ---- 哈希链日志：整条账本重算后与已有记录逐条比对，只追加新小时 ----
     ledger_log = rp.update_ledger(home / rp.LEDGER_NAME, hour_records(replays))
     accounts = account_summaries(replays, scale=params.initial_equity_usd, periods_per_year=paper.tri.carry.periods_per_year)
-    positions = positions_of(replays)
+    positions = positions_of(replays, perp=markets.perp, last_closed=window.last_closed)
     gaps = forward.gaps
     extra = [
         f"{row['market']} {row['symbol']} 的行情停在 {row['ready']}（落后 {row['lag_hours']:g} 小时），缺线由各腿既有的 stale 保护处理"
@@ -392,6 +404,7 @@ def replay_and_report(
     alerts = rp.collect_alerts(
         accounts=accounts, gaps=gaps, max_gap_hours=params.alert_max_gap_hours, max_leverage=params.alert_max_leverage,
         min_margin_ratio=params.alert_min_margin_ratio, last_closed=window.last_closed, now=now, extra=extra,
+        clock_lag=sync is not None or smoke,  # 只读重放（没有同步）的窗口右端故意停在最后一个已入账小时：不报「数据滞后」
     )
     summary: dict[str, Any] = {
         "generated_at": now.isoformat(timespec="seconds"), "git_commit": freeze.git_commit(), "smoke": smoke,
@@ -454,6 +467,29 @@ def _rest(params: PaperParams, proxy: str | None) -> feed.RestClient:
     )
 
 
+def _active_of(previous: feed.Candidates | None, candidates: feed.Candidates) -> feed.Candidates:
+    """某个月实际要同步 / 判定就绪的标的集合：第一个月就是它自己的候选池，之后每个月并上个月的候选池。"""
+    if previous is None:
+        return candidates
+    return feed.Candidates(
+        perp=tuple(sorted(set(previous.perp) | set(candidates.perp))), spot=tuple(sorted(set(previous.spot) | set(candidates.spot))),
+        month_start=candidates.month_start,
+    )
+
+
+def _month_candidates(params: PaperParams, window: feed.Window) -> list[tuple[feed.Candidates, feed.Candidates]]:
+    """窗口里每个月初的 ``(候选池, 并上上个月之后的标的集合)``（只读本地缓存，不发任何请求）。"""
+    months = feed.monthly_candidates(
+        params.home, warmup_start=params.warmup_start, window=window, min_adv_usd=params.candidate_min_adv_usd, top_n=params.candidate_top_n,
+        listing_slack_bars=params.listing_slack_bars,
+    )
+    out, previous = [], None
+    for candidates in months:
+        out.append((candidates, _active_of(previous, candidates)))
+        previous = candidates
+    return out
+
+
 def sync_months(
     params: PaperParams, client: feed.RestClient, window: feed.Window, *, log: Any = print
 ) -> tuple[dict[str, Any], feed.Candidates, feed.Readiness]:
@@ -462,18 +498,9 @@ def sync_months(
     每个月的候选标的在「预热 + 已同步的前几个月」上定；同步范围再并上个月的候选池——月初换池时，旧成员的平仓那一根 K 线也要有
     （下个月初的币池截面要求上市满 180 天，上个月的候选池要求上市满 120 天，已经把它全部盖住）。
     """
-    months = feed.monthly_candidates(
-        params.home, warmup_start=params.warmup_start, window=window, min_adv_usd=params.candidate_min_adv_usd, top_n=params.candidate_top_n,
-        listing_slack_bars=params.listing_slack_bars,
-    )
-    parts, active, previous = [], None, None
-    for candidates in months:
-        active = candidates if previous is None else feed.Candidates(
-            perp=tuple(sorted(set(previous.perp) | set(candidates.perp))), spot=tuple(sorted(set(previous.spot) | set(candidates.spot))),
-            month_start=candidates.month_start,
-        )
+    parts, active = [], None
+    for _, active in _month_candidates(params, window):
         parts.append(feed.sync_forward(client, params.home / "market_cache", active, window, log=log))
-        previous = candidates
     assert active is not None
     rows: dict[str, int] = {}
     for part in parts:
@@ -488,15 +515,39 @@ def sync_months(
     return sync, active, feed.sync_readiness(params.home / "market_cache", active, window)
 
 
+def replay_booked_window(
+    params: PaperParams, *, now: datetime, frozen_until: datetime
+) -> tuple[feed.Window, feed.Candidates, feed.Readiness]:
+    """只读重放（``--replay-booked``）的窗口：右端就是哈希链日志里最后一个已入账的小时；候选标的与就绪判定都只读本地缓存，零外网请求。
+
+    就绪判定时钟取已入账的右端（而不是当前时钟），所以判定结果与当初入账那一次相同；缓存对不上、重放不到已入账的右端时直接报错
+    （重算出的账本会比日志短，:func:`src.paper.reporter.update_ledger` 同样会拒绝）。
+    """
+    window = feed.Window(params.forward_start, frozen_until, now, frozen_until=frozen_until)
+    _, active = _month_candidates(params, window)[-1]
+    ready = feed.sync_readiness(params.home / "market_cache", active, window)
+    window = replace(window, last_closed=ready.last_closed)
+    if window.last_closed != frozen_until:
+        raise RuntimeError(
+            f"本地行情缓存只能重放到 {window.last_closed.isoformat()}，够不到已入账的最后一个小时 {frozen_until.isoformat()}：缓存变了，拒绝重放"
+        )
+    return window, active, ready
+
+
 def run_paper(
     params: PaperParams, *, now: datetime | None = None, catchup_from: datetime | None = None, freeze_models: bool = False, live: bool = False,
-    proxy: str | None = None, log: Any = print,
+    replay_booked: bool = False, proxy: str | None = None, log: Any = print,
 ) -> dict[str, Any]:
     """正式前瞻运行（``--catchup-from`` 与 ``--once`` 是同一条流程，前者只是第一次把整个前瞻窗口补齐）。
 
     顺序：冻结（``freeze_models``，只做一次）→ 冻结模型校验 → 预热 → 前瞻同步（已入账的小时之后才续传）→ 就绪判定 → 两条账本 →
     （``live``）盘口采样 → 哈希链日志 → 汇总与看板。任何一步不符都抛错终止，不带着问题往下走。
+
+    ``replay_booked``（``--replay-booked``）是只读重放：不同步、零外网请求，用本地已入账的行情缓存把账本重放到日志里最后一个已入账小时，
+    重新生成汇总与看板（只用于看板显示口径的修正；哈希链日志逐条比对、不追加任何小时）。
     """
+    if replay_booked and (freeze_models or catchup_from is not None or live):
+        raise ValueError("--replay-booked 只读重放已入账的小时：不能与 --freeze-models / --catchup-from / --live-bookticker 同用")
     started = time.perf_counter()
     now = (now or datetime.now(UTC)).astimezone(UTC)
     if catchup_from is not None:
@@ -516,14 +567,24 @@ def run_paper(
     if frozen_until is not None and frozen_until < params.forward_start:
         raise RuntimeError(f"日志里已入账的最后一个小时 {frozen_until.isoformat()} 早于前瞻起点，日志与配置不一致，拒绝继续")
     feed.ensure_warmup(params.home, params.data_ext, start=params.warmup_start, end=params.forward_start - feed.HOUR, log=log)
-    client = _rest(params, proxy)
-    window = feed.Window(params.forward_start, feed.closed_hour_end(now), now, frozen_until=frozen_until)
-    sync, candidates, ready = sync_months(params, client, window, log=log)
-    window = replace(window, last_closed=ready.last_closed)
-    log(
-        f"[feed] 就绪判定：本次回放到 {window.last_closed:%Y-%m-%d %H:%M} UTC（时钟上最新闭合小时 {ready.clock_end:%m-%d %H:%M}，"
-        f"落后 {ready.lag_hours:g} 小时；停更的序列 {len(ready.stalled)} 条）"
-    )
+    sync = None
+    if replay_booked:
+        if frozen_until is None:
+            raise RuntimeError("哈希链日志里还没有任何已入账的小时，没有可重放的窗口：请先 --catchup-from 补齐前瞻窗口")
+        window, candidates, ready = replay_booked_window(params, now=now, frozen_until=frozen_until)
+        log(
+            f"[feed] 只读重放：不同步、零外网请求，回放到最后一个已入账小时 {window.last_closed:%Y-%m-%d %H:%M} UTC"
+            f"（就绪判定落后 {ready.lag_hours:g} 小时；停更的序列 {len(ready.stalled)} 条）"
+        )
+    else:
+        client = _rest(params, proxy)
+        window = feed.Window(params.forward_start, feed.closed_hour_end(now), now, frozen_until=frozen_until)
+        sync, candidates, ready = sync_months(params, client, window, log=log)
+        window = replace(window, last_closed=ready.last_closed)
+        log(
+            f"[feed] 就绪判定：本次回放到 {window.last_closed:%Y-%m-%d %H:%M} UTC（时钟上最新闭合小时 {ready.clock_end:%m-%d %H:%M}，"
+            f"落后 {ready.lag_hours:g} 小时；停更的序列 {len(ready.stalled)} 条）"
+        )
 
     def after_replay(replays: Sequence[UnitReplay]) -> dict[str, Any] | None:
         """``--live-bookticker``：回放之后（持仓已知）给「当月候选池 + 当前持仓池」采一次盘口，供之后执行小时的挂单价使用。"""
