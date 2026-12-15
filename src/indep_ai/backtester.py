@@ -123,6 +123,12 @@ PHASE10_TRADING_KEYS: tuple[str, ...] = (  # 阶段十新增的 trading 键（�
 )
 PHASE11_TRADING_KEYS: tuple[str, ...] = ("funding_filter_24h_cap",)  # 阶段十一新增的 trading 键（默认值 = 关闭）
 PHASE13_TRADING_KEYS: tuple[str, ...] = ("crash_guard",)  # 阶段十三-A 新增的 trading 键（默认值 = 关闭）
+PHASE14_TRADING_KEYS: tuple[str, ...] = ("calibration",)  # 阶段十四-G2 新增的 trading 键（默认值 = 关闭）
+CALIBRATION_MIN_DAYS = 60  # D1 冷启动：折前可用的更早决策日（UTC 00:00 截面所在自然日）至少 60 天
+CALIBRATION_MIN_SAMPLES = 600  # D1 冷启动：折前有效样本数至少 600 个
+CALIBRATION_BETA_MIN, CALIBRATION_BETA_MAX = 0.0, 2.0  # 校准斜率的截断范围
+CALIBRATION_EPS = 1e-12  # 回归分母的数值保护
+CALIBRATION_HOUR = 0  # 主决策的 UTC 小时（6 相位回放各相位只用同一小时的历史截面）
 FUNDING_FILTER_HOURS = 24  # 历史方向资金费负担的回看窗口 [t − 24h, t)
 BLOCK_OPEN, DEGRADE_REVERSE = "block_open", "degrade_reverse"  # 资金费过滤的两种动作（逐笔事件表）
 CANCEL_PENDING = "cancel_pending"  # 崩盘防线的第三种动作：撤销顺延未成交的做多建腿指令
@@ -152,6 +158,26 @@ class CrashGuard:
 
 
 @dataclass(frozen=True)
+class Calibration:
+    """阶段十四-G2 的决策线 D1（因果线性收益校准，docs/PHASE14_G2_SPEC.md 第 3 节）：折前用更早测试折的样本外预测估计斜率
+    ``beta_k``，折内固定不更新，把横截面去均值预测替换成 ``tilde_s = beta_k * s`` 再送进原状态机。"""
+
+    beta_min: float = CALIBRATION_BETA_MIN
+    beta_max: float = CALIBRATION_BETA_MAX
+    min_days: int = CALIBRATION_MIN_DAYS
+    min_samples: int = CALIBRATION_MIN_SAMPLES
+    hour: int = CALIBRATION_HOUR
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.beta_min < self.beta_max:
+            raise ValueError("calibration 的 beta 范围必须满足 0 <= beta_min < beta_max")
+        if self.min_days < 1 or self.min_samples < 1:
+            raise ValueError("calibration 的 min_days / min_samples 必须 >= 1")
+        if not 0 <= self.hour < 24:
+            raise ValueError("calibration.hour 必须在 [0, 24) 内")
+
+
+@dataclass(frozen=True)
 class TradingRules:
     entry_thresh: float = 0.0020
     exit_thresh: float = 0.0004
@@ -166,6 +192,8 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段十四-G2：决策线 D1 因果线性收益校准（默认关闭 = None；排在阶段十三-A 的键之前，阶段十 / 十一的键位置不动）----
+    calibration: Calibration | None = None
     # ---- 阶段十三-A：因果崩盘 / 脱锚接飞刀防线（默认关闭 = None；排在阶段十 / 十一键之前：那两组键的字段位置被测试锁定）----
     crash_guard: CrashGuard | None = None
     # ---- 阶段十一：历史 24 小时方向资金费负担过滤（默认关闭 = None；docs/PHASE11_DUAL_LINE_AUDIT_SPEC.md 2.3）----
@@ -196,6 +224,10 @@ class TradingRules:
             raise ValueError("funding_filter_24h_cap 必须 > 0 或为 null")
         if self.crash_guard is not None and not self.phase10:
             raise ValueError("crash_guard 只与阶段十交易映射同时使用（阶段十三-A 的四组配置都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
+        if self.calibration is not None and not self.phase10:
+            raise ValueError("calibration 只与阶段十交易映射同时使用（阶段十四-G2 的 D1 配置都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
+        if self.calibration is not None and self.signal_mode != CS_DEMEAN:
+            raise ValueError("calibration（D1）只配合 signal_mode: cs_demean 使用：校准作用在截面去均值后的预测分数上（规格书 3.2）")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -226,6 +258,11 @@ class TradingRules:
     def phase13(self) -> bool:
         """阶段十三-A 的崩盘 / 脱锚接飞刀防线开启（``crash_guard`` 不为 None）。"""
         return self.crash_guard is not None
+
+    @property
+    def phase14(self) -> bool:
+        """阶段十四-G2 的决策线 D1 因果线性收益校准开启（``calibration`` 不为 None）。"""
+        return self.calibration is not None
 
 
 @dataclass(frozen=True)
@@ -748,9 +785,13 @@ def _book_weights(
     return book, state
 
 
-def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: TradingRules) -> dict[int, tuple[float, float]] | None:
+def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: TradingRules, *, beta: float = 1.0) -> dict[int, tuple[float, float]] | None:
     """进入状态机的 ``(去均值 / 标准化) 预测, sigma_day)``；``cs_demean`` 下有效预测不足 2 个、``cs_zscore`` 下不足 4 个或截面退化的
-    时候返回 None（当期不进入状态机）。"""
+    时候返回 None（当期不进入状态机）。
+
+    阶段十四-G2 的 D1（``rules.calibration`` 开启时）：截面去均值后的分数再乘上该折固定的校准斜率 ``beta``（``tilde_s = beta * s_i``，
+    规格书 3.2）；``beta = 1.0`` 时与 D0 逐位相同。
+    """
     valid = {j: lookup[(i, j)] for j in current if (i, j) in lookup}
     if rules.signal_mode == RAW:
         return valid
@@ -758,14 +799,18 @@ def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: Tradin
         scores = zscore_scores({j: hit[0] for j, hit in valid.items()})
     else:
         scores = demean_scores({j: hit[0] for j, hit in valid.items()})
-    return None if scores is None else {j: (scores[j], hit[1]) for j, hit in valid.items()}
+    if scores is None:
+        return None
+    if rules.calibration is not None and beta != 1.0:
+        scores = {j: value * beta for j, value in scores.items()}
+    return {j: (scores[j], hit[1]) for j, hit in valid.items()}
 
 
 def _phase10_decision(
     positions: dict[int, _Pos], pending: dict[int, _Order], current: Sequence[int], lookup: dict, i: int, now: datetime,
     equity_dec: float, rules: TradingRules, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int],
     dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False, *, aux: AuxPanel | None = None,
-    crash_rows: list[tuple] | None = None,
+    crash_rows: list[tuple] | None = None, beta: float = 1.0,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -776,7 +821,7 @@ def _phase10_decision(
     于是只平不开。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
-    scores = None if flat else _decision_scores(lookup, current, i, rules)
+    scores = None if flat else _decision_scores(lookup, current, i, rules, beta=beta)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
     kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
     if equity_dec > 0.0 and scores is not None:
@@ -846,6 +891,8 @@ def run_backtest(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, cost: CostSpec, *,
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
     flat_windows: Sequence[tuple[int, int]] = (), aux: AuxPanel | None = None,
+    calibration_betas: Mapping[tuple[int, int], float] | None = None,
+    folds: Sequence[Any] | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -856,12 +903,39 @@ def run_backtest(
             （``decision_hours = 24`` 时主回测每天只在 00:00 UTC 决策一次）。
         flat_windows: 只读诊断专用（缺省为空，正式账本从不传入）：``[起, 止)`` 小时下标窗口，窗口内每个决策点强制空仓。
         aux: 阶段十三-A 的扩展面板（``rules.crash_guard`` 开启时必给：防线要读 ``mark_close`` / ``index_close``；关闭时不读）。
+        calibration_betas / folds: 阶段十四-G2 的 D1 校准斜率 ``{(折号, 决策 UTC 小时): beta}`` 与各折的测试窗口（``Fold`` 对象，
+            只读 ``test_start`` / ``test_end``）；``rules.calibration`` 开启时按当前小时所在的测试折与该小时的 beta 乘到去均值分数上，
+            缺省 beta = 1.0（等价 D0）。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
     lookup = preds.lookup()
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
     stamps = sorted(pools)
+    fold_of: dict[int, int] = {}
+    fold_betas: dict[int, dict[int, float]] = {}
+    if rules.calibration is not None and folds:
+        for k, fold in enumerate(folds):
+            first_i = max(0, dense.hour_index(fold.test_start) if fold.test_start >= dense.start else 0)
+            last_i = min(dense.n_hours - 1, dense.hour_index(fold.test_end) if fold.test_end <= dense.end else dense.n_hours - 1)
+            if last_i < first_i:
+                continue
+            hour_map = (
+                {int(hour): float(beta) for (fold_k, hour), beta in calibration_betas.items() if int(fold_k) == k}
+                if calibration_betas is not None else {}
+            )
+            if hour_map:
+                fold_betas[k] = hour_map
+                for hour_i in range(first_i, last_i + 1):
+                    fold_of[hour_i] = k
+
+    def beta_at(hour_i: int, hour_of_day: int) -> float:
+        if rules.calibration is None:
+            return 1.0
+        k = fold_of.get(hour_i)
+        if k is None:
+            return 1.0
+        return float(fold_betas.get(k, {}).get(int(hour_of_day), 1.0))
     phases = None if phase_hours is None else frozenset(phase_hours)
     positions: dict[int, _Pos] = {}
     pending: dict[int, _Order] = {}
@@ -916,7 +990,7 @@ def run_backtest(
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
                 gross, row = _phase10_decision(
                     positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
-                    filter_fallback, flat, aux=aux, crash_rows=crash_rows,
+                    filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour),
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1309,6 +1383,7 @@ def replay(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, levels: dict[str, CostSpec], *,
     base_tag: str, start: datetime, end: datetime, btc_ret: dict[date, float], phases: tuple[int, ...] = PHASE_HOURS,
     shock_top_quantile: float = 0.05, aux: AuxPanel | None = None,
+    calibration_betas: Mapping[tuple[int, int], float] | None = None, folds: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。
 
@@ -1317,7 +1392,9 @@ def replay(
     """
     out: dict[str, Any] = {"levels": {}, "phases": {}}
     for tag, cost in levels.items():
-        result = run_backtest(dense, pools, preds, rules, cost, start=start, end=end, aux=aux)
+        result = run_backtest(
+            dense, pools, preds, rules, cost, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds
+        )
         out["levels"][tag] = evaluate(
             result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag or rules.phase10
         )
@@ -1332,7 +1409,10 @@ def replay(
                 out["crash_guard_events"] = result.crash_guard["events"]
     base = levels[base_tag]
     for hour in phases:
-        result = run_backtest(dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux)
+        result = run_backtest(
+            dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux,
+            calibration_betas=calibration_betas, folds=folds,
+        )
         out["phases"][str(hour)] = evaluate(result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
     return out
 

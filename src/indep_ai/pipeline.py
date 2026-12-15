@@ -76,12 +76,14 @@ from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
 from . import backtester as bt
+from . import models_mlp as mlp
 from . import models_tree as tr
 from . import report as rp
 from .dataset import (
     AUX_GROUP_NAMES, AUX_GROUPS, AUX_GROUP_LABELS, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools,
     WindowParams, FoldParams, build_aux, build_folds, build_samples, extended_names, feature_names, fold_row, rank_gauss_scale,
     read_aux_panel, residual_labels, sample_inventory, split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
+    forward_aux_labels,
 )
 from .models_tcn import TCN, TcnParams, param_count, peak_rss_mb, save_tcn, train_tcn_fold
 from .universe import DENSE_COLUMNS, HOUR, DensePanel, TierWeights, UniverseParams, UniverseResult, build_dense, monthly_pools
@@ -89,9 +91,12 @@ from .universe import DENSE_COLUMNS, HOUR, DensePanel, TierWeights, UniversePara
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
-                                tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成"}
-EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND)
+                                tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
+                                mlp.MLP_MULTITASK: "G2-P 多任务 MLP"}
+EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
+                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK)
+MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -109,6 +114,7 @@ STAGE_P11 = "阶段十一独立 AI 线双路归因"  # 任一阶段十一开关�
 STAGE_P12A = "阶段十二-A 独立 AI 线 R_N2 零重训复活检验"  # run.name 以 p12a_ 开头或开启 cs_zscore 的运行（只改报告抬头的阶段标注）
 STAGE_P13 = "阶段十三-A 独立 AI 线特征、币池与风控升级"  # 任一阶段十三-A 开关开启的运行
 STAGE_P13A2 = "阶段十三-A2 独立 AI 线三点精准手术"  # 任一阶段十三-A2 开关开启、或 run.name 以 p13a2_ 开头的运行（只改报告抬头的阶段标注）
+STAGE_P14 = "阶段十四-G2 第二代 AI 量化研究"  # run.name 以 p14_ 开头的运行（阶段十四的抬头标注；不改变阶段九 ~ 十三的任何数值）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -123,7 +129,8 @@ PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：
 CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
-RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups")  # run 段允许的键（最后一项阶段十一新增）
+RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups", "reuse_manifest")  # run 段允许的键（最后一项阶段十四-G2 新增）
+REUSE_MANIFEST_KEYS: tuple[str, ...] = ("dir", "sha256")  # run.reuse_manifest 里允许的键：预测源目录 + 文件 SHA-256 指纹表
 ENSEMBLE_MIN_MEMBERS = 2  # 一个集成重复组至少有几个成员
 GROUP_PREFIX = "g"  # 集成重复组的代号：g1 / g2 / g3（汇总里 runs 的键）
 
@@ -191,6 +198,7 @@ class AiParams:
     sealed_from: datetime | None = None  # 阶段十三：数据入口的封存断言（配置 data.sealed_from；None = 阶段十二及以前的运行，不断言）
     aux_panel_dir: Path | None = None  # 阶段十三-A：扩展特征面板（扩展特征或崩盘防线开启时必给）
     feature_importance: bool = False  # 阶段十三-A：逐折记录树模型的 gain 占比（只读诊断，不改任何交易）
+    reuse_manifest: dict[str, Any] | None = None  # 阶段十四-G2：复用已有预测源目录与文件 SHA-256 指纹（配置里显式声明，启动前校验）
 
     @property
     def n_days(self) -> int:
@@ -232,6 +240,11 @@ class AiParams:
         )
 
     @property
+    def phase14(self) -> bool:
+        """阶段十四-G2 的决策线 D1 校准开启（``trading.calibration``）；或三个 MLP 语音（G2-S / G2-P）。"""
+        return self.rules.phase14 or self.model_kind in ("mlp_single", "mlp_multitask")
+
+    @property
     def n_extended(self) -> tuple[str, ...]:
         """实际追加的扩展特征列（``extended_features`` 关闭时为空；开启且未分组时是全部 20 维，分组时只有选中的维度组）。"""
         return extended_names(self.window.extended_feature_groups) if self.window.extended_features else ()
@@ -270,6 +283,12 @@ class AiParams:
         if rules.funding_filter_24h_cap is not None:
             switches.append(
                 f"历史 {bt.FUNDING_FILTER_HOURS}h 方向资金费负担过滤（阈值 {rules.funding_filter_24h_cap:.4%}，全部成本档不变）"
+            )
+        if rules.calibration is not None:  # 阶段十四-G2 D1
+            cal = rules.calibration
+            switches.append(
+                f"决策线 D1 因果线性收益校准（折前只用更早测试折、同一 UTC 小时、t+24h ≤ T_test 的截面，beta 截断 "
+                f"[{cal.beta_min:g}, {cal.beta_max:g}]，冷启动 {cal.min_days} 天且 {cal.min_samples} 样本否则 beta=1）"
             )
         if rules.crash_guard is not None:  # 阶段十三-A
             guard = rules.crash_guard
@@ -323,6 +342,14 @@ class AiParams:
         if name == TCN:
             p: TcnParams = self.model_params
             return f"C={p.channels}，{param_count(p.channels):,} 个可训练参数，AdamW lr={p.lr:g} / wd={p.weight_decay:g}，batch={p.batch_size}，≤{p.max_epochs} 轮，早停耐心 {p.patience}"
+        if name in MLP_KINDS:
+            p: mlp.MlpParams = self.model_params
+            heads = mlp.n_heads(name)
+            return (
+                f"共享主干 {mlp.N_INPUT}→{p.hidden1}→{p.hidden2}（LayerNorm+GELU+Dropout {p.dropout:g}，{mlp.param_count(name, mlp.N_INPUT, p):,} 参数，"
+                f"{heads} 个线性头），AdamW lr={p.lr:g} / wd={p.weight_decay:g}，batch={p.batch_size}，≤{p.max_epochs} 轮早停耐心 {p.patience}，"
+                f"SmoothL1 beta={p.smooth_l1_beta:g}" + (f"，辅助头权重 {p.aux_weight:g}" if name == mlp.MLP_MULTITASK else "")
+            )
         if name == tr.RIDGE:
             return f"alpha={self.model_params.alpha:g}，折内中位数填补 + 标准化 + 截断 ±{self.window.table_clip:g}"
         if name == tr.LGBM:
@@ -356,9 +383,38 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
     spec: dict[str, Any] = {
         tr.RIDGE: (tr.RidgeParams, {"alpha"}), tr.LGBM: (tr.LgbmParams, set(tr.LgbmParams.__dataclass_fields__)),
         tr.CATBOOST: (tr.CatBoostParams, set(tr.CatBoostParams.__dataclass_fields__)), TCN: (TcnParams, set(TCN_PARAM_KEYS)),
+        mlp.MLP_SINGLE: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
+        mlp.MLP_MULTITASK: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
+
+
+CALIBRATION_KEYS: tuple[str, ...] = ("enabled", "beta_min", "beta_max", "min_days", "min_samples", "hour")  # trading.calibration 里允许的键
+
+
+def _calibration(value: Any) -> bt.Calibration | None:
+    """``trading.calibration``（阶段十四-G2，D1 决策线因果线性校准）：``enabled: false`` 或缺省即关闭（None）；
+    开启时所有常数沿用规格书 3.1 的锁定值（只核对、不调参）。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("trading.calibration 必须是映射（如 {enabled: true}）")
+    if set(value) - set(CALIBRATION_KEYS):
+        raise ValueError(f"trading.calibration 段有未约定的键: {sorted(set(value) - set(CALIBRATION_KEYS))}")
+    if "enabled" not in value:
+        raise ValueError("trading.calibration 必须显式写出 enabled")
+    if not value.get("enabled", False):
+        return None
+    locked = bt.Calibration()
+    params = bt.Calibration(
+        beta_min=float(value.get("beta_min", locked.beta_min)), beta_max=float(value.get("beta_max", locked.beta_max)),
+        min_days=int(value.get("min_days", locked.min_days)), min_samples=int(value.get("min_samples", locked.min_samples)),
+        hour=int(value.get("hour", locked.hour)),
+    )
+    if params != locked:
+        raise ValueError(f"trading.calibration 的常数只能沿用规格书锁定值 {locked}，得到 {params}")
+    return params
 
 
 def _crash_guard(value: Any) -> bt.CrashGuard | None:
@@ -431,6 +487,30 @@ def _tier_weights(value: Any) -> TierWeights | None:
     return TierWeights(trade_pool=float(value["trade_pool"]), extra_pool=float(value["extra_pool"]))
 
 
+def _reuse_manifest(value: Any) -> dict[str, Any] | None:
+    """``run.reuse_manifest``（阶段十四-G2）：> ``{"dir": 预测源目录, "sha256": {文件名: 64 位十六进制 SHA-256}}``；缺省 / null 即 None。
+
+    声明了它的运行在启动前逐文件校验 SHA-256（配置快照、汇总与预测文件），任何一字节不符立即报错拒绝；它不在六段配置签名里。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != set(REUSE_MANIFEST_KEYS):
+        raise ValueError(f"run.reuse_manifest 必须恰好是 {{{', '.join(REUSE_MANIFEST_KEYS)}}}，得到 {value!r}")
+    folder = str(value["dir"])
+    table = value["sha256"]
+    if not folder.strip() or not isinstance(table, dict) or not table:
+        raise ValueError("run.reuse_manifest 的 dir 必须是非空路径、sha256 必须是非空映射")
+    digest: dict[str, str] = {}
+    for name, item in table.items():
+        text = str(item).strip().lower()
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name:
+            raise ValueError(f"run.reuse_manifest.sha256 的文件名必须是预测源目录下的裸文件名，得到 {name!r}")
+        if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
+            raise ValueError(f"run.reuse_manifest.sha256[{name!r}] 不是 64 位十六进制 SHA-256：{item!r}")
+        digest[str(name)] = text
+    return {"dir": folder, "sha256": digest}
+
+
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
@@ -453,8 +533,11 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     if not 0.0 < quantile < 0.5:
         raise ValueError("diagnostics.shock_top_quantile 必须在 (0, 0.5) 内")
     crash_guard = _crash_guard(trading.get("crash_guard"))
-    trading = {key: value for key, value in trading.items() if key not in bt.PHASE13_TRADING_KEYS}
-    rules = bt.TradingRules(**trading, crash_guard=crash_guard)
+    calibration = _calibration(trading.get("calibration"))
+    trading = {
+        key: value for key, value in trading.items() if key not in (*bt.PHASE13_TRADING_KEYS, *bt.PHASE14_TRADING_KEYS)
+    }
+    rules = bt.TradingRules(**trading, crash_guard=crash_guard, calibration=calibration)
     aux_dir = resolve_path(data["aux_panel_dir"]) if data.get("aux_panel_dir") is not None else None
     tiers = _tier_weights(universe.get("train_tier_weights"))
     if tiers is not None and kind not in WEIGHTED_MODELS:  # 分层样本权重只定义在树模型上（规格书 2.2：LGBMRegressor / CatBoostRegressor）
@@ -492,6 +575,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         shock_top_quantile=quantile, ensemble_groups=_ensemble_groups(run.get("ensemble_groups"), seeds),
         sealed_from=_datetime(data["sealed_from"], "data.sealed_from") if "sealed_from" in data else None,
         aux_panel_dir=aux_dir, feature_importance=bool(diagnostics.get("feature_importance", False)),
+        reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
     )
 
 
@@ -499,6 +583,8 @@ def smoke_params(params: AiParams) -> AiParams:
     """冒烟用的参数：合成面板的短日历（2 折 × 1 个月），TCN 只训 2 轮；其余常数与正式配置相同。"""
     model_params = params.model_params
     if params.model_kind == TCN:
+        model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
+    if params.model_kind in MLP_KINDS:  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
@@ -709,6 +795,15 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
             table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance,
             sample_weight=None if weight is None else weight[fit], eval_weight=None if weight is None else weight[val],
         )
+    elif params.model_kind in MLP_KINDS:
+        aux_targets = None
+        if params.model_kind == mlp.MLP_MULTITASK:
+            aux_all = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
+            aux_targets = {name: values for name, values in aux_all.items()}
+        result = mlp.fit_predict_mlp(
+            table.tab, target, aux_targets, fit, val, test, spec, params.model_kind, seed,
+            label_clip=clip, table_clip=params.window.table_clip,
+        )
     else:
         raise ValueError(f"fit_fold 只拟合单个模型，不拟合集成 {params.model_kind!r}（集成在 run_indep_ai 里逐个子模型调用）")
     info = result.info
@@ -803,6 +898,89 @@ def seed_predictions(
     return {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": None}
 
 
+def _demean_by_hour(hour_idx: np.ndarray, values: np.ndarray, *, min_members: int = 2) -> np.ndarray:
+    """按小时下标分组做横截面去均值；某个时点有效成员不足 ``min_members`` 个时该时点全部记 NaN。"""
+    out = np.full(values.shape, np.nan, dtype=np.float64)
+    if hour_idx.size == 0:
+        return out
+    _, inverse = np.unique(hour_idx, return_inverse=True)
+    n_groups = int(inverse.max()) + 1
+    finite = np.isfinite(values)
+    counts = np.bincount(inverse, weights=finite.astype(np.float64), minlength=n_groups)
+    sums = np.bincount(inverse, weights=np.where(finite, values, 0.0), minlength=n_groups)
+    ok_group = counts >= min_members
+    means = np.where(ok_group, sums / np.maximum(counts, 1.0), np.nan)
+    ok_row = ok_group[inverse] & finite
+    out[ok_row] = values[ok_row] - means[inverse[ok_row]]
+    return out
+
+
+def calibrate_fold_betas(
+    table: SampleTable, folds: Sequence[Any], member: dict[str, Any], calibration: bt.Calibration, *, hold_hours: int = 24,
+    hours: Sequence[int] = bt.PHASE_HOURS,
+) -> tuple[dict[tuple[int, int], float], dict[str, Any]]:
+    """阶段十四-G2 · 决策线 D1 的折前因果校准斜率（docs/PHASE14_G2_SPEC.md 3.1）。
+
+    对第 k 折，只用**更早测试折**（``fold_ids < k``）的样本外预测与真实 24H 含资金费标签，且只取与当前决策同一 UTC 小时
+    （主回测 00:00；6 相位回放各自的小时）的有效截面；严格因果截止 ``t + hold_hours <= T_test(k)``（绝不读取落在第 k 折内的价格或资金费）。
+
+    逐决策时点等权：``s`` 是该时点内横截面去均值的预测，``y_res`` 是同截面去均值的真实 24H 含资金费收益::
+
+        beta_k = clip( mean_t mean_i(s * y_res) / (mean_t mean_i(s^2) + 1e-12), beta_min, beta_max )
+
+    冷启动：更早且满足截止的有效决策日（截面所在自然日数）``>= min_days``（60）且有效样本数 ``>= min_samples``（600）才拟合，
+    否则 ``beta_k = 1.0``（等价 D0）。折内固定不更新。返回 ``({(折号, UTC 小时): beta}, 登记字典)``。
+    """
+    rows = np.asarray(member["rows"])
+    pred = np.asarray(member["pred"], dtype=np.float64)
+    fold_ids = np.asarray(member["fold_ids"], dtype=np.int64)
+    hour_idx = table.hour_idx[rows]
+    y = table.y[rows]
+    s_all = _demean_by_hour(hour_idx, pred)
+    y_all = _demean_by_hour(hour_idx, y)
+    valid = np.isfinite(s_all) & np.isfinite(y_all)
+    # 逐决策时点（小时下标）聚合一次：该时点有效行数、s*y 与 s^2 的时点内均值
+    unique_hours, inverse = np.unique(hour_idx, return_inverse=True)
+    n_ts = int(unique_hours.size)
+    n_valid = np.bincount(inverse, weights=valid.astype(np.float64), minlength=n_ts).astype(np.int64)
+    sy = np.bincount(inverse, weights=np.where(valid, s_all * y_all, 0.0), minlength=n_ts)
+    ss = np.bincount(inverse, weights=np.where(valid, s_all * s_all, 0.0), minlength=n_ts)
+    good = n_valid >= 2  # 与去均值同口径：少于 2 个成员的截面不参与
+    num_ts = np.where(good, sy / np.maximum(n_valid, 1), 0.0)
+    den_ts = np.where(good, ss / np.maximum(n_valid, 1), 0.0)
+    ts_fold = np.full(n_ts, -1, dtype=np.int64)
+    ts_fold[inverse] = fold_ids
+    hour_of_day = ((table.start.hour + unique_hours) % 24).astype(np.int64)
+    betas: dict[tuple[int, int], float] = {}
+    by_hour: dict[str, Any] = {}
+    for h in hours:
+        per_fold: list[dict[str, Any]] = []
+        cov: list[int] = []
+        for k, fold in enumerate(folds):
+            cutoff = int((fold.test_start - table.start).total_seconds() // 3600)
+            sel = good & (hour_of_day == int(h)) & (ts_fold < k) & (unique_hours + int(hold_hours) <= cutoff)
+            # 同一自然日只会有一个 h 点的决策时点；days 直接取自然日数为防万一按唯一 (day) 数
+            days = int(np.unique(unique_hours[sel] // 24).size) if sel.any() else 0
+            samples = int(n_valid[sel].sum())
+            if days >= calibration.min_days and samples >= calibration.min_samples:
+                numer = float(num_ts[sel].mean())
+                denom = float(den_ts[sel].mean())
+                beta = float(np.clip(numer / (denom + bt.CALIBRATION_EPS), calibration.beta_min, calibration.beta_max))
+                cov.append(int(k))
+            else:
+                beta = 1.0
+            betas[(int(k), int(h))] = beta
+            per_fold.append({"fold": int(k), "beta": beta, "n_days": days, "n_samples": samples})
+        by_hour[str(int(h))] = {"folds": per_fold, "coverage_folds": cov}
+    info = {
+        "enabled": True, "params": dataclasses.asdict(calibration), "hours": [int(h) for h in hours],
+        "hold_hours": int(hold_hours), "by_hour": by_hour,
+        "coverage": {key: len(block["coverage_folds"]) for key, block in by_hour.items()},
+        "n_folds": len(folds),
+    }
+    return betas, info
+
+
 def evaluate_predictions(
     world: World, params: AiParams, member: dict[str, Any], *, read_only: bool = False,
     flat_windows: Sequence[tuple[datetime, datetime]] = (),
@@ -815,9 +993,15 @@ def evaluate_predictions(
     """
     table, base_tag = world.table, params.cost.base_tag
     preds = bt.Predictions(table.hour_idx[member["rows"]], table.symbol_idx[member["rows"]], member["pred"], table.sigma_day[member["rows"]])
+    betas, calibration_info = (None, None)
+    if params.rules.calibration is not None:  # 阶段十四-G2 的 D1：折前因果线性校准的斜率（按折 × UTC 小时）
+        betas, calibration_info = calibrate_fold_betas(
+            table, world.folds, member, params.rules.calibration, hold_hours=params.window.hold_hours, hours=bt.PHASE_HOURS
+        )
     replayed = bt.replay(
         world.dense, world.universe.pools, preds, params.rules, params.cost.levels, base_tag=base_tag, start=world.oos_start,
         end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
+        calibration_betas=betas, folds=world.folds,
     )
     run: dict[str, Any] = {
         "levels": replayed["levels"], "phases": replayed["phases"],
@@ -827,6 +1011,8 @@ def evaluate_predictions(
         "ledger": replayed["ledger"], "fills": replayed["fills"],
         "rows": member["rows"], "pred": member["pred"], "fold_ids": member["fold_ids"],
     }
+    if calibration_info is not None:
+        run["calibration"] = calibration_info
     base = run["levels"][base_tag]
     if params.rules.funding_filter_24h_cap is not None:  # 过滤专项对账：每条被拦截的开仓 / 反手新腿的 24 小时反事实（规格书 2.3.4）
         run["funding_filter_events"] = replayed["funding_filter_events"]
@@ -1095,11 +1281,14 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
         "n_features": len(TABLE_FEATURES) + len(params.n_extended),
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
     }
-    if params.model_kind == TCN:
+    if params.model_kind == TCN or params.model_kind in MLP_KINDS:
         folds = run["training"]["folds"] or next(iter(run["training"]["members"].values()), [])  # 集成组没有自己的折：看第一个成员
         first = folds[0]
+        n_params = param_count(params.model_params.channels) if params.model_kind == TCN else mlp.param_count(
+            params.model_kind, len(TABLE_FEATURES), params.model_params
+        )
         info.update(
-            n_params=param_count(params.model_params.channels), device=first.get("device"), torch_version=first.get("torch_version"),
+            n_params=n_params, device=first.get("device"), torch_version=first.get("torch_version"),
             cuda_version=first.get("cuda_version"), device_name=first.get("device_name"),
         )
     return info
@@ -1224,12 +1413,30 @@ def build_summary(
                 tier_weights=None if params.universe.train_tier_weights is None else dataclasses.asdict(params.universe.train_tier_weights),
                 feature_groups=None if params.window.extended_feature_groups is None else list(params.window.extended_feature_groups),
             )
+    if params.rules.calibration is not None or params.run_name.startswith("p14_"):
+        base_calibration = None
+        for unit_name in [str(u) for u in (params.seeds if params.ensemble_groups is None else params.repetitions)]:
+            block = runs.get(unit_name) or {}
+            if block.get("calibration") is not None:
+                base_calibration = block["calibration"]
+                break
+        summary["stage"] = STAGE_P14
+        summary["calibration"] = None if base_calibration is None else {
+            "enabled": True, "params": base_calibration["params"], "hold_hours": base_calibration["hold_hours"],
+            "hours": base_calibration["hours"], "n_folds": base_calibration["n_folds"],
+            "by_unit": {
+                str(unit_name): (runs.get(str(unit_name)) or {}).get("calibration")
+                for unit_name in (params.seeds if params.ensemble_groups is None else params.repetitions)
+            } if params.rules.calibration is not None else None,
+        }
     if params.feature_importance:
         summary["feature_importance"] = _feature_importance(params, public)
     if read_only:
         summary["read_only_diagnostics"] = True
     if reused is not None:
         summary["reused_predictions_from"] = reused
+    if params.reuse_manifest is not None and summary.get("smoke"):
+        summary["reuse_manifest"] = params.reuse_manifest
     return summary
 
 # --------------------------------------------------------------------------------------
@@ -1250,6 +1457,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["universe"]:
             sections["universe"].pop(key)
     for key in bt.PHASE13_TRADING_KEYS:
+        if key not in declared["trading"]:
+            sections["trading"].pop(key)
+    for key in bt.PHASE14_TRADING_KEYS:
         if key not in declared["trading"]:
             sections["trading"].pop(key)
     for key in PHASE13A2_WINDOW_KEYS:
@@ -1293,12 +1503,18 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
     declared_trading = any(key in cfg["trading"] for key in bt.PHASE10_TRADING_KEYS)
     declared_filter = any(key in cfg["trading"] for key in bt.PHASE11_TRADING_KEYS)
     declared_groups = "ensemble_groups" in cfg["run"]
+    declared_manifest = "reuse_manifest" in cfg["run"]
+    declared_calibration = "calibration" in cfg["trading"]
     # 阶段十 / 十一 / 十三-A 新增的键只在该配置声明了它们时才列入 resolved（见 resolved_switch_sections）
     sections = resolved_switch_sections(cfg, params)
     universe, window, trading = sections["universe"], sections["window"], sections["trading"]
     run: dict[str, Any] = {"name": params.run_name, "seeds": list(params.seeds), "output_dir": params.output_dir, "reports_dir": params.reports_dir}
     if declared_groups:
         run["ensemble_groups"] = [list(group) for group in params.ensemble_groups or ()]
+    if declared_manifest:
+        run["reuse_manifest"] = params.reuse_manifest
+    if declared_calibration:
+        trading["calibration"] = None if params.rules.calibration is None else dataclasses.asdict(params.rules.calibration)
     data: dict[str, Any] = {"panel_dir": params.panel_dir, "start": params.data_start, "end": params.data_end, "btc_symbol": params.btc_symbol}
     if params.sealed_from is not None:  # 阶段十三新增的键只在该配置声明了它时才列入 resolved
         data["sealed_from"] = params.sealed_from
@@ -1507,6 +1723,134 @@ def load_reused_predictions(
     return out, info
 
 
+def sha256_file(path: Path) -> str:
+    """文件的 SHA-256（十六进制小写）；文件不存在直接报错。"""
+    import hashlib
+
+    if not path.exists():
+        raise FileNotFoundError(f"缺少文件 {path.as_posix()}")
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_reuse_manifest(params: AiParams, root: Path) -> dict[str, Any]:
+    """阶段十四-G2：``run.reuse_manifest`` 的文件 SHA-256 指纹校验（启动前）。任何文件缺失或一字节不符立即报错拒绝。
+
+    返回登记信息 ``{"dir", "n_files", "sha256"}``（含每个已校验文件的指纹）。缺省（None）返回 ``{}``。
+    """
+    if params.reuse_manifest is None:
+        return {}
+    folder = params.reuse_manifest["dir"]
+    base = Path(folder) if Path(folder).is_absolute() else resolve_existing(folder)
+    verified: dict[str, str] = {}
+    for name, expected in sorted(params.reuse_manifest["sha256"].items()):
+        path = base / name
+        if not path.exists():
+            raise ValueError(f"reuse_manifest 拒绝：{base.as_posix()} 里缺少 {name}")
+        actual = sha256_file(path)
+        if actual != expected:
+            raise ValueError(
+                f"reuse_manifest 拒绝：{path.as_posix()} 的 SHA-256 是 {actual}，与配置登记的 {expected} 不符（源文件改过一字节即拒绝复用）"
+            )
+        verified[name] = actual
+    return {"dir": base.as_posix(), "n_files": len(verified), "sha256": verified}
+
+
+def load_reused_groups(
+    world: World, params: AiParams, source: Path, *, smoke: bool
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """第二道闸（阶段十四-G2，组级预测复用）：一次运行的样本外预测已经按集成组落盘（``predictions_g1.parquet`` …），
+    复用时直接取各组的**原始等权平均预测**，跳过逐种子训练与 ``ensemble_predictions`` 聚合。
+
+    前置条件：当前配置的 ``run.ensemble_groups`` 与源汇总 ``summary["ensemble"]["groups"]`` 逐组逐种子一致（组代号 ``g1 / g2 …``
+    按同一顺序），源 ``model.kind`` 与 ``model.params`` 与当前一致（已在 :func:`check_reuse_config` 的六段里逐键核对）；每个组的预测文件
+    完整——行数等于当前样本外币种窗口数，决策时点、合约顺序、折号、真实标签与当前样本表逐一相同，预测与波动全部有限；源汇总里
+    每组带完整的集成员折训练诊断。任何一项不符立即报错拒绝。返回 ``({组代号: {rows, pred, fold_ids, training, member_folds, source}},
+    登记信息)``，结构与 :func:`seed_predictions` + :func:`ensemble_predictions` 的产物同构。
+    """
+    path = source / "summary.json"
+    if not path.exists():
+        raise ValueError(f"--reuse-preds 拒绝：{source} 里没有 summary.json，无法核对预测的来源与逐折训练诊断")
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    if summary.get("smoke") != smoke:
+        kind = "冒烟" if smoke else "正式"
+        raise ValueError(f"--reuse-preds 拒绝：{path.name} 来自另一类运行（冒烟标记 {summary.get('smoke')!r}），不能用于本次{kind}运行")
+    ensemble = summary.get("ensemble") or {}
+    groups = ensemble.get("groups") or []
+    if params.ensemble_groups is None:
+        raise ValueError("--reuse-preds 的组级复用只支持声明了 run.ensemble_groups 的配置（单模型运行没有 predictions_g<组>.parquet）")
+    if [tuple(int(s) for s in group["seeds"]) for group in groups] != [tuple(group) for group in params.ensemble_groups]:
+        raise ValueError(
+            f"--reuse-preds 拒绝：{source.as_posix()} 的集成分组与当前配置的 run.ensemble_groups 不一致："
+            f"源 {[group['seeds'] for group in groups]} vs 当前 {[list(group) for group in params.ensemble_groups]}"
+        )
+    table = world.table
+    tests = [split_indices(table, world.codes, k)[2] for k in range(len(world.folds))]
+    rows = np.concatenate(tests)
+    fold_ids = np.concatenate([np.full(part.size, k, dtype=np.int32) for k, part in enumerate(tests)])
+    stamps = [table.start + int(hour) * HOUR for hour in table.hour_idx[rows]]
+    names = [table.symbols[j] for j in table.symbol_idx[rows]]
+    truth = table.y[rows]
+    keys = pl.DataFrame(
+        {"timestamp": pl.Series(stamps, dtype=pl.Datetime("ms", "UTC")), "symbol": names, "fold": fold_ids, "_order": np.arange(rows.size, dtype=np.int64)}
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for rep in params.repetitions:
+        path = source / f"predictions_{rep}.parquet"
+        if not path.exists():
+            raise ValueError(f"--reuse-preds 拒绝：{source.as_posix()} 里缺少 {path.name}")
+        try:
+            frame = pl.read_parquet(path, columns=list(PREDICTION_COLUMNS))
+        except Exception as error:  # noqa: BLE001 - 任何读取失败都按「文件不完整」拒绝
+            raise ValueError(f"--reuse-preds 拒绝：{path.name} 读不出预期的列 {list(PREDICTION_COLUMNS)}") from error
+        problems: list[str] = []
+        if frame.height != rows.size:
+            problems.append(f"行数 {frame.height:,} ≠ 当前样本外币种窗口数 {rows.size:,}")
+            aligned = None
+        else:
+            # 组级预测文件按 (折号, 时点, 合约) 升序落盘，与样本表的币池成员顺序不同：按键对齐回样本表行序，并断言无缺、无重
+            aligned = keys.join(frame, on=["timestamp", "symbol", "fold"], how="left").sort("_order")
+            aligned = aligned.drop("_order")
+            if aligned.height != rows.size or aligned["y_hat"].null_count() or aligned["sigma_day"].null_count():
+                problems.append("预测主键（折号, 时点, 合约）与当前样本表不一致：有缺失或重复")
+            else:
+                saved_truth = aligned["y_true"].to_numpy().astype(np.float64)
+                if not bool(((saved_truth == truth) | (np.isnan(saved_truth) & np.isnan(truth))).all()):
+                    problems.append("真实标签与当前面板算出的标签不一致（面板或标签口径变过）")
+                pred = aligned["y_hat"].to_numpy().astype(np.float64)
+                sigma = aligned["sigma_day"].to_numpy().astype(np.float64)
+                problems += [f"{name} 有 {int((~np.isfinite(values)).sum()):,} 个非有限值" for name, values in (("y_hat", pred), ("sigma_day", sigma)) if not np.isfinite(values).all()]
+        block = (summary.get("runs") or {}).get(rep) or {}
+        training, members = block.get("training") or {}, (block.get("training") or {}).get("members")
+        if not isinstance(members, dict) or len(members) != len(params.ensemble_groups[params.repetitions.index(rep)]):
+            problems.append("源汇总里没有完整的集成员折训练诊断")
+        if problems:
+            raise ValueError(f"--reuse-preds 拒绝：{path.name} 未通过完整性校验：" + "；".join(problems))
+        assert aligned is not None
+        pred = aligned["y_hat"].to_numpy().astype(np.float64)
+        group_entry = next((item for item in groups if str(item.get("id")) == rep), groups[params.repetitions.index(rep)])
+        out[rep] = {
+            "rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training.get("folds") or [],
+            "member_folds": members or {}, "source": source.as_posix(),
+            "member_info": [
+                {
+                    "seed": int(item["seed"]), "source": item.get("source") or source.as_posix(),
+                    "n_predictions": item.get("n_predictions"), "rank_ic": item.get("rank_ic"),
+                }
+                for item in group_entry.get("members", [])
+            ],
+        }
+    info = {
+        "dir": source.as_posix(), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
+        "n_predictions_per_seed": int(rows.size), "n_predictions_per_group": int(rows.size),
+        "config_sections": list(REUSE_SECTIONS), "granularity": "ensemble_group",
+    }
+    return out, info
+
+
 def load_reused_members(
     world: World, params: AiParams, source_seeds: Sequence[tuple[Path, tuple[int, ...]]], *, smoke: bool
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
@@ -1563,6 +1907,11 @@ def run_indep_ai(
     sources = resolve_sources(reuse_preds)
     if sources and formal.model_kind == tr.BLEND:
         raise ValueError("--reuse-preds 不支持 lgbm_catboost_blend：双树集成的成员预测不落盘，没有可复用的样本外预测文件")
+    verified_manifest = verify_reuse_manifest(formal, Path.cwd())
+    if verified_manifest:
+        con.print(
+            f"      run.reuse_manifest：{verified_manifest['n_files']} 个文件的 SHA-256 与登记一致（{verified_manifest['dir']}）"
+        )
     for source in sources:
         check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)
         con.print(f"      --reuse-preds：data / universe / folds / window / model / seeds 六段配置与 {source.as_posix()} 逐键一致")
@@ -1577,11 +1926,26 @@ def run_indep_ai(
     )
     reused: dict[int, dict[str, Any]] = {}
     provenance = None
+    reused_groups: dict[str, dict[str, Any]] = {}
     if sources:  # 每个源目录的种子取自它自己的配置快照（上面已逐键核对），并集必须恰好覆盖当前配置的 run.seeds
-        reused, provenance = load_reused_members(
-            world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources], smoke=smoke
-        )
-    if reused:
+        if formal.ensemble_groups is not None and len(sources) == 1:
+            source = sources[0]
+            source_ensemble = json.loads((source / "summary.json").read_text(encoding="utf-8")).get("ensemble")
+            if source_ensemble and all((source / f"predictions_{rep}.parquet").exists() for rep in formal.repetitions):
+                # 阶段十四-G2：组级预测复用（源运行只落盘了每组的等权平均预测，没有逐种子文件）——六段配置已逐键一致
+                reused_groups, provenance = load_reused_groups(world, params, source, smoke=smoke)
+            else:
+                reused, provenance = load_reused_members(
+                    world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=False))], smoke=smoke
+                )
+        else:
+            reused, provenance = load_reused_members(
+                world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources], smoke=smoke
+            )
+    if reused_groups:
+        where = "、".join(source.as_posix() for source in sources)
+        con.print(f"[2/4] 复用 {where} 已校验的组级样本外预测（{len(reused_groups)} 个集成组，跳过训练）...")
+    elif reused:
         where = "、".join(source.as_posix() for source in sources)
         con.print(f"[2/4] 复用 {where} 已校验的样本外预测（{len(params.seeds)} 个种子，跳过训练）...")
     else:
@@ -1621,6 +1985,18 @@ def run_indep_ai(
                 f"      集成组 {rep}：LightGBM 与 CatBoost 各自把种子 {list(group)} 的原始预测等权平均后在决策时点内去均值，"
                 f"再按 {BLEND_WEIGHT:.0%} + {1.0 - BLEND_WEIGHT:.0%} 合成（{blend['rows'].size:,} 行，主键逐条一致）→ 一条账本"
             )
+    elif reused_groups:  # 阶段十四-G2：组级样本外预测直接复用，跳过逐种子训练与等权平均（每组一条账本）
+        for rep in params.repetitions:
+            ensemble = reused_groups[rep]
+            runs[rep] = evaluate_predictions(world, params, ensemble, read_only=read_only, flat_windows=flat_windows)
+            runs[rep]["members"] = [
+                {
+                    "seed": int(item["seed"]), "source": item.get("source"), "n_predictions": int(item.get("n_predictions") or np.asarray(ensemble["rows"]).size),
+                    "rank_ic": item.get("rank_ic"),
+                }
+                for item in ensemble["member_info"]
+            ]
+            con.print(f"      集成组 {rep}：复用组级等权平均预测（{ensemble['rows'].size:,} 行）→ 一条账本")
     else:  # 阶段十一：先取齐每个成员种子的样本外预测，再逐组做原始预测等权平均（主键校验不过就报错，不会带着错位的预测往下走）
         members = {
             seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
@@ -1655,6 +2031,8 @@ def run_indep_ai(
             "windows": [(first.isoformat(), last.isoformat()) for first, last in flat_windows],
             "repetitions": {unit: runs[unit]["flat_window_replay"] for unit in params.repetitions},
         }
+    if params.run_name.startswith("p14_"):  # 阶段十四-G2：抬头标阶段十四（只改标注，不改任何数值；旧运行名不走这里）
+        summary["stage"] = STAGE_P14
     summary["elapsed_sec"] = time.perf_counter() - started
     markdown = rp.summary_markdown(summary)
     for table in rp.rich_tables(rp.summary_sections(summary)):
@@ -1675,7 +2053,7 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 
 
 __all__ = [
-    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MODEL_KINDS", "MODEL_LABELS",
+    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2",
@@ -1683,8 +2061,9 @@ __all__ = [
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
     "is_phase13", "is_phase13a2",
-    "load_params", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
+    "REUSE_MANIFEST_KEYS", "STAGE_P14", "calibrate_fold_betas",
+    "load_params", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
     "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions",
-    "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights",
+    "sha256_file", "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights", "verify_reuse_manifest",
     "window_info", "write_summary_files",
 ]

@@ -75,6 +75,15 @@ MAX_DRAWDOWN_FLOOR = -0.20
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 STAGE = "阶段十二-A 统一账户四支柱联合回放"
 STAGE_P12B = "阶段十二-B 统一账户四支柱联合回放（实盘风控补丁 / 延迟压测 / 早期历史盲测）"  # run_id 形如 p12b_* 的运行
+STAGE_P14 = "阶段十四-G2 统一账户纯规则同风控对照"  # run_id 形如 p14_* 的运行（只改报告抬头的阶段标注）
+EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
+    "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
+    "note": (
+        "早期历史盲测窗（阶段十二-B 的主计分窗 2021-02-01 00:00 ~ 2022-10-31 23:00 UTC，回放到 2022-11-30；"
+        "该窗已被阶段十二-B 检视，本场的纯规则同风控对照只是开发期对照，不构成验收）。"
+    ),
+    "gate_note": "早期历史盲测窗（已检视）上的研究对照，不构成验收；本场只是纯规则同风控对照。",
+}
 T3_ASVOL = a11.T3_ASVOL  # 规则三腿的来源实验（p9_ctrl_t3_acct_svol）
 TRI_KEYS: tuple[str, ...] = ("run", "data", "portfolio", "cta", "carry", "oi_rev", "cost")  # 联合配置里属于三支柱的七段
 AI_SECTION_KEYS: tuple[str, ...] = ("enabled", "reuse_preds", "execution_delay_hours")  # ai 段里阶段十二-A / 十二-B 新增的三个键；其余键是一份独立 AI 线配置
@@ -122,8 +131,12 @@ class QuadParams:
 
     @property
     def stage(self) -> str:
-        """汇总里的阶段名：``p12b_*`` 的运行记阶段十二-B，其余与阶段十二-A 相同。"""
-        return STAGE_P12B if str(self.run_id).startswith("p12b_") else STAGE
+        """汇总里的阶段名：``p12b_*`` 的运行记阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if str(self.run_id).startswith("p12b_"):
+            return STAGE_P12B
+        if str(self.run_id).startswith("p14_"):
+            return STAGE_P14
+        return STAGE
 
 
 def _pop_margin_guard(cfg: dict[str, Any]) -> tuple[dict[str, Any], qp.MarginGuard | None]:
@@ -1107,7 +1120,7 @@ __all__ = [
     "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GUARD_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE",
     "STAGE_P12B", "T3_ASVOL",
     "AiInputs", "Markets", "QuadParams", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
-    "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
+    "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
     "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",
     "stress_replays", "synthetic_markets", "tier_tag", "unit_block", "zero_regression",
 ]

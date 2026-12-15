@@ -1186,11 +1186,191 @@ def build_p12b_comparison(
 
 __all__ = [
     "BLOCK1", "BLOCKS", "SENS_BASE", "SENS_KINDS", "block1_block", "block1_tables", "blind_sections", "build_p12b_comparison", "check_blind_runs",
-    "evaluate_candidate", "evaluate_unit", "header_lines", "judge", "ledger_name", "load_ai_run", "load_joint_run", "p12b_markdown", "pool_check",
+    "build_p14_t3_guard_comparison", "evaluate_candidate", "evaluate_unit", "header_lines", "judge", "ledger_name", "load_ai_run", "load_joint_run", "p12b_markdown", "pool_check",
     "read_ledger", "sensitivity_block", "sensitivity_tables", "verdict_table", "window_metrics", "window_path",
 ]
 
 
+# ======================================================================================
+# 阶段十四-G2：纯规则同风控对照 T3_GUARD（docs/PHASE14_G2_SPEC.md 2.3；只读入库汇总与本地账本）
+# ======================================================================================
+P14_GUARD_DIR = "reports/joint/phase14_t3_guard"
+P14_GUARD_WINDOWS: dict[str, dict[str, Any]] = {
+    "dev": {
+        "label": "开发对照窗 2023-12 ~ 2026-05（历史研究对照窗的前半段，已被前七阶段反复检视，只是研究对照，不构成验收）",
+        "start": "2023-12-01T00:00:00+00:00", "end": "2026-05-31T23:00:00+00:00",
+        "rows": (
+            ("T3_ASVOL", "p9_ctrl_t3_acct_svol", "reports/portfolio", False),
+            ("T3_GUARD", "p14_t3_guard_dev", "reports/joint", False),
+            ("Q1_GUARD", "p12b_quad_q1_guard", "reports/joint", True),
+        ),
+    },
+    "blind_early": {
+        "label": "早期历史窗 2021-02 ~ 2022-10（阶段十二-B 主计分窗，已检视；本表只是纯规则同风控对照）",
+        "start": "2021-02-01T00:00:00+00:00", "end": "2022-10-31T23:00:00+00:00",
+        "rows": (
+            ("T3_ASVOL", "p12b_blind_t3", "reports/joint", False),
+            ("T3_GUARD", "p14_t3_guard_blind_early", "reports/joint", False),
+            ("Q1_GUARD", "p12b_blind_q1_guard", "reports/joint", True),
+        ),
+    },
+}
+P14_GUARD_BASE = "0.0800%"
 
 
+def _p14_base_ledger(root: Path, run_id: str, unit: str, *, median: str, joint: bool) -> Path:
+    """某重复单元在 0.08% 基准档上的本地逐小时账本（联合层的中位单元是 ``hourly_ledger.csv``，其余写成 ``<组>_hourly_ledger_cost0.0800.csv``）。"""
+    folder = Path(root) / "outputs" / run_id
+    if not joint or unit == median:
+        return folder / "hourly_ledger.csv"
+    return folder / f"{unit}_hourly_ledger_cost0.0800.csv"
 
+
+def _p14_window_stats(ledger: pl.DataFrame, start: datetime, end: datetime, initial_equity: float) -> dict[str, Any]:
+    """一段窗口 [start, end] 的绩效与账户极值（与 compare_p12b 同一截窗口径：前值取窗口起点之前最后一个小时的权益）。"""
+    path = window_path(ledger, start, end, initial_equity)
+    frame = path["frame"]
+    if frame.height == 0:
+        raise ValueError(f"窗口 {start.isoformat()} ~ {end.isoformat()} 的本地账本没有数据行")
+    metrics = window_metrics(path) or {}
+    gross = frame.filter(pl.col("perp_gross_notional") > 0.0)["margin_ratio"].drop_nulls().to_numpy()
+    gross = gross[np.isfinite(gross)]
+    leverage = (frame["perp_gross_notional"] / frame["futures_equity"]).to_numpy()
+    return {
+        "n_hours": int(frame.height),
+        "sharpe": _finite(metrics.get("sharpe")), "max_drawdown": _finite(metrics.get("max_drawdown")),
+        "total_return": _finite(metrics.get("total_return")), "ann_vol": _finite(metrics.get("ann_vol")),
+        "min_margin_ratio": float(gross.min()) if gross.size else None,
+        "max_leverage": float(np.nanmax(leverage)) if leverage.size else None,
+    }
+
+
+def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any]:
+    """阶段十四-G2 · ``T3_ASVOL`` / ``T3_GUARD`` / ``Q1_GUARD`` 剥离对照（只读入库汇总与本地逐小时账本，不重跑）。
+
+    两个窗口各三行：纯规则 ``T3_ASVOL``（不挂 AI 腿、无保证金警戒）、``T3_GUARD``（同窗开启与 ``Q1_GUARD`` 完全一致的
+    ``all_perp_deleverage`` 的纯规则腿）与 ``Q1_GUARD``（规则三腿 + AI 腿 + 同一道警戒）。每格给 0.08% 基准档中位净夏普
+    （跨 3 个集成组的中位数 [min, max]）、日线最大回撤、最低保证金率、最高盘后杠杆（Perp_Gross / Futures_Equity）与窗口内降杠杆触发
+    次数；另给「纯风控贡献（T3_GUARD − T3_ASVOL）/ AI 腿贡献（Q1_GUARD − T3_GUARD）」的差值表。
+
+    每个单元的数字由本地逐小时账本在窗口上截窗重算（前值取窗口起点前最后一小时的权益），并在**完整回放窗口**上与入库汇总的
+    基准档指标逐项核对（对不上直接报错）。返回 ``{"markdown", "data"}``。
+    """
+    root = Path(root)
+    data: dict[str, Any] = {"created_at": datetime.now(tz=UTC).isoformat(), "windows": {}, "notes": []}
+    sections: list[tuple[str, str, list[str], list[list[str]]]] = []
+    for key, spec in P14_GUARD_WINDOWS.items():
+        start, end = datetime.fromisoformat(spec["start"]), datetime.fromisoformat(spec["end"])
+        rows_out: list[dict[str, Any]] = []
+        for label, run_id, folder, joint in spec["rows"]:
+            summary = _read_json(root / folder / run_id / "summary.json")
+            resolved = yaml.safe_load((root / folder / run_id / "config_snapshot.yaml").read_text(encoding="utf-8"))["resolved"]
+            if "carry" in resolved and "account" in resolved["carry"]:
+                initial = float(resolved["carry"]["account"]["initial_equity"])
+            else:
+                initial = float(resolved["trading"]["initial_equity"])
+            units = [str(u) for u in summary["units"]] if joint else ["rule"]
+            median = str(summary["median_unit"]) if joint else "rule"
+            full_start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
+            full_end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
+            per_unit: dict[str, dict[str, Any]] = {}
+            for unit in units:
+                path = _p14_base_ledger(root, run_id, unit, median=median, joint=joint)
+                if not path.exists():
+                    raise FileNotFoundError(f"缺少本地逐小时账本 {path.as_posix()}（不入库明细，须在跑过该场的机器上做横向对比）")
+                ledger = read_ledger(path)
+                full = _p14_window_stats(ledger, full_start, full_end, initial)
+                stored = summary["groups"][unit]["levels"][P14_GUARD_BASE]["metrics"] if joint else summary["metrics"]
+                gap = max(_gap(full[k], stored.get(k)) for k in ("sharpe", "max_drawdown", "total_return", "ann_vol"))
+                if gap > 1e-8:
+                    raise ValueError(f"{run_id} {unit} 的本地账本在完整回放窗口 {full_start.date()} ~ {full_end.date()} 上复算的指标与入库汇总对不上（最大偏差 {gap!r}）")
+                per_unit[unit] = _p14_window_stats(ledger, start, end, initial)
+            trigger_map: dict[str, int] | None = None
+            if "deleverage_n_triggers" in (summary.get("account") or {}):
+                if joint:
+                    trigger_map = {
+                        unit: int(summary["groups"][unit]["levels"][P14_GUARD_BASE]["account"].get("deleverage_n_triggers") or 0) for unit in units
+                    }
+                else:
+                    trigger_map = {"rule": int(summary["account"].get("deleverage_n_triggers") or 0)}
+
+            def spread(key: str, unit_stats: dict[str, Any] = per_unit) -> dict[str, Any]:
+                return _stats([part.get(key) for part in unit_stats.values()])
+
+            row = {
+                "label": label, "run_id": run_id, "folder": folder, "joint": joint, "units": units, "median_unit": median,
+                "units_stats": per_unit, "stored_window": dict(summary["window"]),
+                "sharpe": spread("sharpe"), "max_drawdown": spread("max_drawdown"),
+                "min_margin_ratio": spread("min_margin_ratio"), "max_leverage": spread("max_leverage"),
+                "n_deleverage_triggers": None if trigger_map is None else _stats(list(trigger_map.values())),
+                "deleverage_triggers_by_unit": trigger_map,
+            }
+            if joint:
+                row["ai_pillars"] = {k: (summary.get("pillars") or {}).get(k) for k in ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl", "ai_share_of_pnl")}
+            rows_out.append(row)
+        data["windows"][key] = {"label": spec["label"], "start": spec["start"], "end": spec["end"], "rows": rows_out}
+
+        table = []
+        for row in rows_out:
+            trig = row["n_deleverage_triggers"]
+            table.append([
+                row["label"], f"`{row['run_id']}`", _spread(row["sharpe"], "num"), _spread(row["max_drawdown"], "pct"),
+                _spread(row["min_margin_ratio"], "pct"), _spread(row["max_leverage"], "num"),
+                "-" if trig is None else _spread(trig, "int"),
+            ])
+        sections.append((
+            f"窗口：{spec['label']}",
+            "每格是跨重复单元的中位数 [min, max]（只有 1 个重复单元的运行直接写取值）；最低保证金率 = Futures_Equity / Perp_Gross_Notional "
+            "在窗口内（有永续仓位的盘后小时）的最小值；最高盘后杠杆 = Perp_Gross_Notional / Futures_Equity 在窗口内的最大值；降杠杆触发次数"
+            "是各重复单元在该回放全窗内的触发次数（`中位 [min, max]`；纯规则基准没有这个机制，记「-」）。绩效数字由本地逐小时账本在窗口上截窗重算"
+            "（前值取窗口起点前最后一小时权益），整窗已与入库汇总基准档逐项核对。",
+            ["行", "run_id", "0.08% 档中位净夏普", "日线最大回撤", "最低保证金率", "最高盘后杠杆", "降杠杆触发次数"], table,
+        ))
+        t3, tg, q1 = rows_out
+
+        def paired(key: str, kind: str, rows: tuple[dict[str, Any], ...] = (t3, tg, q1)) -> str:
+            a, b, c = (float(r[key]["median"]) if r[key]["median"] is not None else None for r in rows)
+            def fmt_d(x: Any, y: Any) -> str:
+                if x is None or y is None:
+                    return DASH
+                return f"{(y - x) * 100:+.2f}%" if kind == "pct" else f"{y - x:+.4f}"
+            return f"{fmt_d(a, b)} / {fmt_d(b, c)}"
+        diff_rows = [[label, paired(key, kind)] for key, label, kind in (
+            ("sharpe", "净夏普", "num"), ("max_drawdown", "日线最大回撤", "pct"),
+            ("min_margin_ratio", "最低保证金率", "pct"), ("max_leverage", "最高盘后杠杆", "num"),
+        )]
+        sections.append((
+            "剥离：纯风控贡献（T3_GUARD − T3_ASVOL）/ AI 腿贡献（Q1_GUARD − T3_GUARD）",
+            "前者只衡量加入同一道保证金警戒对纯规则三腿的改变，后者衡量在同一账户上再挂 AI 腿的改变；按中位数相减，"
+            "回撤与保证金率写作百分点差，夏普与杠杆为绝对差。",
+            ["指标", "纯风控 / AI 腿"], diff_rows,
+        ))
+    data["notes"] = [
+        "只读入库汇总与本地逐小时账本，不重跑、不重训、不调参；`T3_GUARD` 在 `T3_ASVOL` 原锁定配置上只加与 `Q1_GUARD` 完全一致的三个 "
+        "`carry.account` 保证金键（`margin_guard_mode: all_perp_deleverage`、`deleverage_trigger_leverage: 2.50`、`deleverage_target_leverage: 2.00`），"
+        "`ai.enabled: false`。",
+        "开发对照窗（2023-12-01 ~ 2026-05-31）= 历史研究对照窗（2023-12 ~ 2026-11）的前半段，与独立 AI 线开发验证窗同右端（2026-06-01 起封存，"
+        "本报告不读）；`T3_ASVOL` 与 `Q1_GUARD` 的入库汇总跑满 2023-12 ~ 2026-11，本表在本地账本上截到 2026-05-31 23:00 UTC 后与同窗的 "
+        "`T3_GUARD` 对照——**口径说明，请研发团队确认**。",
+        "早期历史窗（2021-02-01 ~ 2022-10-31 主计分窗）三个运行的入库回放跨度为 2021-02-01 ~ 2022-11-30（最末一段只供 FTX 补充观察），"
+        "本表按主计分窗截到 2022-10-31 23:00 UTC。",
+        "开发对照窗里 `T3_GUARD` 的净夏普 / 回撤 / 保证金率 / 杠杆与 `T3_ASVOL` 相同：该窗内纯规则三腿的最高盘后杠杆（2.34×）低于 2.50× 的触发线、最低保证金率（42.77%）高于 30% 的下限，整窗零次触发，"
+        "同一道保证金警戒在开发窗里没有介入；早期历史窗里它被触发 4 次（净夏普 1.09 → 1.16，最低保证金率 28.89% → 36.64%），"
+        "所以两窗的 `T3_GUARD` 都按同一定义列出。",
+        "`Q1_GUARD` 的数字是 3 个集成组的中位数 [min, max]，与纯规则单单元的值不能逐位相减，差值行只用中位数；"
+        "降杠杆触发次数取入库汇总里各重复单元账户小节的 `deleverage_n_triggers`（全回放窗；开发窗三个运行的入库回放跑到 2026-11-30，"
+        "本表不对它截窗——**口径说明，请研发团队确认**）；「纯风控贡献」与「AI 腿贡献」只是算术拆解，不是统计检验，也不构成验收。",
+    ]
+    lines = [
+        "# 阶段十四-G2 · 纯规则同风控对照 `T3_GUARD`（T3_ASVOL vs T3_GUARD vs Q1_GUARD）",
+        "",
+        "- 生成时间：" + data["created_at"],
+        "- 数据来源：只读入库汇总与本地逐小时账本（`reports/portfolio/p9_ctrl_t3_acct_svol/`、`reports/joint/p14_t3_guard_dev/`、"
+        "`reports/joint/p14_t3_guard_blind_early/`、`reports/joint/p12b_blind_t3/`、`reports/joint/p12b_quad_q1_guard/`、"
+        "`reports/joint/p12b_blind_q1_guard/` 与 `outputs/<run_id>/`）；不重跑、不重训、不调参，没有任何新的回测。",
+        "- 守则：两个窗口都是历史对照窗，本报告的读数只是研究对照，不构成验收。",
+    ]
+    for title, note, header_, table_rows in sections:
+        lines += ["", f"## {title}", "", note, "", ar.md_table(header_, [[str(c) for c in r] for r in table_rows])]
+    lines += ["", "## 口径说明", ""] + [f"- {item}" for item in data["notes"]] + [""]
+    return {"markdown": "\n".join(lines), "data": data}

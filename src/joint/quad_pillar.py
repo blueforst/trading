@@ -650,7 +650,7 @@ class QuadAccount(tp.TriPillarAccount):
             **cb.settle_hour(self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross()),
             **self._cta_columns(),
             **self._oi_columns(),
-            **self._ai_columns(),
+            **({} if self.ai is None else self._ai_columns()),
         }
         if self.guard is not None:
             self._check_margin_guard(t, i, row)

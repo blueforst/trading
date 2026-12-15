@@ -774,6 +774,7 @@ P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置�
     "p12b_sens_q1_fund", "p12b_sens_q1_metrics", "p12b_sens_q1_both", "p12b_sens_q2_fund", "p12b_sens_q2_metrics", "p12b_sens_q2_both",
     "p12b_blind_registry", "p12b_blind_t3", "p12b_blind_q1", "p12b_blind_q1_guard", "p12b_blind_q2_guard",
 )
+P14_JOINT_CONFIGS = ("p14_t3_guard_dev", "p14_t3_guard_blind_early")  # 阶段十四-G2 的纯规则同风控对照（docs/PHASE14_G2_SPEC.md 2.3）
 LOWER = ("cta", "carry", "meta_ai", "oi_rev", "portfolio", "indep_ai")
 
 
@@ -899,7 +900,7 @@ def test_n2_configs_are_rn2_plus_the_listed_switches(path: str, zscore: bool):
 
 def test_historical_dates_never_enter_an_engine_or_a_config():
     names = {path.stem for path in JOINT_DIR.glob("*.yaml")}
-    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 的三份 + 阶段十二-B 的清单
+    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS, *P14_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 三份 + 十二-B 清单 + 十四-G2 的两份 T3_GUARD
     files = sorted((REPO_ROOT / "src" / "joint").glob("*.py")) + sorted(JOINT_DIR.glob("*.yaml"))
     files += [REPO_ROOT / "src" / "indep_ai" / "backtester.py", REPO_ROOT / "src" / "indep_ai" / "report.py"]
     files += [REPO_ROOT / N2F_CONFIG, REPO_ROOT / N2ZF_CONFIG, *(REPO_ROOT / config for config in P12B_BLIND_AI_CONFIGS)]

@@ -72,7 +72,7 @@ LOCKED_TRADING: dict[str, Any] = {
 }
 P10_SWITCH_KEYS = {"run.name", "window.label_mode", *(f"trading.{key}" for key in LOCKED_TRADING)}
 SHARED = {"src", "src.config", "src.data", "src.judge"}
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p9.py", "dataset.py", "models_tcn.py", "models_tree.py", "pipeline.py", "report.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p9.py", "dataset.py", "models_mlp.py", "models_tcn.py", "models_tree.py", "pipeline.py", "report.py", "universe.py"}
 START, N_HOURS = ai.SMOKE_PANEL["start"], ai.SMOKE_PANEL["n_hours"]
 FIT_START, OOS_START, OOS_END = ai.SMOKE_FIT_START, ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
 CUTOFFS = (dt.datetime(2024, 7, 5, 12, tzinfo=UTC), dt.datetime(2024, 8, 1, 4, tzinfo=UTC), dt.datetime(2024, 9, 12, 20, tzinfo=UTC))

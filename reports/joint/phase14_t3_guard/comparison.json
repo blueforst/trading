@@ -1,0 +1,479 @@
+{
+  "created_at": "2026-12-15T17:19:11.682924+00:00",
+  "windows": {
+    "dev": {
+      "label": "开发对照窗 2023-12 ~ 2026-05（历史研究对照窗的前半段，已被前七阶段反复检视，只是研究对照，不构成验收）",
+      "start": "2023-12-01T00:00:00+00:00",
+      "end": "2026-05-31T23:00:00+00:00",
+      "rows": [
+        {
+          "label": "T3_ASVOL",
+          "run_id": "p9_ctrl_t3_acct_svol",
+          "folder": "reports/portfolio",
+          "joint": false,
+          "units": [
+            "rule"
+          ],
+          "median_unit": "rule",
+          "units_stats": {
+            "rule": {
+              "n_hours": 21912,
+              "sharpe": 1.2618868182919412,
+              "max_drawdown": -0.13257266115877153,
+              "total_return": 0.5191175459420663,
+              "ann_vol": 0.1402073238954235,
+              "min_margin_ratio": 0.42765509271055663,
+              "max_leverage": 2.338332962813131
+            }
+          },
+          "stored_window": {
+            "panel_start": "2022-11-01T00:00:00+00:00",
+            "panel_end": "2026-11-30T23:00:00+00:00",
+            "oos_start": "2023-12-01T00:00:00+00:00",
+            "oos_end": "2026-11-30T23:00:00+00:00",
+            "n_hours": 26304,
+            "n_days": 1096,
+            "n_months": 36,
+            "n_cta_pool_symbols": 51,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 64,
+            "carry_pool_size_min": 12,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 131,
+            "oi_pool_size_min": 20,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true
+          },
+          "sharpe": {
+            "median": 1.2618868182919412,
+            "min": 1.2618868182919412,
+            "max": 1.2618868182919412
+          },
+          "max_drawdown": {
+            "median": -0.13257266115877153,
+            "min": -0.13257266115877153,
+            "max": -0.13257266115877153
+          },
+          "min_margin_ratio": {
+            "median": 0.42765509271055663,
+            "min": 0.42765509271055663,
+            "max": 0.42765509271055663
+          },
+          "max_leverage": {
+            "median": 2.338332962813131,
+            "min": 2.338332962813131,
+            "max": 2.338332962813131
+          },
+          "n_deleverage_triggers": null,
+          "deleverage_triggers_by_unit": null
+        },
+        {
+          "label": "T3_GUARD",
+          "run_id": "p14_t3_guard_dev",
+          "folder": "reports/joint",
+          "joint": false,
+          "units": [
+            "rule"
+          ],
+          "median_unit": "rule",
+          "units_stats": {
+            "rule": {
+              "n_hours": 21912,
+              "sharpe": 1.2618868182919412,
+              "max_drawdown": -0.13257266115877153,
+              "total_return": 0.5191175459420663,
+              "ann_vol": 0.1402073238954235,
+              "min_margin_ratio": 0.42765509271055663,
+              "max_leverage": 2.338332962813131
+            }
+          },
+          "stored_window": {
+            "panel_start": "2022-11-01T00:00:00+00:00",
+            "panel_end": "2026-05-31T23:00:00+00:00",
+            "oos_start": "2023-12-01T00:00:00+00:00",
+            "oos_end": "2026-05-31T23:00:00+00:00",
+            "n_hours": 21912,
+            "n_days": 913,
+            "n_months": 30,
+            "n_cta_pool_symbols": 45,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 58,
+            "carry_pool_size_min": 15,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 110,
+            "oi_pool_size_min": 20,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true,
+            "n_units": 1
+          },
+          "sharpe": {
+            "median": 1.2618868182919412,
+            "min": 1.2618868182919412,
+            "max": 1.2618868182919412
+          },
+          "max_drawdown": {
+            "median": -0.13257266115877153,
+            "min": -0.13257266115877153,
+            "max": -0.13257266115877153
+          },
+          "min_margin_ratio": {
+            "median": 0.42765509271055663,
+            "min": 0.42765509271055663,
+            "max": 0.42765509271055663
+          },
+          "max_leverage": {
+            "median": 2.338332962813131,
+            "min": 2.338332962813131,
+            "max": 2.338332962813131
+          },
+          "n_deleverage_triggers": {
+            "median": 0.0,
+            "min": 0.0,
+            "max": 0.0
+          },
+          "deleverage_triggers_by_unit": {
+            "rule": 0
+          }
+        },
+        {
+          "label": "Q1_GUARD",
+          "run_id": "p12b_quad_q1_guard",
+          "folder": "reports/joint",
+          "joint": true,
+          "units": [
+            "g1",
+            "g2",
+            "g3"
+          ],
+          "median_unit": "g2",
+          "units_stats": {
+            "g1": {
+              "n_hours": 21912,
+              "sharpe": 1.374903256574153,
+              "max_drawdown": -0.12768922301924124,
+              "total_return": 0.6201437367264642,
+              "ann_vol": 0.14827632073808172,
+              "min_margin_ratio": 0.3706681373925496,
+              "max_leverage": 2.6978310222034745
+            },
+            "g2": {
+              "n_hours": 21912,
+              "sharpe": 1.5645644098925724,
+              "max_drawdown": -0.11220967516046776,
+              "total_return": 0.7273473761925513,
+              "ann_vol": 0.1465204322318466,
+              "min_margin_ratio": 0.3909235962070581,
+              "max_leverage": 2.558044614606319
+            },
+            "g3": {
+              "n_hours": 21912,
+              "sharpe": 1.6798659239621656,
+              "max_drawdown": -0.10523029286130747,
+              "total_return": 0.8056603807958878,
+              "ann_vol": 0.1470717132808787,
+              "min_margin_ratio": 0.3805947574485513,
+              "max_leverage": 2.627466564972797
+            }
+          },
+          "stored_window": {
+            "panel_start": "2022-11-01T00:00:00+00:00",
+            "panel_end": "2026-11-30T23:00:00+00:00",
+            "oos_start": "2023-12-01T00:00:00+00:00",
+            "oos_end": "2026-11-30T23:00:00+00:00",
+            "n_hours": 26304,
+            "n_days": 1096,
+            "n_months": 36,
+            "n_cta_pool_symbols": 51,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 64,
+            "carry_pool_size_min": 12,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 131,
+            "oi_pool_size_min": 20,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true,
+            "n_units": 3
+          },
+          "sharpe": {
+            "median": 1.5645644098925724,
+            "min": 1.374903256574153,
+            "max": 1.6798659239621656
+          },
+          "max_drawdown": {
+            "median": -0.11220967516046776,
+            "min": -0.12768922301924124,
+            "max": -0.10523029286130747
+          },
+          "min_margin_ratio": {
+            "median": 0.3805947574485513,
+            "min": 0.3706681373925496,
+            "max": 0.3909235962070581
+          },
+          "max_leverage": {
+            "median": 2.627466564972797,
+            "min": 2.558044614606319,
+            "max": 2.6978310222034745
+          },
+          "n_deleverage_triggers": {
+            "median": 2.0,
+            "min": 2.0,
+            "max": 2.0
+          },
+          "deleverage_triggers_by_unit": {
+            "g1": 2,
+            "g2": 2,
+            "g3": 2
+          },
+          "ai_pillars": {
+            "cta_pnl": 0.3416252756739041,
+            "carry_pnl": 0.0701177512060172,
+            "oi_pnl": 0.1729554991156615,
+            "ai_pnl": 0.3608442976429115,
+            "ai_share_of_pnl": 0.3816266049742386
+          }
+        }
+      ]
+    },
+    "blind_early": {
+      "label": "早期历史窗 2021-02 ~ 2022-10（阶段十二-B 主计分窗，已检视；本表只是纯规则同风控对照）",
+      "start": "2021-02-01T00:00:00+00:00",
+      "end": "2022-10-31T23:00:00+00:00",
+      "rows": [
+        {
+          "label": "T3_ASVOL",
+          "run_id": "p12b_blind_t3",
+          "folder": "reports/joint",
+          "joint": false,
+          "units": [
+            "rule"
+          ],
+          "median_unit": "rule",
+          "units_stats": {
+            "rule": {
+              "n_hours": 15312,
+              "sharpe": 1.0947504569304636,
+              "max_drawdown": -0.1237123007960248,
+              "total_return": 0.2795187309231213,
+              "ann_vol": 0.13731246097523836,
+              "min_margin_ratio": 0.2889371503356698,
+              "max_leverage": 3.4609602774799297
+            }
+          },
+          "stored_window": {
+            "panel_start": "2020-01-01T00:00:00+00:00",
+            "panel_end": "2022-11-30T23:00:00+00:00",
+            "oos_start": "2021-02-01T00:00:00+00:00",
+            "oos_end": "2022-11-30T23:00:00+00:00",
+            "n_hours": 16032,
+            "n_days": 668,
+            "n_months": 22,
+            "n_cta_pool_symbols": 34,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 41,
+            "carry_pool_size_min": 15,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 47,
+            "oi_pool_size_min": 1,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true,
+            "n_units": 1
+          },
+          "sharpe": {
+            "median": 1.0947504569304636,
+            "min": 1.0947504569304636,
+            "max": 1.0947504569304636
+          },
+          "max_drawdown": {
+            "median": -0.1237123007960248,
+            "min": -0.1237123007960248,
+            "max": -0.1237123007960248
+          },
+          "min_margin_ratio": {
+            "median": 0.2889371503356698,
+            "min": 0.2889371503356698,
+            "max": 0.2889371503356698
+          },
+          "max_leverage": {
+            "median": 3.4609602774799297,
+            "min": 3.4609602774799297,
+            "max": 3.4609602774799297
+          },
+          "n_deleverage_triggers": null,
+          "deleverage_triggers_by_unit": null
+        },
+        {
+          "label": "T3_GUARD",
+          "run_id": "p14_t3_guard_blind_early",
+          "folder": "reports/joint",
+          "joint": false,
+          "units": [
+            "rule"
+          ],
+          "median_unit": "rule",
+          "units_stats": {
+            "rule": {
+              "n_hours": 15312,
+              "sharpe": 1.1614127886332812,
+              "max_drawdown": -0.123712300773829,
+              "total_return": 0.3004465432638461,
+              "ann_vol": 0.13744120636563617,
+              "min_margin_ratio": 0.36637086424188864,
+              "max_leverage": 2.729474686993044
+            }
+          },
+          "stored_window": {
+            "panel_start": "2020-01-01T00:00:00+00:00",
+            "panel_end": "2022-11-30T23:00:00+00:00",
+            "oos_start": "2021-02-01T00:00:00+00:00",
+            "oos_end": "2022-11-30T23:00:00+00:00",
+            "n_hours": 16032,
+            "n_days": 668,
+            "n_months": 22,
+            "n_cta_pool_symbols": 34,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 41,
+            "carry_pool_size_min": 15,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 47,
+            "oi_pool_size_min": 1,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true,
+            "n_units": 1
+          },
+          "sharpe": {
+            "median": 1.1614127886332812,
+            "min": 1.1614127886332812,
+            "max": 1.1614127886332812
+          },
+          "max_drawdown": {
+            "median": -0.123712300773829,
+            "min": -0.123712300773829,
+            "max": -0.123712300773829
+          },
+          "min_margin_ratio": {
+            "median": 0.36637086424188864,
+            "min": 0.36637086424188864,
+            "max": 0.36637086424188864
+          },
+          "max_leverage": {
+            "median": 2.729474686993044,
+            "min": 2.729474686993044,
+            "max": 2.729474686993044
+          },
+          "n_deleverage_triggers": {
+            "median": 4.0,
+            "min": 4.0,
+            "max": 4.0
+          },
+          "deleverage_triggers_by_unit": {
+            "rule": 4
+          }
+        },
+        {
+          "label": "Q1_GUARD",
+          "run_id": "p12b_blind_q1_guard",
+          "folder": "reports/joint",
+          "joint": true,
+          "units": [
+            "g1",
+            "g2",
+            "g3"
+          ],
+          "median_unit": "g2",
+          "units_stats": {
+            "g1": {
+              "n_hours": 15312,
+              "sharpe": 1.1866272438549896,
+              "max_drawdown": -0.12933101776575784,
+              "total_return": 0.3540325662027295,
+              "ann_vol": 0.15630190442121233,
+              "min_margin_ratio": 0.3911600615107857,
+              "max_leverage": 2.5564982174756774
+            },
+            "g2": {
+              "n_hours": 15312,
+              "sharpe": 1.1819104612604796,
+              "max_drawdown": -0.13543399383610533,
+              "total_return": 0.34652525137682066,
+              "ann_vol": 0.15396305199325536,
+              "min_margin_ratio": 0.38226976502696586,
+              "max_leverage": 2.6159536837276645
+            },
+            "g3": {
+              "n_hours": 15312,
+              "sharpe": 0.9432201063371546,
+              "max_drawdown": -0.1525556166548787,
+              "total_return": 0.2674162992029623,
+              "ann_vol": 0.15656665277321577,
+              "min_margin_ratio": 0.3862379861531802,
+              "max_leverage": 2.58907729392366
+            }
+          },
+          "stored_window": {
+            "panel_start": "2020-01-01T00:00:00+00:00",
+            "panel_end": "2022-11-30T23:00:00+00:00",
+            "oos_start": "2021-02-01T00:00:00+00:00",
+            "oos_end": "2022-11-30T23:00:00+00:00",
+            "n_hours": 16032,
+            "n_days": 668,
+            "n_months": 22,
+            "n_cta_pool_symbols": 34,
+            "cta_pool_size_min": 10,
+            "n_carry_pairs_traded": 41,
+            "carry_pool_size_min": 15,
+            "carry_pool_size_max": 15,
+            "n_oi_pool_symbols": 47,
+            "oi_pool_size_min": 1,
+            "oi_pool_size_max": 20,
+            "oi_leg_enabled": true,
+            "n_units": 3
+          },
+          "sharpe": {
+            "median": 1.1819104612604796,
+            "min": 0.9432201063371546,
+            "max": 1.1866272438549896
+          },
+          "max_drawdown": {
+            "median": -0.13543399383610533,
+            "min": -0.1525556166548787,
+            "max": -0.12933101776575784
+          },
+          "min_margin_ratio": {
+            "median": 0.3862379861531802,
+            "min": 0.38226976502696586,
+            "max": 0.3911600615107857
+          },
+          "max_leverage": {
+            "median": 2.58907729392366,
+            "min": 2.5564982174756774,
+            "max": 2.6159536837276645
+          },
+          "n_deleverage_triggers": {
+            "median": 5.0,
+            "min": 5.0,
+            "max": 5.0
+          },
+          "deleverage_triggers_by_unit": {
+            "g1": 5,
+            "g2": 5,
+            "g3": 5
+          },
+          "ai_pillars": {
+            "cta_pnl": 0.1789557308576326,
+            "carry_pnl": 0.208689250608723,
+            "oi_pnl": -0.09733585539880636,
+            "ai_pnl": 0.03785010296908178,
+            "ai_share_of_pnl": 0.11534066276361256
+          }
+        }
+      ]
+    }
+  },
+  "notes": [
+    "只读入库汇总与本地逐小时账本，不重跑、不重训、不调参；`T3_GUARD` 在 `T3_ASVOL` 原锁定配置上只加与 `Q1_GUARD` 完全一致的三个 `carry.account` 保证金键（`margin_guard_mode: all_perp_deleverage`、`deleverage_trigger_leverage: 2.50`、`deleverage_target_leverage: 2.00`），`ai.enabled: false`。",
+    "开发对照窗（2023-12-01 ~ 2026-05-31）= 历史研究对照窗（2023-12 ~ 2026-11）的前半段，与独立 AI 线开发验证窗同右端（2026-06-01 起封存，本报告不读）；`T3_ASVOL` 与 `Q1_GUARD` 的入库汇总跑满 2023-12 ~ 2026-11，本表在本地账本上截到 2026-05-31 23:00 UTC 后与同窗的 `T3_GUARD` 对照——**口径说明，请研发团队确认**。",
+    "早期历史窗（2021-02-01 ~ 2022-10-31 主计分窗）三个运行的入库回放跨度为 2021-02-01 ~ 2022-11-30（最末一段只供 FTX 补充观察），本表按主计分窗截到 2022-10-31 23:00 UTC。",
+    "开发对照窗里 `T3_GUARD` 的净夏普 / 回撤 / 保证金率 / 杠杆与 `T3_ASVOL` 相同：该窗内纯规则三腿的最高盘后杠杆（2.34×）低于 2.50× 的触发线、最低保证金率（42.77%）高于 30% 的下限，整窗零次触发，同一道保证金警戒在开发窗里没有介入；早期历史窗里它被触发 4 次（净夏普 1.09 → 1.16，最低保证金率 28.89% → 36.64%），所以两窗的 `T3_GUARD` 都按同一定义列出。",
+    "`Q1_GUARD` 的数字是 3 个集成组的中位数 [min, max]，与纯规则单单元的值不能逐位相减，差值行只用中位数；降杠杆触发次数取入库汇总里各重复单元账户小节的 `deleverage_n_triggers`（全回放窗；开发窗三个运行的入库回放跑到 2026-11-30，本表不对它截窗——**口径说明，请研发团队确认**）；「纯风控贡献」与「AI 腿贡献」只是算术拆解，不是统计检验，也不构成验收。"
+  ]
+}

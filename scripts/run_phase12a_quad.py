@@ -51,7 +51,7 @@ if str(_ROOT) not in sys.path:
 from src.carry.report import make_console  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.indep_ai.pipeline import parse_flat_windows  # noqa: E402
-from src.joint.quad_pipeline import run_phase12a_quad  # noqa: E402
+from src.joint.quad_pipeline import EARLY_BLIND_WINDOW_KIND, run_phase12a_quad  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,6 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-reports", action="store_true", help="只写 outputs/，不写 reports/")
     parser.add_argument("--no-stress", action="store_true", help="不做双冲击压力重放（阶段十二-B 的实验块）")
     parser.add_argument("--base-only", action="store_true", help="只跑 0.08%% 基准成本档（阶段十二-B 的延迟成交对照，只读诊断）")
+    parser.add_argument(
+        "--no-zero-check", action="store_true",
+        help="不挂 AI 腿时不做 Q0 零回归自检（样本外窗口不是 T3_ASVOL 那一窗的纯规则对照，如阶段十四的 T3_GUARD）",
+    )
+    parser.add_argument(
+        "--window-kind", choices=("default", "early-blind"), default="default",
+        help="报告抬头的窗口性质：default = 按阶段号 / 历史研究对照窗自动标注；early-blind = 早期历史盲测窗（阶段十二-B 主计分窗）的说明",
+    )
     parser.add_argument(
         "--ai-flat-window", default=None, metavar="起日/止日[,起日/止日...]",
         help="只读压力重放：窗口内（含止日全天）AI 腿强制空仓后完整重放统一账户；只能在这里给出，不写进任何配置，不进入正式计分",
@@ -80,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         ai_flat_windows=parse_flat_windows(args.ai_flat_window) if args.ai_flat_window else (),
         stress=not args.no_stress,
         only_base=args.base_only,
+        zero_check=not args.no_zero_check,
+        window_kind=(
+            EARLY_BLIND_WINDOW_KIND if args.window_kind == "early-blind" or Path(args.config).stem == "p14_t3_guard_blind_early" else None
+        ),
     )
     return 0
 

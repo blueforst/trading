@@ -543,6 +543,86 @@ def build_samples(
 
 
 # --------------------------------------------------------------------------------------
+# 阶段十四-G2：多任务辅助标签与前向标签窗口（docs/PHASE14_G2_SPEC.md 第 4 节）
+# --------------------------------------------------------------------------------------
+AUX_LABEL_NAMES: tuple[str, ...] = ("ret_4h_res", "ret_12h_res", "vol_24h", "mdd_24h")  # 与 models_mlp.AUX_NAMES 同名同序
+AUX_LABEL_HORIZONS: dict[str, int] = {"ret_4h_res": 4, "ret_12h_res": 12, "vol_24h": 24, "mdd_24h": 24}  # 各辅助标签的标签区间右端 = t + 该小时数（<= 24）
+LABEL_WINDOW_HOURS = 24  # 主标签与全部辅助标签的最晚右端：折内 purge_hours = 24 的隔离带正好覆盖
+
+
+def forward_aux_labels(
+    dense: DensePanel, sym: np.ndarray, hour: np.ndarray, window: int,
+) -> dict[str, np.ndarray]:
+    """阶段十四-G2 · 多任务辅助标签（全部只用 ``[t, t + window)`` 之后的价格 / 资金费，最晚在 ``t + 24h`` 结束）：
+
+    * ``ret_4h_res`` / ``ret_12h_res``：未来 4H / 12H 含资金费收益 ``open[t+h] / open[t] - 1 - sum(funding[t..t+h))``，再在每个 4H
+      决策时点内横截面去均值（与主标签 ``cs_residual`` 同一口径，只用同一时点全部入窗样本，**不按币池裁剪**，保持样本量）；
+    * ``vol_24h``：未来 24H 已实现波动 ``sqrt(sum_{h=t}^{t+23} r_h^2)``，``r_h = log(close[h] / close[h-1])`` 是相邻小时有效
+      ``close`` 的对数收益（与 :func:`window_features` 的 ``r_1h`` 同一算式；任一小时无效即记 NaN），截断到 ``[0, 0.50]``；
+    * ``mdd_24h``：未来 24H 最大下行幅度 ``min(low[t..t+23h]) / open[t] - 1``（含 ``t`` 小时的低价），截断到 ``[-0.50, 0]``。
+
+    说明（口径说明，请研发团队确认）：
+    - 辅助标签与主标签同一行 ``(t, symbol)``，全部在 ``t + 24h`` 之前或正好在 ``t + 24h`` 结束，严格落在 ``purge_hours = 24`` 的隔离带内；
+    - 标签缺线（``t`` / ``t + h`` K 线无效或越界）记 NaN，训练时只屏蔽该辅助头的损失（主任务样本保留）；
+    - ``r_1h`` 的窗口是 ``[t, t + 24h)``，正好 24 个 1 小时收益，末日为 ``t + 24h`` 的收盘对 ``t + 23h`` 的收盘；
+    - 输入序列在 ``[t - 168h, t - 1h]``，辅助标签在 ``[t, t + 24h]``，两段不重叠。
+    """
+    sym, hour = np.asarray(sym), np.asarray(hour)
+    n = sym.size
+    out: dict[str, np.ndarray] = {}
+    if n == 0:
+        for name in AUX_LABEL_NAMES:
+            out[name] = np.array([], dtype=np.float64)
+        return out
+    n_hours = dense.n_hours
+    r = np.zeros((n, window), dtype=np.float64)  # 未来逐 1H 对数收益（无效处 0）
+    valid_h = np.zeros((n, window), dtype=bool)
+    for k in range(window):
+        h = hour + k
+        inside = h < n_hours
+        hh = np.where(inside, h, 0)
+        prev = np.where(inside & (h >= 1), h - 1, 0)
+        ok = inside & (h >= 1) & dense.valid[sym, hh] & dense.valid[sym, prev]
+        # 窗口内的第一个小时（k = 0 时 h = t）：前一根 t - 1h 在输入窗口内，这几个小时都按同一算式算收益
+        r[:, k] = np.where(ok, np.log(dense.close[sym, hh] / dense.close[sym, prev]), 0.0)
+        valid_h[:, k] = ok
+    # vol_24h：sqrt(sum(r_1h^2))，要求全部 24 个小时有效；缺小时记 NaN
+    out["vol_24h"] = np.where(valid_h.all(axis=1), np.sqrt((r * r).sum(axis=1)), np.nan)
+    # mdd_24h：min(low[t..t+23h]) / open[t] - 1；缺任意一根有效 low / open 时记 NaN
+    low_stack = np.full((n, window), np.nan, dtype=np.float64)
+    open_t = np.full(n, np.nan, dtype=np.float64)
+    ok_t = (hour < n_hours) & dense.valid[sym, np.where(hour < n_hours, hour, 0)]
+    open_t[ok_t] = dense.open[sym[ok_t], hour[ok_t]]
+    all_low_ok = np.ones(n, dtype=bool)
+    for k in range(window):
+        h = hour + k
+        inside = h < n_hours
+        ok = inside & dense.valid[sym, np.where(inside, h, 0)]
+        all_low_ok &= ok
+        low_stack[:, k] = np.where(ok, dense.low[sym, np.where(inside, h, 0)], np.nan)
+    with np.errstate(invalid="ignore"):
+        out["mdd_24h"] = np.where(all_low_ok & ok_t, np.nanmin(low_stack, axis=1) / open_t - 1.0, np.nan)
+    # ret_4h_res / ret_12h_res：同一算式（含资金费），再按决策时点横截面去均值
+    cum = dense.cum_funding
+    for name, hz in (("ret_4h_res", 4), ("ret_12h_res", 12)):
+        exit_hour = hour + hz
+        inside = exit_hour < n_hours
+        exit_safe = np.where(inside, exit_hour, 0)
+        entry, ex = dense.open[sym, hour], dense.open[sym, exit_safe]
+        funding = cum[sym, np.maximum(exit_safe - 1, 0)] - np.where(hour >= 1, cum[sym, np.maximum(hour - 1, 0)], 0.0)
+        ok = inside & (entry > 0) & (ex > 0) & (hour < n_hours)
+        raw = np.where(ok, ex / entry - 1.0 - funding, np.nan)
+        out[name] = residual_labels(hour, raw)
+    return out
+
+
+def label_window_end(dense: DensePanel, hour_idx: np.ndarray, horizon_hours: int) -> np.ndarray:
+    """每行标签区间的右端（小时下标，含）：``t + horizon_hours``；用于因果隔离带校验。"""
+    h = np.asarray(hour_idx)
+    return h + int(horizon_hours)
+
+
+# --------------------------------------------------------------------------------------
 # 阶段十三-A：扩展面板、BTC 相对语境、横截面排名与排序高斯标签（docs/PHASE13A_AI_UPGRADE_SPEC.md 2.2 / 3）
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -1002,12 +1082,12 @@ def _weighted_pool_avg(rows: list[dict], name: str) -> float | None:
     return slots / clocks if clocks else None
 
 __all__ = [
-    "AUX_COLUMNS", "AUX_FEATURES", "AUX_GROUP_LABELS", "AUX_GROUP_NAMES", "AUX_GROUP_OF", "AUX_GROUPS", "AuxPanel", "BASIS_FEATURES",
+    "AUX_COLUMNS", "AUX_FEATURES", "AUX_GROUP_LABELS", "AUX_LABEL_HORIZONS", "AUX_LABEL_NAMES", "LABEL_WINDOW_HOURS", "AUX_GROUP_NAMES", "AUX_GROUP_OF", "AUX_GROUPS", "AuxPanel", "BASIS_FEATURES",
     "BTC_REL_FEATURES", "CS_RANK_FEATURES",
     "CS_RANK_POOLS", "CS_RANK_SOURCES", "CS_RANK_TRADE", "CS_RANK_TRAIN", "Fold", "FoldFit", "FoldParams", "LABEL_ABSOLUTE", "LABEL_MODES",
     "LABEL_RANK_GAUSS", "LABEL_RESIDUAL", "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS",
     "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "WindowParams",
     "btc_context", "build_aux", "build_folds", "build_samples", "candidate_pairs", "cross_section_ranks", "extended_features", "extended_names",
-    "feature_names", "feature_width", "fold_row", "forward_labels", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels",
+    "feature_names", "feature_width", "fold_row", "forward_aux_labels", "forward_labels", "label_window_end", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels",
     "sample_inventory", "split_codes", "split_indices", "seq_statistics", "standardize_seq", "synthetic_aux", "window_features",
 ]
