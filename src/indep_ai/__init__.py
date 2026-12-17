@@ -20,6 +20,13 @@ docs/PHASE10_AI_R15_SPEC.md）。
 * :mod:`src.indep_ai.report` / :mod:`src.indep_ai.pipeline`：报告渲染与端到端流水线（含 ``--reuse-preds`` 预测复用校验）；
 * :mod:`src.indep_ai.compare_p9`：只读入库汇总的横向对比（阶段九与阶段十；阶段十的 ``build_p10_comparison`` 与阶段九
   的对比同住本模块，因为阶段九的隔离测试把本包的模块集合精确锁死，此后只在任务书点名新模型时新增模块）。
+* :mod:`src.indep_ai.turnover`：阶段十六 Step 1 的换手归因引擎（带只读决策追踪的重放、与入库汇总及本地明细对账、成交拆腿与触发归因、
+  精确口径的持仓段与不反手对照的配对统计）；
+* :mod:`src.indep_ai.cost_aware`：阶段十六 Step 2 的交易成本感知训练（M0 骨架的多任务 MLP 在拟合段上按 20 个自然日的时间块逐块一步：
+  监督项保留 4H 五头样本，交易项 = 每块经原始逐小时回测器精确回放得到的费用与含资金费损益，经事先登记的平滑代理把梯度只回传到
+  决策驱动的成交数量上；账户状态逐块连续、梯度每块截断；样本外绩效只来自原始回测器的独立重放）；
+* :mod:`src.indep_ai.compare_p16`：阶段十六的横向对比与报告（换手归因、交易成本感知训练；按研发团队约定，新阶段的对比逻辑新建独立模块，
+  不再往 ``compare_p9`` 里追加）。
 """
 
-__all__ = ["backtester", "compare_p9", "dataset", "grid_5m", "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "pipeline", "report", "universe"]
+__all__ = ["backtester", "compare_p16", "compare_p9", "cost_aware", "dataset", "grid_5m", "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "pipeline", "report", "turnover", "universe"]

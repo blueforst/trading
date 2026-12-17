@@ -1,0 +1,905 @@
+{
+  "created_at": "2026-12-17T13:33:25+00:00",
+  "stage": "阶段十六 换手归因与交易成本感知训练",
+  "window": {
+    "panel_start": "2020-01-01T00:00:00+00:00",
+    "panel_end": "2026-05-31T23:00:00+00:00",
+    "oos_start": "2021-03-01T00:00:00+00:00",
+    "oos_end": "2026-05-31T23:00:00+00:00",
+    "n_days": 1918,
+    "n_months": 63,
+    "n_folds": 21,
+    "fit_start": "2020-07-01T00:00:00+00:00",
+    "n_test_windows": 230160
+  },
+  "runs": {
+    "p13a_base": {
+      "control_run_id": "p16_nr_g2_0",
+      "no_reversal_rule": "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变",
+      "groups": {
+        "g1": {
+          "original": {
+            "n_fills": 6291,
+            "notional": 351.5024649033538,
+            "fees": 0.2812019719226831,
+            "pre_fee_pnl": 1.1137545617073563,
+            "price_pnl": 1.108942955034998,
+            "funding": 0.004811606672358219,
+            "net_pnl": 0.8376063277742744,
+            "max_drawdown_daily": -0.20055190882734864,
+            "max_drawdown_hourly": -0.2039363928493506,
+            "total_return": 0.8376063277742714,
+            "sharpe": 0.9631959907509645,
+            "n_open_end": 3,
+            "by_kind": {
+              "exit": 1783,
+              "reverse": 260,
+              "open": 1875,
+              "exit_pool": 87,
+              "stale_close": 2,
+              "resize": 2284
+            }
+          },
+          "control": {
+            "n_fills": 6240,
+            "notional": 321.05516012169255,
+            "fees": 0.2568441280973541,
+            "pre_fee_pnl": 0.9966864211735172,
+            "price_pnl": 0.9843530880465386,
+            "funding": 0.012333333126978594,
+            "net_pnl": 0.7446403584312572,
+            "max_drawdown_daily": -0.20055190882734508,
+            "max_drawdown_hourly": -0.20393639284934761,
+            "total_return": 0.7446403584312578,
+            "sharpe": 0.8985758715446461,
+            "n_open_end": 3,
+            "by_kind": {
+              "open": 2007,
+              "stale_close": 2,
+              "exit": 1597,
+              "resize": 2229,
+              "exit_flip": 318,
+              "exit_pool": 87
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -51,
+            "notional": -30.447304781661273,
+            "fees": -0.024357843825329017,
+            "pre_fee_pnl": -0.11706814053383907,
+            "price_pnl": -0.12458986698845942,
+            "funding": 0.0075217264546203755,
+            "net_pnl": -0.09296596934301715,
+            "max_drawdown_daily": 3.552713678800501e-15,
+            "max_drawdown_hourly": 2.9976021664879227e-15,
+            "total_return": -0.0929659693430136,
+            "sharpe": -0.06462011920631838
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 260,
+          "n_reopened_within": 101,
+          "n_reversal_long": 130,
+          "orig_legs_net": 0.2847920506824629,
+          "ctrl_matched_net": 0.2075445400009686,
+          "avoided": 0.45004062330259553,
+          "missed": 0.5272881339840899,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 318
+        },
+        "g2": {
+          "original": {
+            "n_fills": 6310,
+            "notional": 352.6029188625051,
+            "fees": 0.2820823350900041,
+            "pre_fee_pnl": 1.2753971167560503,
+            "price_pnl": 1.2561744998666844,
+            "funding": 0.019222616889365895,
+            "net_pnl": 0.9984904366221468,
+            "max_drawdown_daily": -0.13951236915040655,
+            "max_drawdown_hourly": -0.14629318167376315,
+            "total_return": 0.9984904366221354,
+            "sharpe": 1.1099325972537537,
+            "n_open_end": 3,
+            "by_kind": {
+              "stale_close": 3,
+              "exit_pool": 87,
+              "reverse": 257,
+              "exit": 1815,
+              "open": 1908,
+              "resize": 2240
+            }
+          },
+          "control": {
+            "n_fills": 6278,
+            "notional": 343.62760352905025,
+            "fees": 0.2749020828232402,
+            "pre_fee_pnl": 1.3164646934543611,
+            "price_pnl": 1.298260638975867,
+            "funding": 0.018204054478494113,
+            "net_pnl": 1.0468635413928298,
+            "max_drawdown_daily": -0.14443350102266916,
+            "max_drawdown_hourly": -0.15496760059605308,
+            "total_return": 1.046863541392829,
+            "sharpe": 1.1542161042168755,
+            "n_open_end": 3,
+            "by_kind": {
+              "resize": 2197,
+              "exit_flip": 321,
+              "exit": 1629,
+              "open": 2042,
+              "stale_close": 3,
+              "exit_pool": 86
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -32,
+            "notional": -8.97531533345483,
+            "fees": -0.007180252266763887,
+            "pre_fee_pnl": 0.04106757669831085,
+            "price_pnl": 0.042086139109182685,
+            "funding": -0.0010185624108717817,
+            "net_pnl": 0.04837310477068302,
+            "max_drawdown_daily": -0.0049211318722626185,
+            "max_drawdown_hourly": -0.008674418922289928,
+            "total_return": 0.048373104770693454,
+            "sharpe": 0.04428350696312178
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 257,
+          "n_reopened_within": 105,
+          "n_reversal_long": 123,
+          "orig_legs_net": 0.03268381034849735,
+          "ctrl_matched_net": 0.15195325196854553,
+          "avoided": 0.5371506258344053,
+          "missed": 0.41788118421435705,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 321
+        },
+        "g3": {
+          "original": {
+            "n_fills": 6315,
+            "notional": 319.56707194812157,
+            "fees": 0.2556536575584972,
+            "pre_fee_pnl": 0.9263049119869012,
+            "price_pnl": 0.9064354817270012,
+            "funding": 0.01986943025990003,
+            "net_pnl": 0.6672789948451833,
+            "max_drawdown_daily": -0.16129721288984378,
+            "max_drawdown_hourly": -0.17120274464642737,
+            "total_return": 0.6672789948451754,
+            "sharpe": 0.8353374390971368,
+            "n_open_end": 2,
+            "by_kind": {
+              "exit_pool": 85,
+              "reverse": 276,
+              "resize": 2191,
+              "stale_close": 3,
+              "open": 1925,
+              "exit": 1835
+            }
+          },
+          "control": {
+            "n_fills": 6279,
+            "notional": 317.9657535361744,
+            "fees": 0.25437260282893953,
+            "pre_fee_pnl": 1.042444149408922,
+            "price_pnl": 1.020733532670578,
+            "funding": 0.0217106167383441,
+            "net_pnl": 0.7844622706210084,
+            "max_drawdown_daily": -0.1511211614809027,
+            "max_drawdown_hourly": -0.16415492521519692,
+            "total_return": 0.7844622706210056,
+            "sharpe": 0.9465961095315755,
+            "n_open_end": 2,
+            "by_kind": {
+              "open": 2063,
+              "exit_pool": 84,
+              "exit_flip": 338,
+              "stale_close": 3,
+              "exit": 1636,
+              "resize": 2155
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -36,
+            "notional": -1.6013184119471475,
+            "fees": -0.0012810547295576957,
+            "pre_fee_pnl": 0.11613923742202081,
+            "price_pnl": 0.11429805094357681,
+            "funding": 0.0018411864784440707,
+            "net_pnl": 0.1171832757758251,
+            "max_drawdown_daily": 0.010176051408941067,
+            "max_drawdown_hourly": 0.007047819431230451,
+            "total_return": 0.11718327577583021,
+            "sharpe": 0.11125867043443871
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 276,
+          "n_reopened_within": 111,
+          "n_reversal_long": 131,
+          "orig_legs_net": 0.10159639915193593,
+          "ctrl_matched_net": 0.1757324028634386,
+          "avoided": 0.49158647211407863,
+          "missed": 0.41745046840257616,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 338
+        }
+      }
+    },
+    "p14_g2_p": {
+      "control_run_id": "p16_nr_m0",
+      "no_reversal_rule": "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变",
+      "groups": {
+        "g1": {
+          "original": {
+            "n_fills": 12229,
+            "notional": 594.6857460624572,
+            "fees": 0.4757485968499657,
+            "pre_fee_pnl": 1.4537872911243048,
+            "price_pnl": 1.5316057205039966,
+            "funding": -0.0778184293796917,
+            "net_pnl": 0.9747996026806722,
+            "max_drawdown_daily": -0.17266121544896296,
+            "max_drawdown_hourly": -0.17753558237888478,
+            "total_return": 0.9747996026806869,
+            "sharpe": 0.9192816491588466,
+            "n_open_end": 14,
+            "by_kind": {
+              "resize": 6574,
+              "exit": 2500,
+              "stale_close": 3,
+              "reverse": 385,
+              "exit_pool": 125,
+              "open": 2642
+            }
+          },
+          "control": {
+            "n_fills": 12178,
+            "notional": 562.4216770943785,
+            "fees": 0.4499373416755029,
+            "pre_fee_pnl": 1.4459713544519812,
+            "price_pnl": 1.5246595477396325,
+            "funding": -0.07868819328765135,
+            "net_pnl": 0.9920019808616114,
+            "max_drawdown_daily": -0.17712184524880137,
+            "max_drawdown_hourly": -0.1819955251918597,
+            "total_return": 0.9920019808616001,
+            "sharpe": 0.9347653672206683,
+            "n_open_end": 14,
+            "by_kind": {
+              "exit": 2269,
+              "open": 2821,
+              "stale_close": 3,
+              "exit_pool": 124,
+              "exit_flip": 411,
+              "resize": 6550
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -51,
+            "notional": -32.26406896807862,
+            "fees": -0.025811255174462755,
+            "pre_fee_pnl": -0.007815936672323609,
+            "price_pnl": -0.006946172764364045,
+            "funding": -0.0008697639079596475,
+            "net_pnl": 0.01720237818093917,
+            "max_drawdown_daily": -0.0044606297998384115,
+            "max_drawdown_hourly": -0.004459942812974904,
+            "total_return": 0.01720237818091319,
+            "sharpe": 0.015483718061821694
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 385,
+          "n_reopened_within": 151,
+          "n_reversal_long": 179,
+          "orig_legs_net": 0.25450265682953893,
+          "ctrl_matched_net": 0.16326050500466158,
+          "avoided": 0.6977900088541172,
+          "missed": 0.7890321606789937,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 411
+        },
+        "g2": {
+          "original": {
+            "n_fills": 13179,
+            "notional": 750.0297031782549,
+            "fees": 0.6000237625426039,
+            "pre_fee_pnl": 1.9328637452538844,
+            "price_pnl": 2.0037912265825044,
+            "funding": -0.07092748132862009,
+            "net_pnl": 1.3259412998618028,
+            "max_drawdown_daily": -0.15575193274223842,
+            "max_drawdown_hourly": -0.16736985007847083,
+            "total_return": 1.3259412998617943,
+            "sharpe": 1.1403159321712106,
+            "n_open_end": 12,
+            "by_kind": {
+              "exit": 2849,
+              "reverse": 503,
+              "exit_pool": 129,
+              "open": 2993,
+              "stale_close": 3,
+              "resize": 6702
+            }
+          },
+          "control": {
+            "n_fills": 13054,
+            "notional": 686.5153282288233,
+            "fees": 0.5492122625830587,
+            "pre_fee_pnl": 1.7229791336141307,
+            "price_pnl": 1.793225442126798,
+            "funding": -0.07024630851266717,
+            "net_pnl": 1.170796620631476,
+            "max_drawdown_daily": -0.1515549759089705,
+            "max_drawdown_hourly": -0.16265334738543746,
+            "total_return": 1.170796620631469,
+            "sharpe": 1.057962237967648,
+            "n_open_end": 12,
+            "by_kind": {
+              "exit_pool": 129,
+              "stale_close": 3,
+              "open": 3213,
+              "resize": 6640,
+              "exit_flip": 533,
+              "exit": 2536
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -125,
+            "notional": -63.51437494943161,
+            "fees": -0.05081149995954526,
+            "pre_fee_pnl": -0.2098846116397537,
+            "price_pnl": -0.2105657844557065,
+            "funding": 0.000681172815952924,
+            "net_pnl": -0.15514467923032682,
+            "max_drawdown_daily": 0.0041969568332679286,
+            "max_drawdown_hourly": 0.004716502693033364,
+            "total_return": -0.15514467923032527,
+            "sharpe": -0.08235369420356253
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 503,
+          "n_reopened_within": 176,
+          "n_reversal_long": 237,
+          "orig_legs_net": 0.2115995490927608,
+          "ctrl_matched_net": 0.029963936500464493,
+          "avoided": 1.0321383969280602,
+          "missed": 1.213774009520356,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 533
+        },
+        "g3": {
+          "original": {
+            "n_fills": 12520,
+            "notional": 665.1344963921874,
+            "fees": 0.53210759711375,
+            "pre_fee_pnl": 1.7303469832144538,
+            "price_pnl": 1.8014475732287722,
+            "funding": -0.0711005900143185,
+            "net_pnl": 1.189086720091615,
+            "max_drawdown_daily": -0.17177818380492005,
+            "max_drawdown_hourly": -0.17847208843857387,
+            "total_return": 1.1890867200916024,
+            "sharpe": 1.0399528540056404,
+            "n_open_end": 12,
+            "by_kind": {
+              "stale_close": 3,
+              "exit_pool": 125,
+              "open": 2849,
+              "reverse": 436,
+              "resize": 6398,
+              "exit": 2709
+            }
+          },
+          "control": {
+            "n_fills": 12444,
+            "notional": 636.6930347711548,
+            "fees": 0.5093544278169239,
+            "pre_fee_pnl": 1.733132489558332,
+            "price_pnl": 1.8027534856392082,
+            "funding": -0.06962099608087628,
+            "net_pnl": 1.2148360123885062,
+            "max_drawdown_daily": -0.1652856182076875,
+            "max_drawdown_hourly": -0.17017577686433039,
+            "total_return": 1.2148360123884934,
+            "sharpe": 1.0568487377294435,
+            "n_open_end": 12,
+            "by_kind": {
+              "open": 3048,
+              "exit_pool": 122,
+              "stale_close": 3,
+              "resize": 6360,
+              "exit_flip": 462,
+              "exit": 2449
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -76,
+            "notional": -28.44146162103266,
+            "fees": -0.022753169296826137,
+            "pre_fee_pnl": 0.002785506343878197,
+            "price_pnl": 0.0013059124104359832,
+            "funding": 0.0014795939334422137,
+            "net_pnl": 0.025749292296891158,
+            "max_drawdown_daily": 0.006492565597232547,
+            "max_drawdown_hourly": 0.008296311574243487,
+            "total_return": 0.025749292296890935,
+            "sharpe": 0.01689588372380313
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 436,
+          "n_reopened_within": 167,
+          "n_reversal_long": 202,
+          "orig_legs_net": 0.10807236578438362,
+          "ctrl_matched_net": 0.12305244221773744,
+          "avoided": 0.9125469803527684,
+          "missed": 0.8975669039194153,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 462
+        }
+      }
+    },
+    "p15_m2_mlp_384": {
+      "control_run_id": "p16_nr_m2",
+      "no_reversal_rule": "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变",
+      "groups": {
+        "g1": {
+          "original": {
+            "n_fills": 14419,
+            "notional": 914.3619843724928,
+            "fees": 0.7314895874979942,
+            "pre_fee_pnl": 2.257474982697228,
+            "price_pnl": 2.3330696206571613,
+            "funding": -0.07559463795993335,
+            "net_pnl": 1.518398620875466,
+            "max_drawdown_daily": -0.1988677370021873,
+            "max_drawdown_hourly": -0.20584222396460372,
+            "total_return": 1.5183986208754474,
+            "sharpe": 1.221535117052659,
+            "n_open_end": 14,
+            "by_kind": {
+              "open": 3420,
+              "exit": 3277,
+              "stale_close": 3,
+              "exit_pool": 126,
+              "resize": 6861,
+              "reverse": 732
+            }
+          },
+          "control": {
+            "n_fills": 14246,
+            "notional": 814.1620659728153,
+            "fees": 0.6513296527782523,
+            "pre_fee_pnl": 1.925283369608,
+            "price_pnl": 1.985070435229758,
+            "funding": -0.05978706562175784,
+            "net_pnl": 1.267092351476622,
+            "max_drawdown_daily": -0.17899153372199417,
+            "max_drawdown_hourly": -0.18629975358306672,
+            "total_return": 1.267092351476637,
+            "sharpe": 1.100311169050073,
+            "n_open_end": 14,
+            "by_kind": {
+              "open": 3764,
+              "exit_flip": 745,
+              "exit": 2877,
+              "exit_pool": 125,
+              "stale_close": 3,
+              "resize": 6732
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -173,
+            "notional": -100.19991839967747,
+            "fees": -0.08015993471974192,
+            "pre_fee_pnl": -0.33219161308922773,
+            "price_pnl": -0.3479991854274034,
+            "funding": 0.015807572338175507,
+            "net_pnl": -0.25130626939884415,
+            "max_drawdown_daily": 0.019876203280193128,
+            "max_drawdown_hourly": 0.019542470381537003,
+            "total_return": -0.2513062693988104,
+            "sharpe": -0.12122394800258585
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 732,
+          "n_reopened_within": 278,
+          "n_reversal_long": 369,
+          "orig_legs_net": 0.3006367434602065,
+          "ctrl_matched_net": 0.27697258997409313,
+          "avoided": 1.9056311809815991,
+          "missed": 1.9292953344677122,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 745
+        },
+        "g2": {
+          "original": {
+            "n_fills": 15102,
+            "notional": 918.4875610923582,
+            "fees": 0.7347900488738867,
+            "pre_fee_pnl": 2.357488909081607,
+            "price_pnl": 2.430252420264891,
+            "funding": -0.07276351118328422,
+            "net_pnl": 1.6379190155302008,
+            "max_drawdown_daily": -0.14599518884753793,
+            "max_drawdown_hourly": -0.15041383880099402,
+            "total_return": 1.6379190155302008,
+            "sharpe": 1.2587449057233835,
+            "n_open_end": 16,
+            "by_kind": {
+              "open": 3589,
+              "reverse": 823,
+              "stale_close": 3,
+              "exit_pool": 133,
+              "exit": 3437,
+              "resize": 7117
+            }
+          },
+          "control": {
+            "n_fills": 15027,
+            "notional": 844.4466312016268,
+            "fees": 0.6755573049613015,
+            "pre_fee_pnl": 2.1760502547350216,
+            "price_pnl": 2.238217562688093,
+            "funding": -0.06216730795307146,
+            "net_pnl": 1.515608773574252,
+            "max_drawdown_daily": -0.14337769582542503,
+            "max_drawdown_hourly": -0.14582593108464625,
+            "total_return": 1.515608773574261,
+            "sharpe": 1.2219656454730692,
+            "n_open_end": 16,
+            "by_kind": {
+              "open": 3981,
+              "exit_pool": 131,
+              "stale_close": 3,
+              "exit_flip": 855,
+              "exit": 2976,
+              "resize": 7081
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -75,
+            "notional": -74.04092989073138,
+            "fees": -0.05923274391258515,
+            "pre_fee_pnl": -0.18143865434658535,
+            "price_pnl": -0.19203485757679806,
+            "funding": 0.010596203230212764,
+            "net_pnl": -0.12231024195594875,
+            "max_drawdown_daily": 0.0026174930221128934,
+            "max_drawdown_hourly": 0.004587907716347761,
+            "total_return": -0.12231024195593987,
+            "sharpe": -0.036779260250314305
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 823,
+          "n_reopened_within": 323,
+          "n_reversal_long": 408,
+          "orig_legs_net": 0.08557174607777576,
+          "ctrl_matched_net": 0.05513885284375127,
+          "avoided": 1.8084163828151634,
+          "missed": 1.838849276049188,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 855
+        },
+        "g3": {
+          "original": {
+            "n_fills": 15006,
+            "notional": 785.3087663874737,
+            "fees": 0.628247013109979,
+            "pre_fee_pnl": 1.8656492529493514,
+            "price_pnl": 1.9416777511852539,
+            "funding": -0.07602849823590245,
+            "net_pnl": 1.2276430561667442,
+            "max_drawdown_daily": -0.17204352429863612,
+            "max_drawdown_hourly": -0.1815485789081207,
+            "total_return": 1.2276430561667513,
+            "sharpe": 1.0671810208086814,
+            "n_open_end": 14,
+            "by_kind": {
+              "stale_close": 3,
+              "resize": 7308,
+              "reverse": 782,
+              "open": 3465,
+              "exit_pool": 140,
+              "exit": 3308
+            }
+          },
+          "control": {
+            "n_fills": 14862,
+            "notional": 721.5224343590309,
+            "fees": 0.5772179474872247,
+            "pre_fee_pnl": 1.7742937233755705,
+            "price_pnl": 1.8452879954275185,
+            "funding": -0.07099427205194808,
+            "net_pnl": 1.1882718982943352,
+            "max_drawdown_daily": -0.16580621680930896,
+            "max_drawdown_hourly": -0.1769849485077356,
+            "total_return": 1.1882718982943437,
+            "sharpe": 1.0505325889353958,
+            "n_open_end": 14,
+            "by_kind": {
+              "exit_flip": 785,
+              "stale_close": 3,
+              "exit_pool": 137,
+              "resize": 7216,
+              "open": 3830,
+              "exit": 2891
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -144,
+            "notional": -63.78633202844287,
+            "fees": -0.05102906562275433,
+            "pre_fee_pnl": -0.0913555295737809,
+            "price_pnl": -0.09638975575773534,
+            "funding": 0.005034226183954368,
+            "net_pnl": -0.03937115787240897,
+            "max_drawdown_daily": 0.00623730748932716,
+            "max_drawdown_hourly": 0.004563630400385099,
+            "total_return": -0.039371157872407636,
+            "sharpe": -0.016648431873285574
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 782,
+          "n_reopened_within": 297,
+          "n_reversal_long": 377,
+          "orig_legs_net": -0.09157389272214113,
+          "ctrl_matched_net": 0.07300211846984184,
+          "avoided": 1.6589136126354531,
+          "missed": 1.49433760144347,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 785
+        }
+      }
+    },
+    "p15_a1_mlp_192_micro": {
+      "control_run_id": "p16_nr_a1",
+      "no_reversal_rule": "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变",
+      "groups": {
+        "g1": {
+          "original": {
+            "n_fills": 15641,
+            "notional": 795.2059131623328,
+            "fees": 0.6361647305298662,
+            "pre_fee_pnl": 1.4185586722964416,
+            "price_pnl": 1.468347067715523,
+            "funding": -0.04978839541908133,
+            "net_pnl": 0.7727695352682172,
+            "max_drawdown_daily": -0.15984551708030414,
+            "max_drawdown_hourly": -0.17030173250467606,
+            "total_return": 0.772769535268216,
+            "sharpe": 0.7685456447050318,
+            "n_open_end": 11,
+            "by_kind": {
+              "resize": 7349,
+              "open": 3761,
+              "exit": 3601,
+              "stale_close": 2,
+              "reverse": 781,
+              "exit_pool": 147
+            }
+          },
+          "control": {
+            "n_fills": 15543,
+            "notional": 715.6234124535756,
+            "fees": 0.5724987299628606,
+            "pre_fee_pnl": 1.3113734052458406,
+            "price_pnl": 1.3518215896928552,
+            "funding": -0.040448184447014694,
+            "net_pnl": 0.7296985485316835,
+            "max_drawdown_daily": -0.15382089529222864,
+            "max_drawdown_hourly": -0.1659259358531635,
+            "total_return": 0.7296985485316791,
+            "sharpe": 0.7457420325247803,
+            "n_open_end": 11,
+            "by_kind": {
+              "exit": 3206,
+              "stale_close": 2,
+              "resize": 7336,
+              "exit_pool": 143,
+              "exit_flip": 747,
+              "open": 4109
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -98,
+            "notional": -79.58250070875715,
+            "fees": -0.06366600056700567,
+            "pre_fee_pnl": -0.10718526705060105,
+            "price_pnl": -0.11652547802266788,
+            "funding": 0.009340210972066637,
+            "net_pnl": -0.043070986736533756,
+            "max_drawdown_daily": 0.0060246217880755015,
+            "max_drawdown_hourly": 0.0043757966515125535,
+            "total_return": -0.043070986736536865,
+            "sharpe": -0.02280361218025151
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 781,
+          "n_reopened_within": 289,
+          "n_reversal_long": 374,
+          "orig_legs_net": 0.20735193476395075,
+          "ctrl_matched_net": 0.1244151957526606,
+          "avoided": 1.3471957414901787,
+          "missed": 1.4301324805014712,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 747
+        },
+        "g2": {
+          "original": {
+            "n_fills": 15738,
+            "notional": 966.2896381656384,
+            "fees": 0.7730317105325107,
+            "pre_fee_pnl": 1.703493933320038,
+            "price_pnl": 1.7868944282149932,
+            "funding": -0.08340049489495524,
+            "net_pnl": 0.9135277456096588,
+            "max_drawdown_daily": -0.19085401158271753,
+            "max_drawdown_hourly": -0.20343666395861804,
+            "total_return": 0.9135277456096542,
+            "sharpe": 0.8806254346722727,
+            "n_open_end": 13,
+            "by_kind": {
+              "reverse": 968,
+              "resize": 6965,
+              "open": 3909,
+              "exit_pool": 135,
+              "exit": 3759,
+              "stale_close": 2
+            }
+          },
+          "control": {
+            "n_fills": 15534,
+            "notional": 859.1807180491239,
+            "fees": 0.6873445744392991,
+            "pre_fee_pnl": 1.5331115172103513,
+            "price_pnl": 1.6187633010255476,
+            "funding": -0.08565178381519624,
+            "net_pnl": 0.8297327801511193,
+            "max_drawdown_daily": -0.17789085371187408,
+            "max_drawdown_hourly": -0.1899142857724252,
+            "total_return": 0.8297327801511185,
+            "sharpe": 0.8361566664550447,
+            "n_open_end": 13,
+            "by_kind": {
+              "exit_pool": 129,
+              "open": 4345,
+              "resize": 6857,
+              "exit_flip": 889,
+              "stale_close": 2,
+              "exit": 3312
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -204,
+            "notional": -107.10892011651447,
+            "fees": -0.08568713609321166,
+            "pre_fee_pnl": -0.17038241610968674,
+            "price_pnl": -0.16813112718944567,
+            "funding": -0.0022512889202409986,
+            "net_pnl": -0.08379496545853948,
+            "max_drawdown_daily": 0.012963157870843456,
+            "max_drawdown_hourly": 0.01352237818619284,
+            "total_return": -0.08379496545853571,
+            "sharpe": -0.044468768217228005
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 968,
+          "n_reopened_within": 372,
+          "n_reversal_long": 458,
+          "orig_legs_net": 0.21000946110325674,
+          "ctrl_matched_net": 0.08515118821006193,
+          "avoided": 1.901064285034416,
+          "missed": 2.025922557927612,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 889
+        },
+        "g3": {
+          "original": {
+            "n_fills": 15522,
+            "notional": 931.6057799341335,
+            "fees": 0.7452846239473069,
+            "pre_fee_pnl": 1.7229364226407973,
+            "price_pnl": 1.774061408479845,
+            "funding": -0.05112498583904761,
+            "net_pnl": 0.9611500164969746,
+            "max_drawdown_daily": -0.17705991983784797,
+            "max_drawdown_hourly": -0.1980516915840318,
+            "total_return": 0.9611500164969804,
+            "sharpe": 0.8815182627510241,
+            "n_open_end": 12,
+            "by_kind": {
+              "open": 3826,
+              "resize": 7169,
+              "exit_pool": 138,
+              "reverse": 713,
+              "stale_close": 3,
+              "exit": 3673
+            }
+          },
+          "control": {
+            "n_fills": 15360,
+            "notional": 862.7657186610174,
+            "fees": 0.690212574928814,
+            "pre_fee_pnl": 1.6775994365078226,
+            "price_pnl": 1.7334705708287643,
+            "funding": -0.055871134320941714,
+            "net_pnl": 0.9707856994488323,
+            "max_drawdown_daily": -0.16854856192186674,
+            "max_drawdown_hourly": -0.17900851867826373,
+            "total_return": 0.9707856994488133,
+            "sharpe": 0.8951478621195135,
+            "n_open_end": 12,
+            "by_kind": {
+              "exit": 3281,
+              "resize": 7106,
+              "exit_flip": 703,
+              "stale_close": 3,
+              "open": 4133,
+              "exit_pool": 134
+            }
+          },
+          "delta_control_minus_original": {
+            "n_fills": -162,
+            "notional": -68.84006127311602,
+            "fees": -0.05507204901849283,
+            "pre_fee_pnl": -0.045336986132974655,
+            "price_pnl": -0.040590837651080625,
+            "funding": -0.004746148481894107,
+            "net_pnl": 0.009635682951857683,
+            "max_drawdown_daily": 0.008511357915981232,
+            "max_drawdown_hourly": 0.01904317290576807,
+            "total_return": 0.009635682951832925,
+            "sharpe": 0.013629599368489398
+          },
+          "reopen_hours": 24,
+          "n_reversal_legs": 713,
+          "n_reopened_within": 249,
+          "n_reversal_long": 343,
+          "orig_legs_net": -0.0021786738530759162,
+          "ctrl_matched_net": -0.08730912015423728,
+          "avoided": 1.4962964508840588,
+          "missed": 1.5814268971852208,
+          "control_reconciliation": {
+            "passed": true,
+            "n_checks": 24
+          },
+          "n_exit_flip": 703
+        }
+      }
+    }
+  }
+}

@@ -133,6 +133,13 @@ FUNDING_FILTER_HOURS = 24  # 历史方向资金费负担的回看窗口 [t − 2
 BLOCK_OPEN, DEGRADE_REVERSE = "block_open", "degrade_reverse"  # 资金费过滤的两种动作（逐笔事件表）
 CANCEL_PENDING = "cancel_pending"  # 崩盘防线的第三种动作：撤销顺延未成交的做多建腿指令
 CRASH_GUARD_HOURS = 72  # 崩盘防线的回看窗口 [t − 72h, t − 1h]（规格书 3 实验 1）
+EXIT_FLIP = "exit_flip"  # 阶段十六不反手对照（trading.no_reversal 开启时才出现）：状态机给出的反手改为只平旧仓，下一次决策按原规则重新判断
+STALE_CLOSE = "stale_close"  # 缺线超过 stale_hours 后按最后有效 close 的强平（Taker 费）
+EXIT_KINDS: tuple[str, ...] = (EXIT, EXIT_FLIP, EXIT_POOL, STALE_CLOSE)  # 成交后数量精确归零的成交动作（:func:`fill_quantities`）
+PHASE16_TRADING_KEYS: tuple[str, ...] = ("no_reversal",)  # 阶段十六新增的 trading 键（默认值 = 关闭 = 阶段十五及以前的原行为）
+PENDING_EXIT, PENDING_STAY = "pending_exit", "pending_stay"  # 只读追踪：顺延未成交的建腿指令被资金费过滤降级 / 撤销
+CRASH_EXIT, CRASH_STAY = "crash_exit", "crash_stay"  # 只读追踪：崩盘防线把反手做多降级 / 拦截新开多
+NO_REVERSAL_RULE = "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变"
 FUNDING_BUCKET_EDGES: tuple[float, ...] = (0.0003, 0.0006, 0.0008)  # 只读诊断：历史 24h 方向负担分桶的边界 <3 / [3, 6) / [6, 8) / >= 8 bps
 FUNDING_BUCKET_LABELS: tuple[str, ...] = ("< 3 bps", "[3, 6) bps", "[6, 8) bps", ">= 8 bps")
 VOL_FLOOR = 1e-8  # 年化已实现波动率不超过它时视为零
@@ -192,7 +199,9 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
-    # ---- 阶段十四-G2：决策线 D1 因果线性收益校准（默认关闭 = None；排在阶段十三-A 的键之前，阶段十 / 十一的键位置不动）----
+    # ---- 阶段十六：不反手对照（默认关闭 = 原行为；纯规则对照开关，只改状态机的两个反手分支；排在阶段十四 / 十三-A / 十一 / 十的键之前：那些键的位置被测试锁定）----
+    no_reversal: bool = False
+    # ---- 阶段十四-G2：决策线 D1 因果线性校准（默认关闭 = None；排在阶段十三-A 的键之前，阶段十 / 十一的键位置不动）----
     calibration: Calibration | None = None
     # ---- 阶段十三-A：因果崩盘 / 脱锚接飞刀防线（默认关闭 = None；排在阶段十 / 十一键之前：那两组键的字段位置被测试锁定）----
     crash_guard: CrashGuard | None = None
@@ -228,6 +237,8 @@ class TradingRules:
             raise ValueError("calibration 只与阶段十交易映射同时使用（阶段十四-G2 的 D1 配置都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
         if self.calibration is not None and self.signal_mode != CS_DEMEAN:
             raise ValueError("calibration（D1）只配合 signal_mode: cs_demean 使用：校准作用在截面去均值后的预测分数上（规格书 3.2）")
+        if self.no_reversal and not self.phase10:
+            raise ValueError("no_reversal（阶段十六不反手对照）只与阶段十交易映射同时使用（对照四组都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -261,8 +272,13 @@ class TradingRules:
 
     @property
     def phase14(self) -> bool:
-        """阶段十四-G2 的决策线 D1 因果线性收益校准开启（``calibration`` 不为 None）。"""
+        """阶段十四-G2 的决策线 D1 因果线性校准开启（``calibration`` 不为 None）。"""
         return self.calibration is not None
+
+    @property
+    def phase16(self) -> bool:
+        """阶段十六的不反手对照开启（``no_reversal``）：状态机的反手改为只平旧仓（动作记 ``exit_flip``）。"""
+        return self.no_reversal
 
 
 @dataclass(frozen=True)
@@ -290,7 +306,12 @@ def base_weight(sigma_day: np.ndarray | float, rules: TradingRules) -> np.ndarra
 
 
 def decide_target(w_cur: float, y_hat: float, w_base: float, rules: TradingRules) -> tuple[float, str]:
-    """成本死区状态转移：返回 ``(目标权重, 动作)``；动作为 ``hold`` / ``stay`` 时不发指令。"""
+    """成本死区状态转移：返回 ``(目标权重, 动作)``；动作为 ``hold`` / ``stay`` 时不发指令。
+
+    阶段十六的不反手对照（``rules.no_reversal``，默认关闭）：两个反手分支改为 ``(0, exit_flip)``——先平旧仓，下一次决策时状态机读到
+    空仓、按同一套规则重新判断是否开新仓；其余分支逐位不变。
+    """
+    flip = (0.0, EXIT_FLIP) if rules.no_reversal else None
     if w_cur == 0.0:
         if y_hat > rules.entry_thresh:
             return w_base, OPEN
@@ -299,14 +320,14 @@ def decide_target(w_cur: float, y_hat: float, w_base: float, rules: TradingRules
         return 0.0, STAY
     if w_cur > 0.0:
         if y_hat < -rules.entry_thresh:
-            return -w_base, REVERSE
+            return flip or (-w_base, REVERSE)
         if y_hat < rules.exit_thresh:
             return 0.0, EXIT
         if abs(w_base - w_cur) > rules.rebalance_deadband:
             return w_base, RESIZE
         return w_cur, HOLD
     if y_hat > rules.entry_thresh:
-        return w_base, REVERSE
+        return flip or (w_base, REVERSE)
     if y_hat > -rules.exit_thresh:
         return 0.0, EXIT
     if abs(w_base - abs(w_cur)) > rules.rebalance_deadband:
@@ -425,21 +446,27 @@ def vol_scale(day_equity: Sequence[float], rules: TradingRules) -> tuple[float, 
 
 
 def map_targets(
-    initial: Mapping[int, float], *, rules: TradingRules, day_equity: Sequence[float]
+    initial: Mapping[int, float], *, rules: TradingRules, day_equity: Sequence[float], stages: dict[int, tuple[bool, bool, bool]] | None = None
 ) -> tuple[dict[int, float], dict[str, Any]]:
     """阶段十目标权重流水线（规格书 1.5 第 2 ~ 4 步，固定顺序）：净敞口硬约束 → 组合波动缩放 → 总名义杠杆上限。
 
     ``initial`` 是状态机（经 ``signal_mode`` 与 ``weight_state_mode``）和退池给出的初始目标权重；返回最终目标权重与一行诊断。
+    ``stages``（阶段十六只读追踪用，缺省 None = 不输出、逐位不变）给出时逐合约记下 ``(被净敞口上限改写, 被组合波动缩放改写,
+    被总杠杆上限改写)``：按每一步前后的权重是否逐位相等判定，未改写的步骤那一位为 False。
     """
     weights = dict(initial)
     info: dict[str, Any] = dict(zip(("gross_before", "net_before"), gross_and_net(weights), strict=True))
     weights = cap_net_exposure(weights, rules.net_exposure_cap)
+    if stages is not None:
+        stages.update((j, (w != initial[j], False, False)) for j, w in weights.items())
     scale, n_days, sigma = vol_scale(day_equity, rules)
-    weights = {j: w * scale for j, w in weights.items()}
-    weights = fit_gross(weights, rules.max_gross_leverage)
+    after_vol = {j: w * scale for j, w in weights.items()}
+    final = fit_gross(after_vol, rules.max_gross_leverage)
+    if stages is not None:
+        stages.update((j, (stages[j][0], after_vol[j] != weights[j], final[j] != after_vol[j])) for j in weights)
     info.update(s_vol=scale, vol_days=n_days, sigma=sigma)
-    info.update(zip(("gross_after", "net_after"), gross_and_net(weights), strict=True))
-    return weights, info
+    info.update(zip(("gross_after", "net_after"), gross_and_net(final), strict=True))
+    return final, info
 
 
 # --------------------------------------------------------------------------------------
@@ -665,6 +692,29 @@ CRASH_SCHEMA: dict[str, pl.DataType] = {  # 阶段十三-A 崩盘防线开启时
 CRASH_COUNT_KEYS: tuple[str, ...] = (
     "n_block_open", "n_degrade_reverse", "n_cancel_pending", "n_hit_drop", "n_hit_drawdown", "n_hit_depeg", "affected_notional"
 )
+DECISION_TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十六只读决策追踪：每个决策点、每个进入最终目标的合约一行（run_backtest(decision_trace=...) 给出时才记录）
+    "hour_idx": pl.Int64,  # 决策时点（小时下标）
+    "symbol": pl.String,
+    "in_pool": pl.Boolean,  # 在当月币池里
+    "has_score": pl.Boolean,  # 这一刻有有效预测、进了状态机
+    "score": pl.Float64,  # 送入状态机的分数（cs_demean：去均值后的预测）；没有预测为 null
+    "sigma_day": pl.Float64,
+    "w_base": pl.Float64,  # 波动率定仓的基础目标权重
+    "state_weight": pl.Float64,  # 送入状态机的当前权重（mtm：调仓前的盯市权重）
+    "book_weight": pl.Float64,  # 账面权重（含未成交指令的目标权重）
+    "prev_target": pl.Float64,  # 上一次决策留下的目标权重
+    "raw_kind": pl.String,  # 状态机的原始动作 open / reverse / exit / exit_flip / resize / hold / stay；没有预测为 null
+    "raw_weight": pl.Float64,  # 状态机的目标权重（过滤与账户级约束之前）
+    "filter_action": pl.String,  # 之后的改写：block_open / degrade_reverse / pending_exit / pending_stay / crash_exit / crash_stay；没有为 null
+    "final_kind": pl.String,  # 过滤后的动作（kept = 本期没有预测的持仓；exit_pool = 退池）
+    "final_weight": pl.Float64,  # 账户级约束之后的目标权重
+    "order": pl.String,  # 最终发出的指令 open / reverse / exit / exit_pool / exit_flip / resize；没有指令为 null
+    "s_vol": pl.Float64,  # 组合波动缩放系数
+    "equity_dec": pl.Float64,  # 决策时点权益
+    "acct_net": pl.Boolean,  # 这个合约的目标权重被净敞口上限改写（流水线前后逐位比较）
+    "acct_vol": pl.Boolean,  # 被组合波动缩放改写
+    "acct_gross": pl.Boolean,  # 被总杠杆上限改写
+}
 EPISODE_SCHEMA: dict[str, pl.DataType] = {  # position_episodes：一次开仓 / 反手新腿，到该合约回到空仓或再次反手为止
     "symbol": pl.String,
     "direction": pl.Int8,  # +1 多头段 / −1 空头段
@@ -731,6 +781,26 @@ class BacktestResult:
     trace: pl.DataFrame | None = None  # 阶段十映射开启时每个决策点一行（TRACE_SCHEMA），否则 None
     funding_filter: dict[str, Any] | None = None  # 阶段十一资金费过滤开启时 {cap, window_hours, events, counts}，否则 None
     crash_guard: dict[str, Any] | None = None  # 阶段十三-A 崩盘防线开启时 {thresholds, window_hours, events, counts}，否则 None
+    decision_trace: pl.DataFrame | None = None  # 阶段十六只读追踪（调用方给出 decision_trace 列表时才有），否则 None
+    no_reversal: dict[str, Any] | None = None  # 阶段十六不反手对照开启时 {n_exit_flip, rule}，否则 None
+    state: BacktestState | None = None  # 阶段十六：return_state 为真时是窗口末的账户状态（分块续跑用），否则 None
+
+
+@dataclass(frozen=True)
+class BacktestState:
+    """阶段十六：逐小时回放的账户状态——各合约的持仓（含平均成本 / 最后有效价 / 缺线计数 / 目标权重）、未成交指令、现金与各 UTC 自然日
+    23:00 的权益（组合级缩放只读它）。分块续跑时把上一块末的状态原样交给下一次 :func:`run_backtest`（``init_state``），
+    账本、成交与一条连续回放逐位相同（缺省不导出、不续跑，逐位不变）。"""
+
+    positions: dict[int, _Pos]
+    pending: dict[int, _Order]
+    cash: float
+    day_equity: tuple[float, ...]
+
+    def copy(self) -> BacktestState:
+        return BacktestState(
+            {j: dataclasses.replace(pos) for j, pos in self.positions.items()}, dict(self.pending), self.cash, tuple(self.day_equity)
+        )
 
 
 def _apply_fill(pos: _Pos, price: float, target: float) -> float:
@@ -810,7 +880,7 @@ def _phase10_decision(
     positions: dict[int, _Pos], pending: dict[int, _Order], current: Sequence[int], lookup: dict, i: int, now: datetime,
     equity_dec: float, rules: TradingRules, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int],
     dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False, *, aux: AuxPanel | None = None,
-    crash_rows: list[tuple] | None = None, beta: float = 1.0,
+    crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -819,17 +889,24 @@ def _phase10_decision(
     阶段十三-A 的崩盘防线（``rules.crash_guard`` 开启时）插在资金费过滤之后、账户级约束之前：只拦截新方向为做多的开仓 / 反手，
     ``crash_rows`` 记下每一条事件。``flat`` 为真（只读诊断的强制空仓窗口）时这一刻不读任何预测：``exits`` 里已是全部持仓的平仓目标，
     于是只平不开。
+
+    阶段十六的只读决策追踪（``decision_trace`` 给出时每个决策点、每个进入 ``final`` 的合约追加一行 :data:`DECISION_TRACE_SCHEMA`：
+    调仓前的盯市权重、送入状态机的分数、状态机的原始动作与目标、资金费过滤的裁决、约束后的目标、最终发出的指令）：只读、不改任何数值。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
     scores = None if flat else _decision_scores(lookup, current, i, rules, beta=beta)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
     kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
+    raw: dict[int, tuple[float, float, float, float, str]] = {}  # 追踪用：合约 → (分数, sigma_day, w_base, 状态机目标权重, 状态机动作)
+    filter_action: dict[int, str] = {}  # 追踪用：合约 → 之后的改写（block_open / degrade_reverse / pending_* / crash_*）
     if equity_dec > 0.0 and scores is not None:
         for j in current:
             hit = scores.get(j)
             if hit is not None:
-                weight, kind = decide_target(state.get(j, 0.0), hit[0], float(base_weight(hit[1], rules)), rules)
+                base = float(base_weight(hit[1], rules))
+                weight, kind = decide_target(state.get(j, 0.0), hit[0], base, rules)
                 initial[j], kinds[j] = weight, kind
+                raw[j] = (hit[0], hit[1], base, weight, kind)
         cap = rules.funding_filter_24h_cap
         if cap is not None:
             candidates = [j for j, kind in kinds.items() if kind in (OPEN, REVERSE)]
@@ -842,6 +919,7 @@ def _phase10_decision(
                         (i, dense.symbols[j], BLOCK_OPEN if kinds[j] == OPEN else DEGRADE_REVERSE, 1 if initial[j] > 0.0 else -1,
                          abs(initial[j]), abs(initial[j]) * equity_dec, burden)
                     )
+                    filter_action[j] = BLOCK_OPEN if kinds[j] == OPEN else DEGRADE_REVERSE
                     initial[j], kinds[j] = 0.0, changed[j]
                 elif n_missing:  # 回看窗口里有缺失的结算费率：沿用原决策不拦截，只计数
                     filter_fallback[0] += 1
@@ -851,6 +929,7 @@ def _phase10_decision(
         filter_fallback[0] += fallback
         filter_fallback[1] += would
         for j, kind in blocked.items():  # 顺延至今仍未成交的建腿指令：撤销（stay）或降级为只平旧仓（exit）
+            filter_action[j] = PENDING_EXIT if kind == EXIT else PENDING_STAY
             initial[j], kinds[j] = 0.0, kind
         guard = rules.crash_guard
         if guard is not None:  # 阶段十三-A：崩盘 / 脱锚接飞刀防线（开关关闭时这一段不存在）
@@ -859,19 +938,23 @@ def _phase10_decision(
             changed, events = crash_guard_decisions(initial, kinds, positions, pending, dense, aux, i, guard)
             crash_rows.extend(events)
             for j, kind in changed.items():  # 拦截：保持空仓（stay）；降级：只平旧仓（exit）
+                filter_action[j] = CRASH_EXIT if kind == EXIT else CRASH_STAY
                 initial[j], kinds[j] = 0.0, kind
     for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
         if j not in initial:
             initial[j], kinds[j] = weight, KEPT
-    final, info = map_targets(initial, rules=rules, day_equity=day_equity)
+    stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
+    final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages)
     n_orders = 0
     for j in sorted(final):
         weight, kind = final[j], kinds[j]
         pos = positions.setdefault(j, _Pos())
+        prev_target = pos.w_cur
         pos.w_cur = weight
         if kind == STAY and j in pending:  # 尚未成交的开仓指令：当期信号已不支持开仓 → 撤单
             pending.pop(j, None)
         resize = kind in (HOLD, KEPT) and j in book and abs(weight - book[j]) > rules.rebalance_deadband
+        label = None
         if kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
             prior = pending.get(j)
@@ -881,6 +964,12 @@ def _phase10_decision(
                 n_orders += 1
                 if label == EXIT_POOL:
                     counts["n_exit_pool"] += 1
+        if decision_trace is not None:  # 阶段十六只读追踪：这一刻这个合约的来龙去脉（不改任何数值）
+            score, sigma, base, raw_weight, raw_kind = raw.get(j, (None, None, None, None, None))
+            decision_trace.append((
+                i, dense.symbols[j], j in current, j in raw, score, sigma, base, state.get(j, 0.0), book.get(j, 0.0), prev_target,
+                raw_kind, raw_weight, filter_action.get(j), kind, weight, label, info["s_vol"], equity_dec, *stages[j],
+            ))
     return info["gross_after"], (
         i, info["s_vol"], info["vol_days"], info["sigma"], info["gross_before"], info["gross_after"], info["net_before"],
         info["net_after"], n_orders,
@@ -892,7 +981,8 @@ def run_backtest(
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
     flat_windows: Sequence[tuple[int, int]] = (), aux: AuxPanel | None = None,
     calibration_betas: Mapping[tuple[int, int], float] | None = None,
-    folds: Sequence[Any] | None = None,
+    folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
+    init_state: BacktestState | None = None, return_state: bool = False,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -906,6 +996,11 @@ def run_backtest(
         calibration_betas / folds: 阶段十四-G2 的 D1 校准斜率 ``{(折号, 决策 UTC 小时): beta}`` 与各折的测试窗口（``Fold`` 对象，
             只读 ``test_start`` / ``test_end``）；``rules.calibration`` 开启时按当前小时所在的测试折与该小时的 beta 乘到去均值分数上，
             缺省 beta = 1.0（等价 D0）。
+        decision_trace: 阶段十六只读追踪（缺省 None = 不记录、逐位不变）：给出一个列表时，阶段十映射下每个决策点、每个进入最终
+            目标的合约追加一行 :data:`DECISION_TRACE_SCHEMA`，结果放在 :attr:`BacktestResult.decision_trace`；不改任何交易。
+        init_state / return_state: 阶段十六的分块续跑（缺省 None / False = 从初始状态起、不导出，逐位不变）：给出 ``init_state``
+            （上一次 :func:`run_backtest` 在 ``return_state=True`` 下导出的 :class:`BacktestState`）时从那一份账户状态接着回放，
+            ``return_state`` 为真时把窗口末的账户状态放在 :attr:`BacktestResult.state`。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
@@ -937,8 +1032,8 @@ def run_backtest(
             return 1.0
         return float(fold_betas.get(k, {}).get(int(hour_of_day), 1.0))
     phases = None if phase_hours is None else frozenset(phase_hours)
-    positions: dict[int, _Pos] = {}
-    pending: dict[int, _Order] = {}
+    positions: dict[int, _Pos] = {} if init_state is None else {j: dataclasses.replace(pos) for j, pos in init_state.positions.items()}
+    pending: dict[int, _Order] = {} if init_state is None else dict(init_state.pending)
     rows: list[tuple] = []
     fill_rows: list[tuple] = []
     trace_rows: list[tuple] = []  # 阶段十映射开启时每个决策点一行
@@ -946,12 +1041,12 @@ def run_backtest(
     crash_rows: list[tuple] = []  # 阶段十三-A 崩盘防线开启时每一条被拦截的开仓 / 反手 / 撤销的做多指令一行
     filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
-    cash = rules.initial_equity
+    cash = rules.initial_equity if init_state is None else init_state.cash
     current: list[int] = []
     current_set: set[int] = set()
     pointer = 0
     max_target = max_mtm = 0.0
-    day_equity: list[float] = []  # 各 UTC 自然日 23:00 的权益（升序）：组合级波动缩放只读其中已闭合的日子
+    day_equity: list[float] = [] if init_state is None else list(init_state.day_equity)  # 各 UTC 自然日 23:00 的权益（升序）：组合级波动缩放只读其中已闭合的日子
 
     def book(pos: _Pos, j: int, kind: str, price: float, target_qty: float, rate: float, priced_by: str, weight: float, flows: list[float]) -> None:
         """以 ``price`` 把合约 ``j`` 的净持仓调到 ``target_qty``；成交名义 = 数量变动 × ``price``（计费口径）。"""
@@ -990,7 +1085,7 @@ def run_backtest(
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
                 gross, row = _phase10_decision(
                     positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
-                    filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour),
+                    filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour), decision_trace=decision_trace,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1081,7 +1176,7 @@ def run_backtest(
                 pos.stale += 1
             if pos.stale >= rules.stale_hours and (pos.qty != 0.0 or j in pending):
                 if pos.qty != 0.0:  # 按最后有效 close 强平并计 Taker 费用，留在真实账本里
-                    book(pos, j, "stale_close", pos.last_price, 0.0, cost.taker_one_way, "last_close", 0.0, flows)
+                    book(pos, j, STALE_CLOSE, pos.last_price, 0.0, cost.taker_one_way, "last_close", 0.0, flows)
                     counts["n_stale_closes"] += 1
                 pending.pop(j, None)  # 缺线超过 stale_hours 的未成交指令作废
                 pos.w_cur = 0.0
@@ -1152,7 +1247,52 @@ def run_backtest(
         trace=pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, orient="row") if rules.phase10 else None,
         funding_filter=funding_filter,
         crash_guard=crash_guard,
+        decision_trace=None if decision_trace is None else pl.DataFrame(decision_trace, schema=DECISION_TRACE_SCHEMA, orient="row"),
+        no_reversal=None if not rules.no_reversal else {
+            "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
+        },
+        state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity)),
     )
+
+
+def fill_quantities(fills: pl.DataFrame, *, initial: Mapping[str, float] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """逐合约还原一份成交明细（:data:`FILL_SCHEMA`，逐行按时间先后）里每一笔成交前后的持仓数量 ``(before, after)``，口径与
+    :func:`_apply_fill` 一致：数量直接取成交后的目标数量、不累加增量——全平（``kind`` 属于平仓类、目标名义为 0）之后精确归零，不留
+    浮点残渣（按增量累加会在平仓后留下 1e-17 量级的残渣，把下一笔开仓误判成反手）；其余成交 ``after = before + qty_delta``。
+    开仓类成交要求 ``before`` 恰为 0、平仓类成交要求 ``qty_delta = −before``（相对容差 1e-12），对不上即报错。阶段十六的换手归因用，只读。
+    ``initial``（阶段十六的分块回放）给出这份明细起点时各合约已有的数量，缺省 None = 全部从空仓起。"""
+    if fills.height == 0:
+        return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
+    before, after = np.zeros(fills.height), np.zeros(fills.height)
+    deltas = fills["qty_delta"].to_numpy().astype(float)
+    held: dict[str, float] = dict(initial or {})
+    for k, (symbol, kind, delta) in enumerate(zip(fills["symbol"].to_list(), fills["kind"].to_list(), deltas, strict=True)):
+        prior = held.get(symbol, 0.0)
+        after[k] = 0.0 if kind in EXIT_KINDS else prior + delta
+        before[k] = prior
+        if kind == OPEN and prior != 0.0:
+            raise ValueError(f"成交明细第 {k} 行（{symbol} {kind}）从空仓建仓却读到已有持仓：before={prior!r} delta={delta!r}")
+        if abs(after[k] - prior - delta) > 1e-12 * max(abs(prior), abs(delta)):
+            raise ValueError(f"成交明细第 {k} 行（{symbol} {kind}）与持仓数量对不上：before={prior!r} delta={delta!r} after={after[k]!r}")
+        held[symbol] = after[k]
+    return before, after
+
+
+def fill_realized_pnl(fills: pl.DataFrame, *, initial: Mapping[str, float] | None = None) -> np.ndarray:
+    """一份成交明细（:data:`FILL_SCHEMA`，逐行按时间先后）里每一笔成交了结的已实现价格损益：逐合约按 :func:`_apply_fill` 的
+    平均成本口径重放（与账本的 ``price_pnl`` 同一算式；合计等于 ``Σ price_pnl``）。阶段十六的换手归因用，只读。"""
+    if fills.height == 0:
+        return np.array([], dtype=np.float64)
+    out = np.zeros(fills.height, dtype=np.float64)
+    _, after = fill_quantities(fills, initial=initial)
+    start: dict[str, float] = dict(initial or {})
+    held: dict[str, _Pos] = {}
+    for k, (symbol, target, price) in enumerate(zip(fills["symbol"].to_list(), after, fills["price"].to_numpy(), strict=True)):
+        pos = held.setdefault(symbol, _Pos())
+        if symbol in start:  # 分块回放：这一块起点时已持有的数量，按回测器的口径需要平均成本才能算了结损益，这里只保证数量连续
+            pos.qty, pos.avg_cost = start.pop(symbol), float(price)
+        out[k] = _apply_fill(pos, float(price), float(target))
+    return out
 
 # --------------------------------------------------------------------------------------
 # 绩效、分年度、集中度与冲击日诊断
@@ -1373,6 +1513,8 @@ def evaluate(
         out["funding_filter"] = {
             "cap": result.funding_filter["cap"], "window_hours": result.funding_filter["window_hours"], **result.funding_filter["counts"],
         }
+    if result.no_reversal is not None:  # 阶段十六：不反手对照这一条账本里反手转平仓的次数（开关关闭时没有这个键）
+        out["no_reversal"] = dict(result.no_reversal)
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -1400,6 +1542,8 @@ def replay(
         )
         if result.crash_guard is not None:  # 阶段十三-A：每档的防线计数（开关关闭时没有这个键）
             out["levels"][tag]["crash_guard"] = result.crash_guard["counts"]
+        if result.no_reversal is not None:  # 阶段十六：不反手对照每档的转平仓次数（开关关闭时没有这个键）
+            out["levels"][tag]["no_reversal"] = dict(result.no_reversal)
         if tag == base_tag:
             out["ledger"] = result.ledger
             out["fills"] = result.fills
@@ -1642,6 +1786,6 @@ __all__ = [
     "decision_hour_of", "decide_target", "demean_scores", "evaluate", "filter_counterfactual", "filter_reconciliation", "fit_gross",
     "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",
     "map_targets",
-    "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
+    "BacktestState", "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
     "yearly_multiples", "zscore_scores",
 ]

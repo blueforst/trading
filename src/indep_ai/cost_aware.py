@@ -1,0 +1,946 @@
+"""【独立 AI 线 · 阶段十六 Step 2】交易成本感知训练（docs/PHASE16_COST_AWARE_SPEC.md 第 3 节；第一批 ``C0-seq / C1 / C2-gross / C2``）。
+
+在 ``M0`` 骨架（28 维 → 96 → 64，5 个头，9,637 参数）与 D0 规则上，把拟合段按 **20 个自然日** 切成时间块，按时间顺序逐块训练：
+
+* **监督项**（``Lpred``）：保留全部 4H 五头监督样本——一块内的样本作为一个整批算主任务 SmoothL1 + ``aux_weight`` × 各辅助头
+  （辅助头取块内有效标签的平均），与 :func:`src.indep_ai.models_mlp.fit_predict_mlp` 的损失逐项同一算式；
+* **交易项**：只用块内每个 UTC 00 主决策（当月币池 + 已持有 / 未成交的合约）按 D0 规则做一次**精确**回放
+  （:func:`src.indep_ai.backtester.run_backtest`，从上一块末的账户状态接着跑，账户状态跨块连续），得到实际的成交与逐小时账本：
+  ``G = (已实现 + 未实现价格损益 + 资金费) / E``、``F = Σ(0.0008 × 成交名义) / E``、``R = G − F``（``E`` 是当日 0 点决策前的权益）；
+* **反传**：精确回放不可导，梯度只经「决策驱动的成交数量」回传——每笔成交的目标权重对分数的导数用事前登记的光滑代理
+  （:func:`surrogate_slope`：开仓 / 反手门槛与持仓维持门槛的 sigmoid 门、同向调仓死区的 sigmoid 门）在当前分数处线性化
+  ``t(s) = t0 + c · (s − s0)``，所以当前分数处的可导账本与精确回放逐笔相同；退池、缺线强平等强制动作照常入账但截断决策梯度；
+  每块结束后账户状态原样（不带梯度）交给下一块，每轮从同一初始状态起，验证 / 测试段从不接触训练末状态；
+* **损失**：``g = G/0.01``、``f = F/0.01``、``z = g − f``（块内逐日平均）；``C0-seq = Lpred``、``C1 = Lpred + λ_f·f``、
+  ``C2-gross = Lpred − λ_g·g``、``C2 = Lpred − λ_f·f − λ_g·(g − f)``——四场共用同一套切块、初始化、优化器与早停，只差两个系数；
+  ``λ_f = 0`` 的 ``C2`` 与 ``C2-gross`` 在同一批数据、同一随机数下损失与梯度逐位相同；
+* 一块一次优化器步：``loss = Lpred(块) + λ_f·f − λ_g·g``，梯度裁剪后 AdamW 一步；早停仍只看验证段主任务 Huber 损失（与 C0 相同）。
+
+``torch`` 只在训练函数里惰性导入。全部常数来自 ``model.params.cost_aware``（缺省 None = 关闭，走阶段十五及以前的原代码路径）。
+"""
+
+from __future__ import annotations
+
+import bisect
+import math
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from . import backtester as bt
+from .dataset import FoldFit, forward_aux_labels, split_indices
+from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
+from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
+from .universe import DensePanel
+
+RETURN_SCALE = 0.01  # g / f 的分母：把日度损益率换算成「1%」为单位
+COST_VARIANTS: dict[
+    str, tuple[float, float]
+] = {  # 事前登记的四场：λ_f（费用项系数）、λ_g（税前盈亏项系数）
+    "c0_seq": (0.0, 0.0),
+    "c1_fee": (0.1, 0.0),
+    "c2_gross": (0.0, 0.1),
+    "c2_net": (0.1, 0.1),
+}
+
+
+@dataclass(frozen=True)
+class CostAwareParams:
+    """阶段十六交易成本感知训练的事前锁定常数（``model.params.cost_aware``；只配 ``model.kind: mlp_multitask``）。"""
+
+    chunk_days: int = 20
+    lambda_fee: float = 0.1  # λ_f
+    lambda_gross: float = 0.1  # λ_g
+    return_scale: float = RETURN_SCALE
+    surrogate_tau: float = (
+        0.0004  # 开仓 / 反手 / 持仓维持三道门槛 sigmoid 门的温度（分数单位）
+    )
+    surrogate_tau_deadband: float = 0.0075  # 同向调仓死区 sigmoid 门的温度（权重单位）
+
+    def __post_init__(self) -> None:
+        if self.chunk_days < 1:
+            raise ValueError("cost_aware.chunk_days 必须 >= 1")
+        if not (0.0 <= self.lambda_fee <= 1.0 and 0.0 <= self.lambda_gross <= 1.0):
+            raise ValueError("cost_aware.lambda_fee / lambda_gross 必须在 [0, 1] 内")
+        if (
+            self.return_scale <= 0.0
+            or self.surrogate_tau <= 0.0
+            or self.surrogate_tau_deadband <= 0.0
+        ):
+            raise ValueError(
+                "cost_aware.return_scale / surrogate_tau / surrogate_tau_deadband 必须 > 0"
+            )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.lambda_fee or self.lambda_gross)
+
+
+def _sigmoid(z: float) -> float:
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def _sigmoid_prime(z: float) -> float:
+    s = _sigmoid(z)
+    return s * (1.0 - s)
+
+
+def surrogate_slope(
+    state_weight: float,
+    w_base: float,
+    score: float,
+    rules: bt.TradingRules,
+    tau: float,
+    tau_deadband: float,
+) -> float:
+    """事前登记的光滑代理在当前分数 ``score``（去均值后）处的导数 ``dT/ds``（权重单位 / 分数单位）。
+
+    * 空仓：``T(s) = w_base · [σ((s − a)/τ) − σ((−s − a)/τ)]``（做多 / 做空两道开仓门之差）；
+    * 持多（``state_weight > 0``）：``p_exit = σ((x − s)/τ)``、``p_rev = σ((−s − a)/τ)``、``p_hold = 1 − p_exit − p_rev``，
+      ``T = p_hold · T_h − w_base · p_rev``，``T_h = w + (w_base − w) · σ((|w_base − w| − d)/τ_d)`` 不依赖分数；
+    * 持空：持多的镜像。
+    ``a`` = 开仓 / 反手门槛，``x`` = 持仓维持门槛，``d`` = 同向调仓死区。"""
+    a, x, d = rules.entry_thresh, rules.exit_thresh, rules.rebalance_deadband
+    if state_weight == 0.0:
+        return (w_base / tau) * (
+            _sigmoid_prime((score - a) / tau) + _sigmoid_prime((-score - a) / tau)
+        )
+    held = abs(state_weight)
+    resize = held + (w_base - held) * _sigmoid((abs(w_base - held) - d) / tau_deadband)
+    if state_weight > 0.0:
+        p_exit, p_rev = (
+            _sigmoid_prime((x - score) / tau),
+            _sigmoid_prime((-score - a) / tau),
+        )
+        return (p_exit + p_rev) / tau * resize + (w_base / tau) * p_rev
+    p_exit, p_rev = _sigmoid_prime((score + x) / tau), _sigmoid_prime((score - a) / tau)
+    return -(p_exit + p_rev) / tau * resize - (w_base / tau) * p_rev
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """一个时间块：拟合段里落在同一 ``chunk_days`` 天桶里的样本（在拟合下标里的位置，升序）、回放窗口的小时下标（含两端）。"""
+
+    positions: (
+        np.ndarray
+    )  # 这一块的拟合样本在拟合段里的位置 [m]（4H 决策时钟的全部样本）
+    decisions: np.ndarray  # 其中 UTC 00 主决策的样本位置 [k]（升序）
+    start: int
+    end: int
+
+
+def build_chunks(
+    hour_idx: np.ndarray, panel_start_day: int, chunk_days: int
+) -> list[Chunk]:
+    """把拟合段样本（给出它们的小时下标）按决策日期切成时间块：桶 = (自 1970-01-01 的天数) // chunk_days。
+    第一块从拟合段第一个样本的时点起，最后一块到最后一个主决策之后的第 23 小时止，中间按桶的首日 0 点切分，逐块首尾相接、
+    小时不重不漏；没有任何 UTC 00 主决策的桶并入前一块（只贡献监督样本）。"""
+    if hour_idx.size == 0:
+        return []
+    day = panel_start_day + hour_idx // 24
+    bucket = day // chunk_days
+    order = np.argsort(hour_idx, kind="stable")
+    groups = np.flatnonzero(np.diff(bucket[order])) + 1
+    parts = np.split(order, groups)
+    starts = [
+        24 * (int(bucket[part[0]]) * chunk_days - panel_start_day) for part in parts
+    ]
+    starts[0] = int(hour_idx[order[0]])
+    decision_hours = hour_idx[hour_idx % 24 == 0]
+    last_decision = (
+        int(decision_hours.max()) if decision_hours.size else int(hour_idx.max())
+    )
+    out: list[Chunk] = []
+    for number, part in enumerate(parts):
+        decisions = part[(hour_idx[part] % 24) == 0]
+        if decisions.size:
+            end = (
+                starts[number + 1] - 1
+                if number + 1 < len(parts)
+                else last_decision + 23
+            )
+            out.append(
+                Chunk(
+                    positions=np.sort(part),
+                    decisions=np.sort(decisions),
+                    start=starts[number],
+                    end=end,
+                )
+            )
+        elif out:
+            out[-1] = Chunk(
+                positions=np.sort(np.concatenate([out[-1].positions, part])),
+                decisions=out[-1].decisions,
+                start=out[-1].start,
+                end=out[-1].end,
+            )
+    return out
+
+
+def panel_start_day(dense: DensePanel) -> int:
+    """稠密面板第 0 小时所在的日期距 1970-01-01 的天数。"""
+    return dense.start.date().toordinal() - date(1970, 1, 1).toordinal()
+
+
+# --------------------------------------------------------------------------------------
+# 可导交易层：一块的精确回放 + 线性化的可导账本
+# --------------------------------------------------------------------------------------
+@dataclass
+class ChunkCost:
+    """一块的交易项：``g`` / ``f`` 是对模型参数可导的标量（torch float64；这一块没有任何成交时是 0），``exact`` 是精确回放的只读统计。"""
+
+    g: Any
+    f: Any
+    exact: dict[str, Any]
+
+
+_LAST_VALID: dict[
+    int, tuple[DensePanel, np.ndarray]
+] = {}  # 稠密面板对象（保活，避免 id 复用）→ 各 (合约, 小时) 之前（含）最后一根有效 K 线的下标（-1 = 还没有）
+
+
+def last_valid_index(dense: DensePanel) -> np.ndarray:
+    """``[合约, 小时] → 截至该小时（含）最后一根有效 1H K 线的下标``（int32；还没有有效 K 线为 -1）。整块面板算一次、按面板对象缓存。"""
+    hit = _LAST_VALID.get(id(dense))
+    if hit is None or hit[0] is not dense:
+        idx = np.where(
+            dense.valid, np.arange(dense.n_hours, dtype=np.int64)[None, :], -1
+        )
+        hit = (dense, np.maximum.accumulate(idx, axis=1).astype(np.int32))
+        if len(_LAST_VALID) > 3:
+            _LAST_VALID.clear()
+        _LAST_VALID[id(dense)] = hit
+    return hit[1]
+
+
+DECISION_KINDS: tuple[str, ...] = (bt.OPEN, bt.REVERSE, bt.EXIT, bt.RESIZE)
+
+
+def chunk_cost(
+    dense: DensePanel,
+    result: bt.BacktestResult,
+    trace: Any,
+    keys: Mapping[tuple[int, int], int],
+    scores: Any,
+    rules: bt.TradingRules,
+    params: CostAwareParams,
+    *,
+    entry_equity: float,
+    entry_unrealized: float,
+    carried: Mapping[int, float],
+) -> ChunkCost:
+    """一块的交易项（模块文档「交易项」与「反传」两段）。
+
+    ``result`` 是这一块带只读决策追踪的精确回放（:func:`src.indep_ai.backtester.run_backtest`，``return_state=True``）；
+    ``keys`` 是 ``{(小时下标, 合约下标): 行号}``（这一块主决策样本的顺序），``scores`` 是这些样本去均值后的分数（torch，可导）；
+    ``carried`` 是块起点时各合约的持仓数量（常量）。每笔成交后的数量在 ``[成交小时, 同一合约下一笔成交小时)`` 上不变，这一段的
+    逐日 ``1/E`` 归一价格损益与资金费是它的系数；手续费 = 费率 × 成交价 × |数量变化|，符号取精确回放的方向。当前分数处的可导账本
+    与精确回放逐笔相同（``identity_*``）。全部成交用一次向量化表达式合成，反传只是一次很小的图。"""
+    import torch
+
+    h0, h1 = dense.hour_index(result.start), dense.hour_index(result.end)
+    index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
+    ledger, fills = result.ledger, result.fills
+    before, after = bt.fill_quantities(
+        fills, initial={dense.symbols[j]: qty for j, qty in carried.items()}
+    )
+    n = int(fills.height)
+    hour = np.array(
+        [dense.hour_index(t) for t in fills["time"]], dtype=np.int64
+    ).reshape(n)
+    symbol = np.array([index_of[s] for s in fills["symbol"]], dtype=np.int64).reshape(n)
+    price, rate = (
+        fills["price"].to_numpy().astype(float).reshape(n),
+        fills["fee_rate"].to_numpy().astype(float).reshape(n),
+    )
+    at_open = (fills["priced_by"] == "open").to_numpy().reshape(n)
+    names, kinds = fills["symbol"].to_list(), fills["kind"].to_list()
+    held = {j: qty for j, qty in carried.items() if qty != 0.0}
+    involved = sorted({*symbol.tolist(), *held})
+    if not involved:  # 这一块既没有成交、也没有带进来的持仓：交易项恒为 0（留在分数的计算图上，梯度为 0）
+        zero = scores.sum() * 0.0
+        return ChunkCost(
+            g=zero,
+            f=zero,
+            exact={
+                "g": 0.0,
+                "f": 0.0,
+                "n_days": int(np.unique(np.arange(h0, h1 + 1) // 24).size),
+                "n_fills": 0,
+                "n_decision_fills": 0,
+                "slope_abs_sum": 0.0,
+                "identity_g": 0.0,
+                "identity_f": 0.0,
+            },
+        )
+    rows_of = {j: row for row, j in enumerate(involved)}
+    index = last_valid_index(dense)[np.asarray(involved, dtype=np.int64)]
+    prior_index = np.full((len(involved), h1 - h0 + 1), -1, dtype=np.int32)  # prior_index[:, i] = 截至第 i 小时之前（不含）最后一根有效 K 线
+    if h0 >= 1:  # 面板第一小时之前没有任何 K 线：那一个小时之前记 -1
+        prior_index[:, 0] = index[:, h0 - 1]
+        prior_index[:, 1:] = index[:, h0:h1]
+    else:
+        prior_index[:, 1:] = index[:, :h1]
+    prev = np.where(prior_index >= 0, dense.close[np.asarray(involved, dtype=np.int64)[:, None], np.maximum(prior_index, 0)], np.nan)  # 块起点之前也用整块面板的最后有效价
+    grid = np.asarray(involved, dtype=np.int64)[:, None]
+    cols = np.arange(h0, h1 + 1)[None, :]
+    valid = dense.valid[grid, cols]
+    opening = np.where(valid, dense.open[grid, cols], prev)
+    closing = np.where(valid, dense.close[grid, cols], prev)
+    # A_h（前收 → 开盘）与 B_h（开盘 → 收盘）：缺线小时两者都是 0；面板上第一根有效 K 线没有前收，A 记 0（没有任何持有段会用到它）
+    move_open = np.where(valid & np.isfinite(prev), opening - prev, 0.0)
+    move_close = np.where(valid, closing - opening, 0.0)
+    rates = dense.funding_rate[grid, cols]
+    fund = np.where(np.isfinite(rates), -closing * np.nan_to_num(rates), 0.0)
+    hours = np.arange(h0, h1 + 1)
+    day = hours // 24
+    equity = ledger["equity"].to_numpy()
+    day_equity = np.where(
+        24 * day - 1 >= h0, equity[np.maximum(24 * day - 1 - h0, 0)], entry_equity
+    )  # 当日 0 点决策前的权益
+    weight = 1.0 / day_equity
+    n_days = int(np.unique(day).size)
+    # 前缀和：C[:, i] = Σ_{h < i} weight_h × move_h（i = 0..n_w，前导 0）
+    cum_open, cum_close, cum_fund = (
+        np.concatenate(
+            [np.zeros((len(involved), 1)), np.cumsum(arr * weight[None, :], axis=1)],
+            axis=1,
+        )
+        for arr in (move_open, move_close, fund)
+    )
+    next_fill, previous_fill = (
+        np.full(n, h1 + 1, dtype=np.int64),
+        np.full(n, -1, dtype=np.int64),
+    )
+    first_fill: dict[int, int] = {}
+    for k in range(n - 1, -1, -1):
+        next_fill[k] = first_fill.get(int(symbol[k]), h1 + 1)
+        first_fill[int(symbol[k])] = int(hour[k])
+    last_fill: dict[int, int] = {}
+    for k in range(n):
+        previous_fill[k] = last_fill.get(int(symbol[k]), -1)
+        last_fill[int(symbol[k])] = k
+
+    def segment(
+        rows: np.ndarray, first: np.ndarray, stop: np.ndarray, entering: np.ndarray
+    ) -> np.ndarray:
+        """持有段 ``[first, stop)`` 的价格损益 + 资金费系数（逐日 1/E 归一）。``entering`` 为真的段在 ``first`` 小时的开盘建仓
+        （不吃前收 → 开盘那一段）；``stop <= h1`` 的段吃到下一笔成交所在小时的前收 → 开盘那一段。"""
+        a, b = first - h0, np.minimum(stop, h1 + 1) - h0
+        coef = (
+            cum_open[rows, b]
+            - cum_open[rows, a]
+            + cum_close[rows, b]
+            - cum_close[rows, a]
+            + cum_fund[rows, b]
+            - cum_fund[rows, a]
+        )
+        coef = coef - np.where(entering, move_open[rows, a] * weight[a], 0.0)
+        inside = stop <= h1
+        coef[inside] += (
+            move_open[rows[inside], stop[inside] - h0] * weight[stop[inside] - h0]
+        )
+        return coef
+
+    orders = trace.filter(pl.col("order").is_not_null()) if trace.height else trace
+    by_symbol: dict[str, tuple[list[int], list[int]]] = {}
+    for row, (name, stamp) in enumerate(
+        zip(orders["symbol"].to_list(), orders["hour_idx"].to_list(), strict=True)
+    ):
+        stamps, rows_ = by_symbol.setdefault(name, ([], []))
+        stamps.append(int(stamp))
+        rows_.append(row)
+    columns = {
+        name: orders[name].to_list()
+        for name in (
+            "score",
+            "w_base",
+            "state_weight",
+            "raw_weight",
+            "final_weight",
+            "s_vol",
+            "equity_dec",
+            "raw_kind",
+            "filter_action",
+            "has_score",
+        )
+    }
+    chosen, score_row, slope, s0, final, scale = [], [], [], [], [], []
+    for k in range(n):
+        if not at_open[k] or kinds[k] in (bt.EXIT_POOL, bt.STALE_CLOSE):
+            continue
+        stamps, rows_ = by_symbol.get(names[k], ([], []))
+        at = bisect.bisect_right(stamps, int(hour[k])) - 1
+        if (
+            at < 0 or columns["filter_action"][rows_[at]] is not None
+        ):  # 资金费过滤 / 崩盘防线的裁决：决策梯度截断
+            continue
+        row, key = rows_[at], (stamps[at], int(symbol[k]))
+        if (
+            key not in keys
+            or not columns["has_score"][row]
+            or columns["raw_kind"][row] not in DECISION_KINDS
+            or not math.isfinite(columns["w_base"][row])
+        ):
+            continue
+        base, state = float(columns["w_base"][row]), float(columns["state_weight"][row])
+        value = surrogate_slope(
+            state,
+            base,
+            float(columns["score"][row]),
+            rules,
+            params.surrogate_tau,
+            params.surrogate_tau_deadband,
+        )
+        raw_weight, target = (
+            float(columns["raw_weight"][row]),
+            float(columns["final_weight"][row]),
+        )
+        value *= (
+            target / raw_weight if raw_weight != 0.0 else float(columns["s_vol"][row])
+        )  # 账户级缩放（常量）
+        if (
+            columns["raw_kind"][row] == bt.RESIZE
+            and abs(state) > 0.0
+            and abs(base - abs(state)) <= rules.rebalance_deadband
+        ):
+            value = 0.0  # 状态机没有要求调仓（账户级缩放或盯市漂移出了死区）：目标权重不依赖分数
+        chosen.append(k)
+        score_row.append(keys[key])
+        slope.append(value)
+        s0.append(float(columns["score"][row]))
+        final.append(target)
+        scale.append(float(columns["equity_dec"][row]) / price[k])
+    q = torch.tensor(
+        after, dtype=torch.float64, device=scores.device
+    )  # 缺省：数量是常量（强制动作，或决策发生在更早的块里 → 梯度在块边界截断）
+    if chosen:
+        picked = torch.tensor(chosen, dtype=torch.long)
+        # Python float 列表不给 dtype 时 torch 按缺省建成 float32：数量必须全程 float64（与精确回放逐位对得上）
+        q = q.index_put(
+            (picked,),
+            (
+                torch.tensor(final, dtype=torch.float64, device=scores.device)
+                + torch.tensor(slope, dtype=torch.float64, device=scores.device)
+                * (
+                    scores[torch.tensor(score_row, dtype=torch.long)]
+                    - torch.tensor(s0, dtype=torch.float64, device=scores.device)
+                )
+            )
+            * torch.tensor(scale, dtype=torch.float64, device=scores.device),
+        )
+    rows = np.array([rows_of[int(j)] for j in symbol], dtype=np.int64).reshape(n)
+    coef_g = segment(rows, hour, next_fill, at_open)
+    has_previous = previous_fill >= 0
+    previous_q = torch.tensor(before, dtype=torch.float64, device=scores.device)
+    if has_previous.any():
+        previous_q = previous_q.index_put(
+            (torch.tensor(np.flatnonzero(has_previous)),),
+            q[torch.tensor(previous_fill[has_previous])],
+        )
+    sign = np.where(after > before, 1.0, np.where(after < before, -1.0, 0.0)).reshape(n)
+    coef_f = weight[hour - h0] * rate * price * sign
+    carried_symbols = [j for j in involved if j in held]
+    carried_coef, carried_qty = [], []
+    for j in carried_symbols:
+        value = segment(
+            np.array([rows_of[j]]),
+            np.array([h0]),
+            np.array([first_fill.get(j, h1 + 1)]),
+            np.array([False]),
+        )[0]
+        carried_coef.append(value)
+        carried_qty.append(held[j])
+    price_flow = ledger["price_pnl"].to_numpy() + ledger["funding_pnl"].to_numpy()
+    exact_g, unrealized, prior = (
+        float(np.sum(weight * price_flow)),
+        ledger["unrealized"].to_numpy(),
+        entry_unrealized,
+    )
+    for value in np.unique(day):  # 逐日的浮动变化（块首日用块起点前的浮动）
+        last_hour = int(np.flatnonzero(day == value)[-1])
+        exact_g += float(weight[last_hour] * (unrealized[last_hour] - prior))
+        prior = float(unrealized[last_hour])
+    exact_f = float(np.sum(weight * ledger["fees"].to_numpy()))
+    carried_term = (
+        torch.tensor(carried_coef, dtype=torch.float64, device=scores.device)
+        @ torch.tensor(carried_qty, dtype=torch.float64, device=scores.device)
+        if carried_coef
+        else 0.0
+    )
+    anchor = scores.sum() * 0.0  # 一块里只有强制成交时交易项也留在分数的计算图上（数值不变、梯度为 0）
+    g = (
+        (torch.tensor(coef_g, dtype=torch.float64, device=scores.device) @ q + carried_term)
+        / n_days
+        / params.return_scale
+        + anchor
+    )
+    f = (
+        torch.tensor(coef_f, dtype=torch.float64, device=scores.device)
+        @ (q - previous_q)
+        / n_days
+        / params.return_scale
+        + anchor
+    )
+    exact = {
+        "g": exact_g / n_days / params.return_scale,
+        "f": exact_f / n_days / params.return_scale,
+        "n_days": n_days,
+        "n_fills": n,
+        "n_decision_fills": len(chosen),
+        "slope_abs_sum": float(sum(abs(value) for value in slope)),
+        "identity_g": abs(float(g.detach()) - exact_g / n_days / params.return_scale),
+        "identity_f": abs(float(f.detach()) - exact_f / n_days / params.return_scale),
+    }
+    if not (
+        exact["identity_g"] <= 1e-8 and exact["identity_f"] <= 1e-8
+    ):  # NaN 同样拒绝
+        raise RuntimeError(
+            f"可导账本在当前分数处与精确回放对不上（G 差 {exact['identity_g']:.3e}，F 差 {exact['identity_f']:.3e}）"
+        )
+    return ChunkCost(g=g, f=f, exact=exact)
+
+
+# --------------------------------------------------------------------------------------
+# 分块训练：一块一次优化器步
+# --------------------------------------------------------------------------------------
+@dataclass
+class PreparedChunk:
+    """一块在训练里反复用到的东西（按折准备一次）：主决策样本的设备下标、去均值分组、回放用的预测数组与辅助头有效下标。"""
+
+    chunk: Chunk
+    index: Any  # 这一块全部拟合样本在拟合段里的位置（设备张量）
+    decisions: Any  # 其中主决策样本的位置（设备张量）
+    group: Any  # 主决策样本的去均值组号（同一决策时点同一组，设备张量）
+    counts: Any  # 每组样本数（设备张量）
+    hours: np.ndarray
+    symbols: np.ndarray
+    sigma: np.ndarray
+    keys: dict[tuple[int, int], int]
+    picks: Any
+    rows: int
+
+
+def prepare_chunks(
+    chunks: Sequence[Chunk],
+    table: Any,
+    fit: np.ndarray,
+    mask_fit: np.ndarray,
+    device: str,
+) -> list[PreparedChunk]:
+    import torch
+
+    out: list[PreparedChunk] = []
+    for chunk in chunks:
+        rows = fit[chunk.decisions]
+        hours, symbols = table.hour_idx[rows], table.symbol_idx[rows]
+        keys = {
+            (int(hour), int(symbol)): k
+            for k, (hour, symbol) in enumerate(zip(hours, symbols, strict=True))
+        }
+        if len(keys) != hours.size:
+            raise ValueError("同一决策时点上出现了重复的 (合约) 样本")
+        unique, group = np.unique(hours, return_inverse=True)
+        padded, counts = _aux_picks(
+            chunk.positions, mask_fit, int(chunk.positions.size)
+        )
+        out.append(
+            PreparedChunk(
+                chunk=chunk,
+                index=torch.from_numpy(chunk.positions).to(device),
+                decisions=torch.from_numpy(chunk.decisions).to(device),
+                group=torch.from_numpy(np.asarray(group, dtype=np.int64)).to(device),
+                counts=torch.from_numpy(
+                    np.bincount(group, minlength=unique.size).astype(np.float64)
+                ).to(device),
+                hours=hours.astype(np.int64),
+                symbols=symbols.astype(np.int64),
+                sigma=table.sigma_day[rows].astype(np.float64),
+                keys=keys,
+                picks=(torch.from_numpy(padded).to(device), counts),
+                rows=int(chunk.positions.size),
+            )
+        )
+    return out
+
+
+def _state_equity(
+    state: bt.BacktestState | None, rules: bt.TradingRules
+) -> tuple[float, float, dict[int, float]]:
+    """块起点前的权益、浮动与各合约数量（初始状态：现金 = 初始净值、空仓）。"""
+    if state is None:
+        return float(rules.initial_equity), 0.0, {}
+    carried = {j: pos.qty for j, pos in state.positions.items() if pos.qty != 0.0}
+    unrealized = math.fsum(
+        pos.qty * (pos.last_price - pos.avg_cost)
+        for pos in state.positions.values()
+        if pos.qty != 0.0
+    )
+    return float(state.cash + unrealized), float(unrealized), carried
+
+
+def fit_predict_cost_aware(
+    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False
+) -> FoldFit:
+    """在一折上按时间块训练 ``M0`` 骨架的多任务 MLP 并预测测试段（模块文档；数据准备、初始化、优化器、早停与
+    :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。"""
+    import torch
+    import torch.nn.functional as F
+
+    from . import models_mlp as mlp
+
+    ca = params.cost_aware
+    if ca is None:
+        raise ValueError(
+            "fit_predict_cost_aware 只在 model.params.cost_aware 声明时调用"
+        )
+    rules, spec = params.rules, params.model_params
+    if params.model_kind != mlp.MLP_MULTITASK:
+        raise ValueError(
+            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架），得到 {params.model_kind!r}"
+        )
+    if (
+        rules.calibration is not None
+        or rules.crash_guard is not None
+        or rules.no_reversal
+        or rules.decision_hours != 24
+        or rules.signal_mode != bt.CS_DEMEAN
+    ):
+        raise ValueError(
+            "交易成本感知训练只在 D0 规则上定义（无 D1 校准、无崩盘防线、不反手关闭、每日 UTC 00 决策、cs_demean）"
+        )
+    started = time.perf_counter()
+    table = world.table
+    fit, val, test = split_indices(table, world.codes, fold)
+    target = table.y_fit
+    aux_labels = forward_aux_labels(
+        world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours
+    )
+    aux_targets = {name: aux_labels[name] for name in AUX_NAMES}
+    tab = np.asarray(table.tab)
+    if tab.ndim != 2 or tab.shape[0] != np.asarray(target).shape[0]:
+        raise ValueError(
+            f"表格特征必须是 [n, d] 且与主任务标签同行，得到 {tab.shape} 与 {np.asarray(target).shape}"
+        )
+    in_features = int(tab.shape[1])
+    names = (
+        list(params.table_feature_names)
+        if getattr(params, "table_feature_names", None) is not None
+        else None
+    )
+    if names is not None and len(names) != in_features:
+        raise ValueError(
+            f"feature_names 有 {len(names)} 个名字，与表格特征的 {in_features} 列对不上"
+        )
+    device = pick_device(spec.device)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+
+    scaler = mlp.TableScaler.fit(
+        tab, fit, params.window.table_clip, zero_unestimatable=True
+    )  # 折内只用拟合段估计填补与标准化
+    all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
+    rows = np.concatenate([fit, val, test])
+    x_all = scaler.transform(tab[rows]).astype(np.float32)
+    main_raw, mu_main, std_main = _scale_target(
+        target, fit, (mlp.MAIN_CLIP_FLOOR, mlp.MAIN_CLIP_CEIL)
+    )
+    main_norm = (main_raw[rows] - mu_main) / (std_main + 1e-8)
+    n_fit, n_val = int(fit.size), int(val.size)
+    y_main = torch.from_numpy(
+        np.where(np.isfinite(main_norm), main_norm, 0.0).astype(np.float32)
+    )
+    matrix = np.full((rows.size, len(AUX_NAMES)), np.nan, dtype=np.float64)
+    aux_stats: dict[str, dict[str, float]] = {}
+    for h, name in enumerate(AUX_NAMES):
+        clipped, mu, std = _scale_target(aux_targets[name], fit, mlp.AUX_CLIPS[name])
+        matrix[:, h] = (clipped[rows] - mu) / (std + 1e-8)
+        aux_stats[name] = {"mu": mu, "std": std}
+    y_aux = torch.from_numpy(np.nan_to_num(matrix, nan=0.0).astype(np.float32))
+    x = torch.from_numpy(np.ascontiguousarray(x_all))
+    x_fit, x_val, x_test = (
+        x[:n_fit].to(device),
+        x[n_fit : n_fit + n_val].to(device),
+        x[n_fit + n_val :].to(device),
+    )
+    y_fit_main, y_val_main = y_main[:n_fit].to(device), y_main[n_fit : n_fit + n_val]
+    y_fit_aux = y_aux[:n_fit].to(device)
+    mask_fit = np.isfinite(matrix)
+    if curves:
+        y_fit_np, y_val_np = (
+            y_main[:n_fit].numpy(),
+            y_main[n_fit : n_fit + n_val].numpy(),
+        )
+        aux_fit, aux_val = (
+            (y_aux[:n_fit].numpy(), mask_fit[:n_fit]),
+            (y_aux[n_fit : n_fit + n_val].numpy(), mask_fit[n_fit : n_fit + n_val]),
+        )
+    model = mlp.build_mlp(mlp.MLP_MULTITASK, spec, in_features=in_features).to(device)
+    n_params = mlp.trainable_params(model)
+    if n_params != mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec):
+        raise RuntimeError(
+            f"mlp_multitask 的实际参数量 {n_params} 与闭式 {mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec)} 不一致"
+        )
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=spec.lr, weight_decay=spec.weight_decay
+    )
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    dense, pools, cost = (
+        world.dense,
+        dict(world.universe.pools),
+        params.cost.levels[params.cost.base_tag],
+    )
+    chunks = prepare_chunks(
+        build_chunks(table.hour_idx[fit], panel_start_day(dense), ca.chunk_days),
+        table,
+        fit,
+        mask_fit[:n_fit],
+        device,
+    )
+    seal = (
+        dense.hour_index(world.folds[fold].val_start)
+        if hasattr(world.folds[fold], "val_start")
+        else (
+            int(table.hour_idx[np.concatenate([val, test])].min())
+            if val.size + test.size
+            else dense.n_hours
+        )
+    )
+    if (
+        chunks and chunks[-1].chunk.end >= seal
+    ):  # 封存断言：时间块的回放只读拟合段的小时
+        raise ValueError(
+            f"时间块回放读到了验证 / 测试段的小时（最后一块到 {chunks[-1].chunk.end}，验证段从 {seal} 起）"
+        )
+    n_aux = len(AUX_NAMES)
+    history: list[dict[str, Any]] = []
+    best_loss, best_epoch, best_state, stale, best_cost = float("inf"), 0, None, 0, None
+    identity_max = 0.0
+
+    def loss_of(
+        out: "torch.Tensor", index: "torch.Tensor", picks: tuple
+    ) -> "torch.Tensor":
+        """一块的监督项：与 :func:`src.indep_ai.models_mlp.fit_predict_mlp` 的 ``loss_of`` 同一算式（整块作一个批）。"""
+        total = F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta)
+        padded, counts = picks
+        yb_aux, used = None, False
+        for h in range(n_aux):
+            count = int(counts[0, h])
+            if count:
+                if not used:
+                    yb_aux, used = y_fit_aux[index], True
+                total = total + spec.aux_weight * F.smooth_l1_loss(
+                    out[padded[0, h, :count], h + 1],
+                    yb_aux[padded[0, h, :count], h],
+                    beta=spec.smooth_l1_beta,
+                )
+        return total
+
+    for epoch in range(1, spec.max_epochs + 1):
+        clock = time.perf_counter()
+        state: bt.BacktestState | None = (
+            None  # 每轮从同一初始状态起；训练末状态从不交给验证 / 测试
+        )
+        sums = {
+            "lpred": 0.0,
+            "g": 0.0,
+            "f": 0.0,
+            "n_fills": 0,
+            "n_decision_fills": 0,
+            "slope": 0.0,
+            "days": 0.0,
+            "rows": 0.0,
+        }
+        for item in chunks:
+            model.train()
+            index = item.index
+            out = model(x_fit[index])
+            loss = loss_of(out, index, item.picks)
+            sums["lpred"] += float(loss.detach()) * item.rows
+            sums["rows"] += item.rows
+            if ca.enabled:
+                model.eval()  # 交易项的预测不经过 Dropout：不消耗随机数，四场的随机数流逐位相同
+                raw = model(x_fit[item.decisions])[:, 0].double() * std_main + mu_main
+                means = (
+                    torch.zeros(
+                        int(item.counts.numel()), dtype=torch.float64, device=device
+                    ).index_add_(0, item.group, raw)
+                    / item.counts
+                )
+                entry_equity, entry_unrealized, carried = _state_equity(state, rules)
+                trace: list[tuple] = []
+                result = bt.run_backtest(
+                    dense,
+                    pools,
+                    bt.Predictions(
+                        item.hours, item.symbols, raw.detach().cpu().numpy(), item.sigma
+                    ),
+                    rules,
+                    cost,
+                    start=dense.time_of(item.chunk.start),
+                    end=dense.time_of(item.chunk.end),
+                    init_state=state,
+                    return_state=True,
+                    decision_trace=trace,
+                )
+                terms = chunk_cost(
+                    dense,
+                    result,
+                    result.decision_trace,
+                    item.keys,
+                    raw - means[item.group],
+                    rules,
+                    ca,
+                    entry_equity=entry_equity,
+                    entry_unrealized=entry_unrealized,
+                    carried=carried,
+                )
+                loss = loss + ca.lambda_fee * terms.f - ca.lambda_gross * terms.g
+                state = result.state
+                exact = terms.exact
+                sums["g"] += exact["g"] * exact["n_days"]
+                sums["f"] += exact["f"] * exact["n_days"]
+                sums["days"] += exact["n_days"]
+                sums["n_fills"] += exact["n_fills"]
+                sums["n_decision_fills"] += exact["n_decision_fills"]
+                sums["slope"] += exact["slope_abs_sum"]
+                identity_max = max(
+                    identity_max, exact["identity_g"], exact["identity_f"]
+                )
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), spec.grad_clip)
+            optimizer.step()
+        val_out = _predict(model, x_val, device)
+        val_loss = huber_loss(val_out[:, 0], y_val_main.numpy(), spec.smooth_l1_beta)
+        entry: dict[str, Any] = {
+            "epoch": epoch,
+            "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
+            "val_loss": val_loss,
+        }
+        if ca.enabled:
+            entry["cost"] = {
+                "g": sums["g"] / sums["days"],
+                "f": sums["f"] / sums["days"],
+                "n_fills": int(sums["n_fills"]),
+                "n_decision_fills": int(sums["n_decision_fills"]),
+                "slope_abs_sum": sums["slope"],
+                "lpred": sums["lpred"] / max(int(sums["rows"]), 1),
+            }
+        if curves:
+            entry["fit"] = _segment_curve(
+                _predict(model, x_fit, device),
+                y_fit_np,
+                aux_fit[0],
+                aux_fit[1],
+                int(np.isfinite(main_norm[:n_fit]).sum()),
+                spec,
+                mlp.MLP_MULTITASK,
+            )
+            entry["val"] = _segment_curve(
+                val_out,
+                y_val_np,
+                aux_val[0],
+                aux_val[1],
+                int(np.isfinite(main_norm[n_fit : n_fit + n_val]).sum()),
+                spec,
+                mlp.MLP_MULTITASK,
+            )
+        entry["seconds"] = time.perf_counter() - clock
+        history.append(entry)
+        if val_loss < best_loss:  # NaN 永远不会更小
+            best_loss, best_epoch, stale, best_cost = (
+                val_loss,
+                epoch,
+                0,
+                entry.get("cost"),
+            )
+            best_state = {
+                name: tensor.detach().clone()
+                for name, tensor in model.state_dict().items()
+            }
+        else:
+            stale += 1
+            if stale >= spec.patience:
+                break
+    if best_state is None:  # 验证损失全程 NaN：保留末轮权重并如实记录
+        best_state = {
+            name: tensor.detach().clone() for name, tensor in model.state_dict().items()
+        }
+    model.load_state_dict(best_state)
+    pred_test = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+    info: dict[str, Any] = {
+        **device_info(device),
+        "model": params.model_kind,
+        "n_params": n_params,
+        "n_features": in_features,
+        "best_epoch": best_epoch,
+        "n_epochs": len(history),
+        "val_loss": None if best_loss == float("inf") else best_loss,
+        "history": history,
+        "n_fit": n_fit,
+        "n_val": n_val,
+        "n_test": int(test.size),
+        "seed": seed,
+        "seconds": time.perf_counter() - started,
+        "peak_rss_mb": peak_rss_mb(),
+        "peak_gpu_mb": (torch.cuda.max_memory_allocated() // 2**20)
+        if device == "cuda"
+        else None,
+        "target_stats": {"main": {"mu": mu_main, "std": std_main}, **aux_stats},
+        "all_nan_columns": all_nan,
+        "all_nan_feature_names": None
+        if names is None
+        else [names[column] for column in all_nan],
+        "feature_names": names,
+        "resident_mb": (x_fit.nbytes + y_fit_main.nbytes + y_fit_aux.nbytes) / 2**20,
+        "cost_aware": {
+            "lambda_fee": ca.lambda_fee,
+            "lambda_gross": ca.lambda_gross,
+            "chunk_days": ca.chunk_days,
+            "return_scale": ca.return_scale,
+            "surrogate_tau": ca.surrogate_tau,
+            "surrogate_tau_deadband": ca.surrogate_tau_deadband,
+            "n_chunks": len(chunks),
+            "n_decision_rows": int(sum(item.hours.size for item in chunks)),
+            "identity_max": identity_max,
+            "best": best_cost,
+            "last": history[-1].get("cost") if history else None,
+        },
+    }
+    if curves:
+        info["curve_best"] = (
+            None
+            if not history or not 1 <= best_epoch <= len(history)
+            else {"epoch": best_epoch, **history[best_epoch - 1]}
+        )
+    return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
+
+
+__all__ = [
+    "COST_VARIANTS",
+    "DECISION_KINDS",
+    "RETURN_SCALE",
+    "Chunk",
+    "ChunkCost",
+    "CostAwareParams",
+    "PreparedChunk",
+    "build_chunks",
+    "chunk_cost",
+    "fit_predict_cost_aware",
+    "panel_start_day",
+    "prepare_chunks",
+    "surrogate_slope",
+]

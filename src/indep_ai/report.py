@@ -309,7 +309,56 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     ))
     sections.extend(_phase11_sections(summary, unit, count))
     sections.extend(_phase15_sections(summary))
+    sections.extend(_phase16_sections(summary))
     return tuple(sections)
+
+
+def _phase16_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段十六的小节（汇总里没有对应键时不出）：不反手对照的登记——各账本里反手转平仓的成交笔数（基准成本档）。"""
+    block = summary.get("no_reversal")
+    sections: list[Section] = []
+    if block:
+        base, runs = summary["cost"]["base_tag"], summary["runs"]
+        rows = []
+        for unit in (str(that) for that in summary["seeds"]):
+            level = runs[unit]["levels"].get(base) or {}
+            rows.append((unit, str(int((level.get("no_reversal") or {}).get("n_exit_flip", 0))), str(int((level.get("counts") or {}).get("n_fills", 0)))))
+        sections.append(Section(
+            "不反手对照（阶段十六；基准成本档）",
+            ("重复单元", "反手转平仓（exit_flip）的成交笔数", "全部成交笔数"), tuple(rows),
+            note=block["rule"] + "；纯规则对照：预测与其余交易规则不变，只改状态机的两个反手分支。",
+        ))
+    return sections + _phase16_cost_sections(summary)
+
+
+def _phase16_cost_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段十六 Step 2 的小节（汇总里没有逐折登记时不出）：交易成本感知训练在最佳轮上的交易项（只描述，不进任何计分）。"""
+    base_runs, rows = summary["runs"], []
+    config = summary.get("model", {}).get("cost_aware")
+    for unit, run in base_runs.items():
+        training = run.get("training") or {}
+        pools = [(unit, training.get("folds") or []), *((f"{unit}·{member}", folds) for member, folds in (training.get("members") or {}).items())]
+        for label, folds in pools:
+            for fold in folds:
+                cost = fold.get("cost_aware")
+                if not cost:
+                    continue
+                best = cost.get("best") or {}
+                rows.append((
+                    label, str(fold["fold"]), str(cost["n_chunks"]), str(cost["n_decision_rows"]), f"{cost['identity_max']:.1e}",
+                    f"{best.get('g', float('nan')):.3f}", f"{best.get('f', float('nan')):.3f}", str(best.get("n_decision_fills", "-")), f"{best.get('slope_abs_sum', float('nan')):.1f}",
+                ))
+    if not rows or not config:
+        return []
+    return [Section(
+        "交易成本感知训练（阶段十六 Step 2；拟合段时间块回放，只描述）",
+        ("重复单元（集成组另列各成员）", "折", "时间块数", "主决策样本数", "可导账本恒等式误差上限", "最佳轮 g = G/0.01", "最佳轮 f = F/0.01", "其中决策驱动的成交笔数", "代理斜率绝对值之和"), tuple(rows),
+        note=(
+            f"每 {config['chunk_days']} 个自然日一块、按时间顺序逐块一步；λ_f = {config['lambda_fee']:g}、λ_g = {config['lambda_gross']:g}，"
+            f"代理温度 τ = {config['surrogate_tau']:g} / τ_d = {config['surrogate_tau_deadband']:g}。g / f 是拟合段回放的逐日平均损益率（初始净值单位）"
+            "除以 0.01，只描述训练目标，不是样本外绩效；样本外绩效只来自原逐小时回测器的独立重放。"
+        ),
+    )]
 
 
 def _phase15_sections(summary: dict[str, Any]) -> list[Section]:
