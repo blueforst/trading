@@ -1,0 +1,83 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十五-A 纯规则新支柱 CS_BASIS：R15_B1（纯截面资金费）
+# 规格书：docs/PHASE15A_CS_BASIS_SPEC.md；任务书：docs/TASK_BRIEF_PHASE15.md Step 1。全部常数是规格书事前锁定的值，本文件不做任何调参。
+#
+# 得分 = z_fund（单时间戳 Top-20 池内对 f_fund = −Σ 资金费率[t−72h, t−1h] 做 Winsorize [5%, 95%] 后的截面 Z-score）；
+# 24H 调仓（每天 00:00 UTC），另报 6 个 UTC 小时相位。面板只读 outputs/p13a_dev_panels/（2020-01-01 ~ 2026-05-31 23:00 UTC，
+# 开发与内部验证池），data.sealed_from 让数据入口断言 max(timestamp) < 2026-06-01（AGENTS.md 第 6 节）。
+#
+# 口径说明（工程侧确定，请研发团队确认）：signals.basis_min_valid_bars = 16 —— 规格书里基差窗口是 24 小时却写「有效小时 < 48 记 NaN」，
+# 按字面恒为 NaN；这里按等比例（24 × 2/3）落地。R15_B1 不用基差因子，该常数对本场无影响。
+#
+# 运行（正式实验只跑一次）：
+# uv run python scripts/run_phase15_basis_ls.py --config configs/basis_ls/r15_b1_funding_cs.yaml
+# ==============================================================================
+
+run:
+  name: r15_b1_funding_cs
+  output_dir: outputs            # 信号表、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/basis_ls   # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读开发验证面板，零新下载
+  panel_dir: outputs/p13a_dev_panels/panel
+  aux_panel_dir: outputs/p13a_dev_panels/aux_panel
+  start: "2020-01-01"            # 面板读取起点：给 180 天上市门槛与 30 天 ADV 预热留足空间，不计入绩效
+  end: "2026-05-31 23:00:00"     # 开发与内部验证池的右端（含）
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"  # 封存盲测集的起点；数据入口断言面板与扩展面板的 max(timestamp) 都早于它
+
+window:                          # 绩效计分窗：与 AI 线 21 折开发验证窗严格同窗（1,918 天）
+  score_start: "2021-03-01 00:00:00"
+  score_end: "2026-05-31 23:00:00"
+
+universe:                        # 月度成熟 Top-20 永续池（与 P13_BASE 的 universe 段逐项相同；每月初只用月初之前的历史）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+signals:                         # 规格书第 3 节
+  factors: [funding]             # 纯截面资金费
+  weights: [1.0]
+  funding_window_bars: 72        # f_fund = −Σ 资金费率[t − 72h, t − 1h]
+  basis_window_bars: 24          # f_basis = −mean 溢价[t − 24h, t − 1h]（本场不参与打分）
+  basis_min_valid_bars: 16       # 口径说明：24 × 2/3（见文件头）
+  winsor: [0.05, 0.95]           # 单时间戳截面 Winsorize 分位
+  min_members: 6                 # 有效得分合约不足 6 个的时点跳过新开仓
+  vol_window_bars: 480           # 20 日已实现日波动（1H 对数收益样本标准差 × sqrt(24)）
+  std_floor: 1.0e-8              # 截面样本标准差不超过它视为退化截面
+  signal_clock_hours: 4          # 信号表铺在 4H 时钟上（24H 调仓的 6 个小时相位各取一个）
+
+trading:                         # 规格书第 4 节
+  entry_z: 0.85                  # 开仓 / 反手门槛：score >= +0.85 做多、<= −0.85 做空
+  exit_z: 0.20                   # 维持门槛：多仓 score >= +0.20 维持、空仓 score <= −0.20 维持
+  rebalance_deadband: 0.03       # 调仓防抖死区（按真实盯市权重）
+  target_vol_ann: 0.12           # 单币波动率定仓：目标波动 12%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15        # 单币上限
+  max_gross_leverage: 1.00       # 总杠杆上限
+  net_exposure_cap: 0.15         # 市场中性：|Σ 多 − Σ 空| <= 0.15（超限只等比缩重侧）
+  sigma_min: 0.01                # 20 日已实现日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  rebalance_hours: 24            # 24H 调仓（UTC 00）；6 个 UTC 小时相位照常重放
+  portfolio_vol_target_ann: 0.12 # 组合级因果波动率缩放目标
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.12 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书第 4 节）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子

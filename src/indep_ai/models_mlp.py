@@ -1,9 +1,11 @@
 """【独立 AI 线 · G2-S / G2-P】轻量单任务 / 多任务 MLP（docs/PHASE14_G2_SPEC.md 第 4 节）。
 
-两组模型共用同一副紧凑共享主干（``28 → 96 → 64``，约 9.5k 参数）：
+两组模型共用同一副紧凑共享主干（阶段十四登记的结构是 ``28 → 96 → 64``，G2-P 9,637 个参数；阶段十五-B 起输入宽度与两个隐藏层
+宽度都取自配置，缺省值与阶段十四逐位相同）：
 
-* ``Linear(28, 96) → LayerNorm(96) → GELU → Dropout(0.20)``
-* ``Linear(96, 64) → LayerNorm(64) → GELU → Dropout(0.20)``
+* ``Linear(d, hidden1) → LayerNorm(hidden1) → GELU → Dropout(0.20)``（``d`` 是表格特征的真实列数：28 维，或带扩展特征的 34 维等；
+  绝不为适配别的宽度静默截列，参数量另与实际可训练张量元素总数核对）
+* ``Linear(hidden1, hidden2) → LayerNorm(hidden2) → GELU → Dropout(0.20)``
 
 输出头：
 
@@ -22,12 +24,21 @@
   ``SmoothL1Loss(beta=1.0)``（折内标准化尺度下等价 Huber）、批量 256、最多 30 轮、按验证段**主任务** Huber 损失早停
   （耐心 6 轮），恢复验证主任务最优权重。
 
+阶段十五-B（docs/PHASE15B_MLP_SCALE_AND_5M_SPEC.md 1.2）
+--------------------------------------------------------
+* ``curves=True`` 时每轮结束另记**同口径训练曲线**：同一轮权重、``eval()`` 模式（Dropout 关闭）下拟合段与验证段的主任务
+  SmoothL1（另存各辅助头损失、总损失与有效样本数），用的是训练与早停的同一份 float32 目标，验证段主任务损失与早停量逐位相同；
+  曲线只读、不消耗随机数，开或关预测逐位相同；
+* 单折的特征与目标张量整块常驻设备、小批量只在设备侧按索引切片（逐批送进网络的取值与逐批 CPU → GPU 搬运逐位相同，
+  Dropout 随机数的消耗次序也不变，所以同种子的预测逐位不变）。
+
 ``torch`` 只在本模块的训练函数里惰性导入：没装 ``indep_ai`` extra 时导入本模块与 :func:`param_count` 照常可用。
 """
 from __future__ import annotations
 
 import os
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -177,9 +188,59 @@ def _scale_target(raw: np.ndarray, fit: np.ndarray, clip: tuple[float, float]) -
     return clipped, mu, float(std if std > 0.0 else 1.0)
 
 
+def _segment_curve(
+    out: np.ndarray, target_main: np.ndarray, target_aux: np.ndarray | None, valid_aux: np.ndarray | None, n_main_finite: int,
+    params: MlpParams, kind: str,
+) -> dict[str, Any]:
+    """同一轮权重、``eval()`` 模式（Dropout 关闭）下一段样本的损失（阶段十五-B 规格书 1.2 的同口径训练曲线）。
+
+    ``out`` 是 :func:`_predict` 在这一轮权重上的输出。主任务与各辅助头都是折内标准化尺度上的 SmoothL1（``beta = smooth_l1_beta``），
+    用的是训练送进网络、早停也盯着的**同一份 float32 目标**：验证段的主任务损失与早停量逐位相同，拟合段的主任务损失是同一个函数在
+    拟合段上的取值；辅助头只看标签有效的样本；总损失与训练同一合成式（主任务 + ``aux_weight`` × 各辅助头，某头在本段没有任何有效
+    标签时不计入）。``n_main`` / ``n_main_finite`` / ``n_aux`` 是有效样本数。
+    """
+    main = out.reshape(-1) if kind == MLP_SINGLE else out[:, 0]
+    curve: dict[str, Any] = {"main_loss": float(huber_loss(main, target_main, params.smooth_l1_beta)), "n_main": int(target_main.size)}
+    curve["n_main_finite"] = int(n_main_finite)
+    total = curve["main_loss"]
+    if kind == MLP_MULTITASK and target_aux is not None and valid_aux is not None:
+        losses: dict[str, float | None] = {}
+        counts: dict[str, int] = {}
+        for h, name in enumerate(AUX_NAMES):
+            valid = valid_aux[:, h]
+            counts[name] = int(valid.sum())
+            losses[name] = None
+            if valid.any():
+                losses[name] = float(huber_loss(out[valid, h + 1], target_aux[valid, h], params.smooth_l1_beta))
+                total += params.aux_weight * losses[name]
+        curve["aux_losses"], curve["n_aux"] = losses, counts
+    curve["total_loss"] = total
+    return curve
+
+
+def _aux_picks(order: np.ndarray, mask: np.ndarray, batch: int) -> tuple[np.ndarray, np.ndarray]:
+    """整轮每个批、每个辅助头上「有效标签」的批内下标（numpy，之后整块送设备一次）。
+
+    ``counts[b, h]`` 是第 ``b`` 批第 ``h`` 个辅助头的有效标签个数，``padded[b, h, :counts[b, h]]`` 是它们在批内的升序下标
+    （其余位置补 0，不参与计算）。旧实现每步在设备上做 ``mask.any()`` 与布尔取数，各是一次强制同步；这里在 CPU 上按同一份
+    打乱次序一次算完，每步只在设备侧切片，取到的样本与旧实现逐个相同。
+    """
+    n_batches = (order.size + batch - 1) // batch
+    counts = np.zeros((n_batches, mask.shape[1]), dtype=np.int64)
+    padded = np.zeros((n_batches, mask.shape[1], min(batch, order.size) if order.size else 0), dtype=np.int64)
+    for b in range(n_batches):
+        rows_b = order[b * batch:(b + 1) * batch]
+        for h in range(mask.shape[1]):
+            picked = np.flatnonzero(mask[rows_b, h])
+            counts[b, h] = picked.size
+            padded[b, h, :picked.size] = picked
+    return padded, counts
+
+
 def fit_predict_mlp(
     tab: np.ndarray, main_target: np.ndarray, aux_targets: dict[str, np.ndarray] | None, fit: np.ndarray, val: np.ndarray,
     test: np.ndarray, params: MlpParams, kind: str, seed: int, *, label_clip: float, table_clip: float,
+    feature_names: Sequence[str] | None = None, curves: bool = False,
 ) -> FoldFit:
     """在一折上训练 G2-S / G2-P 并预测测试段。
 
@@ -199,6 +260,13 @@ def fit_predict_mlp(
         raise ValueError(f"多任务 MLP 需要全部 {len(AUX_NAMES)} 个辅助标签 {AUX_NAMES}")
 
     started = time.perf_counter()
+    tab = np.asarray(tab)
+    if tab.ndim != 2 or tab.shape[1] < 1 or tab.shape[0] != np.asarray(main_target).shape[0]:
+        raise ValueError(f"表格特征必须是 [n, d]（d >= 1）且与主任务标签同行，得到 {tab.shape} 与 {np.asarray(main_target).shape}")
+    in_features = int(tab.shape[1])  # 阶段十五-B：输入宽度取自真实特征列数（28 维缺省行为不变，绝不静默截列）
+    names = list(feature_names) if feature_names is not None else None
+    if names is not None and len(names) != in_features:
+        raise ValueError(f"feature_names 有 {len(names)} 个名字，与表格特征的 {in_features} 列对不上")
     device = pick_device(params.device)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -210,7 +278,9 @@ def fit_predict_mlp(
     torch.backends.cuda.matmul.allow_tf32 = False
     rng = np.random.default_rng(seed)
 
-    scaler = TableScaler.fit(tab, fit, table_clip)
+    # 折内仅用拟合段估计中位数填补与标准化统计量；拟合段整列缺失的列估计不出统计量，对全部行固定填 0.0（规格书 2）
+    scaler = TableScaler.fit(tab, fit, table_clip, zero_unestimatable=True)
+    all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
     rows = np.concatenate([fit, val, test])
     x_all = scaler.transform(tab[rows]).astype(np.float32)  # 只变换本次用到的行；统计量只来自拟合段
 
@@ -220,6 +290,7 @@ def fit_predict_mlp(
     y_main = torch.from_numpy(np.where(np.isfinite(main_norm), main_norm, 0.0).astype(np.float32))
 
     y_aux: torch.Tensor | None = None
+    matrix: np.ndarray | None = None  # 多任务时是折内标准化的辅助标签（保留 NaN，供同口径曲线按有效标签取样本）
     aux_stats: dict[str, dict[str, float]] = {}
     if kind == MLP_MULTITASK:
         assert aux_targets is not None
@@ -230,19 +301,23 @@ def fit_predict_mlp(
             matrix[:, h] = norm
             aux_stats[name] = {"mu": mu, "std": std}
         y_aux = torch.from_numpy(np.nan_to_num(matrix, nan=0.0).astype(np.float32))
-        aux_mask = torch.from_numpy(np.isfinite(matrix))
-    else:
-        aux_mask = None
 
     x = torch.from_numpy(np.ascontiguousarray(x_all))
-    x_fit, y_fit_main = x[:n_fit], y_main[:n_fit]
-    x_val = x[n_fit:n_fit + n_val]
-    y_val_main = y_main[n_fit:n_fit + n_val]
-    y_fit_aux = y_aux[:n_fit] if y_aux is not None else None
-    mask_fit_aux = aux_mask[:n_fit] if aux_mask is not None else None
-    x_test = x[n_fit + n_val:]
+    # 阶段十五-B：单折的特征与目标张量整块常驻设备，小批量只在设备侧按索引切片。逐批送进网络的取值与旧实现
+    # （CPU 侧切片后逐批搬运）逐位相同，Dropout 随机数的消耗次序也不变，所以同种子的预测逐位不变。
+    x_fit, x_val, x_test = x[:n_fit].to(device), x[n_fit:n_fit + n_val].to(device), x[n_fit + n_val:].to(device)
+    y_fit_main, y_val_main = y_main[:n_fit].to(device), y_main[n_fit:n_fit + n_val]
+    y_fit_aux = y_aux[:n_fit].to(device) if y_aux is not None else None
+    # 辅助标签的有效掩码留在 CPU：每批各辅助头的有效下标在 CPU 上算好再送设备，不做设备上的 .any() / 布尔取数
+    # （那两步在 Windows 显示驱动下每步都要强制同步约 2 ms，是旧实现每步约 14 ms 的主因）；取到的样本与旧实现逐个相同
+    mask_fit_np = np.isfinite(matrix) if matrix is not None else None
+    resident_bytes = x_fit.nbytes + y_fit_main.nbytes + (y_fit_aux.nbytes if y_fit_aux is not None else 0)
+    if curves:  # 同口径曲线用的目标：训练送进网络、早停也盯着的同一份 float32 目标（辅助头另带有效标签掩码）
+        y_fit_np, y_val_np = y_main[:n_fit].numpy(), y_main[n_fit:n_fit + n_val].numpy()
+        aux_fit = (None, None) if matrix is None else (y_aux[:n_fit].numpy(), mask_fit_np[:n_fit])
+        aux_val = (None, None) if matrix is None else (y_aux[n_fit:n_fit + n_val].numpy(), np.isfinite(matrix[n_fit:n_fit + n_val]))
 
-    model = build_mlp(kind, params).to(device)
+    model = build_mlp(kind, params, in_features=in_features).to(device)
     n_params = trainable_params(model)
     if n_params != param_count(kind, tab.shape[1], params):
         raise RuntimeError(f"{kind} 的实际参数量 {n_params} 与闭式 {param_count(kind, tab.shape[1], params)} 不一致")
@@ -252,47 +327,63 @@ def fit_predict_mlp(
     history: list[dict[str, Any]] = []
     best_loss, best_epoch, best_state, stale = float("inf"), 0, None, 0
 
-    def loss_of(out: "torch.Tensor", target_main: "torch.Tensor", target_aux, mask_aux) -> "torch.Tensor":
-        if kind == MLP_SINGLE:
-            return F.smooth_l1_loss(out, target_main, beta=params.smooth_l1_beta)
-        main = F.smooth_l1_loss(out[:, 0], target_main, beta=params.smooth_l1_beta)
+    n_aux = len(AUX_NAMES) if kind == MLP_MULTITASK else 0
+
+    def loss_of(out: "torch.Tensor", target_main: "torch.Tensor", index, picks, b: int) -> "torch.Tensor":
+        """训练损失（取值与阶段十四逐位相同）：主任务是 SmoothL1；辅助头只在该批有有效标签时计入，取有效标签样本的平均。"""
+        main = F.smooth_l1_loss(out[:, 0], target_main, beta=params.smooth_l1_beta) if kind == MLP_MULTITASK else F.smooth_l1_loss(
+            out, target_main, beta=params.smooth_l1_beta
+        )
         total = main
-        for h in range(len(AUX_NAMES)):
-            if mask_aux is None:
-                continue
-            on = mask_aux[:, h]
-            if bool(on.any()):
-                head = F.smooth_l1_loss(out[on, h + 1], target_aux[on, h], beta=params.smooth_l1_beta)
-                total = total + params.aux_weight * head
+        if n_aux:
+            padded, counts = picks
+            used = False
+            for h in range(n_aux):
+                count = int(counts[b, h])
+                if count:
+                    rows_h = padded[b, h, :count]
+                    if not used:  # 该批至少有一个辅助头有有效标签时才取辅助标签
+                        yb_aux, used = y_fit_aux[index], True
+                    head = F.smooth_l1_loss(out[rows_h, h + 1], yb_aux[rows_h, h], beta=params.smooth_l1_beta)
+                    total = total + params.aux_weight * head
         return total
 
     for epoch in range(1, params.max_epochs + 1):
         clock = time.perf_counter()
         model.train()
         order = rng.permutation(n_fit)
-        total_loss = 0.0
-        for a in range(0, n_fit, params.batch_size):
-            index = torch.from_numpy(order[a:a + params.batch_size])
-            out = model(x_fit[index].to(device))
-            yb = y_fit_main[index].to(device)
-            yb_aux = y_fit_aux[index].to(device) if y_fit_aux is not None else None
-            mb_aux = mask_fit_aux[index].to(device) if mask_fit_aux is not None else None
-            loss = loss_of(out, yb, yb_aux, mb_aux)
+        order_gpu = torch.from_numpy(order).to(device)  # 整轮的打乱次序一次送上设备，每步只在设备侧切片
+        picks = None
+        if mask_fit_np is not None:
+            padded, counts = _aux_picks(order, mask_fit_np, params.batch_size)
+            picks = (torch.from_numpy(padded).to(device), counts)
+        epoch_loss = torch.zeros((), dtype=torch.float64, device=device)
+        for b, a in enumerate(range(0, n_fit, params.batch_size)):
+            index = order_gpu[a:a + params.batch_size]
+            out = model(x_fit[index])
+            loss = loss_of(out, y_fit_main[index], index, picks, b)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), params.grad_clip)
             optimizer.step()
-            total_loss += float(loss.detach()) * index.numel()
+            epoch_loss += loss.detach().double() * index.numel()  # 设备侧 float64 累加（与旧实现的逐批 float 累加逐位相同），每轮只读回一次
+        total_loss = float(epoch_loss)
         val_out = _predict(model, x_val, device)
         if kind == MLP_SINGLE:
             val_main = val_out.reshape(-1)
         else:
             val_main = val_out[:, 0]
         val_loss = huber_loss(val_main, y_val_main.numpy(), params.smooth_l1_beta)
-        history.append({
-            "epoch": epoch, "train_loss": total_loss / max(n_fit, 1), "val_loss": val_loss,
-            "seconds": time.perf_counter() - clock,
-        })
+        entry: dict[str, Any] = {"epoch": epoch, "train_loss": total_loss / max(n_fit, 1), "val_loss": val_loss}
+        if curves:  # 同一轮权重、Dropout 关闭的 eval() 模式：拟合段与验证段各算一遍同口径损失（不消耗随机数，不影响训练）
+            entry["fit"] = _segment_curve(
+                _predict(model, x_fit, device), y_fit_np, aux_fit[0], aux_fit[1], int(np.isfinite(main_norm[:n_fit]).sum()), params, kind
+            )
+            entry["val"] = _segment_curve(
+                val_out, y_val_np, aux_val[0], aux_val[1], int(np.isfinite(main_norm[n_fit:n_fit + n_val]).sum()), params, kind
+            )
+        entry["seconds"] = time.perf_counter() - clock
+        history.append(entry)
         if val_loss < best_loss:  # NaN 永远不会更小
             best_loss, best_epoch, stale = val_loss, epoch, 0
             best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -315,7 +406,14 @@ def fit_predict_mlp(
         "seconds": time.perf_counter() - started, "peak_rss_mb": peak_rss_mb(),
         "peak_gpu_mb": (torch.cuda.max_memory_allocated() // 2**20) if device == "cuda" else None,
         "target_stats": {"main": {"mu": mu_main, "std": std_main}, **aux_stats},
+        # 阶段十五-B：拟合段整列缺失（估计不出填补 / 标准化统计量，对全部行固定填 0.0）的列，供调用方单列告警
+        "all_nan_columns": all_nan,
+        "all_nan_feature_names": None if names is None else [names[column] for column in all_nan],
+        "feature_names": names,
+        "resident_mb": resident_bytes / 2**20,  # 常驻设备的拟合段特征 / 目标张量合计（MB）
     }
+    if curves:  # 最佳轮（验证主任务损失最低）上的同口径曲线：拟合段与验证段的主任务 / 辅助头 / 总损失与有效样本数
+        info["curve_best"] = None if not history or not 1 <= best_epoch <= len(history) else {"epoch": best_epoch, **history[best_epoch - 1]}
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
 
 

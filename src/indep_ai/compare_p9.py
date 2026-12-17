@@ -37,6 +37,7 @@ AI 六组的日收益序列就在各自的入库汇总里（基准档 ``daily_re
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -54,6 +55,8 @@ from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC
 from ..judge import metrics as mt
 from . import backtester as bt
 from . import dataset as ds
+from . import grid_5m as g5
+from . import models_tcn_dual as dual
 from .pipeline import STAGE_P13, STAGE_P13A2
 from .report import RESEARCH_WINDOW_NOTE, clock, fmt, jsonable, md_table, mult, pct, research_window_note, span
 
@@ -5708,6 +5711,843 @@ def build_p14_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
     return {"markdown": p14_markdown(data, header), "data": data}
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十五-B：多任务 MLP 扩容与 5 分钟衍生品时序验证的横向对比（docs/PHASE15B_MLP_SCALE_AND_5M_SPEC.md 第 4 节）
+# --------------------------------------------------------------------------------------
+P15_OUT_DIR = "reports/indep_ai/phase15b_mlp_5m"
+P15_COVERAGE = "reports/indep_ai/phase15b_mlp_5m/metrics_5m_coverage.json"  # 规格书 3.1 的覆盖率报告（本包自己的入库汇总，只读）
+P15_GRID_DIR = "outputs/p15_dev_5m_grid"  # 5 分钟网格导出产物（本地明细；第二批三场快照登记的就是它，本模块只核对登记、不读它）
+P15_RUNS: tuple[tuple[str, str], ...] = (  # (代号, run_id)：两条只读参照 + 第一批四场 + 第二批三场
+    ("G2-0", "p13a_base"), ("M0", "p14_g2_p"),
+    ("M1", "p15_m1_mlp_192"), ("M2", "p15_m2_mlp_384"), ("A0", "p15_a0_mlp_96_micro"), ("A1", "p15_a1_mlp_192_micro"),
+    ("S0", "p15_s0_tcn_dual_zero"), ("S1", "p15_s1_tcn_dual_hour_mean"), ("S2", "p15_s2_tcn_dual_raw"),
+)
+P15_BASE, P15_MLP_BASE = "G2-0", "M0"  # 晋级判定的唯一参照（= P13_BASE）/ 衡量扩容与新信息增量的参照（= G2-P）
+P15_BATCH1: tuple[str, ...] = ("M1", "M2", "A0", "A1")
+P15_BATCH2: tuple[str, ...] = ("S0", "S1", "S2")
+P15_CANDIDATES: tuple[str, ...] = (*P15_BATCH1, *P15_BATCH2)  # 六项核心标准的判定对象：第一批四场 + 第二批三场
+P15_SLICE: tuple[str, str, str] = ("2022-12 ~ 2026-05（补充切片）", "2022-12-01", "2026-05-31")  # 规格书 4 的完整覆盖补充切片（只披露）
+P15_RECENT = P13_ERAS[2][0]  # 晋级标准第 2 项的子时代：2023-12 ~ 2026-05
+P15_PROMOTION: dict[str, float] = {key: P14_PROMOTION[key] for key in ("sharpe_gain", "recent_sharpe", "turnover_max", "abs_corr")}  # 沿用 G2 六项
+P15_BOOT: dict[str, Any] = dict(P14_BOOT)  # 同一套重采样口径：10 天循环区块 × 10,000 次、种子 20261215、90% 置信区间
+P15_CHECKS: tuple[tuple[str, str], ...] = P14_CHECKS  # 六项核心标准的原文（对照 G2-0）
+P15_SPECS: dict[str, dict[str, Any]] = {  # 规格书 2 / 3.2 登记的结构常数
+    "G2-0": {"kind": "lgbm"},
+    "M0": {"kind": "mlp_multitask", "n_features": 28, "hidden1": 96, "hidden2": 64, "n_params": 9637, "micro": False},
+    "M1": {"kind": "mlp_multitask", "n_features": 28, "hidden1": 192, "hidden2": 128, "n_params": 31557, "micro": False},
+    "M2": {"kind": "mlp_multitask", "n_features": 28, "hidden1": 384, "hidden2": 256, "n_params": 112261, "micro": False},
+    "A0": {"kind": "mlp_multitask", "n_features": 34, "hidden1": 96, "hidden2": 64, "n_params": 10213, "micro": True},
+    "A1": {"kind": "mlp_multitask", "n_features": 34, "hidden1": 192, "hidden2": 128, "n_params": 32709, "micro": True},
+    "S0": {"kind": dual.TCN_DUAL, "n_features": 28, "n_params": dual.param_count(), "micro": False, "view": g5.VIEW_ZERO},
+    "S1": {"kind": dual.TCN_DUAL, "n_features": 28, "n_params": dual.param_count(), "micro": False, "view": g5.VIEW_HOUR_MEAN},
+    "S2": {"kind": dual.TCN_DUAL, "n_features": 28, "n_params": dual.param_count(), "micro": False, "view": g5.VIEW_RAW},
+}
+P15_WIDTH_KEYS: tuple[str, ...] = ("hidden1", "hidden2")  # 第一批各场相对 G2-P 锁定超参只差这两个键
+P15_CONTRASTS: tuple[tuple[str, tuple[tuple[int, str], ...]], ...] = (  # (名称, 「符号 × 实验」)：规格书要求全披露的对照（不择优单报）
+    ("M1 − M0（主容量检验）", ((1, "M1"), (-1, "M0"))),
+    ("M2 − M1（继续扩容边际收益）", ((1, "M2"), (-1, "M1"))),
+    ("A0 − M0（小模型新增信息效应）", ((1, "A0"), (-1, "M0"))),
+    ("A1 − M1（主聚合特征检验）", ((1, "A1"), (-1, "M1"))),
+    ("(A1 − M1) − (A0 − M0)（更宽网络是否更能吸收 6 维微结构）", ((1, "A1"), (-1, "M1"), (-1, "A0"), (1, "M0"))),
+    ("S1 − S0", ((1, "S1"), (-1, "S0"))),
+    ("S2 − S0", ((1, "S2"), (-1, "S0"))),
+    ("S2 − S1（主比较：小时内轨迹相对小时均值的增量）", ((1, "S2"), (-1, "S1"))),
+    *((f"{code} − G2-0（晋级标准第 1 项）", ((1, code), (-1, P15_BASE))) for code in P15_CANDIDATES),
+)
+P15_QUOTED: dict[str, dict[str, float]] = {  # 规格书 1.1 抄录的两条参照数字（全期 0.08% 净夏普 / 近期 / 年化换手）：与入库汇总对一遍
+    "G2-0": {"sharpe": 0.963, "recent_sharpe": 1.286, "turnover": 66.9}, "M0": {"sharpe": 1.040, "recent_sharpe": 0.641, "turnover": 126.7},
+}
+P15_QUOTED_TOL: dict[str, float] = {"sharpe": 5e-4, "recent_sharpe": 5e-4, "turnover": 5e-2}  # 抄录容差 = 半个末位（净夏普抄 3 位小数，换手抄 1 位）
+
+
+def load_p15_run(code: str, run_id: str, root: Path) -> dict[str, Any]:
+    """一场阶段十五-B 运行（或只读参照）的入库汇总：:func:`load_p13_run` 的全部内容，外加阶段十五-B 的登记——真实输入宽度、
+    分钟分支结构（第二批）、同口径训练曲线汇总与「无法估计的附加列」（有则照录，没有记 None）。"""
+    run = load_p13_run(code, run_id, root)
+    summary = _read_summary(root / AI_DIR / run_id / "summary.json")
+    run.update(
+        n_features=summary["model"].get("n_features"), minute_branch=summary.get("minute_branch"),
+        training_curves=summary.get("training_curves"), unestimatable=summary.get("unestimatable_columns"),
+    )
+    return run
+
+
+def p15_levels(model: dict[str, Any]) -> dict[str, Any]:
+    """一场运行的总览数：0.08% 档跨组中位净夏普、夏普极差、年化换手（跨组中位）。"""
+    sharpes = [model["seed_levels"][group][BASE_TAG]["sharpe"] for group in model["seeds"]]
+    turnover = [model["seed_turnover_annual"][group][BASE_TAG] for group in model["seeds"]]
+    return {
+        "sharpe": _median_of(sharpes), "spread": (max(sharpes) - min(sharpes)) if not any(_blank(v) for v in sharpes) else None,
+        "turnover": _median_of(turnover),
+    }
+
+
+def check_p15_runs(models: dict[str, dict[str, Any]], root: Path) -> dict[str, Any]:
+    """受控实验自洽核对（阶段十五-B）：窗口 / 折数 / 映射 / 集成分组 / 封存声明 / D0 状态机常数 / 模型结构常数逐场核对，并把规格书
+    1.1 抄录的两条参照数字与入库汇总对一遍；任何一项对不上直接报错。"""
+    if list(models) != [code for code, _ in P15_RUNS]:
+        raise ValueError(f"阶段十五-B 的实验集合不是登记的 {[code for code, _ in P15_RUNS]}")
+    windows = {(m["window"]["oos_start"], m["window"]["oos_end"], m["window"]["n_folds"]) for m in models.values()}
+    if len(windows) != 1:
+        raise ValueError("各场的样本外窗口 / 折数不一致，不能同台对比")
+    window = next(iter(models.values()))["window"]
+    if (str(window["oos_start"])[:10], str(window["oos_end"])[:10], int(window["n_folds"])) != (P13_DEV_START, P13_DEV_END, P13_N_FOLDS):
+        raise ValueError(f"样本外窗口 {window['oos_start']} ~ {window['oos_end']} / {window['n_folds']} 折不是登记的 21 折开发验证窗")
+    base_mapping = models[P15_BASE]["mapping"]
+    if (base_mapping.get("decision_hours"), base_mapping.get("signal_mode"), base_mapping.get("weight_state_mode"),
+            base_mapping.get("net_exposure_cap"), base_mapping.get("portfolio_vol_target_ann")) != (24, "cs_demean", "mtm", 0.20, 0.15):
+        raise ValueError(f"交易映射不是锁定的 24H 决策 + cs_demean + mtm + 净敞口上限 0.20 + 组合波动目标 0.15：{base_mapping}")
+    details: dict[str, Any] = {"window": dict(window), "kinds": {}, "n_params": {}, "n_features": {}, "sealed": True, "runs": {}, "quoted": {}}
+    for code, run in models.items():
+        spec = P15_SPECS[code]
+        if run["kind"] != spec["kind"]:
+            raise ValueError(f"{code} 的模型 {run['kind']!r} 不是登记的 {spec['kind']!r}")
+        if run["mapping"] != base_mapping:
+            raise ValueError(f"{code} 的交易映射与 G2-0 不一致：{run['mapping']}")
+        if [tuple(g["seeds"]) for g in run["ensemble"]["groups"]] != list(P11_LOCKED_GROUPS):
+            raise ValueError(f"{code} 的集成分组与锁定的三组不符")
+        if (run["funding_filter_block"] or {}).get("cap") != P11_FUNDING_CAP:
+            raise ValueError(f"{code} 的资金费过滤阈值不是沿用的 {P11_FUNDING_CAP}")
+        if (run.get("upgrade") or {}).get("crash_guard") is not None:
+            raise ValueError(f"{code} 登记了崩盘防线，阶段十五-B 的决策规则应全部固定为 D0（关闭 crash_guard）")
+        if run.get("reused_predictions_from") is not None:
+            raise ValueError(f"{code} 应为本场训练（无预测复用），却登记了复用来源 {run['reused_predictions_from']}")
+        summary = _read_summary(root / AI_DIR / run["run_id"] / "summary.json")
+        if summary.get("calibration"):
+            raise ValueError(f"{code} 登记了 D1 校准，阶段十五-B 的决策规则应全部固定为 D0（关闭 D1）")
+        snapshot = yaml.safe_load((root / AI_DIR / run["run_id"] / "config_snapshot.yaml").read_text(encoding="utf-8"))["config"]
+        data = snapshot.get("data") or {}
+        if str(data.get("sealed_from", ""))[:10] != DEV_SEALED_FROM.date().isoformat() or str(data.get("end", ""))[:10] != P13_DEV_END:
+            raise ValueError(f"{run['run_id']} 的配置没有把数据右端封在 {P13_DEV_END}（sealed_from = {DEV_SEALED_FROM.isoformat()}）")
+        if data.get("panel_dir") != "outputs/p13a_dev_panels/panel":
+            raise ValueError(f"{run['run_id']} 的面板目录 {data.get('panel_dir')!r} 不是 data_ext 导出的开发验证面板")
+        if datetime.fromisoformat(str(run["window"].get("panel_end") or window["panel_end"])) >= DEV_SEALED_FROM:
+            raise ValueError(f"{run['run_id']} 的样本外窗口右端 {run['window'].get('panel_end') or window['panel_end']} 不在封存起点之前")
+        for field in ("oos_start", "oos_end", "n_folds"):
+            if run["window"].get(field) != window.get(field):
+                raise ValueError(f"{run['run_id']} 的样本外窗口 {field} 与 G2-0 不一致")
+        trading = snapshot.get("trading") or {}
+        if trading.get("rebalance_deadband") != 0.03 or float(trading.get("entry_thresh", 0)) != 0.002 or float(trading.get("exit_thresh", 0)) != 0.0004:
+            raise ValueError(f"{run['run_id']} 的 D0 状态机常数不是规格书锁定的 0.0020 / 0.0004 / 0.03")
+        model, window_block = snapshot.get("model") or {}, snapshot.get("window") or {}
+        if model.get("kind") != spec["kind"] or ("n_params" in spec and int(run["n_params"] or 0) != spec["n_params"]):
+            raise ValueError(f"{run['run_id']} 的 model.kind / 参数量 {model.get('kind')!r} / {run['n_params']} 不是登记的 {spec['kind']!r} / {spec.get('n_params')}")
+        if spec["kind"] == dual.TCN_DUAL:
+            if model.get("params") != {**dataclasses.asdict(dual.DualParams()), "minute_view": spec["view"]}:
+                raise ValueError(f"{run['run_id']} 的双分支 TCN 超参不是规格书 3.2 锁定的（分钟视图 {spec['view']}）：{model.get('params')}")
+            if data.get("grid_5m_dir") != P15_GRID_DIR or window_block.get("extended_features"):
+                raise ValueError(f"{run['run_id']} 应只读登记的 5 分钟网格导出产物，且不带入第一批的 6 维聚合特征")
+            branch = run["minute_branch"] or {}
+            if branch.get("view") != spec["view"] or sum(branch.get("n_params_by_branch", {}).values()) != spec["n_params"]:
+                raise ValueError(f"{run['run_id']} 的分钟分支登记与规格书不符：{branch}")
+        elif spec["kind"] != "lgbm":
+            if model.get("params") != {**P14_MLP_PARAMS_LOCKED, **{key: spec[key] for key in P15_WIDTH_KEYS}}:
+                raise ValueError(f"{run['run_id']} 的 MLP 超参不是「G2-P 锁定超参只换隐藏层宽度」：{model.get('params')}")
+            if run["n_features"] != spec["n_features"]:
+                raise ValueError(f"{run['run_id']} 的输入宽度 {run['n_features']} 不是登记的 {spec['n_features']}")
+            if bool(window_block.get("extended_features")) != spec["micro"]:
+                raise ValueError(f"{run['run_id']} 的 window.extended_features 与登记的「是否带 6 维 micro_5m」不符")
+            groups = list(window_block.get("extended_feature_groups") or [])
+            if spec["micro"] and (groups != ["micro_5m"] or data.get("aux_panel_dir") != P13_AUX_DIR):
+                raise ValueError(f"{run['run_id']} 的扩展特征分组 {groups} / 扩展面板 {data.get('aux_panel_dir')!r} 不是登记的 [micro_5m] / {P13_AUX_DIR}")
+            if not spec["micro"] and groups:
+                raise ValueError(f"{run['run_id']} 不应登记扩展特征分组：{groups}")
+        details["kinds"][code], details["n_params"][code], details["n_features"][code] = run["kind"], run["n_params"], run["n_features"]
+        details["runs"][code] = {"stage": summary.get("stage"), "training_curves": bool(run["training_curves"]), "minute_view": spec.get("view")}
+    for code, quoted in P15_QUOTED.items():
+        levels = p15_levels(models[code])
+        got = {**levels, "recent_sharpe": p13_slices(models[code], (P13_ERAS[2],))[P15_RECENT]["sharpe"]["median"]}
+        for key, value in quoted.items():
+            if got[key] is None or abs(float(got[key]) - value) > P15_QUOTED_TOL[key] + 1e-9:
+                raise ValueError(f"规格书 1.1 抄录的 {code} {key} = {value} 与入库汇总 {got[key]} 不符（容差 {P15_QUOTED_TOL[key]}）")
+        details["quoted"][code] = got
+    return details
+
+def p15_resamples(
+    models: dict[str, dict[str, Any]], metric: str, *, block_days: int, n_boot: int, seed: int,
+) -> dict[str, Any]:
+    """全部实验的 3 组日收益对齐到共同日期、共用同一组循环区块；逐实验给每个集成组在每个重采样样本上的统计量 ``[组, 重采样]``
+    与原始序列的点统计量（``metric`` = ``sharpe`` / ``total_return``，与 :func:`_paired_boot` 用同一对原语）。"""
+    source = {f"{code}|{group}": models[code]["daily"][group] for code in models for group in models[code]["seeds"]}
+    _, aligned = align_series(source)
+    n = aligned[next(iter(aligned))].size
+    if n < 2:
+        raise ValueError("各条日收益序列长度必须相同且不少于 2")
+    index = _block_index(n, block_days, n_boot, seed)
+    per: dict[str, Any] = {}
+    for code, model in models.items():
+        names = [f"{code}|{group}" for group in model["seeds"]]
+        if metric == "sharpe":
+            per[code] = {"samples": np.vstack([_block_sharpes(aligned[name], index, n_boot) for name in names]),
+                         "points": [float(bt.sharpe_of(aligned[name])) for name in names]}
+        elif metric == "total_return":
+            per[code] = {"samples": np.vstack([_block_totals(aligned[name], index) for name in names]),
+                         "points": [_daily_total(aligned[name]) for name in names]}
+        else:
+            raise ValueError(f"metric 只能是 sharpe / total_return，得到 {metric!r}")
+    return {"metric": metric, "n_days": n, "block_days": block_days, "n_boot": n_boot, "seed": seed, "per": per}
+
+
+def p15_contrast(res: dict[str, Any], terms: tuple[tuple[int, str], ...], *, confidence: float) -> dict[str, Any]:
+    """一项对照 ``Σ 符号 × 实验``：逐重采样样本先取各实验的跨组中位数再加权求和（各项共用同一组区块）；点估计是原始序列的
+    同一统计量（与入库汇总同口径）。置信区间取分布的两端分位；只有两项时与 :func:`_paired_boot` 逐位相同。"""
+    if not terms:
+        raise ValueError("对照至少要有一项")
+    diff, point, levels = np.zeros(res["n_boot"]), 0.0, {}
+    for sign, code in terms:
+        entry = res["per"][code]
+        diff = diff + sign * np.median(entry["samples"], axis=0)
+        levels[code] = float(np.median(entry["points"]))
+        point += sign * levels[code]
+    bounds = _interval(diff, (1.0 - confidence) / 2.0)
+    low, high = bounds["ci_low"], bounds["ci_high"]
+    excludes = low is not None and high is not None and (low > 0.0 or high < 0.0)
+    return {
+        "metric": res["metric"], "terms": [[sign, code] for sign, code in terms], "levels": levels, "point": point,
+        "ci_low": low, "ci_high": high, "excludes_zero": excludes, "uncertain": not excludes,
+        "n_days": res["n_days"], "block_days": res["block_days"], "n_boot": res["n_boot"], "seed": res["seed"], "confidence": confidence,
+    }
+
+
+def p15_bootstrap(
+    models: dict[str, dict[str, Any]], *, block_days: int = int(P15_BOOT["block_days"]), n_boot: int = int(P15_BOOT["n_boot"]),
+    seed: int = int(P15_BOOT["seed"]), confidence: float = float(P15_BOOT["confidence"]),
+) -> dict[str, Any]:
+    """规格书 4 的配对区块 Bootstrap：:data:`P15_CONTRASTS` 的每一项对照（含双重差分）在净夏普与复利净收益两个统计量上的
+    点估计与置信区间；全部对照共用同一组 10 天循环区块。区间含 0 标「证据不足」。"""
+    res = {metric: p15_resamples(models, metric, block_days=block_days, n_boot=n_boot, seed=seed) for metric in ("sharpe", "total_return")}
+    contrasts = {name: {metric: p15_contrast(res[metric], terms, confidence=confidence) for metric in res} for name, terms in P15_CONTRASTS}
+    return {"block_days": block_days, "n_boot": n_boot, "seed": seed, "confidence": confidence, "n_days": res["sharpe"]["n_days"], "contrasts": contrasts}
+
+
+def p15_fit_facts(root: Path, run: dict[str, Any]) -> dict[str, Any] | None:
+    """逐种子 × 折的训练诊断（M0 / 第一批 / 第二批；LightGBM 参照返回 None）：主任务验证损失（早停盯着的同一个量，最佳轮上）、
+    最佳轮分布、「第 1 轮即最优」与早停折次、单折秒数与显存峰值；有同口径训练曲线汇总的另照录拟合段 / 验证段主任务损失。"""
+    if run["kind"] == "lgbm":
+        return None
+    summary = _read_summary(root / AI_DIR / run["run_id"] / "summary.json")
+    folds = [fold for member in summary["runs"].values() for member_folds in (member["training"].get("members") or {}).values() for fold in member_folds]
+    epochs = [int(fold["best_epoch"]) for fold in folds if fold.get("best_epoch") is not None]
+    losses = [float(fold["val_loss"]) for fold in folds if fold.get("val_loss") is not None]
+    seconds = [float(fold["seconds"]) for fold in folds if fold.get("seconds") is not None]
+    gpu = [float(fold["peak_gpu_mb"]) for fold in folds if fold.get("peak_gpu_mb") is not None]
+    max_epochs = int(run["params"].get("max_epochs", 0) or 0)
+    curves = run.get("training_curves") or None
+
+    def spread(values: list[float]) -> dict[str, Any]:
+        return {"median": float(np.median(values)), "min": min(values), "max": max(values)} if values else {"median": None, "min": None, "max": None}
+
+    return {
+        "n_params": int(run["n_params"]), "n_features": run["n_features"], "n_fits": len(epochs),
+        "val_loss": spread(losses), "best_epoch": spread([float(value) for value in epochs]),
+        "n_first_epoch_best": int(sum(1 for value in epochs if value == 1)),
+        "n_early_stopped": int(sum(1 for fold in folds if max_epochs and (fold.get("n_epochs") or 0) < max_epochs)), "max_epochs": max_epochs,
+        "seconds_median": float(np.median(seconds)) if seconds else None, "seconds_total": float(np.sum(seconds)) if seconds else None,
+        "peak_gpu_mb": float(max(gpu)) if gpu else None, "devices": sorted({str(fold.get("device")) for fold in folds if fold.get("device")}),
+        "curves": None if curves is None else {
+            "n_runs": int(curves["n_runs"]), "fit_main": dict(curves["median_fit_main"]), "val_main": dict(curves["median_val_main"]),
+            "gap_val_minus_fit": dict(curves["median_gap_val_minus_fit"]), "basis": str(curves["basis"]),
+        },
+    }
+
+
+def p15_promotion(
+    models: dict[str, dict[str, Any]], eras: dict[str, dict[str, Any]], correlation: dict[str, Any], *, gate_1: str = "unknown", sealed: bool = False,
+) -> dict[str, Any]:
+    """规格书 4 的晋级判定：六项核心标准沿用 G2（唯一参照 G2-0 = P13_BASE）逐候选判定；达标只进复核名单，封存盲测集照旧封存。"""
+    base = p15_levels(models[P15_BASE])
+    base.update(recent_sharpe=eras[P15_BASE][P15_RECENT]["sharpe"]["median"], sharpe_floor=None if base["sharpe"] is None else base["sharpe"] + P15_PROMOTION["sharpe_gain"])
+    out: dict[str, Any] = {"base": base, "recent_era": P15_RECENT, "sealed": sealed, "gate_1": gate_1, "candidates": {}}
+    for code in P15_CANDIDATES:
+        levels = p15_levels(models[code])
+        recent = eras[code][P15_RECENT]["sharpe"]["median"]
+        gain = None if levels["sharpe"] is None or base["sharpe"] is None else levels["sharpe"] - base["sharpe"]
+        rho = correlation["max_abs_median"][code]
+        checks = {
+            "sharpe_gain": {"label": f"21 折 0.08% 档中位净夏普较 G2-0 提升 ≥ +{P15_PROMOTION['sharpe_gain']:.2f}", "value": gain,
+                            "threshold": P15_PROMOTION["sharpe_gain"], "passed": gain is not None and gain >= P15_PROMOTION["sharpe_gain"]},
+            "recent_sharpe": {"label": f"{P15_RECENT_LABEL} 子时代 0.08% 档中位净夏普 ≥ {P15_PROMOTION['recent_sharpe']:.2f}", "value": recent,
+                              "threshold": P15_PROMOTION["recent_sharpe"], "passed": recent is not None and recent >= P15_PROMOTION["recent_sharpe"]},
+            "seed_range": {"label": "种子组净夏普极差（max − min）低于 G2-0", "value": levels["spread"], "threshold": base["spread"],
+                           "passed": levels["spread"] is not None and base["spread"] is not None and levels["spread"] < base["spread"]},
+            "turnover": {"label": f"21 折年化单边换手 ≤ {P15_PROMOTION['turnover_max']:.1f}×", "value": levels["turnover"],
+                         "ceiling": P15_PROMOTION["turnover_max"], "passed": levels["turnover"] is not None and levels["turnover"] <= P15_PROMOTION["turnover_max"]},
+            "corr": {"label": f"与 T3_ASVOL 日收益相关性 abs(ρ) ≤ {P15_PROMOTION['abs_corr']:.2f}（重叠窗 {P13_RULE_SEGMENT}）", "value": rho,
+                     "threshold": P15_PROMOTION["abs_corr"], "passed": correlation["complete"] and rho is not None and rho <= P15_PROMOTION["abs_corr"]},
+            "gate_1": {"label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过", "value": gate_1, "sealed": sealed,
+                       "passed": gate_1 == "passed" and sealed},
+        }
+        n_core = sum(1 for check in checks.values() if check["passed"])
+        out["candidates"][code] = {
+            "sharpe": levels["sharpe"], "recent_sharpe": recent, "spread": levels["spread"], "turnover": levels["turnover"],
+            "checks": checks, "n_core_passed": n_core, "review": n_core == len(checks),
+        }
+    out["review_list"] = [code for code in P15_CANDIDATES if out["candidates"][code]["review"]]
+    return out
+
+
+P15_SIG_POS, P15_SIG_NEG, P15_WEAK_POS, P15_NOT_POS, P15_UNKNOWN = (
+    "区间不含 0（显著为正）", "区间不含 0（显著为负）", "方向为正但区间含 0（证据不足）", "方向不为正（点估计 ≤ 0）", "无法判定",
+)
+
+
+def p15_direction(item: dict[str, Any] | None) -> str:
+    """一项对照的机械判读：区间不含 0 → 显著为正 / 显著为负；含 0 且点估计 > 0 → 方向为正但证据不足；否则方向不为正。"""
+    if item is None or _blank(item.get("point")):
+        return P15_UNKNOWN
+    if not item["uncertain"]:
+        return P15_SIG_POS if item["point"] > 0 else P15_SIG_NEG
+    return P15_WEAK_POS if item["point"] > 0 else P15_NOT_POS
+
+
+def p15_coverage_facts(root: Path) -> dict[str, Any] | None:
+    """规格书 3.1 覆盖率报告里的三个数（只读本包自己的入库汇总）：第 1 折 / 第 21 折拟合段里带分钟分支输入的样本占比，
+    以及补充切片里样本外样本的占比；报告缺失时如实记 None。"""
+    path = root / P15_COVERAGE
+    if not path.exists():
+        return None
+    coverage = json.loads(path.read_text(encoding="utf-8"))["coverage"]
+    folds = coverage.get("folds", {}).get("train_4h") or []
+    if len(folds) < 2:
+        return None
+    return {
+        "first_fold_fit_any": float(folds[0]["fit"]["any"]["valid_ratio"]), "last_fold_fit_any": float(folds[-1]["fit"]["any"]["valid_ratio"]),
+        "slice_test_any": float(coverage["selections"]["train_4h"]["slice_test"]["any"]["valid_ratio"]),
+        "n_folds": len(folds), "source": P15_COVERAGE,
+    }
+
+(P15_C_M1M0, P15_C_M2M1, P15_C_A0M0, P15_C_A1M1, P15_C_DID, P15_C_S1S0, P15_C_S2S0, P15_C_S2S1) = [name for name, _ in P15_CONTRASTS[:8]]
+P15_WHOLE = "2021-03 ~ 2026-05（全窗）"
+P15_RECENT_LABEL, P15_SLICE_LABEL = "2023-12 ~ 2026-05", "2022-12 ~ 2026-05"  # 表头用的短标签（切分名本身带括号说明）
+
+
+def p15_answers(
+    bootstrap: dict[str, Any], models: dict[str, dict[str, Any]], fits: dict[str, Any], eras: dict[str, dict[str, Any]],
+    promotion: dict[str, Any], coverage: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """首页一页摘要的四个直答：全部由入库汇总与配对 Bootstrap 的数字机械生成，判读规则写在各键的 ``rule`` 里（不手写任何数字）。"""
+    contrasts = bootstrap["contrasts"]
+
+    def brief(name: str) -> dict[str, Any]:
+        item = contrasts[name]["sharpe"]
+        return {**{key: item[key] for key in ("point", "ci_low", "ci_high", "uncertain")}, "direction": p15_direction(item)}
+
+    m1, m2 = brief(P15_C_M1M0), brief(P15_C_M2M1)
+    val = {code: (fits[code]["val_loss"] or {}).get("median") for code in ("M0", "M1", "M2")}
+    first = {code: fits[code]["n_first_epoch_best"] / max(int(fits[code]["n_fits"]), 1) for code in ("M0", "M1", "M2")}
+    lower = all(value is not None for value in val.values()) and val["M1"] < val["M0"]
+    if m1["direction"] == P15_SIG_POS and lower:
+        verdict = "有欠拟合证据"
+    elif m1["direction"] == P15_SIG_POS:
+        verdict = "净夏普显著改善但主任务验证损失没有下降"
+    elif m1["point"] > 0:
+        verdict = "方向一致但证据不足"
+    else:
+        verdict = "没有欠拟合证据"
+    underfit = {
+        "verdict": verdict, "rule": "「有欠拟合证据」= M1 − M0 的净夏普 90% 区间不含 0 且为正，同时 M1 的主任务验证损失（种子 × 折中位）低于 M0；"
+                                    "「方向一致但证据不足」= 点估计为正但区间含 0；「没有欠拟合证据」= 点估计 ≤ 0",
+        "m1_minus_m0": m1, "m2_minus_m1": m2, "val_loss": val, "first_epoch_share": first,
+        "m1_reaches_promotion_line": bool(m1["point"] >= P15_PROMOTION["sharpe_gain"]),
+    }
+    a0, a1, did = brief(P15_C_A0M0), brief(P15_C_A1M1), brief(P15_C_DID)
+    if a0["direction"] == P15_SIG_POS and a1["direction"] == P15_SIG_POS:
+        verdict = "扣费后有净增益"
+    elif a0["point"] > 0 and a1["point"] > 0:
+        verdict = "方向为正但证据不足"
+    else:
+        verdict = "没有净增益"
+    micro = {
+        "verdict": verdict, "rule": "「扣费后有净增益」= A0 − M0 与 A1 − M1 的净夏普 90% 区间都不含 0 且为正；「方向为正但证据不足」= 两项点估计都为正"
+                                    "但至少一项区间含 0；「没有净增益」= 至少一项点估计 ≤ 0",
+        "a0_minus_m0": a0, "a1_minus_m1": a1, "difference_in_differences": did,
+    }
+    s10, s20, s21 = brief(P15_C_S1S0), brief(P15_C_S2S0), brief(P15_C_S2S1)
+    verdicts = {
+        P15_SIG_POS: "小时内轨迹相对小时均值有显著增量", P15_SIG_NEG: "小时内轨迹相对小时均值显著更差",
+        P15_WEAK_POS: "方向为正但证据不足", P15_NOT_POS: "方向不为正", P15_UNKNOWN: "无法判定",
+    }
+    minute = {
+        "verdict": verdicts[s21["direction"]],
+        "rule": "只看主比较 S2 − S1 的净夏普 90% 区间：不含 0 且为正 → 有显著增量；不含 0 且为负 → 显著更差；含 0 且点估计 > 0 → 方向为正但证据不足；"
+                "点估计 ≤ 0 → 方向不为正",
+        "s2_minus_s1": s21, "s1_minus_s0": s10, "s2_minus_s0": s20,
+        "sharpe_by_window": {
+            code: {
+                P15_WHOLE: p15_levels(models[code])["sharpe"], P15_SLICE[0]: eras[code][P15_SLICE[0]]["sharpe"]["median"],
+                P15_RECENT: eras[code][P15_RECENT]["sharpe"]["median"],
+            }
+            for code in P15_BATCH2
+        },
+        "coverage": coverage,
+    }
+    keep = {
+        "review_list": list(promotion["review_list"]),
+        "n_core_passed": {code: promotion["candidates"][code]["n_core_passed"] for code in P15_CANDIDATES},
+        "rule": "六项核心标准全达的候选只进复核名单（不等于晋级，也不解封 2026-06-01 起的封存盲测集）；其余不留",
+        "gate_1": promotion["gate_1"],
+    }
+    return {"underfit": underfit, "micro": micro, "minute": minute, "keep": keep}
+
+
+def _p15_ci(item: dict[str, Any], render) -> str:
+    return f"{_signed(item['point'], render)} [{_signed(item['ci_low'], render)}, {_signed(item['ci_high'], render)}]"
+
+
+def _p15_summary_section(data: dict[str, Any]) -> Block:
+    underfit, micro, minute, keep = (data["answers"][key] for key in ("underfit", "micro", "minute", "keep"))
+    three = lambda v: fmt(v, 3)  # noqa: E731
+    val, share, by_window, coverage = underfit["val_loss"], underfit["first_epoch_share"], minute["sharpe_by_window"], minute["coverage"]
+    coverage_text = (
+        f"分钟分支输入在拟合段样本里的占比：第 1 折 {pct(coverage['first_fold_fit_any'])} → 第 {coverage['n_folds']} 折 {pct(coverage['last_fold_fit_any'])}；"
+        f"补充切片（{P15_SLICE_LABEL}）的样本外样本里 {pct(coverage['slice_test_any'])}（见覆盖率报告）" if coverage else "覆盖率报告缺失"
+    )
+    rows = [
+        [
+            "① 9,637 参数多任务 MLP（M0）欠拟合证据", f"**{underfit['verdict']}**",
+            f"M1 − M0 净夏普 {_p15_ci(underfit['m1_minus_m0'], three)}（{underfit['m1_minus_m0']['direction']}）；M2 − M1 {_p15_ci(underfit['m2_minus_m1'], three)}"
+            f"（{underfit['m2_minus_m1']['direction']}）。主任务验证损失（种子 × 折中位）M0 {fmt(val.get('M0'), 4)} → M1 {fmt(val.get('M1'), 4)} → M2 {fmt(val.get('M2'), 4)}；"
+            f"「第 1 轮即最优」的折次占比 M0 {pct(share.get('M0'))} → M1 {pct(share.get('M1'))} → M2 {pct(share.get('M2'))}。"
+            + ("M1 − M0 已达 +0.15 的晋级线" if underfit["m1_reaches_promotion_line"] else f"M1 − M0 未到 +{P15_PROMOTION['sharpe_gain']:.2f} 的晋级线") + "。",
+        ],
+        [
+            "② 6 维 micro_5m 聚合特征扣费后的净增益", f"**{micro['verdict']}**",
+            f"A0 − M0 {_p15_ci(micro['a0_minus_m0'], three)}（{micro['a0_minus_m0']['direction']}）；A1 − M1 {_p15_ci(micro['a1_minus_m1'], three)}"
+            f"（{micro['a1_minus_m1']['direction']}）；双重差分 (A1 − M1) − (A0 − M0) {_p15_ci(micro['difference_in_differences'], three)}"
+            f"（{micro['difference_in_differences']['direction']}）",
+        ],
+        [
+            "③ 288 槽 5 分钟原始轨迹 vs 小时均值", f"**{minute['verdict']}**",
+            f"S2 − S1 {_p15_ci(minute['s2_minus_s1'], three)}（{minute['s2_minus_s1']['direction']}）；S1 − S0 {_p15_ci(minute['s1_minus_s0'], three)}；"
+            f"S2 − S0 {_p15_ci(minute['s2_minus_s0'], three)}。净夏普（全窗 / 补充切片 {P15_SLICE_LABEL} / 近期 {P15_RECENT_LABEL}）：" + "；".join(
+                f"{code} {fmt(by_window[code][P15_WHOLE], 2)} / {fmt(by_window[code][P15_SLICE[0]], 2)} / {fmt(by_window[code][P15_RECENT], 2)}" for code in P15_BATCH2
+            ) + f"。{coverage_text}",
+        ],
+        [
+            "④ 去留与提名", ("**入复核名单：" + "、".join(f"`{code}`" for code in keep["review_list"]) + "**") if keep["review_list"] else "**没有候选进入复核名单**",
+            "六项核心标准通过项数：" + "、".join(f"`{code}` {keep['n_core_passed'][code]} / 6" for code in P15_CANDIDATES)
+            + "。达标只进复核名单，不等于晋级；封存盲测集（2026-06-01 起）一个字节都没有读，继续封存。",
+        ],
+    ]
+    note = (
+        "每格的净夏普差都是 0.08% 基准档跨 3 个集成组中位数之差（点估计）与 10 天循环区块 × 10,000 次配对 Bootstrap 的 90% 置信区间"
+        f"（种子 {int(P15_BOOT['seed'])}）；区间含 0 一律标「证据不足」。判读规则写在各键的 `rule` 里（`comparison.json` 的 `answers`），"
+        "全部由入库汇总机械生成。"
+    )
+    return ("0. 一页摘要：四个核心问题", note, ["问题", "直答", "关键数字"], rows)
+
+
+def _p15_row(code: str, run: dict[str, Any]) -> list[str]:
+    """:func:`_p14_row` 的全部列，外加最差自然月、真实输入宽度与参数量。"""
+    return [
+        *_p14_row(code, run),
+        _median_text([run["seed_levels"][group][BASE_TAG]["worst_month"] for group in run["seeds"]], lambda v: pct(v)),
+        str(run["n_features"]) if run.get("n_features") is not None else DASH,
+        fmt(run["n_params"], 0) if run.get("n_params") is not None else DASH,
+    ]
+
+
+def _p15_main_section(data: dict[str, Any]) -> Block:
+    rows = [[*_p15_row(code, data["runs"][code]), data["facts"]["kinds"][code]] for code in data["codes"]]
+    note = (
+        "每格是 3 个集成组的中位数 [min, max]；夏普极差 = 3 组 0.08% 档净夏普的 max − min（单个数）。除「净夏普 · 各档」外的各列都在 0.08% 基准档上；"
+        "年化换手 = 月度单边换手 × 12；手续费拖拽 / 年 = 基准档手续费合计 ÷ 年数（净值单位）。净夏普在日权益序列上按 365 天年化，各档都已扣除真实资金费率。"
+        "`G2-0`（= 阶段十三-A 的 `P13_BASE`）与 `M0`（= 阶段十四的 `G2-P`）是只读参照，不参与判定。"
+    )
+    header = [
+        "实验", *(f"净夏普 · {LEVEL_LABELS[tag]}" for tag, _ in LEVELS), "夏普极差（max − min）", "日线 MDD", "年化收益", "年化换手（单边）",
+        "手续费拖拽 / 年", "RankIC", "ICIR", "最差自然月", "输入宽度", "参数量", "模型",
+    ]
+    return ("1. 21 折全窗总表（2021-03 ~ 2026-05；两条参照 + 第一批四场 + 第二批三场）", note, header, rows)
+
+
+def _p15_sides(terms: list[list[Any]]) -> tuple[list[str], list[str]]:
+    return [code for sign, code in terms if sign > 0], [code for sign, code in terms if sign < 0]
+
+
+def _p15_side_cell(codes: list[str], cells: dict[str, str], render=None) -> str:
+    """一侧只有一场时取它在这一列的格子（传 ``render`` 时先格式化数值）；一侧含多场（双重差分）记 -。"""
+    if len(codes) != 1:
+        return DASH
+    value = cells[codes[0]]
+    return value if render is None else render(value)
+
+
+def _p15_contrast_rows(names: tuple[str, ...], data: dict[str, Any]) -> list[list[str]]:
+    runs, eras, three = data["runs"], data["eras"], (lambda v: fmt(v, 3))
+    rows = []
+    for name in names:
+        item, total = (data["bootstrap"]["contrasts"][name][metric] for metric in ("sharpe", "total_return"))
+        left, right = _p15_sides(item["terms"])
+        levels, turnover, recent = item["levels"], {}, {}
+        for code in (*left, *right):
+            turnover[code] = fmt(p15_levels(runs[code])["turnover"], 1)
+            recent[code] = fmt(eras[code][P15_RECENT]["sharpe"]["median"], 2)
+        rows.append([
+            name, _p15_side_cell(left, levels, three), _p15_side_cell(right, levels, three),
+            _signed(item["point"], lambda v: fmt(v, 3)),
+            f"[{_signed(item['ci_low'], lambda v: fmt(v, 3))}, {_signed(item['ci_high'], lambda v: fmt(v, 3))}]", p15_direction(item),
+            _p15_ci(total, lambda v: pct(v)), f"{_p15_side_cell(left, turnover)} → {_p15_side_cell(right, turnover)}",
+            f"{_p15_side_cell(left, recent)} → {_p15_side_cell(right, recent)}",
+        ])
+    return rows
+
+
+P15_CONTRAST_HEADER = [
+    "对照", "左 0.08% 净夏普", "右 0.08% 净夏普", "净夏普差（点估计）", "90% 置信区间", "判读", "净收益差 [90% 区间]", "年化换手 左 → 右",
+    f"近期（{P15_RECENT_LABEL}）净夏普 左 → 右",
+]
+
+
+def _p15_batch1_section(data: dict[str, Any]) -> Block:
+    note = (
+        "对照 = 左 − 右（跨 3 组中位数之差）；双重差分 = (A1 − M1) − (A0 − M0)，四场共用同一组区块。年化换手与近期子时代净夏普各自取跨组中位数；"
+        "双重差分两侧各含两场，不列单项。净收益差是 21 折复利净收益的同一口径对照。"
+    )
+    return (
+        "2. 第一批：MLP 容量 × 6 维聚合特征（规格书 2 的全部对照，不择优单报）", note, P15_CONTRAST_HEADER,
+        _p15_contrast_rows(tuple(name for name, _ in P15_CONTRASTS[:5]), data),
+    )
+
+def _p15_batch2_sections(data: dict[str, Any]) -> list[Block]:
+    note = (
+        "对照 = 左 − 右（跨 3 组中位数之差）；主比较是 S2 − S1（小时内轨迹相对小时均值的增量），同时披露 S1 − S0 与 S2 − S0。"
+        "S0 的分钟分支数值与掩码全置零（阻断缺失模式泄露年代），S1 / S2 共用同一份通道与掩码。其余各列口径同第 2 节。"
+    )
+    contrast = (
+        "3. 第二批：288 槽 5 分钟轨迹 vs 小时均值（规格书 3.2 的三组对照，不择优单报）", note, P15_CONTRAST_HEADER,
+        _p15_contrast_rows(tuple(name for name, _ in P15_CONTRASTS[5:8]), data),
+    )
+    rows = []
+    for code in P15_BATCH2:
+        run, eras = data["runs"][code], data["eras"][code]  # eras 已是这一场的切片：下面不再按代号取
+        branch, levels = run["minute_branch"] or {}, p15_levels(run)
+        empty = branch.get("n_empty_minute_window") or {}
+        rows.append([
+            code, str(branch.get("view_label") or DASH), fmt(levels["sharpe"], 3), fmt(eras[P15_SLICE[0]]["sharpe"]["median"], 3),
+            fmt(eras[P15_RECENT]["sharpe"]["median"], 3), fmt(levels["turnover"], 1),
+            f"{empty.get('fit', DASH)} / {empty.get('val', DASH)} / {empty.get('test', DASH)}",
+            str((branch.get("n_params_by_branch") or {}).get("hour", DASH)), str((branch.get("n_params_by_branch") or {}).get("minute", DASH)),
+            str((branch.get("n_params_by_branch") or {}).get("fusion_and_heads", DASH)),
+        ])
+    detail = (
+        "3b. 第二批三组的窗口拆解与分钟分支登记（0.08% 基准档）",
+        "净夏普是跨 3 组中位数：全窗、规格书 4 的补充切片（2022-12 ~ 2026-05，5 分钟数据完整覆盖的时段）与近期子时代"
+        f"（{P15_RECENT_LABEL}）。「整窗全屏蔽样本」= 窗口 [t − 24h, t) 内没有任何有效槽的样本数（分钟分支输出硬置零），按第一个重复单元的"
+        "拟合 / 验证 / 测试段合计；参数量按分支登记（小时行情分支 / 5 分钟分支 / 融合层与 5 个线性头），总和 = 闭式核对的总参数量。",
+        ["实验", "分钟分支输入", "净夏普 · 全窗", f"净夏普 · 补充切片 {P15_SLICE_LABEL}", f"净夏普 · 近期 {P15_RECENT_LABEL}", "年化换手（单边）", "整窗全屏蔽样本 拟合 / 验证 / 测试",
+         "参数量 · 小时分支", "参数量 · 分钟分支", "参数量 · 融合与头"],
+        rows,
+    )
+    return [contrast, detail]
+
+
+def _p15_fit_section(data: dict[str, Any]) -> Block:
+    rows = []
+    for code in data["codes"]:
+        info = data["fits"].get(code)
+        if info is None:
+            continue
+        curves = info["curves"]
+        rows.append([
+            code, fmt(info["n_params"], 0), span(info["val_loss"], lambda v: fmt(v, 4)), span(info["best_epoch"], lambda v: fmt(v, 1)),
+            f"{info['n_first_epoch_best']} / {info['n_fits']}", f"{info['n_early_stopped']} / {info['n_fits']}",
+            span(curves["fit_main"], lambda v: fmt(v, 4)) if curves else DASH, span(curves["val_main"], lambda v: fmt(v, 4)) if curves else DASH,
+            span(curves["gap_val_minus_fit"], lambda v: _signed(v, lambda x: fmt(x, 4))) if curves else DASH,
+            fmt(info["seconds_median"], 1) if info["seconds_median"] is not None else DASH,
+            fmt(info["peak_gpu_mb"], 0) if info["peak_gpu_mb"] is not None else DASH, "/".join(info["devices"]) or DASH,
+        ])
+    note = (
+        "逐种子 × 折（每场 189 次拟合）的统计。主任务验证损失 = 早停盯着的验证段主任务 Huber 损失（最佳轮上，折内标准化尺度；各场同一份目标与"
+        "同一套切分，可以互比）。最佳轮 = 验证主任务损失最低的轮（最多 30 轮、耐心 6 轮）；「第 1 轮即最优」= 最佳轮为 1 的折次；"
+        "「早停折次」= 没有跑满 30 轮的折次。同口径训练曲线 = 每轮结束后在 eval 模式（Dropout 关闭）下、同一轮权重上的拟合段 / 验证段主任务"
+        "损失，取最佳轮上的种子 × 折中位 [min, max]——`M0` 是阶段十四入库的运行、第二批三场未开曲线开关，如实记 -。秒数与显存只作参考："
+        "`M0` 是阶段十四的逐批搬运实现，第一批是 GPU 常驻实现（两者预测逐位相同），不可直接比快慢。"
+    )
+    return (
+        "4. 主任务验证损失与训练诊断（M0 / 第一批 / 第二批）", note,
+        ["实验", "参数量", "主任务验证损失", "最佳轮", "第 1 轮即最优（折次）", "早停折次", "同口径 · 拟合段主任务损失", "同口径 · 验证段主任务损失",
+         "同口径 · 验证 − 拟合", "单折秒数（中位）", "显存峰值 MB", "设备"], rows,
+    )
+
+
+def _p15_tier_section(data: dict[str, Any]) -> Block:
+    rows = []
+    for code in data["codes"]:
+        run = data["runs"][code]
+        for tag, _ in LEVELS:
+            levels = [run["seed_levels"][group][tag] for group in run["seeds"]]
+            rows.append([
+                code, LEVEL_LABELS[tag], _median_text([level["sharpe"] for level in levels], lambda v: fmt(v, 2)),
+                _median_text([level["max_drawdown"] for level in levels], lambda v: pct(v)),
+                _median_text([run["seed_turnover_annual"][group][tag] for group in run["seeds"]], lambda v: fmt(v, 1)),
+                _median_text([run["seed_fees"][group][tag] for group in run["seeds"]], lambda v: fmt(v, 3)),
+            ])
+    note = (
+        "每格是 3 个集成组的中位数 [min, max]；换手在各成本档上相同（同一份预测，成本只改账本），手续费合计随档位变化（净值单位，初始净值 1）。"
+        "Maker 档：常规调仓 0.03%、缺线强平 0.08%。"
+    )
+    return ("5. 5 档成本 × 日线 MDD × 换手 × 手续费", note, ["实验", "成本档", "净夏普", "日线 MDD", "年化换手（单边）", "手续费合计（净值单位）"], rows)
+
+
+def _p15_phase_section(data: dict[str, Any]) -> Block:
+    codes, rows = data["codes"], []
+    for code in codes:
+        model = data["runs"][code]
+        hours = list(model["phases"])
+        medians = [(model["phases"][hour]["metrics"].get("sharpe") or {}).get("median") for hour in hours]
+        known = [v for v in medians if not _blank(v)]
+        rows.append([code, *(span(model["phases"][hour]["metrics"].get("sharpe"), _two) for hour in hours),
+                     fmt(max(known) - min(known), 2) if known else DASH, fmt(min(known), 2) if known else DASH])
+    return [(
+        "6. 6 相位日频敏感性（基准成本档；同一份样本外预测，每天只在一个固定的 UTC 小时决策；每格：跨组中位数 [min, max]）",
+        "阶段十的主回测就是 00:00 相位（每天只在 00:00 UTC 决策，上表全部数字都取这一相位）；中位极差 = 6 个相位中位净夏普的最大值 − 最小值；"
+        "越大说明结果对决策时点的重叠方式越敏感。6 相位只用来看敏感性，不择优。",
+        ["实验", *(f"{int(hour):02d}:00" for hour in list(data["runs"][codes[0]]["phases"])), "中位极差", "全相位中位最小值"], rows,
+    )]
+
+
+def _p15_era_crash_sections(data: dict[str, Any]) -> list[Block]:
+    codes, era_rows, crash_rows = data["codes"], [], []
+    for name, start, end in (*P13_ERAS, P15_SLICE):
+        for code in codes:
+            block = data["eras"][code][name]
+            era_rows.append([name, code, start, end, str(block["n_days"]), span(block["total_return"], lambda v: pct(v)),
+                             span(block["sharpe"], lambda v: fmt(v, 2)), span(block["max_drawdown"], lambda v: pct(v))])
+    for name, start, end in P13_CRASHES:
+        for code in codes:
+            block = data["crashes"][code][name]
+            crash_rows.append([name, start, end, code, str(block["n_days"]), span(block["total_return"], lambda v: pct(v)),
+                               span(block["max_drawdown"], lambda v: pct(v))])
+    return [
+        ("7. 三段时代稳定性拆解 + 2022-12 ~ 2026-05 补充切片（0.08% 基准档）",
+         "每格是 3 个集成组的中位数 [min, max]；切片收益 = 切片内日收益复利，夏普与日线 MDD 都只在切片内计算（切片首日的净值记 1）。"
+         "补充切片是规格书点名的完整覆盖时段（5 分钟 metrics 从 2022-12 起四个通道齐全），只披露、不缩短主计分窗，也不进入任何判定。",
+         ["时代 / 切片", "实验", "起", "止", "天数", "切片净收益", "切片净夏普", "切片日线 MDD"], era_rows),
+        ("8. 三大历史崩盘切片（0.08% 基准档）",
+         "每格是 3 个集成组的中位数 [min, max]；日期闭区间沿用阶段十三-A：519（2021-05-12 ~ 25）、LUNA（2022-05-07 ~ 18）、FTX（2022-11-06 ~ 16）。",
+         ["切片", "起", "止", "实验", "天数", "切片净收益", "切片日线最大回撤"], crash_rows),
+    ]
+
+
+def _p15_corr_section(data: dict[str, Any]) -> Block:
+    rows = []
+    name = f"{P13_RULE_SEGMENT}（{_p13_rule_window(data['correlation'])}）"
+    block = data["correlation"]["segments"].get(P13_RULE_SEGMENT)
+    for code in data["codes"]:
+        if not block:
+            rows.append([name, code, DASH, DASH, DASH, DASH])
+            continue
+        item = block[code]
+        rows.append([name, code, str(item["n_days"]), _median_text([item["groups"][group] for group in data["runs"][code]["seeds"]], lambda v: _signed(v, _two)),
+                     fmt(item["median"], 3), fmt(item["max_abs"], 3)])
+    note = (
+        "日收益的皮尔逊相关系数：每格是 3 个集成组的中位数 [min, max]。只在各场与 `T3_ASVOL` 的重叠窗上计算——现役最优纯规则的入库运行"
+        "从 2023-12-01 起，开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值（独立 AI 线的隔离锁不允许本模块读联合层产物）。"
+        "晋级标准第 5 项取跨组中位 ρ 的绝对值；本地规则明细缺失时整段记 -、该项无法判定。"
+    )
+    return [("9. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+
+
+def _p15_metric_render(metric: str):
+    """净夏普保留 3 位小数、净收益写成百分比。"""
+    return (lambda v: fmt(v, 3)) if metric == "sharpe" else pct
+
+
+def _p15_boot_section(data: dict[str, Any]) -> Block:
+    rows = []
+    for name, pair in data["bootstrap"]["contrasts"].items():
+        for metric, label in (("sharpe", "净夏普差"), ("total_return", "净收益差")):
+            item = pair[metric]
+            left, right = _p15_sides(item["terms"])
+            render = _p15_metric_render(metric)
+            rows.append([
+                name, label, _p15_side_cell(left, item["levels"], render), _p15_side_cell(right, item["levels"], render),
+                _signed(item["point"], render), f"[{_signed(item['ci_low'], render)}, {_signed(item['ci_high'], render)}]",
+                "是" if not item["uncertain"] else "否", p15_direction(item),
+            ])
+    return [(
+        f"10. 配对区块 Bootstrap 全表（10 天循环区块 × {int(data['bootstrap']['n_boot']):,} 次，固定种子 {int(data['bootstrap']['seed'])}，90% 置信区间）",
+        "每一项对照的全部实验共用同一组循环区块；统计量是「跨 3 组中位数」的加权差（双重差分 = 四场共用区块）。区间含 0 标「证据不足」。"
+        "「左 / 右」是各实验原始序列的跨组中位数（净夏普或 21 折复利净收益）；双重差分两侧各含两场，记 -。",
+        ["对照", "指标", "左（3 组中位）", "右（3 组中位）", "差（点估计）", "90% 置信区间", "区间不含 0", "判读"], rows,
+    )]
+
+def _p15_verdict_sections(data: dict[str, Any]) -> list[Block]:
+    promotion, base = data["promotion"], data["promotion"]["base"]
+    rows = []
+    for code in P15_CANDIDATES:
+        item = promotion["candidates"][code]
+        rows.append([
+            code, f"{item['n_core_passed']} / 6", "**入复核名单**" if item["review"] else "不留", _p13_mark(item["review"]), fmt(item["sharpe"], 3),
+            fmt(item["recent_sharpe"], 3), fmt(item["spread"], 3), fmt(item["turnover"], 1), fmt(data["correlation"]["max_abs_median"][code], 3),
+        ])
+    detail = []
+    for number, (key, label) in enumerate(P15_CHECKS, start=1):
+        cells = [
+            f"{_p13_mark(promotion['candidates'][code]['checks'][key]['passed'])} {p14_check_text(key, promotion['candidates'][code]['checks'][key])}"
+            for code in P15_CANDIDATES
+        ]
+        detail.append([str(number), label, *cells])
+    base_cells = (
+        f"G2-0：0.08% 档中位净夏普 {fmt(base['sharpe'], 3)}（提升 +0.15 即 ≥ {fmt(base['sharpe_floor'], 3)}；规格书写作 ≥ 1.113）、"
+        f"{P15_RECENT_LABEL} 子时代中位净夏普 {fmt(base['recent_sharpe'], 3)}、夏普极差 {fmt(base['spread'], 3)}（规格书写作 < 0.275）、"
+        f"年化换手 {fmt(base['turnover'], 1)}"
+    )
+    return [
+        (
+            "11a. 规格书第 4 节晋级判定（六项核心标准沿用 G2，只用未取整的入库数值）",
+            "六项须同时满足才进复核名单；" + base_cells + "。第 6 项取调用方如实告知的 Gate 1 结论（pytest 全绿、Ruff 零新增、反泄露测试与封存红线通过），"
+            "封存声明由 `check_p15_runs` 逐场核对（数据右端与 sealed_from 不在 2026-06-01 之后），否则报告生成即报错。达标只入复核名单，"
+            "`2026-06-01` 起的封存盲测集照旧封存。",
+            ["候选", "核心通过项数", "结论", "六项全过", "净夏普 0.08%", f"近期净夏普（{P15_RECENT_LABEL}）", "夏普极差", "年化换手", "abs(ρ) 中位"], rows,
+        ),
+        (
+            "11b. 逐项判定",
+            "第 1 项：相对 G2-0 的 0.08% 档跨组中位净夏普之差 ≥ +0.15；第 3 项：种子组净夏普极差（max − min）低于 G2-0；第 4 项：年化单边换手 = "
+            "月度单边换手 × 12，取 3 组中位数；第 5 项只在重叠窗上计算。",
+            ["项", "标准", *P15_CANDIDATES], detail,
+        ),
+        (
+            "11c. 第 6 项的分项证据（Gate 1 与账本恒等式）",
+            "账本恒等式最大误差取每场基准档（0.08%）逐组汇总的 `identity_error`（要求 < 1e-9）。未来扰动与反泄露测试属 "
+            "`tests/test_anti_leakage.py` 与 `tests/test_phase15b_mlp_5m.py`；封存声明由 `check_p15_runs` 逐场核对。"
+            + f"本次 Gate 1 结论：{_gate_text(data['gate_1'], data['gate_1_note'])}。",
+            ["实验", "账本恒等式最大误差", "< 1e-9"],
+            [[code, f"{data['gate_components']['identity_error'][code]['max_identity_error']:.2e}",
+              "是" if data["gate_components"]["identity_error"][code]["under_1e9"] else "否"] for code in data["codes"]],
+        ),
+    ]
+
+
+def _p15_note_section(data: dict[str, Any]) -> Block:
+    spec = dual.DualParams()
+    unestimatable = {code: (data["runs"][code].get("unestimatable") or {}) for code in ("A0", "A1")}
+    coverage = data["answers"]["minute"]["coverage"]
+    rows = [
+        ["窗口性质", data["window_note"]],
+        ["两条参照的性质", "`G2-0` 直接复用阶段十三-A 已入库的 `P13_BASE`（LightGBM + D0），`M0` 直接复用阶段十四已入库的 `G2-P`（9,637 参数多任务 MLP + D0），"
+         "都不重跑；`M0` 是阶段十四的逐批搬运实现跑出来的，阶段十五-B 的 GPU 常驻实现在真实面板的折上与它预测逐位相同、训练历史逐位相同"
+         "（`tests/test_phase15b_mlp_5m.py`）。"],
+        ["第一批的工程口径", "动态输入宽度：模型构建、输入校验、参数量统计与摘要统一读取真实特征维度；参数量 = 实际可训练张量元素总数，训练函数里与闭式"
+         "核对相等才允许训练。`run.fold_cache`（按折完成标记 + 输入指纹，断点续跑）与 `diagnostics.training_curves`（同口径训练曲线）都是"
+         "默认关闭的新开关，都不改任何训练数值；指纹只哈希这一类模型的训练路径模块（模型、数据集、稠密面板；第二批另加 5 分钟网格模块）。"],
+        ["同口径训练曲线的范围", "第一批四场（`M1` / `M2` / `A0` / `A1`）逐轮记录；`M0` 是阶段十四入库的运行、当时还没有这个开关，第二批三场（`S0` / `S1` / "
+         "`S2`）没有开（折内拟合段的前向约占每轮三成时间；早停盯的仍是验证段主任务损失，与曲线无关）。所以第 4 节的「同口径」三列只有第一批"
+         "四场有值，其余如实记 - —— **口径说明，请研发团队确认**：规格书 1.2 的曲线要求写在 MLP 前置改造里，第二批是否也要补记。"],
+        ["6 维 micro_5m 聚合特征", "`A0` / `A1` 只开 `window.extended_features` 且只选 `window.extended_feature_groups: [micro_5m]`："
+         + "、".join(f"`{name}`" for name in ds.MICRO_FEATURES) + "（阶段十三-A 的扩展面板）；折内只用拟合段估计中位数填补与标准化统计量，"
+         "拟合段整列缺失的附加列对全部行固定填 0.0 并单列登记（`A0` / `A1` 登记的列：" + "；".join(
+             f"`{code}` {len(block.get('columns') or [])} 列" for code, block in unestimatable.items()
+         ) + "）；不按 5 分钟覆盖率重新筛币或删月份。"],
+        ["5 分钟网格的导出口径", "由联合层的只读适配器从开发期原始 `metrics_5m` 导出（审计随代码入库），独立 AI 线只读导出产物、不导入数据扩展底座或联合层。"
+         "严格 5 分钟槽（非整 5 分钟的记录单独计数并剔除，绝不就近吸附）、按 (合约, 槽位) 去重、沿用合约生命周期与 `_OLD` 断层拆分规则；"
+         "差分通道只在相邻两槽恰差 5 分钟且两者都为正且有限时计算，窗口首槽与任何缺口后的首槽强制屏蔽；某小时有效 OI 记录不足 "
+         f"{g5.GRID_MIN_VALID_OI} 条时整小时屏蔽。**口径说明，请研发团队确认**：OI 取合约张数 `sum_open_interest`（不是名义金额 "
+         "`sum_open_interest_value`）。"],
+        ["分钟分支的标准化与三种视图", "先完成差分与标准化（折内只用拟合段有效槽估计通道均值 / 标准差，截断 ±5），再构造视图：`S2` 完整 288 槽；`S1` 每小时内"
+         "各通道的有效槽替换为该小时有效槽均值（按取值升序排序后累加，同一小时内交换两个有效槽逐位不变）；`S0` 数值与掩码全置零。"
+         "整窗没有任何有效槽时分钟分支的输出固定为 0（模型里硬置零）。"],
+        ["双分支 TCN 的结构常数", f"在任何结果出来之前事前登记：小时行情分支 {spec.channels_hour} 通道、{len(dual.DILATIONS_HOUR)} 个因果残差块"
+         f"（膨胀 {'/'.join(str(d) for d in dual.DILATIONS_HOUR)}，感受野 {dual.RECEPTIVE_FIELD_HOUR}h）；5 分钟分支 {spec.channels_minute} 通道、"
+         f"{len(dual.DILATIONS_MINUTE)} 个因果残差块（膨胀 {'/'.join(str(d) for d in dual.DILATIONS_MINUTE)}，感受野 {dual.RECEPTIVE_FIELD_MINUTE} 槽 ≥ "
+         f"{g5.WINDOW_SLOTS} 槽）；融合层 {spec.fusion} 维；5 个线性头与 `M0` 完全相同；总参数量 {dual.param_count():,}（闭式 = 实际可训练张量元素总数，"
+         f"落在规格书锁定的 {dual.PARAM_RANGE[0]:,} ~ {dual.PARAM_RANGE[1]:,}）。三组 `accum_steps` 都是 {spec.accum_steps}（显存不紧张，没有用梯度累积）；"
+         "拟合段张量常驻显存与留在 CPU 逐批搬运两条路径逐位相同（CUDA 单测）。"],
+        ["覆盖率的口径", "「先看覆盖再训练」的报告是 `metrics_5m_coverage.md`：样本外起点前的样本只会进拟合段；样本外窗内的样本在唯一一折里是测试样本、"
+         "也是更晚各折的训练来源；逐折表的拟合 / 验证 / 测试与训练用同一套切分。分钟分支输入在拟合段样本里的占比从第 1 折的 "
+         f"{pct(coverage['first_fold_fit_any']) if coverage else DASH} 升到第 {coverage['n_folds'] if coverage else DASH} 折的 "
+         f"{pct(coverage['last_fold_fit_any']) if coverage else DASH}：早期的折几乎学不到分钟分支，`S0` 的零输入正是为了阻断缺失模式泄露年代。"]
+        if coverage else ["覆盖率的口径", "覆盖率报告缺失（如实标注）。"],
+        ["配对区块 Bootstrap", f"10 天循环区块、{int(P15_BOOT['n_boot']):,} 次重采样、固定种子 {int(P15_BOOT['seed'])}、90% 置信区间；净夏普与净收益分别重采样，"
+         "统计量都是「跨 3 组中位数」的差，全部对照共用同一组区块。区间含 0 一律标「证据不足」。**口径说明，请研发团队确认**：规格书只对成对对照"
+         "点名了配对 Bootstrap，双重差分 (A1 − M1) − (A0 − M0) 与各候选对 G2-0 的差按同一口径一并给出。"],
+        ["晋级判定的口径", f"六项核心标准沿用 G2、唯一参照 `G2-0`：净夏普提升 ≥ +{P15_PROMOTION['sharpe_gain']:.2f}、{P15_RECENT_LABEL} 子时代净夏普 ≥ "
+         f"{P15_PROMOTION['recent_sharpe']:.2f}、夏普极差低于 G2-0、年化换手 ≤ {P15_PROMOTION['turnover_max']:.0f}×、与 T3_ASVOL 的 abs(ρ) ≤ "
+         f"{P15_PROMOTION['abs_corr']:.2f}、Gate 1 与封存全绿；判定用未取整的入库数值（规格书里的 1.113 / 0.275 是取整后的写法）。"
+         "**口径说明，请研发团队确认**：判定对象是第一批四场 + 第二批三场共七场（`S0` 在规格书里是「小时行情 + 28 维表格基线」，这里同样按六项判一遍）。"
+         "达标只入复核名单，不解封 `2026-06-01` 起的封存盲测集。"],
+        ["主任务验证损失的可比性", "各场同一份目标（24H 含资金费横截面残差收益）、同一套折内标准化（目标只在拟合段上标准化）与同一套切分，所以第 4 节的"
+         "验证损失可以在 `M0` / 第一批 / 第二批之间互比；它不是扣费后的交易指标，只说明拟合质量。"],
+        ["相关性窗口", "与 `T3_ASVOL` 的相关性只在重叠窗上计算：开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值，同一套规则在早期历史盲测窗上的"
+         "单跑是联合层产物，独立 AI 线的隔离锁不允许本模块读它。"],
+        ["计时与显存", "`M0` 是阶段十四的逐批搬运实现、第一批是 GPU 常驻实现，第二批带 5 分钟分支；第 4 节的秒数与显存只作工程参考，不进入任何判定。"],
+    ]
+    return ("12. 口径说明", "", ["项目", "说明"], rows)
+
+
+def p15_markdown(data: dict[str, Any], header: list[str]) -> str:
+    lines = list(header)
+    blocks = [_p15_summary_section(data), _p15_main_section(data), _p15_batch1_section(data), *_p15_batch2_sections(data), _p15_fit_section(data)]
+    blocks += [_p15_tier_section(data), *_p15_phase_section(data), *_p15_era_crash_sections(data), *_p15_corr_section(data), *_p15_boot_section(data)]
+    blocks += [*_p15_verdict_sections(data), _p15_note_section(data)]
+    for title, note, table_header, rows in blocks:
+        lines += ["", f"## {title}", ""]
+        if note:
+            lines += [note, ""]
+        lines.append(md_table(table_header, rows))
+    lines.append("")
+    return _NEGATIVE_ZERO.sub("0.00", "\n".join(lines))
+
+
+def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown", gate_1_note: str = "") -> dict[str, Any]:
+    """只读已入库的汇总与本地明细，生成阶段十五-B 的横向对比报告（规格书第 4 节）；返回 ``{"markdown", "data"}``。
+
+    数据来源：两条只读参照（`G2-0` / `M0`）、第一批四场与第二批三场的入库汇总（日收益序列就在汇总里）；与 `T3_ASVOL` 的相关性读它的
+    本地逐日净值（先与入库汇总交叉核对）；覆盖率读本包自己的入库汇总。不重跑、不重训、不调参；晋级只按规格书第 4 节的原文判定。
+    """
+    if gate_1 not in GATE_1_STATUSES:
+        raise ValueError(f"gate_1 只能是 {GATE_1_STATUSES}，收到 {gate_1!r}")
+    root = Path(root)
+    created = datetime.now(tz=UTC).isoformat()
+    models = {code: load_p15_run(code, run_id, root) for code, run_id in P15_RUNS}
+    facts = check_p15_runs(models, root)
+    window = facts["window"]
+    rule_runs = {run.code: run for run in RULE_RUNS}
+    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
+        raise ValueError("T3_ASVOL 的 run_id 登记不符")
+    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
+    rules: dict[str, Any] = {}
+    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
+        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
+    }
+    correlation = p13_correlation(models, rules)
+    eras = {code: p13_slices(model, (*P13_ERAS, P15_SLICE)) for code, model in models.items()}
+    crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
+    bootstrap = p15_bootstrap(models)
+    fits = {code: p15_fit_facts(root, model) for code, model in models.items()}
+    promotion = p15_promotion(models, eras, correlation, gate_1=gate_1, sealed=facts["sealed"])
+    gate_components = p14_gate_1_components(root, models, gate_1=gate_1)
+    answers = p15_answers(bootstrap, models, fits, eras, promotion, p15_coverage_facts(root))
+    data: dict[str, Any] = {
+        "created_at": created, "gate_1": gate_1, "gate_1_note": gate_1_note, "window": window, "codes": list(models),
+        "candidates": list(P15_CANDIDATES), "base": P15_BASE, "mlp_base": P15_MLP_BASE, "batch1": list(P15_BATCH1), "batch2": list(P15_BATCH2),
+        "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
+        "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
+        "facts": facts, "runs": {code: _p11_public(model) for code, model in models.items()},
+        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "eras": eras, "crashes": crashes, "correlation": correlation, "bootstrap": bootstrap, "fits": fits, "gate_components": gate_components,
+        "promotion": promotion, "answers": answers,
+        "thresholds": {"promotion": P15_PROMOTION, "bootstrap": P15_BOOT, "mlp_params": P14_MLP_PARAMS_LOCKED, "dual_params": dataclasses.asdict(dual.DualParams())},
+    }
+    review = promotion["review_list"]
+    groups = " / ".join(f"[{', '.join(str(seed) for seed in group)}]" for group in P11_LOCKED_GROUPS)
+    header = [
+        "# 阶段十五-B · 多任务 MLP 扩容与 5 分钟衍生品时序验证：第一批（M0 / M1 / M2 / A0 / A1）+ 第二批（S0 / S1 / S2）", "",
+        f"- 窗口性质：{data['window_note']}",
+        f"- 样本外窗口：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_folds']} 折滚动训练）；"
+        f"全部实验同为 3 组不重叠 3 种子 {groups} 的集成，每格是跨组中位数 [min, max]。",
+        f"- 生成时间：{created}",
+        f"- Gate 1（工程与因果硬门槛）：{_gate_text(gate_1, gate_1_note)}",
+        "- 数据来源：`G2-0` 取阶段十三-A 已入库的 `P13_BASE`、`M0` 取阶段十四已入库的 `G2-P`（都只读复用，不重跑）；第一批四场与第二批三场为本轮 GPU "
+        "顺序训练（21 折 × 9 种子各 189 次拟合，各只跑一次、零调参）。与 `T3_ASVOL` 的相关性读它的本地逐日净值 "
+        "`outputs/p9_ctrl_t3_acct_svol/daily_nav.csv`（读前与入库汇总交叉核对）；覆盖率读本包自己的入库汇总。本报告不重跑、不重训、不调参。",
+        "- 晋级判定（规格书第 4 节：沿用 G2 六项核心标准，唯一参照 `G2-0`；达标只入复核名单）："
+        + (("**入复核名单：**" + "、".join(f"`{code}`" for code in review)) if review else "**没有任何候选通过全部六项核心标准，不入复核名单**")
+        + "；逐候选核心通过项数：" + "、".join(f"`{code}` {promotion['candidates'][code]['n_core_passed']} / 6" for code in P15_CANDIDATES) + "。",
+    ]
+    return {"markdown": p15_markdown(data, header), "data": data}
+
 __all__ = [
     "AI_OUT_DIR", "AI_RUNS", "RULE_OUT_DIR", "RULE_RUNS", "align_series", "block_bootstrap", "build_comparison", "config_diff", "correlation_matrix",
     "load_ai_run", "load_rule_run", "next_step", "rule_markdown", "rule_quad", "t3_context", "verdict_capacity", "verdict_n2_expansion",
@@ -5743,6 +6583,8 @@ __all__ = [
     "P14_N_PARAMS", "P14_OUT_DIR", "P14_PROMOTION", "P14_RECENT", "P14_RUNS", "P14_SEVEN_LABEL", "P14_SHADOW", "P14_SHADOW_BASE",
     "P14_VERIFY_RUN_IDS", "build_p14_comparison", "check_p14_runs", "p14_attribution", "p14_bootstrap", "p14_calibration_facts",
     "p14_check_text", "p14_equal_risk", "p14_gate_1_components", "p14_markdown", "p14_promotion",
+    # 阶段十五-B 多任务 MLP 扩容与 5 分钟衍生品时序验证
+    "P15_BASE", "P15_BATCH1", "P15_BATCH2", "P15_BOOT", "P15_CANDIDATES", "P15_CHECKS", "P15_CONTRASTS", "P15_COVERAGE", "P15_GRID_DIR", "P15_MLP_BASE", "P15_OUT_DIR", "P15_PROMOTION", "P15_QUOTED", "P15_QUOTED_TOL", "P15_RECENT", "P15_RUNS", "P15_SLICE", "P15_SPECS", "build_p15_comparison", "check_p15_runs", "load_p15_run", "p15_answers", "p15_bootstrap", "p15_contrast", "p15_coverage_facts", "p15_direction", "p15_fit_facts", "p15_levels", "p15_markdown", "p15_promotion", "p15_resamples",
 ]
 
 

@@ -74,7 +74,7 @@ OTHER_BRANCH_TOKENS = ("src/cta", "src/carry", "src/oi_rev", "src/meta_ai", "src
 PORTFOLIO_TOKENS = ("src/portfolio", "src.portfolio", "reports/portfolio", "outputs/")
 COMPARISON_MODULE = "compare_p9.py"
 ENTRY_SCRIPTS = ("compare_phase9.py", "run_phase9_indep_ai.py", "run_phase9_sample_inventory.py")
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p9.py", "dataset.py", "models_mlp.py", "models_tcn.py", "models_tree.py", "pipeline.py", "report.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p9.py", "dataset.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "pipeline.py", "report.py", "universe.py"}
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 AI_CONFIGS = ("p9_ai_b1_ridge.yaml", "p9_ai_b2_lgbm.yaml", "p9_ai_b3_catboost.yaml", "p9_ai_n1_tcn30k.yaml", "p9_ai_n2_tcn100k.yaml",
               "p9_ai_n3_tcn300k.yaml")

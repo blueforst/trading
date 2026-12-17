@@ -929,15 +929,21 @@ def standardize_seq(seq: np.ndarray, mu: np.ndarray, sigma: np.ndarray, params: 
 
 @dataclass(frozen=True)
 class TableScaler:
-    """B1 岭回归的折内预处理：中位数填补 NaN + 均值方差标准化 + 截断（统计量只来自拟合段）。"""
+    """B1 岭回归的折内预处理：中位数填补 NaN + 均值方差标准化 + 截断（统计量只来自拟合段）。
+
+    阶段十五-B（规格书 2「缺失与标准化」）：``fit(..., zero_unestimatable=True)`` 时另记下拟合段**整列缺失**的列（``all_nan``），
+    这些列估计不出填补中位数与标准化统计量，变换后对**全部行**（拟合 / 验证 / 测试）固定填 ``0.0`` 并由调用方单列告警。
+    缺省（``zero_unestimatable=False``）是阶段九 ~ 十四的原行为，一个比特都不变。
+    """
 
     median: np.ndarray
     mean: np.ndarray
     std: np.ndarray
     clip: float
+    all_nan: np.ndarray | None = None  # [d] bool：拟合段整列缺失的列；None = 不启用「无法估计的列固定填 0」
 
     @classmethod
-    def fit(cls, tab: np.ndarray, rows: np.ndarray, clip: float) -> TableScaler:
+    def fit(cls, tab: np.ndarray, rows: np.ndarray, clip: float, *, zero_unestimatable: bool = False) -> TableScaler:
         x = tab[rows]
         if x.shape[0] == 0:
             raise ValueError("拟合段为空，无法估计预处理统计量")
@@ -945,11 +951,17 @@ class TableScaler:
             median = np.nan_to_num(np.nanmedian(x, axis=0), nan=0.0)  # 整列都缺失时中位数记 0
             filled = np.where(np.isnan(x), median, x)
             std = filled.std(axis=0)
-        return cls(median=median, mean=filled.mean(axis=0), std=np.where(std > 0, std, 1.0), clip=clip)
+        return cls(
+            median=median, mean=filled.mean(axis=0), std=np.where(std > 0, std, 1.0), clip=clip,
+            all_nan=np.isnan(x).all(axis=0) if zero_unestimatable else None,
+        )
 
     def transform(self, tab: np.ndarray) -> np.ndarray:
         filled = np.where(np.isnan(tab), self.median, tab)
-        return np.clip((filled - self.mean) / self.std, -self.clip, self.clip)
+        out = np.clip((filled - self.mean) / self.std, -self.clip, self.clip)
+        if self.all_nan is not None and self.all_nan.any():
+            out[:, self.all_nan] = 0.0
+        return out
 
 # --------------------------------------------------------------------------------------
 # 样本盘点

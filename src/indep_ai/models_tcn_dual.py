@@ -1,0 +1,353 @@
+"""【独立 AI 线 · 阶段十五-B 第二批】双分支因果 TCN（docs/PHASE15B_MLP_SCALE_AND_5M_SPEC.md 3.2）。
+
+三路表征拼接后经融合层接与 ``M0``（G2-P）完全相同的 5 个线性任务头（主任务 24H 含资金费横截面残差收益 + 4 个辅助头）：
+
+* **分支 A（小时行情）**：既有 ``[6, 168]`` 1H 因果序列（折内按拟合段标准化）→ ``Conv1d(6, C_h, 1)`` 输入投影 → 5 个左侧膨胀因果
+  残差块（阶段九的 :class:`CausalBlock` 原样复用：膨胀 ``[1, 2, 4, 8, 16]``、核 3、LayerNorm + GELU + Dropout，感受野 125h）→
+  掩码池化表征 ``concat(末步特征, 有效槽均值)`` ``[2 C_h]``；
+* **分支 B（5 分钟衍生品）**：``[8, 288]`` 分钟网格序列（4 个数值通道 + 4 个掩码通道，:mod:`src.indep_ai.grid_5m` 的 S0 / S1 / S2
+  视图）→ ``Conv1d(8, C_m, 1)`` → 7 个残差块（膨胀 ``[1, 2, 4, 8, 16, 32, 64]``，感受野 509 槽 ≥ 288 槽）→ 掩码池化表征 ``[2 C_m]``；
+  **整窗没有任何有效槽时该表征硬置零**（S0 的每一个样本都是这样）；
+* **分支 C（静态表格）**：原 28 维表格特征（折内 :class:`src.indep_ai.dataset.TableScaler`，绝不带扩展特征）原样 ``[28]``；
+* **融合层**：``Linear(2 C_h + 2 C_m + 28, F) → LayerNorm(F) → GELU → Dropout``，再接 5 个 ``Linear(F, 1)``。
+
+可训练参数量闭式（:func:`param_count`）：``30 C_h² + 37 C_h``（分支 A）+ ``42 C_m² + 51 C_m``（分支 B）+ ``(2 C_h + 2 C_m + 29) F``
+（融合层）+ ``2 F``（LayerNorm）+ ``5 (F + 1)``（任务头）。缺省 ``C_h = 40``、``C_m = 32``、``F = 96`` 共 **111,405** 个参数，
+落在规格书锁定的 ``100,000 ~ 150,000`` 里（配置偏离这个范围直接报错；训练时另与实际可训练张量元素总数核对）。
+
+训练口径与 ``G2-P`` 完全相同（规格书 1.1，零搜索）：``AdamW(lr=1e-3, weight_decay=1e-3)``、梯度裁剪 ``max_norm=1.0``、
+``SmoothL1Loss(beta=1.0)``（折内标准化尺度）、批量 256（``accum_steps > 1`` 时按相同步数做梯度累积保持等效批量）、最多 30 轮、
+按验证段**主任务**损失早停（耐心 6 轮），恢复验证最优权重；每个目标先按登记范围截断、再在拟合段上标准化；推理时主任务输出
+还原回收益单位。``curves`` 为真时每轮另记同口径（``eval()`` 模式）训练曲线（阶段十五-B 规格书 1.2）。
+
+``torch`` 只在本模块内惰性导入：没装 ``indep_ai`` extra 时导入本模块与 :func:`param_count` 照常可用。
+"""
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from . import grid_5m as g5
+from . import models_mlp as mlp
+from .dataset import N_CHANNELS, N_FEATURES, FoldFit, TableScaler
+from .models_tcn import KERNEL, device_info, huber_loss, peak_rss_mb, pick_device, trainable_params
+
+TCN_DUAL = "tcn_dual"
+DILATIONS_HOUR: tuple[int, ...] = (1, 2, 4, 8, 16)  # 分支 A：阶段九 TCN 的 5 个残差块
+DILATIONS_MINUTE: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)  # 分支 B：7 个残差块，感受野 509 槽 >= 288 槽
+RECEPTIVE_FIELD_HOUR = 1 + 2 * (KERNEL - 1) * sum(DILATIONS_HOUR)  # 125h
+RECEPTIVE_FIELD_MINUTE = 1 + 2 * (KERNEL - 1) * sum(DILATIONS_MINUTE)  # 509 槽
+N_HEADS = 1 + len(mlp.AUX_NAMES)  # 主任务 + 4 个辅助头（与 M0 相同）
+PARAM_RANGE = (100_000, 150_000)  # 规格书 3.2 锁定的总参数量区间
+EVAL_BATCH = 1024
+
+_CLASSES: dict[str, type] | None = None
+
+
+@dataclass(frozen=True)
+class DualParams:
+    """双分支因果 TCN 的事前锁定结构与训练超参（规格书 1.1 / 3.2；零搜索）。"""
+
+    channels_hour: int = 40
+    channels_minute: int = 32
+    fusion: int = 96
+    minute_view: str = g5.VIEW_RAW  # zero = S0 / hour_mean = S1 / raw = S2
+    dropout: float = 0.20
+    lr: float = 1e-3
+    weight_decay: float = 1e-3
+    batch_size: int = 256
+    accum_steps: int = 1  # 梯度累积步数：等效批量 = batch_size（微批 = batch_size // accum_steps）
+    max_epochs: int = 30
+    patience: int = 6
+    grad_clip: float = 1.0
+    smooth_l1_beta: float = 1.0
+    aux_weight: float = 0.25
+    resident_limit_mb: float = 2560.0  # 单折拟合段输入张量合计不超过它时整块常驻设备，否则留在 CPU 逐批搬运（两者逐位相同）
+    device: str = "auto"  # auto | cpu | cuda
+
+    def __post_init__(self) -> None:
+        if min(self.channels_hour, self.channels_minute, self.fusion, self.batch_size, self.accum_steps, self.max_epochs, self.patience) < 1:
+            raise ValueError("channels_hour / channels_minute / fusion / batch_size / accum_steps / max_epochs / patience 必须 >= 1")
+        if self.batch_size % self.accum_steps:
+            raise ValueError(f"batch_size 必须能被 accum_steps 整除（等效批量 = batch_size），得到 {self.batch_size} 与 {self.accum_steps}")
+        if not 0.0 <= self.dropout < 1.0:
+            raise ValueError("dropout 必须在 [0, 1) 内")
+        if self.lr <= 0 or self.weight_decay < 0 or self.grad_clip <= 0 or self.smooth_l1_beta <= 0 or self.aux_weight <= 0:
+            raise ValueError("lr / grad_clip / smooth_l1_beta / aux_weight 必须 > 0，weight_decay 必须 >= 0")
+        if self.resident_limit_mb <= 0:
+            raise ValueError("resident_limit_mb 必须 > 0")
+        if self.device not in ("auto", "cpu", "cuda"):
+            raise ValueError("device 只能是 auto / cpu / cuda")
+        if self.minute_view not in g5.VIEWS:
+            raise ValueError(f"minute_view 只能是 {g5.VIEWS} 之一，得到 {self.minute_view!r}")
+        total = param_count(self)
+        if not PARAM_RANGE[0] <= total <= PARAM_RANGE[1]:
+            raise ValueError(f"双分支因果 TCN 的总参数量 {total:,} 不在规格书锁定的 {PARAM_RANGE[0]:,} ~ {PARAM_RANGE[1]:,} 内")
+
+
+def branch_param_count(channels: int, in_channels: int, blocks: int) -> int:
+    """一个分支的可训练参数量：输入投影 ``in × C + C`` + 每个残差块 ``6 C² + 6 C``（两个核 3 的因果卷积 + 两个 LayerNorm）。"""
+    return in_channels * channels + channels + blocks * (6 * channels * channels + 6 * channels)
+
+
+def param_count(params: DualParams | None = None) -> int:
+    """可训练参数量的闭式（见模块文档）；``params`` 缺省是登记的结构。"""
+    p = params or DualParams()
+    concat = 2 * p.channels_hour + 2 * p.channels_minute + N_FEATURES
+    return int(
+        branch_param_count(p.channels_hour, N_CHANNELS, len(DILATIONS_HOUR))
+        + branch_param_count(p.channels_minute, g5.N_GRID_CHANNELS, len(DILATIONS_MINUTE))
+        + concat * p.fusion + p.fusion + 2 * p.fusion + N_HEADS * (p.fusion + 1)
+    )
+
+
+def _classes() -> dict[str, type]:
+    """惰性构建 ``{"branch": Branch, "dual": DualTcn}``（首次调用时才导入 torch；残差块复用阶段九的定义）。"""
+    global _CLASSES
+    if _CLASSES is None:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        import torch
+        import torch.nn as nn
+        import torch.nn.functional as F
+
+        from .models_tcn import _classes as tcn_classes
+
+        causal_block = tcn_classes()[1]
+
+        class Branch(nn.Module):
+            def __init__(self, in_channels: int, channels: int, dilations: tuple[int, ...], dropout: float) -> None:
+                super().__init__()
+                self.proj = nn.Conv1d(in_channels, channels, kernel_size=1)
+                self.blocks = nn.ModuleList(causal_block(channels, dilation, dropout) for dilation in dilations)
+
+            def forward(self, x: "torch.Tensor", mask: "torch.Tensor") -> "torch.Tensor":
+                """``[B, in, L]`` → ``[B, 2C]``：末步特征 + 按 ``mask`` ``[B, L]`` 加权的全程均值（第 l 步只依赖第 l 步及之前的输入）。"""
+                h = self.proj(x)
+                for block in self.blocks:
+                    h = block(h)
+                mean = (h * mask.unsqueeze(1)).sum(-1) / mask.sum(-1, keepdim=True).clamp_min(1.0)
+                return torch.cat([h[:, :, -1], mean], dim=1)
+
+        class DualTcn(nn.Module):
+            def __init__(self, params: DualParams, in_table: int) -> None:
+                super().__init__()
+                self.hour = Branch(N_CHANNELS, params.channels_hour, DILATIONS_HOUR, params.dropout)
+                self.minute = Branch(g5.N_GRID_CHANNELS, params.channels_minute, DILATIONS_MINUTE, params.dropout)
+                self.fusion = nn.Linear(2 * params.channels_hour + 2 * params.channels_minute + in_table, params.fusion)
+                self.norm = nn.LayerNorm(params.fusion)
+                self.drop = nn.Dropout(params.dropout)
+                self.heads = nn.ModuleList([nn.Linear(params.fusion, 1) for _ in range(N_HEADS)])
+
+            def forward(self, x_hour: "torch.Tensor", x_minute: "torch.Tensor", x_table: "torch.Tensor") -> "torch.Tensor":
+                rep_hour = self.hour(x_hour, x_hour[:, N_CHANNELS - 1, :])
+                present = x_minute[:, g5.N_GRID_VALUES :, :].amax(dim=1)  # [B, 288]：该槽至少有一个通道有效
+                rep_minute = self.minute(x_minute, present) * (present.amax(dim=1) > 0).unsqueeze(1).to(torch.float32)
+                z = self.drop(F.gelu(self.norm(self.fusion(torch.cat([rep_hour, rep_minute, x_table], dim=1)))))
+                return torch.cat([head(z) for head in self.heads], dim=1)  # [B, 5]：第 0 列是主任务
+
+        _CLASSES = {"branch": Branch, "dual": DualTcn}
+    return _CLASSES
+
+
+def build_dual(params: DualParams, in_table: int = N_FEATURES):
+    """构造双分支因果 TCN（``torch`` 在这里才惰性导入）。"""
+    return _classes()["dual"](params, in_table)
+
+
+def _predict(model, hour: Any, minute: Any, table: Any, device: str, batch: int = EVAL_BATCH) -> np.ndarray:
+    """``eval()`` 模式下分批预测 ``[m, 5]``（输入在 CPU 或设备上均可，逐批送设备）。"""
+    import torch
+
+    model.eval()
+    out: list[np.ndarray] = []
+    with torch.no_grad():
+        for a in range(0, hour.shape[0], batch):
+            part = model(hour[a:a + batch].to(device), minute[a:a + batch].to(device), table[a:a + batch].to(device))
+            out.append(part.float().cpu().numpy())
+    return np.concatenate(out).astype(np.float64) if out else np.empty((0, N_HEADS), dtype=np.float64)
+
+
+def fit_predict_dual(
+    seq: np.ndarray, minute: np.ndarray, tab: np.ndarray, main_target: np.ndarray, aux_targets: dict[str, np.ndarray] | None,
+    fit: np.ndarray, val: np.ndarray, test: np.ndarray, params: DualParams, seed: int, *, label_clip: float, table_clip: float,
+    feature_names: Sequence[str] | None = None, curves: bool = False,
+) -> FoldFit:
+    """在一折上训练双分支因果 TCN 并预测测试段。
+
+    Args:
+        seq: 已按本折拟合段标准化好的小时序列 ``[n, 6, 168]``（float32；``valid_mask`` 通道不标准化）。
+        minute: 分钟分支输入 ``[m, 8, 288]``（float32），行序 = ``concat(fit, val, test)``，已按本折拟合段完成标准化并构造成
+            ``params.minute_view`` 指定的视图（:func:`src.indep_ai.grid_5m.minute_branch_input`）。
+        tab: 28 维同源表格特征 ``[n, 28]``（含 NaN）；中位数填补与标准化统计量只来自拟合段。
+        main_target / aux_targets / fit / val / test / params / seed / label_clip / table_clip: 与
+            :func:`src.indep_ai.models_mlp.fit_predict_mlp` 同一口径（多任务）。
+    """
+    import torch
+    import torch.nn.functional as F
+
+    started = time.perf_counter()
+    if aux_targets is None or set(aux_targets) != set(mlp.AUX_NAMES):
+        raise ValueError(f"双分支因果 TCN 需要全部 {len(mlp.AUX_NAMES)} 个辅助标签 {mlp.AUX_NAMES}")
+    tab, seq, minute = np.asarray(tab), np.asarray(seq), np.asarray(minute)
+    fit, val, test = (np.asarray(part, dtype=np.int64) for part in (fit, val, test))
+    rows = np.concatenate([fit, val, test])
+    if tab.ndim != 2 or tab.shape[1] < 1 or tab.shape[0] != np.asarray(main_target).shape[0] or seq.shape[:2] != (tab.shape[0], N_CHANNELS):
+        raise ValueError(f"表格特征须是 [n, d]（d >= 1）且与主任务标签、小时序列 [n, {N_CHANNELS}, L] 同行，得到 {tab.shape} 与 {seq.shape}")
+    if minute.shape != (rows.size, g5.N_GRID_CHANNELS, g5.WINDOW_SLOTS):
+        raise ValueError(f"分钟分支输入须是 [{rows.size}, {g5.N_GRID_CHANNELS}, {g5.WINDOW_SLOTS}]（行序 = concat(fit, val, test)），得到 {minute.shape}")
+    names = list(feature_names) if feature_names is not None else None
+    if names is not None and len(names) != int(tab.shape[1]):
+        raise ValueError(f"feature_names 有 {len(names)} 个名字，与表格特征的 {tab.shape[1]} 列对不上")
+    device = pick_device(params.device)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    rng = np.random.default_rng(seed)
+
+    # 折内仅用拟合段估计中位数填补与标准化统计量；拟合段整列缺失的列估计不出统计量，对全部行固定填 0.0
+    scaler = TableScaler.fit(tab, fit, table_clip, zero_unestimatable=True)
+    all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
+    n_fit, n_val = int(fit.size), int(val.size)
+    main_raw, mu_main, std_main = mlp._scale_target(main_target, fit, (mlp.MAIN_CLIP_FLOOR, mlp.MAIN_CLIP_CEIL))
+    main_norm = (main_raw[rows] - mu_main) / (std_main + 1e-8)
+    y_main = torch.from_numpy(np.where(np.isfinite(main_norm), main_norm, 0.0).astype(np.float32))
+    matrix = np.full((rows.size, len(mlp.AUX_NAMES)), np.nan, dtype=np.float64)  # 折内标准化的辅助标签（保留 NaN 供曲线按有效标签取样本）
+    aux_stats: dict[str, dict[str, float]] = {}
+    for h, name in enumerate(mlp.AUX_NAMES):
+        clipped, mu, std = mlp._scale_target(aux_targets[name], fit, mlp.AUX_CLIPS[name])
+        matrix[:, h] = (clipped[rows] - mu) / (std + 1e-8)
+        aux_stats[name] = {"mu": mu, "std": std}
+    y_aux = torch.from_numpy(np.nan_to_num(matrix, nan=0.0).astype(np.float32))
+
+    hour_t = torch.from_numpy(np.ascontiguousarray(seq[rows], dtype=np.float32))
+    minute_t = torch.from_numpy(np.ascontiguousarray(minute, dtype=np.float32))
+    table_t = torch.from_numpy(np.ascontiguousarray(scaler.transform(tab[rows]).astype(np.float32)))
+    fit_parts = (hour_t[:n_fit], minute_t[:n_fit], table_t[:n_fit], y_main[:n_fit], y_aux[:n_fit])
+    resident_bytes = int(sum(part.numel() * part.element_size() for part in fit_parts))
+    # 拟合段的输入张量合计不超过登记的上限时整块常驻设备、每步只在设备侧按索引切片；超过（或在 CPU 上训练）时留在 CPU 逐批搬运。
+    # 两条路径送进网络的取值与 Dropout 随机数的消耗次序完全相同，同种子的预测逐位相同。
+    resident = device == "cuda" and resident_bytes <= params.resident_limit_mb * 2**20
+    hour_fit, minute_fit, table_fit, y_fit_main, y_fit_aux = (part.to(device) for part in fit_parts) if resident else fit_parts
+    y_val_main = y_main[n_fit:n_fit + n_val]
+    mask_fit_np = np.isfinite(matrix[:n_fit])
+    if curves:  # 同口径曲线用的目标：训练送进网络、早停也盯着的同一份 float32 目标（辅助头另带有效标签掩码）
+        aux_fit = (y_aux[:n_fit].numpy(), mask_fit_np)
+        aux_val = (y_aux[n_fit:n_fit + n_val].numpy(), np.isfinite(matrix[n_fit:n_fit + n_val]))
+    val_parts = (hour_t[n_fit:n_fit + n_val], minute_t[n_fit:n_fit + n_val], table_t[n_fit:n_fit + n_val])
+    test_parts = (hour_t[n_fit + n_val:], minute_t[n_fit + n_val:], table_t[n_fit + n_val:])
+
+    model = build_dual(params, int(tab.shape[1])).to(device)
+    n_params = trainable_params(model)
+    if n_params != param_count(params):
+        raise RuntimeError(f"双分支因果 TCN 的实际参数量 {n_params} 与闭式 {param_count(params)} 不一致")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=params.lr, weight_decay=params.weight_decay)
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    micro, n_aux = params.batch_size // params.accum_steps, len(mlp.AUX_NAMES)
+    history: list[dict[str, Any]] = []
+    best_loss, best_epoch, best_state, stale = float("inf"), 0, None, 0
+
+    def batch_of(index_cpu, index_device) -> tuple[Any, Any, Any]:
+        """一个微批的网络输出、主任务目标与辅助标签（常驻时在设备侧切片，否则 CPU 侧切片后搬运）。"""
+        if resident:
+            return model(hour_fit[index_device], minute_fit[index_device], table_fit[index_device]), y_fit_main[index_device], y_fit_aux[index_device]
+        return (
+            model(hour_fit[index_cpu].to(device), minute_fit[index_cpu].to(device), table_fit[index_cpu].to(device)),
+            y_fit_main[index_cpu].to(device), y_fit_aux[index_cpu].to(device),
+        )
+
+    def loss_of(out: "torch.Tensor", target_main: "torch.Tensor", yb_aux: Any, b: int, weight: float) -> "torch.Tensor":
+        """一个微批的训练损失 × ``weight``：主任务 SmoothL1 + ``aux_weight`` × 各辅助头在该批有效标签上的 SmoothL1。"""
+        total = F.smooth_l1_loss(out[:, 0], target_main, beta=params.smooth_l1_beta)
+        for h in range(n_aux):
+            count = int(counts[b, h])
+            if count:
+                rows_h = padded[b, h, :count]
+                total = total + params.aux_weight * F.smooth_l1_loss(out[rows_h, h + 1], yb_aux[rows_h, h], beta=params.smooth_l1_beta)
+        return total * weight
+
+    for epoch in range(1, params.max_epochs + 1):
+        clock = time.perf_counter()
+        model.train()
+        order = rng.permutation(n_fit)
+        order_gpu = torch.from_numpy(order).to(device) if resident else None
+        picks, counts = mlp._aux_picks(order, mask_fit_np, micro)  # 每个微批各辅助头的有效标签下标：CPU 上一次算好，整轮只送设备一次
+        padded = torch.from_numpy(picks).to(device)
+        epoch_loss = torch.zeros((), dtype=torch.float64, device=device)
+        starts = list(range(0, n_fit, micro))
+        for g in range(0, len(starts), params.accum_steps):  # 每 accum_steps 个微批做一次参数更新（等效批量 = batch_size）
+            group = starts[g:g + params.accum_steps]
+            weight = 1.0 / len(group)
+            optimizer.zero_grad(set_to_none=True)
+            for b, a in enumerate(group):
+                index_cpu, index_device = torch.from_numpy(order[a:a + micro]), (order_gpu[a:a + micro] if resident else None)
+                out, target_main, yb_aux = batch_of(index_cpu, index_device)
+                loss = loss_of(out, target_main, yb_aux, g + b, weight)
+                loss.backward()
+                epoch_loss += loss.detach().double() * index_cpu.numel() * len(group)  # 设备侧 float64 累加，每轮只读回一次
+            torch.nn.utils.clip_grad_norm_(model.parameters(), params.grad_clip)
+            optimizer.step()
+        val_out = _predict(model, *val_parts, device)
+        val_loss = huber_loss(val_out[:, 0], y_val_main.numpy(), params.smooth_l1_beta)
+        entry: dict[str, Any] = {"epoch": epoch, "train_loss": float(epoch_loss) / max(n_fit, 1), "val_loss": val_loss}
+        if curves:
+            entry["fit"] = mlp._segment_curve(
+                _predict(model, hour_fit, minute_fit, table_fit, device), y_main[:n_fit].numpy(), aux_fit[0], aux_fit[1],
+                int(np.isfinite(main_norm[:n_fit]).sum()), params, mlp.MLP_MULTITASK,
+            )
+            entry["val"] = mlp._segment_curve(
+                val_out, y_val_main.numpy(), aux_val[0], aux_val[1], int(np.isfinite(main_norm[n_fit:n_fit + n_val]).sum()), params, mlp.MLP_MULTITASK
+            )
+        entry["seconds"] = time.perf_counter() - clock
+        history.append(entry)
+        if val_loss < best_loss:  # NaN 永远不会更小
+            best_loss, best_epoch, stale = val_loss, epoch, 0
+            best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+        else:
+            stale += 1
+            if stale >= params.patience:
+                break
+    if best_state is None:  # 验证损失全程 NaN：保留末轮权重并如实记录
+        best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+    model.load_state_dict(best_state)
+    out_test = _predict(model, *test_parts, device)
+    pred_test = out_test[:, 0] * std_main + mu_main
+    empty = minute[:, g5.N_GRID_VALUES :, :].max(axis=(1, 2)) == 0  # 整窗没有任何有效槽：分钟分支的表征被硬置零
+    hour_params = branch_param_count(params.channels_hour, N_CHANNELS, len(DILATIONS_HOUR))
+    minute_params = branch_param_count(params.channels_minute, g5.N_GRID_CHANNELS, len(DILATIONS_MINUTE))
+    info: dict[str, Any] = {
+        **device_info(device), "model": TCN_DUAL, "n_params": n_params, "n_features": int(tab.shape[1]),
+        "minute_view": params.minute_view,
+        "n_params_by_branch": {"hour": hour_params, "minute": minute_params, "fusion_and_heads": n_params - hour_params - minute_params},
+        "receptive_fields": {"hour_hours": RECEPTIVE_FIELD_HOUR, "minute_slots": RECEPTIVE_FIELD_MINUTE},
+        "n_empty_minute_window": {
+            "fit": int(empty[:n_fit].sum()), "val": int(empty[n_fit:n_fit + n_val].sum()), "test": int(empty[n_fit + n_val:].sum()),
+        },
+        "best_epoch": best_epoch, "n_epochs": len(history), "val_loss": None if best_loss == float("inf") else best_loss,
+        "history": history, "n_fit": n_fit, "n_val": n_val, "n_test": int(test.size), "seed": seed,
+        "seconds": time.perf_counter() - started, "peak_rss_mb": peak_rss_mb(),
+        "peak_gpu_mb": (torch.cuda.max_memory_allocated() // 2**20) if device == "cuda" else None,
+        "target_stats": {"main": {"mu": mu_main, "std": std_main}, **aux_stats},
+        "all_nan_columns": all_nan,
+        "all_nan_feature_names": None if names is None else [names[column] for column in all_nan],
+        "feature_names": names, "resident_mb": resident_bytes / 2**20, "resident": bool(resident), "accum_steps": params.accum_steps,
+    }
+    if curves:  # 最佳轮（验证主任务损失最低）上的同口径曲线
+        info["curve_best"] = None if not history or not 1 <= best_epoch <= len(history) else {"epoch": best_epoch, **history[best_epoch - 1]}
+    return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
+
+
+__all__ = [
+    "DILATIONS_HOUR", "DILATIONS_MINUTE", "EVAL_BATCH", "N_HEADS", "PARAM_RANGE", "RECEPTIVE_FIELD_HOUR", "RECEPTIVE_FIELD_MINUTE", "TCN_DUAL",
+    "DualParams", "branch_param_count", "build_dual", "fit_predict_dual", "param_count",
+]

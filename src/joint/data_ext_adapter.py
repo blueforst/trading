@@ -965,15 +965,309 @@ def build_p13a_dev_panels(
     return _jsonable(audit)
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十五-B：开发期原始 5 分钟时间网格（docs/PHASE15B_MLP_SCALE_AND_5M_SPEC.md 3.1）
+# --------------------------------------------------------------------------------------
+GRID_SUBDIR = "grid"
+GRID_FILE = "grid.parquet"
+GRID_SLOT_MS = 300_000  # 一个网格槽位 = 5 分钟
+GRID_SLOTS_PER_HOUR = 12
+GRID_MIN_VALID_OI = 6  # 某小时有效 OI 记录不足它：该小时全部 12 槽的掩码置 0
+OI_CONTRACTS = "sum_open_interest"  # dlog_oi_5m 用张数 OI（与「有效记录」判据同一列）
+TOPTRADER_POSITION = "sum_toptrader_long_short_ratio"
+GRID_VALUE_COLUMNS: tuple[str, ...] = ("dlog_oi_5m", "log_taker_5m", "log_ls_div_5m", "dlog_top_pos_5m")
+GRID_MASK_COLUMNS: tuple[str, ...] = ("mask_dlog_oi_5m", "mask_log_taker_5m", "mask_log_ls_div_5m", "mask_dlog_top_pos_5m")
+GRID_SCHEMA: dict[str, pl.DataType] = {
+    "symbol": pl.String, "timestamp": pl.Datetime("ms", "UTC"),
+    **{name: pl.Float32 for name in GRID_VALUE_COLUMNS}, **{name: pl.UInt8 for name in GRID_MASK_COLUMNS},
+}
+GRID_STATS_KEYS: tuple[str, ...] = (
+    "n_rows_read", "n_raw_rows", "n_off_grid", "n_duplicates_removed", "n_hours_below_min_oi", "n_valid_oi_in_hours_below_min_oi",
+    "n_rows_outside_kept_panel", "n_rows_all_masked", "n_rows",
+)
+
+
+def _epoch_ms(value: datetime) -> int:
+    return int(value.timestamp()) * 1000 + value.microsecond // 1000
+
+
+def grid_from_metrics(
+    five: pl.DataFrame, *, first_slot: datetime | None = None, kept_hours: pl.DataFrame | None = None, breaks: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """原始 5 分钟 metrics 行 → 严格 5 分钟时间网格的长表（规格书 3.1）与统计；输入输出都是现成的 DataFrame，单测直接喂合成数据。
+
+    1. **非整 5 分钟槽位单独计数并剔除**：只认 ``create_time`` 恰好落在 5 分钟边界上的行（``ts_5m`` 那种向下取整的吸附一律不用）；
+    2. **按 ``(symbol, create_time) 去重**：保留有效列更多、且靠后（先文件日期、后文件内行号）的那一行，与锁定的 1H 聚合同一规则；
+       有效值 = 有限且 > 0，无效的指标一律记 null；
+    3. **四个数值通道与各自的有效掩码**（共 8 列）：
+
+       * ``dlog_oi_5m`` / ``dlog_top_pos_5m``：只在相邻两条记录恰好相隔 5 分钟、且两次取值都有效时算 ``log(x[k] / x[k-1])``
+         （任何缺口之后的第一条记录没有值，绝不跨缺口差分）；
+       * ``log_taker_5m = log(sum_taker_long_short_vol_ratio)``；``log_ls_div_5m = log(count_toptrader_long_short_ratio / count_long_short_ratio)``；
+
+    4. **小时屏蔽**：某合约某小时的有效 OI 记录（``sum_open_interest`` 有限且 > 0）不足 :data:`GRID_MIN_VALID_OI` 条时，
+       该小时全部槽的四个掩码置 0、数值记 null；
+    5. ``kept_hours``（``symbol`` / ``timestamp`` 小时键，永续成交 K 线逐行 ``volume > 0`` 过滤后的键）给出时只保留落在这些小时里的行
+       （沿用既有合约生命周期规则），``breaks`` 给出时按 :func:`split_reuse` 把断层之前的行改名 ``<BASE>_OLD``；
+    6. 四个掩码全为 0 的行不出行（读回时就是全零槽位）。
+
+    ``first_slot`` 给出时，早于它的行只用来给第一条在窗记录提供「前一条记录」（逐月读取时衔接上一月的最后一个槽），
+    不进入任何计数、也不出现在输出里。输出列见 :data:`GRID_SCHEMA`，按 ``(timestamp, symbol)`` 升序；数值 Float32、掩码 UInt8（0 / 1）。
+    """
+    stats: dict[str, Any] = dict.fromkeys(GRID_STATS_KEYS, 0)
+    if five.height == 0:
+        return pl.DataFrame(schema=GRID_SCHEMA), stats
+    ms = pl.col("create_time").dt.replace_time_zone(None).cast(pl.Int64)
+    on_grid = (ms % GRID_SLOT_MS == 0).fill_null(False)
+    inside = pl.lit(True) if first_slot is None else (ms >= _epoch_ms(first_slot))
+    stats["n_raw_rows"] = int(five.height) if first_slot is None else int(five.select(inside.sum()).item())
+    stats["n_off_grid"] = int(five.select((inside & ~on_grid).sum()).item())
+    masked = [pl.when(_valid_value(name)).then(pl.col(name)).alias(name) for name in METRIC_COLUMNS]
+    marked = five.filter(on_grid).select("symbol", "file_day", "row_in_file", ms.alias("_ms"), inside.alias("_in"), *masked).with_columns(
+        pl.sum_horizontal([_valid_value(name).cast(pl.Int32) for name in METRIC_COLUMNS]).alias("_n_valid")
+    )
+    ordered = marked.sort(["symbol", "_ms", "_n_valid", "file_day", "row_in_file"])
+    deduped = ordered.unique(subset=["symbol", "_ms"], keep="last", maintain_order=True)
+    stats["n_duplicates_removed"] = int(ordered.select(pl.col("_in").sum()).item()) - int(deduped.select(pl.col("_in").sum()).item())
+    deduped = deduped.with_columns((pl.col("_ms") - pl.col("_ms") % HOUR_MS).alias("_hour"))
+    per_hour = deduped.filter(pl.col("_in")).group_by("symbol", "_hour", maintain_order=True).agg(
+        _valid_value(OI_CONTRACTS).sum().cast(pl.Int32).alias("n")
+    )
+    below = per_hour.filter(pl.col("n") < GRID_MIN_VALID_OI)
+    stats["n_hours_below_min_oi"] = int(below.height)
+    stats["n_valid_oi_in_hours_below_min_oi"] = int(below["n"].sum()) if below.height else 0  # 这些小时里的有效 OI 记录数（每小时 < 6 条）
+    prev_ms = pl.col("_ms").shift(1).over("symbol")
+    adjacent = ((pl.col("_ms") - prev_ms) == GRID_SLOT_MS).fill_null(False)
+
+    def step(name: str) -> tuple[pl.Expr, pl.Expr]:
+        valid = _valid_value(name)
+        ok = adjacent & valid & valid.shift(1).over("symbol").fill_null(False)
+        return pl.when(ok).then((pl.col(name) / pl.col(name).shift(1).over("symbol")).log()).otherwise(None), ok
+
+    oi_valid = _valid_value(OI_CONTRACTS)
+    taker_ok = _valid_value(TAKER_RATIO)
+    accounts_ok = _valid_value("count_toptrader_long_short_ratio") & _valid_value("count_long_short_ratio")
+    channels: dict[str, tuple[pl.Expr, pl.Expr]] = {
+        "dlog_oi_5m": step(OI_CONTRACTS),
+        "log_taker_5m": (pl.when(taker_ok).then(pl.col(TAKER_RATIO).log()).otherwise(None), taker_ok),
+        "log_ls_div_5m": (
+            pl.when(accounts_ok).then((pl.col("count_toptrader_long_short_ratio") / pl.col("count_long_short_ratio")).log()).otherwise(None),
+            accounts_ok,
+        ),
+        "dlog_top_pos_5m": step(TOPTRADER_POSITION),
+    }
+    width = len(channels)
+    hour_ok = (oi_valid.sum().over(["symbol", "_hour"]) >= GRID_MIN_VALID_OI).fill_null(False)
+    grid = deduped.with_columns(
+        pl.from_epoch(pl.col("_ms"), time_unit="ms").cast(GRID_SCHEMA["timestamp"]).alias("timestamp"), hour_ok.alias("_hour_ok"),
+        *[value.alias(name) for name, (value, _) in channels.items()],
+        *[ok.fill_null(False).alias(f"_ok_{k}") for k, (_, ok) in enumerate(channels.values())],
+    ).filter(pl.col("_in"))
+    grid = grid.with_columns(*[(pl.col(f"_ok_{k}") & pl.col("_hour_ok")).alias(f"_ok_{k}") for k in range(width)])
+    grid = grid.with_columns(*[pl.when(pl.col(f"_ok_{k}")).then(pl.col(name)).otherwise(None).alias(name) for k, name in enumerate(channels)])
+    if breaks is not None and breaks.height:  # 先改名再做生命周期过滤：保留键里的旧序列同样已改名
+        grid = split_reuse(grid, breaks, symbol_col="symbol", time_col="timestamp")
+    if kept_hours is not None:  # 合约生命周期：只保留永续成交 K 线逐行 volume > 0 的小时（与 panel / aux_panel 同一键）
+        keys = kept_hours.select("symbol", pl.col("timestamp").cast(GRID_SCHEMA["timestamp"]).alias("_hour_ts")).unique()
+        grid = grid.with_columns(pl.from_epoch(pl.col("_hour"), time_unit="ms").cast(GRID_SCHEMA["timestamp"]).alias("_hour_ts"))
+        stats["n_rows_outside_kept_panel"] = int(grid.height - grid.join(keys, on=["symbol", "_hour_ts"], how="semi").height)
+        grid = grid.join(keys, on=["symbol", "_hour_ts"], how="semi")
+    keep = pl.any_horizontal([pl.col(f"_ok_{k}") for k in range(width)])
+    stats["n_rows_all_masked"] = int(grid.select((~keep).sum()).item())
+    grid = grid.filter(keep)
+    out = grid.select(
+        "symbol", pl.col("timestamp").cast(GRID_SCHEMA["timestamp"]),
+        *[pl.col(name).cast(pl.Float32, strict=False) for name in GRID_VALUE_COLUMNS],
+        *[pl.col(f"_ok_{k}").cast(pl.UInt8).alias(mask) for k, mask in enumerate(GRID_MASK_COLUMNS)],
+    ).sort(["timestamp", "symbol"])
+    stats["n_rows"], stats["n_symbols"] = int(out.height), int(out["symbol"].n_unique())
+    stats["channels"] = {
+        name: {"n_valid": int(out[mask].sum()), "first": out.select(pl.col("timestamp").filter(pl.col(mask) == 1).min()).item()}
+        for name, mask in zip(GRID_VALUE_COLUMNS, GRID_MASK_COLUMNS, strict=True)
+    }
+    return out, stats
+
+
+def _seal_grid(folder: Path, *, start: datetime, last_slot: datetime, partitions: dict[str, int], n_rows: int) -> dict[str, Any]:
+    """读回已写出的网格分区：行数对得上、时间范围落在 ``[start, last_slot]`` 里、``max(timestamp) < DEV_SEALED_FROM``。"""
+    frame = pl.scan_parquet(f"{folder.resolve().as_posix()}/year=*/month=*/{GRID_FILE}")
+    row = frame.select(
+        pl.len().alias("n_rows"), pl.col("timestamp").min().alias("first"), pl.col("timestamp").max().alias("last"),
+        pl.col("symbol").n_unique().alias("n_symbols"), ((pl.col("timestamp") < start) | (pl.col("timestamp") > last_slot)).sum().alias("n_rows_outside_window"),
+    ).collect()
+    seal = {
+        "n_rows": int(row["n_rows"].item()), "first": row["first"].item(), "last": row["last"].item(), "n_symbols": int(row["n_symbols"].item()),
+        "n_rows_outside_window": int(row["n_rows_outside_window"].item()),
+    }
+    assert_dev_sealed(frame.select("timestamp").collect(), "读回的 5 分钟网格")
+    if seal["n_rows"] != sum(partitions.values()) or seal["n_rows"] != n_rows or seal["n_rows_outside_window"] or seal["first"] < start:
+        raise RuntimeError(f"读回的 5 分钟网格与写出的不一致：{seal}，分区合计 {sum(partitions.values())} 行、逐月统计 {n_rows} 行")
+    return seal
+
+
+def build_p15_5m_grid(
+    data_ext: Path | str, out_dir: Path | str, *, start: datetime = PANEL_START, end: datetime | None = None,
+) -> dict[str, Any]:
+    """阶段十五-B：把 ``data_ext/`` 的原始 5 分钟 metrics 只读导出成开发期严格 5 分钟时间网格（规格书 3.1），返回审计字典。
+
+    * 直接从 ``metrics_5m`` 构建（:func:`grid_from_metrics`），**绝不把小时表复制 12 次充数**；逐月读取、逐月落盘，每月多读上一月的
+      最后一个槽只用来衔接相邻差分，不进入任何计数与输出；
+    * 合约生命周期与 ``_OLD`` 断层拆分沿用阶段十二-B / 十三-A 的规则：只保留永续成交 K 线逐行 ``volume > 0`` 的小时，现货跨缺口向上
+      跳变的断层之前改名 ``<BASE>_OLD``；
+    * 右端 ``end`` 缺省 :data:`DEV_PANEL_END`（2026-05-31 23:00 UTC，网格的最后一个槽是它所在小时的 23:55），不得超过；每月读完先断言
+      ``create_time`` 的最大值早于 :data:`DEV_SEALED_FROM`，全部月份写完、读回核验通过后才把临时目录换成正式目录；
+    * 落盘 ``<out_dir>/grid/year=*/month=*/grid.parquet``（``(timestamp, symbol)`` 升序），绝不覆盖 ``data/`` 或 ``data_ext/``。
+    """
+    start = start.replace(tzinfo=UTC) if start.tzinfo is None else start.astimezone(UTC)
+    end = dev_sealed_end(end)
+    if end < start or end.minute or end.second or end.microsecond:
+        raise ValueError(f"读取右端必须是不早于起点的整点时刻，得到 {end.isoformat()}")
+    root, out = Path(data_ext), Path(out_dir)
+    for guarded in (root.resolve(), *([Path("data").resolve() / name for name in ("", "panel", "spot_panel", "metrics_panel")])):
+        if out.resolve() == guarded:
+            raise ValueError(f"导出目录不能是数据目录 {out.as_posix()}：网格只写到一个新的输出目录，不覆盖 data/ 或 data_ext/")
+    started = time.perf_counter()
+    reader = DataExtReader(root)
+    spot_raw = read_klines(reader, "spot_klines_1h", start=start, end=end, columns=SPOT_COLUMNS)
+    breaks = reuse_breaks(price_jumps(spot_raw))
+    detected = sorted(set(breaks["symbol"].to_list()))
+    if not set(detected) <= KNOWN_REUSE_SYMBOLS:
+        raise ValueError(f"检测到质量报告没有点名的现货同名复用 / 面值变更断层 {sorted(set(detected) - KNOWN_REUSE_SYMBOLS)}，请先逐个核对再决定是否拆分")
+    del spot_raw
+    perp_breaks = _rename_break_symbols(breaks, ":USDT")
+    kept, frozen = drop_frozen_rows(read_klines(reader, "um_klines_1h", start=start, end=end, columns=PERP_SOURCE_COLUMNS))
+    kept_hours = (
+        split_reuse(kept.select("symbol", "open_time"), perp_breaks, symbol_col="symbol", time_col="open_time")
+        .rename({"open_time": "timestamp"}).with_columns(pl.col("timestamp").cast(GRID_SCHEMA["timestamp"]))
+    )
+    frozen.pop("by_symbol")
+    del kept
+    last_slot = end + timedelta(minutes=5 * (GRID_SLOTS_PER_HOUR - 1))
+    totals: dict[str, int] = dict.fromkeys(GRID_STATS_KEYS, 0)
+    channels: dict[str, dict[str, Any]] = {}
+    partitions: dict[str, int] = {}
+    staging = out / f"{GRID_SUBDIR}.writing"
+    if staging.exists():
+        shutil.rmtree(staging)
+    for year, month in covered_months(start, last_slot):
+        low = max(start, datetime(year, month, 1, tzinfo=UTC))
+        high = min(last_slot, datetime(year, month, calendar.monthrange(year, month)[1], 23, 55, tzinfo=UTC))
+        if low > high:
+            continue
+        raw = reader.metrics_5m(start=low - timedelta(milliseconds=GRID_SLOT_MS), end=high)  # 多读上一月的最后一个槽：只衔接相邻差分
+        if raw.height:
+            newest = raw["create_time"].max()
+            if newest is None or newest >= DEV_SEALED_FROM:
+                raise ValueError(f"metrics_5m 读到了 {newest} 的记录：不早于封存起点 {DEV_SEALED_FROM.isoformat()}，封存被破坏")
+        n_read = int(raw.height)
+        in_month = kept_hours.filter((pl.col("timestamp") >= low.replace(minute=0)) & (pl.col("timestamp") <= high.replace(minute=0)))
+        grid, stats = grid_from_metrics(raw, first_slot=low, kept_hours=in_month, breaks=perp_breaks)
+        del raw, in_month
+        assert_dev_sealed(grid, f"{year}-{month:02d} 的 5 分钟网格")
+        stats["n_rows_read"] = n_read
+        totals = {key: totals[key] + int(stats[key]) for key in GRID_STATS_KEYS}
+        for name, item in stats.get("channels", {}).items():  # 没有任何记录的月份没有 channels
+            block = channels.setdefault(name, {"n_valid": 0, "first": None})
+            block["n_valid"] += int(item["n_valid"])
+            if item["first"] is not None and (block["first"] is None or item["first"] < block["first"]):
+                block["first"] = item["first"]
+        partitions.update(write_monthly(grid, staging, file_name=GRID_FILE))
+        del grid
+    if not partitions:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise RuntimeError(f"窗口 [{start.isoformat()}, {last_slot.isoformat()}] 里没有任何可导出的 5 分钟网格记录")
+    seal = _seal_grid(staging, start=start, last_slot=last_slot, partitions=partitions, n_rows=totals["n_rows"])
+    if (out / GRID_SUBDIR).exists():
+        shutil.rmtree(out / GRID_SUBDIR)
+    staging.replace(out / GRID_SUBDIR)
+    kept_times = kept_hours.select(pl.col("timestamp").min().alias("first"), pl.col("timestamp").max().alias("last")).row(0)
+    audit: dict[str, Any] = {
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "data_ext": root.as_posix(), "out_dir": out.as_posix(), "smoke": False,
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "last_slot": last_slot.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat()},
+        "conventions": {
+            "grid": "只认 create_time 恰好落在 5 分钟边界上的行；非整 5 分钟的槽位单独计数并剔除，绝不就近吸附（不用向下取整的 ts_5m）",
+            "dedup": "按 (symbol, create_time) 去重：保留有效列更多、且靠后（先文件日期、后文件内行号）的那一行；有效值 = 有限且 > 0",
+            "diff": "dlog_oi_5m / dlog_top_pos_5m 只在相邻两条记录恰好相隔 5 分钟且两次都有效时计算 log(x[k] / x[k-1])；缺口之后的第一条记录没有值",
+            "hour_mask": f"某合约某小时的有效 OI 记录（sum_open_interest 有限且 > 0）不足 {GRID_MIN_VALID_OI} 条：该小时全部槽的四个掩码置 0",
+            "channels": "dlog_oi_5m = log(sum_open_interest[k] / sum_open_interest[k-1])（张数 OI）；log_taker_5m = log(sum_taker_long_short_vol_ratio)；"
+                        "log_ls_div_5m = log(count_toptrader_long_short_ratio / count_long_short_ratio)；dlog_top_pos_5m 同 dlog_oi_5m 的相邻规则",
+            "lifecycle": "只保留永续成交 K 线逐行 volume > 0 的小时（与 panel / aux_panel 同一键）；四个掩码全为 0 的行不出行，读回时就是全零槽位",
+            "reuse_break": f"现货跨 >= {REUSE_MIN_GAP_HOURS} 小时缺口后收盘价向上跳变 > {JUMP_UP:g} 倍：缺口前改名为 <BASE>{OLD_SUFFIX}/USDT",
+            "storage": "按月分区 grid/year=*/month=*/grid.parquet；(timestamp, symbol) 升序；数值 Float32、掩码 UInt8（0 / 1）",
+        },
+        "frozen_rows": frozen,
+        "reuse_breaks": {
+            "n_breaks": int(breaks.height), "breaks": _rows(breaks), "renamed_before_break": sorted({old_symbol(symbol) for symbol in breaks["symbol"].to_list()}),
+        },
+        "kept_hours": {"n_rows": int(kept_hours.height), "n_symbols": int(kept_hours["symbol"].n_unique()), "first": kept_times[0], "last": kept_times[1]},
+        "grid": {**totals, "channels": channels, "seal": {**_jsonable(seal), "sealed_from": DEV_SEALED_FROM.isoformat()}},
+        "partitions": partitions,
+        "elapsed_sec": time.perf_counter() - started,
+    }
+    return _jsonable(audit)
+
+
+def smoke_p15_5m_grid(out_dir: Path | str) -> dict[str, Any]:
+    """``--smoke-test``：合成 3 个合约两天的 5 分钟 metrics（含非整点槽位、重复行、缺槽与不足 6 条有效 OI 的小时）走同一套
+    纯函数与落盘 / 读回断言，只写 ``outputs/``，不读 ``data_ext/``、不写 ``reports/``。"""
+    start, day = datetime(2024, 3, 1, tzinfo=UTC), timedelta(milliseconds=GRID_SLOT_MS)
+    symbols = ("AAA/USDT:USDT", "BBB/USDT:USDT", "CCC/USDT:USDT")
+    rows: list[dict[str, Any]] = []
+    for k in range(2 * 24 * GRID_SLOTS_PER_HOUR):
+        stamp = start + k * day
+        for j, symbol in enumerate(symbols):
+            if symbol == symbols[1] and stamp.hour == 5 and stamp.minute // 5 < 3:  # 缺 3 个槽：缺口之后的第一条记录没有差分
+                continue
+            if symbol == symbols[2] and stamp.hour == 9 and stamp.minute // 5 >= 4:  # 该小时只有 4 条有效 OI：整小时屏蔽
+                continue
+            rows.append({
+                "symbol": symbol, "create_time": stamp, "file_day": stamp.date(), "row_in_file": 2 * k,
+                "sum_open_interest": 1_000.0 + 10.0 * j + k, "sum_open_interest_value": 50_000.0 + k,
+                "count_toptrader_long_short_ratio": 1.5 + 0.01 * j, "sum_toptrader_long_short_ratio": 1.1 + 0.002 * (k % 50),
+                "count_long_short_ratio": 0.9 + 0.01 * j, "sum_taker_long_short_vol_ratio": 1.05 + 0.01 * (k % 20),
+            })
+            if k == 3:  # 重复行（同一 symbol, create_time；有效列更少、靠前，应被去重掉）与一个非整 5 分钟的槽位（应被剔除）
+                rows.append({**rows[-1], "sum_open_interest": None, "sum_open_interest_value": None})
+                rows.append({**rows[-1], "create_time": stamp + timedelta(minutes=2, seconds=30), "sum_open_interest": 5.0, "sum_open_interest_value": 5.0})
+    frame = pl.DataFrame(
+        rows, schema={"symbol": pl.String, "create_time": GRID_SCHEMA["timestamp"], "file_day": pl.Date, "row_in_file": pl.Int32, **{name: pl.Float64 for name in METRIC_COLUMNS}}
+    ).sort(["symbol", "create_time"])
+    hours = [start + timedelta(hours=h) for h in range(48)]
+    kept_hours = pl.DataFrame({
+        "symbol": [symbols[0]] * 48 + [symbols[1]] * 48 + [symbols[2]] * 47, "timestamp": hours * 2 + hours[:47],  # CCC 的最后一个小时不在保留键里
+    }).with_columns(pl.col("timestamp").cast(GRID_SCHEMA["timestamp"]))
+    breaks = pl.DataFrame({"symbol": [symbols[0]], "open_time": [start + timedelta(hours=30)]}).with_columns(pl.col("open_time").cast(GRID_SCHEMA["timestamp"]))
+    kept_hours = split_reuse(kept_hours, breaks, symbol_col="symbol", time_col="timestamp")
+    out = Path(out_dir)
+    staging = out / f"{GRID_SUBDIR}.writing"
+    if staging.exists():
+        shutil.rmtree(staging)
+    grid, stats = grid_from_metrics(frame, kept_hours=kept_hours, breaks=breaks)
+    partitions = write_monthly(grid, staging, file_name=GRID_FILE)
+    stats["n_rows_read"] = int(frame.height)
+    last_slot = start + timedelta(days=2) - timedelta(minutes=5)
+    seal = _seal_grid(staging, start=start, last_slot=last_slot, partitions=partitions, n_rows=stats["n_rows"])
+    if (out / GRID_SUBDIR).exists():
+        shutil.rmtree(out / GRID_SUBDIR)
+    staging.replace(out / GRID_SUBDIR)
+    return _jsonable({
+        "smoke": True, "out_dir": out.as_posix(), "window": {"start": start.isoformat(), "end": (last_slot - timedelta(minutes=55)).isoformat()},
+        "grid": {**stats, "seal": seal}, "partitions": partitions,
+        "n_rows_renamed_old": int(grid.filter(pl.col("symbol") == "AAA_OLD/USDT:USDT").height),
+    })
+
+
 __all__ = [
-    "AUX_FILE", "AUX_SCHEMA", "AUX_VALUE_COLUMNS", "DEV_PANEL_END", "DEV_SEALED_FROM", "KNOWN_REUSE_SYMBOLS", "MICRO_COLUMNS", "M5_MIN_SAMPLES",
+    "AUX_FILE", "AUX_SCHEMA", "AUX_VALUE_COLUMNS", "DEV_PANEL_END", "DEV_SEALED_FROM", "GRID_FILE", "GRID_MASK_COLUMNS", "GRID_MIN_VALID_OI",
+    "GRID_SCHEMA", "GRID_SLOT_MS", "GRID_SLOTS_PER_HOUR", "GRID_STATS_KEYS", "GRID_SUBDIR", "GRID_VALUE_COLUMNS", "KNOWN_REUSE_SYMBOLS",
+    "MICRO_COLUMNS", "M5_MIN_SAMPLES",
     "OLD_SUFFIX", "OVERLAP_START", "P13_SUBDIRS", "PANEL_END", "PANEL_START", "SEALED_FROM",
     "aggregate_micro_hourly", "assert_dev_sealed", "assemble_kept_panel",
     "assemble_perp_panel",
     "attach_aux", "attach_funding", "attach_mark", "aux_coverage", "aux_glob", "build_panels", "build_p13a_dev_panels",
-    "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
-    "engine_valid_row", "funding_read_end",
+    "build_p15_5m_grid", "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
+    "engine_valid_row", "funding_read_end", "grid_from_metrics",
     "multiplier_check", "old_symbol", "overlap_audit", "price_jumps", "read_klines", "read_metrics", "read_micro_hourly", "reuse_breaks",
-    "save_audit", "sealed_end",
+    "save_audit", "sealed_end", "smoke_p15_5m_grid",
     "split_reuse", "to_perp_panel", "to_spot_panel", "write_monthly",
 ]

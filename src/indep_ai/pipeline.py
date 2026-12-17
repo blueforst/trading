@@ -57,9 +57,11 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import hashlib
 import os
 import re
 import time
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -76,11 +78,13 @@ from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
 from . import backtester as bt
+from . import grid_5m as g5
 from . import models_mlp as mlp
+from . import models_tcn_dual as dual
 from . import models_tree as tr
 from . import report as rp
 from .dataset import (
-    AUX_GROUP_NAMES, AUX_GROUPS, AUX_GROUP_LABELS, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools,
+    AUX_GROUP_NAMES, AUX_GROUPS, AUX_GROUP_LABELS, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, N_CHANNELS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools,
     WindowParams, FoldParams, build_aux, build_folds, build_samples, extended_names, feature_names, fold_row, rank_gauss_scale,
     read_aux_panel, residual_labels, sample_inventory, split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
     forward_aux_labels,
@@ -88,15 +92,18 @@ from .dataset import (
 from .models_tcn import TCN, TcnParams, param_count, peak_rss_mb, save_tcn, train_tcn_fold
 from .universe import DENSE_COLUMNS, HOUR, DensePanel, TierWeights, UniverseParams, UniverseResult, build_dense, monthly_pools
 
+TCN_DUAL = dual.TCN_DUAL  # 阶段十五-B 第二批的双分支因果 TCN（model.kind: tcn_dual）
+
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
                                 tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
-                                mlp.MLP_MULTITASK: "G2-P 多任务 MLP"}
+                                mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN"}
 EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
-                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK)
+                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL)
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -115,21 +122,26 @@ STAGE_P12A = "阶段十二-A 独立 AI 线 R_N2 零重训复活检验"  # run.na
 STAGE_P13 = "阶段十三-A 独立 AI 线特征、币池与风控升级"  # 任一阶段十三-A 开关开启的运行
 STAGE_P13A2 = "阶段十三-A2 独立 AI 线三点精准手术"  # 任一阶段十三-A2 开关开启、或 run.name 以 p13a2_ 开头的运行（只改报告抬头的阶段标注）
 STAGE_P14 = "阶段十四-G2 第二代 AI 量化研究"  # run.name 以 p14_ 开头的运行（阶段十四的抬头标注；不改变阶段九 ~ 十三的任何数值）
+STAGE_P15 = "阶段十五-B 多任务 MLP 扩容与 5 分钟时序验证"  # run.name 以 p15_ 开头的运行（只改报告抬头的阶段标注）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
 PHASE13_DATA_KEYS: tuple[str, ...] = ("aux_panel_dir",)  # 阶段十三-A 新增的 data 键（缺省 None = 不读扩展面板）
+PHASE15_DATA_KEYS: tuple[str, ...] = ("grid_5m_dir",)  # 阶段十五-B 第二批新增的 data 键（缺省 None；model.kind: tcn_dual 必给）
 PHASE13_DIAGNOSTIC_KEYS: tuple[str, ...] = ("feature_importance",)  # 阶段十三-A 新增的 diagnostics 键（缺省 False）
 PHASE13A2_FOLD_KEYS: tuple[str, ...] = ("rolling_fit_months",)  # 阶段十三-A2 新增的 folds 键（缺省 None = 扩张窗）
 PHASE13A2_UNIVERSE_KEYS: tuple[str, ...] = ("train_tier_weights",)  # 阶段十三-A2 新增的 universe 键（缺省 None = 等权）
 PHASE13A2_WINDOW_KEYS: tuple[str, ...] = ("extended_feature_groups",)  # 阶段十三-A2 新增的 window 键（缺省 None = 全部 20 维）
 TIER_WEIGHT_KEYS: tuple[str, ...] = ("trade_pool", "extra_pool")  # universe.train_tier_weights 里允许的键
 WEIGHTED_MODELS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST, tr.BLEND)  # 分层样本权重只定义在这几类模型上（岭回归与 TCN 不加权）
+PHASE15_RUN_KEYS: tuple[str, ...] = ("fold_cache",)  # 阶段十五-B 新增的 run 键（缺省 False = 不写按折完成标记、不续跑）
+PHASE15_DIAGNOSTIC_KEYS: tuple[str, ...] = ("training_curves",)  # 阶段十五-B 新增的 diagnostics 键（缺省 False = 不记同口径训练曲线）
+FOLD_CACHE_DIR = "fold_cache"  # outputs/<run_id>/fold_cache/：按 (种子, 折) 的完成标记
 PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：p12a_ / p13a_ / p13a2_ 这类带字母、数字后缀的阶段名都认
 CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
-RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups", "reuse_manifest")  # run 段允许的键（最后一项阶段十四-G2 新增）
+RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups", "reuse_manifest", "fold_cache")  # run 段允许的键（最后一项阶段十四-G2 新增）
 REUSE_MANIFEST_KEYS: tuple[str, ...] = ("dir", "sha256")  # run.reuse_manifest 里允许的键：预测源目录 + 文件 SHA-256 指纹表
 ENSEMBLE_MIN_MEMBERS = 2  # 一个集成重复组至少有几个成员
 GROUP_PREFIX = "g"  # 集成重复组的代号：g1 / g2 / g3（汇总里 runs 的键）
@@ -198,7 +210,24 @@ class AiParams:
     sealed_from: datetime | None = None  # 阶段十三：数据入口的封存断言（配置 data.sealed_from；None = 阶段十二及以前的运行，不断言）
     aux_panel_dir: Path | None = None  # 阶段十三-A：扩展特征面板（扩展特征或崩盘防线开启时必给）
     feature_importance: bool = False  # 阶段十三-A：逐折记录树模型的 gain 占比（只读诊断，不改任何交易）
+    training_curves: bool = False  # 阶段十五-B：diagnostics.training_curves，逐折记录同口径（eval 模式）训练曲线的摘要
+    fold_cache: bool = False  # 阶段十五-B：run.fold_cache，按 (种子, 折) 落盘完成标记与输入指纹，支持断点续跑
+    grid_5m_dir: Path | None = None  # 阶段十五-B 第二批：严格 5 分钟时间网格目录（data.grid_5m_dir；model.kind: tcn_dual 必给）
     reuse_manifest: dict[str, Any] | None = None  # 阶段十四-G2：复用已有预测源目录与文件 SHA-256 指纹（配置里显式声明，启动前校验）
+
+    @property
+    def phase15(self) -> bool:
+        """任一阶段十五-B 开关开启（同口径训练曲线 / 按折完成标记）；全关时走阶段十四原代码路径。"""
+        return self.training_curves or self.fold_cache
+
+    @property
+    def n_table_features(self) -> int:
+        """表格特征的真实列数（28 维 + 实际追加的扩展特征列）。"""
+        return len(TABLE_FEATURES) + len(self.n_extended)
+
+    @property
+    def table_feature_names(self) -> tuple[str, ...]:
+        return feature_names(self.window.extended_features, self.window.extended_feature_groups)
 
     @property
     def n_days(self) -> int:
@@ -346,9 +375,18 @@ class AiParams:
             p: mlp.MlpParams = self.model_params
             heads = mlp.n_heads(name)
             return (
-                f"共享主干 {mlp.N_INPUT}→{p.hidden1}→{p.hidden2}（LayerNorm+GELU+Dropout {p.dropout:g}，{mlp.param_count(name, mlp.N_INPUT, p):,} 参数，"
+                f"共享主干 {self.n_table_features}→{p.hidden1}→{p.hidden2}（LayerNorm+GELU+Dropout {p.dropout:g}，{mlp.param_count(name, self.n_table_features, p):,} 参数，"
                 f"{heads} 个线性头），AdamW lr={p.lr:g} / wd={p.weight_decay:g}，batch={p.batch_size}，≤{p.max_epochs} 轮早停耐心 {p.patience}，"
                 f"SmoothL1 beta={p.smooth_l1_beta:g}" + (f"，辅助头权重 {p.aux_weight:g}" if name == mlp.MLP_MULTITASK else "")
+            )
+        if name == TCN_DUAL:  # 阶段十五-B 第二批
+            p: dual.DualParams = self.model_params
+            return (
+                f"分支 A 小时行情 [6, 168] C={p.channels_hour}（5 个因果残差块，感受野 {dual.RECEPTIVE_FIELD_HOUR}h）+ 分支 B 分钟网格 [8, 288] "
+                f"C={p.channels_minute}（7 个因果残差块，感受野 {dual.RECEPTIVE_FIELD_MINUTE} 槽；{g5.VIEW_LABELS[p.minute_view]}）+ 分支 C 原始 28 维表格，"
+                f"融合层 {p.fusion}，{dual.param_count(p):,} 个可训练参数，{dual.N_HEADS} 个线性头；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                f"等效批量 {p.batch_size}（梯度累积 {p.accum_steps} 步），≤{p.max_epochs} 轮早停耐心 {p.patience}，SmoothL1 beta={p.smooth_l1_beta:g}，"
+                f"辅助头权重 {p.aux_weight:g}"
             )
         if name == tr.RIDGE:
             return f"alpha={self.model_params.alpha:g}，折内中位数填补 + 标准化 + 截断 ±{self.window.table_clip:g}"
@@ -385,6 +423,7 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
         tr.CATBOOST: (tr.CatBoostParams, set(tr.CatBoostParams.__dataclass_fields__)), TCN: (TcnParams, set(TCN_PARAM_KEYS)),
         mlp.MLP_SINGLE: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
         mlp.MLP_MULTITASK: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
+        dual.TCN_DUAL: (dual.DualParams, set(dual.DualParams.__dataclass_fields__)),  # 阶段十五-B 第二批
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
@@ -514,14 +553,14 @@ def _reuse_manifest(value: Any) -> dict[str, Any] | None:
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
-    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS})
+    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS, *PHASE15_DATA_KEYS})
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
     window = dict(_section(cfg, "window", set(WindowParams.__dataclass_fields__)))
     model = _section(cfg, "model", {"kind", "params"})
     trading = _section(cfg, "trading", set(bt.TradingRules.__dataclass_fields__))
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
-    diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS})
+    diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS, *PHASE15_DIAGNOSTIC_KEYS})
     kind, model_params = _model_params(model)
     seeds = tuple(int(seed) for seed in run.get("seeds", SEEDS))
     if not seeds or len(set(seeds)) != len(seeds):
@@ -546,6 +585,11 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         window["extended_feature_groups"] = _feature_groups(window["extended_feature_groups"])
     if (rules.phase13 or window.get("extended_features")) and aux_dir is None:
         raise ValueError("data.aux_panel_dir：扩展特征或崩盘防线开启时必须给出扩展特征面板目录（scripts/build_p13a_dev_panels.py 的 aux_panel/）")
+    grid_dir = resolve_path(data["grid_5m_dir"]) if data.get("grid_5m_dir") is not None else None
+    if kind == dual.TCN_DUAL and grid_dir is None:
+        raise ValueError("data.grid_5m_dir：model.kind: tcn_dual 必须给出严格 5 分钟时间网格目录（scripts/build_p15_5m_grid.py 的导出目录）")
+    if grid_dir is not None and kind != dual.TCN_DUAL:
+        raise ValueError(f"data.grid_5m_dir 只对 model.kind: tcn_dual 有意义，得到 {kind!r}")
     return AiParams(
         run_name=name, run_id=run_id or name, seeds=seeds, output_dir=resolve_path(run["output_dir"]),
         reports_dir=resolve_path(run["reports_dir"]), panel_dir=resolve_path(data["panel_dir"]),
@@ -576,6 +620,8 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         sealed_from=_datetime(data["sealed_from"], "data.sealed_from") if "sealed_from" in data else None,
         aux_panel_dir=aux_dir, feature_importance=bool(diagnostics.get("feature_importance", False)),
         reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
+        training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
+        grid_5m_dir=grid_dir,
     )
 
 
@@ -584,7 +630,7 @@ def smoke_params(params: AiParams) -> AiParams:
     model_params = params.model_params
     if params.model_kind == TCN:
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
-    if params.model_kind in MLP_KINDS:  # 冒烟只跑 2 轮（正式配置的超参不变）
+    if params.model_kind in MLP_KINDS or params.model_kind == TCN_DUAL:  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
@@ -610,6 +656,8 @@ class World:
     info: dict[str, Any]
     aux: Any = None  # 阶段十三-A：扩展面板（AuxPanel；扩展特征或崩盘防线开启时才有，否则 None）
     train: TrainPools | None = None  # 阶段十三-A：训练池（训练 / 交易币池解耦时才有，否则 None；universe 始终是交易池）
+
+    grid: Any = None  # 阶段十五-B 第二批：严格 5 分钟时间网格（grid_5m.Grid5m；model.kind: tcn_dual 时才有，否则 None）
 
     @property
     def oos_start(self) -> datetime:
@@ -656,6 +704,7 @@ def build_world(
         raise ValueError(f"data.end = {params.data_end.isoformat()} 越过封存起点 {seal.isoformat()}：此后的数据已封存，不读取（AGENTS.md 第 6 节）")
     started = time.perf_counter()
     columns = list(DENSE_COLUMNS) + (["mark_close"] if params.needs_aux else [])
+    in_memory = panel is not None or smoke  # 内存面板 / 合成面板：没有导出的扩展数据，5 分钟网格由行情确定性生成
     mark = None
     if panel is not None:
         source = "synthetic" if smoke else str(params.panel_dir)
@@ -691,14 +740,23 @@ def build_world(
         dense, train.universe.pools if train else universe.pools, params.folds.fit_start, params.folds.oos_end, params.window,
         trade_pools=universe.pools if train else None, aux=aux, btc_symbol=params.btc_symbol,
     )
+    grid = None
+    if params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：只读 outputs/ 下的 5 分钟网格导出产物（像面板一样断言 max(timestamp) < sealed_from）
+        used = np.unique(table.symbol_idx)
+        grid = (
+            g5.synthetic_grid_5m(dense, used) if in_memory else g5.load_grid_5m(
+                params.grid_5m_dir, dense, symbols=used, start=params.data_start, end=params.data_end, sealed_from=seal
+            )
+        )
     folds = build_folds(params.folds)
     codes = split_codes(table, folds)
     btc_ret = bt.btc_daily_returns(dense, params.btc_symbol, folds[0].test_start, folds[-1].test_end)
     info = {
         "source": source, "n_rows": int(n_rows), "n_symbols": int(dense.n_symbols), "n_hours": int(dense.n_hours),
         "build_seconds": time.perf_counter() - started,
+        **({"grid_5m": dict(grid.info)} if grid is not None else {}),
     }
-    return World(dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train)
+    return World(dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train, grid=grid)
 
 
 def window_info(params: AiParams, world: World) -> dict[str, Any]:
@@ -765,7 +823,10 @@ def tier_weights(table: SampleTable, tiers: TierWeights | None) -> np.ndarray | 
     return np.where(table.in_trade_pool, tiers.trade_pool, tiers.extra_pool)
 
 
-def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False, importance: bool = False):
+def fit_fold(
+    world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False, importance: bool = False,
+    aux_labels: dict[str, np.ndarray] | None = None,
+):
     """训练第 ``fold`` 折：返回 ``(测试行下标, 测试段预测, 训练诊断, 模型)``。
 
     ``telemetry`` 为真（阶段十一的只读诊断开关）时，TCN 的训练诊断另带最佳训练轮上的 ``train_loss``（规格书 3.2 的训练遥测）；
@@ -798,11 +859,28 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
     elif params.model_kind in MLP_KINDS:
         aux_targets = None
         if params.model_kind == mlp.MLP_MULTITASK:
-            aux_all = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
-            aux_targets = {name: values for name, values in aux_all.items()}
+            if aux_labels is None:  # 调用方没有预先算好时现算（与跨种子重复计算的结果逐位相同）
+                aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
+            aux_targets = {name: values for name, values in aux_labels.items()}
         result = mlp.fit_predict_mlp(
             table.tab, target, aux_targets, fit, val, test, spec, params.model_kind, seed,
             label_clip=clip, table_clip=params.window.table_clip,
+            feature_names=getattr(params, "table_feature_names", None), curves=getattr(params, "training_curves", False),
+        )
+    elif params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：三路输入都只在本折拟合段上估计标准化统计量（先差分与标准化，再构造视图）
+        mu, sigma = seq_statistics(table.seq, fit)
+        rows = np.concatenate([fit, val, test])
+        raw, masks = g5.minute_windows(world.grid, table.symbol_idx[rows], table.hour_idx[rows])
+        gmu, gsigma = g5.grid_statistics(raw, masks, np.arange(fit.size))
+        shown = g5.minute_branch_input(
+            g5.standardize_grid(raw, masks, gmu, gsigma, eps=params.window.std_eps, clip=params.window.std_clip), masks, spec.minute_view
+        )
+        if aux_labels is None:
+            aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
+        result = dual.fit_predict_dual(
+            standardize_seq(table.seq, mu, sigma, params.window), shown, table.tab, target, aux_labels, fit, val, test, spec, seed,
+            label_clip=clip, table_clip=params.window.table_clip,
+            feature_names=getattr(params, "table_feature_names", None), curves=getattr(params, "training_curves", False),
         )
     else:
         raise ValueError(f"fit_fold 只拟合单个模型，不拟合集成 {params.model_kind!r}（集成在 run_indep_ai 里逐个子模型调用）")
@@ -825,6 +903,15 @@ def fit_fold(world: World, params: AiParams, fold: int, seed: int, *, telemetry:
     history, best = info.get("history"), info.get("best_epoch")
     if telemetry and history and best:  # TCN：最佳训练轮上的训练损失（树模型没有逐轮历史，不记）
         row["train_loss"] = history[int(best) - 1]["train_loss"]
+    phase15 = getattr(params, "phase15", False)  # 阶段十五-B 的登记只在阶段十五的配置上出现；其余配置的逐折诊断一个键都不多
+    if phase15 and getattr(params, "training_curves", False) and info.get("curve_best") is not None:  # 同口径训练曲线的摘要（逐轮主任务 / 总损失 + 最佳轮明细）
+        row["curve"] = curve_digest(info)
+    if phase15 and info.get("all_nan_columns"):  # 拟合段整列缺失、对全部行固定填 0.0 的附加列（单列告警）
+        row["unestimatable_columns"] = list(info["all_nan_feature_names"] or info["all_nan_columns"])
+    if phase15 and params.model_kind in PARAM_KINDS:  # 实际可训练张量元素总数与真实输入宽度（训练函数里已与闭式核对相等）
+        row["n_params"], row["n_features"] = int(info["n_params"]), int(info["n_features"])
+    if phase15 and params.model_kind == TCN_DUAL:  # 分钟分支视图与整窗全屏蔽的样本数（只描述）
+        row["minute_view"], row["n_empty_minute_window"] = info.get("minute_view"), info.get("n_empty_minute_window")
     if importance and result.model is not None:
         row["feature_importance"] = tr.gain_share(result.model, params.model_kind).tolist()
     return test, result.pred_test, row, result.model
@@ -867,9 +954,144 @@ def _diagnostics(table: SampleTable, rows: np.ndarray, pred: np.ndarray, fold_id
     return out
 
 
+def curve_digest(info: dict[str, Any]) -> dict[str, Any]:
+    """逐折同口径训练曲线的入库摘要（阶段十五-B，规格书 1.2）。
+
+    逐轮的拟合段 / 验证段主任务损失与总损失（训练态的 ``train_loss`` 另列；各取 8 位小数），另带最佳轮（验证主任务损失最低）上的明细：
+    主任务 / 各辅助头 / 总损失与有效样本数。完整的逐轮逐头曲线只留在训练函数的返回值里，不入库。
+    """
+
+    def column(entries: list[dict[str, Any]], side: str | None, key: str) -> list[float | None]:
+        out = []
+        for entry in entries:
+            block = entry if side is None else entry.get(side)
+            value = None if not block or block.get(key) is None else round(float(block[key]), 8)
+            out.append(value)
+        return out
+
+    history, best = info.get("history") or [], info.get("curve_best") or {}
+    return {
+        "epochs": len(history), "best_epoch": best.get("epoch"),
+        "fit_main": column(history, "fit", "main_loss"), "val_main": column(history, "val", "main_loss"),
+        "fit_total": column(history, "fit", "total_loss"), "val_total": column(history, "val", "total_loss"),
+        "train_loss": column(history, None, "train_loss"),
+        "best": {
+            side: {
+                "main_loss": best[side].get("main_loss"), "total_loss": best[side].get("total_loss"),
+                "n_main": best[side].get("n_main"), "n_main_finite": best[side].get("n_main_finite"),
+                "aux_losses": best[side].get("aux_losses"), "n_aux": best[side].get("n_aux"),
+            }
+            for side in ("fit", "val") if side in best
+        },
+    }
+
+
+def fold_code_modules(kind: str) -> tuple[str, ...]:
+    """按折完成标记的输入指纹里计入源码的模块（阶段十五-B）：只哈希**这一类模型的训练路径**会用到的模块——模型本身、数据集
+    （切分 / 标签 / 折内标准化）与稠密面板（第二批另加 5 分钟网格模块）。编排、报告与横向对比这些只搬运参数的模块不在其内，
+    所以给别的模型类别加代码不会让正在续跑的折作废；训练路径上的任何一行改动都会让指纹变化。"""
+    shared = ("dataset.py", "universe.py")
+    if kind == TCN:
+        return ("models_tcn.py", *shared)
+    if kind in MLP_KINDS:
+        return ("models_mlp.py", *shared)
+    if kind == TCN_DUAL:
+        return ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", *shared)
+    return ("models_tree.py", *shared)
+
+
+def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ()) -> str:
+    """一次运行里全部折的输入指纹（BLAKE2b，32 位十六进制）：样本表的全部模型输入数组、稠密面板数组、折切分、全部参数、
+    运行期诊断开关，以及这一类模型训练路径上的模块源码（:func:`fold_code_modules`；第二批另有 5 分钟网格数组）。任何一项变了
+    指纹就变，旧的按折完成标记一律作废，绝不把不同输入上的折拼在一起。"""
+    h = hashlib.blake2b(digest_size=16)
+
+    def add_array(name: str, array: Any) -> None:
+        if array is None:
+            h.update(f"{name}:None;".encode())
+            return
+        values = np.asarray(array)
+        h.update(f"{name}:{values.dtype.str}:{values.shape};".encode())
+        if values.size == 0:
+            return
+        if values.dtype.kind in "OUSU":
+            h.update("\x00".join(str(item) for item in values.ravel().tolist()).encode())
+        else:
+            h.update(memoryview(values if values.flags.c_contiguous else np.ascontiguousarray(values)).cast("B"))
+
+    table = world.table
+    h.update(repr((table.symbols, table.start, table.month_starts)).encode())
+    for name in ("symbol_idx", "hour_idx", "month_idx", "n_valid", "eligible", "y", "sigma_day", "seq", "tab", "y_residual", "in_trade_pool", "y_rank_gauss"):
+        add_array(name, getattr(table, name))
+    add_array("codes", world.codes)
+    dense = world.dense
+    h.update(repr((dense.symbols, dense.start)).encode())
+    for name in ("open", "high", "low", "close", "quote_volume", "taker_buy_quote_volume", "funding_rate", "valid"):
+        add_array(name, getattr(dense, name))
+    h.update(repr([fold_row(fold) for fold in world.folds]).encode())
+    h.update(json.dumps(rp.yamlable({
+        "window": dataclasses.asdict(params.window), "universe": dataclasses.asdict(params.universe), "folds": dataclasses.asdict(params.folds),
+        "rules": dataclasses.asdict(params.rules), "seeds": list(params.seeds), "model_kind": params.model_kind,
+        "model_params": dataclasses.asdict(params.model_params), "run_name": params.run_name, "flags": list(flags),
+        "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
+    }), sort_keys=True, ensure_ascii=False).encode())
+    if getattr(world, "grid", None) is not None:  # 阶段十五-B 第二批：5 分钟网格数组同样是模型输入
+        add_array("grid_keys", world.grid.keys)
+        add_array("grid_values", world.grid.values)
+        add_array("grid_masks", world.grid.masks)
+    folder = Path(__file__).parent
+    for name in fold_code_modules(params.model_kind):  # 训练路径上的模块源码：训练代码变了，旧完成标记同样作废
+        h.update(name.encode())
+        h.update((folder / name).read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()
+
+
+@dataclass(frozen=True)
+class FoldCache:
+    """按 ``(种子, 折)`` 落盘的完成标记（阶段十五-B 任务书 0.3：支持断点续跑）。
+
+    ``outputs/<run_id>/fold_cache/seed<种子>_fold<折>.npz`` 里是测试段样本外预测、逐折训练登记与本次运行的输入指纹。读回时指纹一致才
+    采用；文件先写临时名再原子改名，最终名字下只会出现完整的标记（半截文件一律当作没有）。
+    """
+
+    folder: Path
+    fingerprint: str
+
+    @classmethod
+    def open(cls, out_dir: Path | None, world: World, params: AiParams, *flags: Any) -> FoldCache | None:
+        if out_dir is None or not getattr(params, "fold_cache", False) or params.run_id.startswith("smoke_"):
+            return None
+        return cls(folder=out_dir / FOLD_CACHE_DIR, fingerprint=world_fingerprint(world, params, flags))
+
+    def path(self, seed: int, fold: int) -> Path:
+        return self.folder / f"seed{seed}_fold{fold:02d}.npz"
+
+    def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
+        path = self.path(seed, fold)
+        if not path.exists():
+            return None
+        try:
+            with np.load(path, allow_pickle=False) as data:
+                if str(data["fingerprint"]) != self.fingerprint:
+                    return None
+                return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):  # 损坏 / 半截的标记：当作没有
+            return None
+
+    def store(self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any]) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        final = self.path(seed, fold)
+        tmp = final.with_name(final.name + ".writing")
+        np.savez(
+            tmp, rows=np.asarray(rows, dtype=np.int64), pred=np.asarray(pred, dtype=np.float64),
+            row=np.array(json.dumps(rp.jsonable(row), ensure_ascii=False)), fingerprint=np.array(self.fingerprint),
+        )
+        os.replace(tmp.with_name(tmp.name + ".npz"), final)
+
+
 def seed_predictions(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
-    telemetry: bool = False, importance: bool = False,
+    telemetry: bool = False, importance: bool = False, aux_labels: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测：``{rows, pred, fold_ids, training, source}``。
 
@@ -882,14 +1104,25 @@ def seed_predictions(
         con.print(f"      seed {seed}: 复用 {reused['source']} 的样本外预测（{rows.size:,} 行；六段配置逐键一致，未重新训练）")
         return {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": reused["source"]}
     rows_all, pred_all, fold_ids, training = [], [], [], []
+    cache = FoldCache.open(out_dir, world, params, telemetry, importance)  # run.fold_cache 开启时才有；否则 None（原代码路径）
     for k in range(len(world.folds)):
-        rows, pred, row, model = fit_fold(world, params, k, seed, telemetry=telemetry, importance=importance)
+        hit = None if cache is None else cache.load(seed, k)
+        if hit is not None:
+            rows, pred, row, model = *hit, None
+        else:
+            rows, pred, row, model = fit_fold(
+                world, params, k, seed, telemetry=telemetry, importance=importance, aux_labels=aux_labels
+            )
+            if cache is not None:
+                cache.store(seed, k, rows, pred, row)
         rows_all.append(rows)
         pred_all.append(pred)
         fold_ids.append(np.full(rows.size, k, dtype=np.int32))
         training.append(row)
         if model is not None and out_dir is not None and params.model_kind == TCN:  # 只有 TCN 有权重可存；树模型的返回值只供 gain 占比
             save_tcn(model, out_dir / f"weights_seed{seed}_fold{k:02d}.pt")
+        if hit is not None:
+            con.print(f"      seed {seed} 折 {k:>2}: 命中按折完成标记（输入指纹 {cache.fingerprint[:8]} 一致），跳过训练")
         con.print(
             f"      seed {seed} 折 {k:>2}: 拟合 {row['n_fit']:>7,} / 验证 {row['n_val']:>6,} / 测试 {row['n_test']:>6,}，"
             f"最佳 {EPOCH_LABELS[params.model_kind]} {row['best_epoch'] if row['best_epoch'] is not None else '-'}，{row['seconds']:.1f} 秒"
@@ -1033,13 +1266,16 @@ def evaluate_predictions(
 def run_seed(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
     telemetry: bool = False, read_only: bool = False, flat_windows: Sequence[tuple[datetime, datetime]] = (), importance: bool = False,
+    aux_labels: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测 → 5 档成本 + 6 相位重放 → 诊断。
 
     ``reused`` 给出时（:func:`load_reused_predictions` 已校验的 ``{rows, pred, fold_ids, training, source}``）跳过训练，
     直接用源运行的样本外预测做同样的重放与诊断。
     """
-    member = seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance)
+    member = seed_predictions(
+        world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance, aux_labels=aux_labels
+    )
     return evaluate_predictions(world, params, member, read_only=read_only, flat_windows=flat_windows)
 
 
@@ -1281,12 +1517,19 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
         "n_features": len(TABLE_FEATURES) + len(params.n_extended),
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
     }
-    if params.model_kind == TCN or params.model_kind in MLP_KINDS:
+    if params.model_kind == TCN or params.model_kind in PARAM_KINDS:
         folds = run["training"]["folds"] or next(iter(run["training"]["members"].values()), [])  # 集成组没有自己的折：看第一个成员
         first = folds[0]
-        n_params = param_count(params.model_params.channels) if params.model_kind == TCN else mlp.param_count(
-            params.model_kind, len(TABLE_FEATURES), params.model_params
-        )
+        if params.model_kind == TCN:
+            n_params = param_count(params.model_params.channels)
+        elif params.model_kind == TCN_DUAL:
+            n_params = dual.param_count(params.model_params)
+        else:
+            n_params = mlp.param_count(params.model_kind, params.n_table_features, params.model_params)
+        if params.model_kind in PARAM_KINDS and getattr(params, "phase15", False):  # 闭式参数量 = 实际可训练张量元素总数（逐折登记的 n_params）
+            actual = {row["n_params"] for folds in runs_all(run["training"]) for row in folds if row.get("n_params") is not None}
+            if actual and actual != {n_params}:
+                raise RuntimeError(f"{params.model_kind} 的实际参数量 {sorted(actual)} 与闭式 {n_params} 不一致")
         info.update(
             n_params=n_params, device=first.get("device"), torch_version=first.get("torch_version"),
             cuda_version=first.get("cuda_version"), device_name=first.get("device_name"),
@@ -1329,6 +1572,65 @@ def is_phase13(params: AiParams) -> bool:
 def is_phase13a2(params: AiParams) -> bool:
     """阶段十三-A2 的运行：任一十三-A2 开关开启（滑动窗 / 分层加权 / 特征分组），或运行名以 ``p13a2_`` 开头。"""
     return params.phase13a2 or params.run_name.startswith("p13a2_")
+
+
+def runs_all(training: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """一个重复单元的全部逐折训练登记：集成组是各成员种子的折列表，单模型是它自己的折列表。"""
+    members = training.get("members") or {"": training.get("folds") or []}
+    return [list(member) for member in members.values()]
+
+
+def training_curves_summary(params: AiParams, public: dict[str, Any]) -> dict[str, Any] | None:
+    """同口径训练曲线的汇总（阶段十五-B，规格书 1.2）：逐折在种子上的中位数与区间，另给跨全部 ``种子 × 折`` 的整体统计。
+    没有任何逐折曲线（开关关闭或预测是复用的）时返回 None。"""
+    rows = [row for unit in public.values() for member in runs_all(unit["training"]) for row in member if row.get("curve")]
+    if not rows:
+        return None
+
+    def stats(part: list[dict[str, Any]], pick) -> dict[str, Any]:
+        return _stats([pick(row) for row in part], 0)
+
+    by_fold: dict[str, Any] = {}
+    for fold in sorted({int(row["fold"]) for row in rows}):
+        part = [row for row in rows if int(row["fold"]) == fold]
+        by_fold[str(fold)] = {
+            "n": len(part), "n_fit": stats(part, lambda row: row["n_fit"]), "n_val": stats(part, lambda row: row["n_val"]),
+            **{key: stats(part, lambda row, side=side: (row["curve"]["best"].get(side) or {}).get("main_loss"))
+               for key, side in (("fit_main", "fit"), ("val_main", "val"))},
+            **{key: stats(part, lambda row, side=side: (row["curve"]["best"].get(side) or {}).get("total_loss"))
+               for key, side in (("fit_total", "fit"), ("val_total", "val"))},
+            "best_epoch": stats(part, lambda row: row["curve"].get("best_epoch")),
+            "n_epochs": stats(part, lambda row: row.get("n_epochs")),
+        }
+    max_epochs = int(getattr(params.model_params, "max_epochs", 0) or 0)
+    return {
+        "basis": "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；与早停用的是同一份 float32 目标",
+        "n_runs": len(rows), "max_epochs": max_epochs,
+        "by_fold": by_fold,
+        "median_fit_main": _stats([(row["curve"]["best"].get("fit") or {}).get("main_loss") for row in rows], 0),
+        "median_val_main": _stats([(row["curve"]["best"].get("val") or {}).get("main_loss") for row in rows], 0),
+        "median_gap_val_minus_fit": _stats([
+            None if (row["curve"]["best"].get("fit") or {}).get("main_loss") is None or (row["curve"]["best"].get("val") or {}).get("main_loss") is None
+            else row["curve"]["best"]["val"]["main_loss"] - row["curve"]["best"]["fit"]["main_loss"] for row in rows
+        ], 0),
+        "n_first_epoch_best": sum(1 for row in rows if row["curve"].get("best_epoch") == 1),
+        "n_early_stopped": sum(1 for row in rows if max_epochs and (row.get("n_epochs") or 0) < max_epochs),
+        "best_epoch": _stats([row["curve"].get("best_epoch") for row in rows], 0),
+    }
+
+
+def unestimatable_summary(params: AiParams, public: dict[str, Any]) -> dict[str, Any] | None:
+    """拟合段整列缺失（估计不出填补 / 标准化统计量、对全部行固定填 0.0）的附加列：按折列出，并给出全部种子上出现过的列。"""
+    rows = [row for unit in public.values() for member in runs_all(unit["training"]) for row in member if row.get("unestimatable_columns")]
+    if not rows:
+        return None
+    by_fold: dict[str, Any] = {}
+    for fold in sorted({int(row["fold"]) for row in rows}):
+        part = [row for row in rows if int(row["fold"]) == fold]
+        names = sorted({name for row in part for name in row["unestimatable_columns"]})
+        by_fold[str(fold)] = {"columns": names, "n_runs": len(part), "n_runs_with": sum(1 for row in part if row["unestimatable_columns"])}
+    return {"columns": sorted({name for row in rows for name in row["unestimatable_columns"]}), "by_fold": by_fold,
+            "rule": "折内仅用拟合段估计中位数填补与标准化统计量；拟合段整列缺失的列对全部行固定填 0.0（不按覆盖率筛币或删月份）"}
 
 
 def build_summary(
@@ -1431,6 +1733,34 @@ def build_summary(
         }
     if params.feature_importance:
         summary["feature_importance"] = _feature_importance(params, public)
+    if params.phase15 or params.run_name.startswith("p15_"):  # 阶段十五-B：同口径训练曲线与「无法估计的附加列」的汇总（开关关闭时没有）
+        curves = training_curves_summary(params, public) if params.training_curves else None
+        if curves is not None:
+            summary["training_curves"] = curves
+        unestimatable = unestimatable_summary(params, public)
+        if params.model_kind in PARAM_KINDS:  # 一列都没有时也登记（报告里如实写「无」）
+            summary["unestimatable_columns"] = unestimatable or {
+                "columns": [], "by_fold": {},
+                "rule": "折内仅用拟合段估计中位数填补与标准化统计量；拟合段整列缺失的列对全部行固定填 0.0（不按覆盖率筛币或删月份）",
+            }
+    if params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：分钟分支的结构登记（只描述；整窗全屏蔽的样本数按第一个重复单元的逐折登记合计）
+        spec: dual.DualParams = params.model_params
+        folds = runs_all(runs[str(units[0])]["training"])
+        empty = {
+            split: int(sum((row.get("n_empty_minute_window") or {}).get(split, 0) for row in folds[0]))
+            for split in ("fit", "val", "test")
+        }
+        summary["minute_branch"] = {
+            "view": spec.minute_view, "view_label": g5.VIEW_LABELS[spec.minute_view], "n_params_by_branch": {
+                "hour": dual.branch_param_count(spec.channels_hour, N_CHANNELS, len(dual.DILATIONS_HOUR)),
+                "minute": dual.branch_param_count(spec.channels_minute, g5.N_GRID_CHANNELS, len(dual.DILATIONS_MINUTE)),
+                "fusion_and_heads": dual.param_count(spec) - dual.branch_param_count(spec.channels_hour, N_CHANNELS, len(dual.DILATIONS_HOUR))
+                - dual.branch_param_count(spec.channels_minute, g5.N_GRID_CHANNELS, len(dual.DILATIONS_MINUTE)),
+            },
+            "receptive_fields": {"hour_hours": dual.RECEPTIVE_FIELD_HOUR, "minute_slots": dual.RECEPTIVE_FIELD_MINUTE},
+            "grid": world.grid.info, "n_empty_minute_window": empty,
+            "accum_steps": spec.accum_steps, "batch_size": spec.batch_size,
+        }
     if read_only:
         summary["read_only_diagnostics"] = True
     if reused is not None:
@@ -1513,6 +1843,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         run["ensemble_groups"] = [list(group) for group in params.ensemble_groups or ()]
     if declared_manifest:
         run["reuse_manifest"] = params.reuse_manifest
+    if params.fold_cache:  # 阶段十五-B：run / diagnostics 的新键同样只在该配置声明了它们时才列入 resolved
+        run["fold_cache"] = True
     if declared_calibration:
         trading["calibration"] = None if params.rules.calibration is None else dataclasses.asdict(params.rules.calibration)
     data: dict[str, Any] = {"panel_dir": params.panel_dir, "start": params.data_start, "end": params.data_end, "btc_symbol": params.btc_symbol}
@@ -1520,9 +1852,13 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         data["sealed_from"] = params.sealed_from
     if params.aux_panel_dir is not None:
         data["aux_panel_dir"] = params.aux_panel_dir
+    if params.grid_5m_dir is not None:  # 阶段十五-B 第二批的新键同理
+        data["grid_5m_dir"] = params.grid_5m_dir
     diagnostics: dict[str, Any] = {"shock_top_quantile": params.shock_top_quantile}
     if params.feature_importance:
         diagnostics["feature_importance"] = True
+    if params.training_curves:
+        diagnostics["training_curves"] = True
     resolved = {
         "run": run,
         "data": data,
@@ -1540,6 +1876,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         note += "；阶段十三-A 新增的 universe / window / trading / data / diagnostics 键同样只在该配置声明了它们时才列入 resolved"
     if params.phase13a2:
         note += "；阶段十三-A2 新增的 folds / universe / window 键同理"
+    if params.phase15:
+        note += "；阶段十五-B 新增的 run / diagnostics 键同理"
     document = {"note": note, "config": cfg, "resolved": resolved}
     return yaml.safe_dump(rp.yamlable(document), allow_unicode=True, sort_keys=False)
 
@@ -1954,12 +2292,15 @@ def run_indep_ai(
     if save:
         out_dir = params.output_dir / params.run_id
         out_dir.mkdir(parents=True, exist_ok=True)
+    aux_labels = None
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL) and not reused_groups and not reused:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
+        aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
     runs: dict[str, Any] = {}
     if params.ensemble_groups is None:
         runs = {
             str(seed): run_seed(
                 world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only, read_only=read_only,
-                flat_windows=flat_windows, importance=params.feature_importance,
+                flat_windows=flat_windows, importance=params.feature_importance, aux_labels=aux_labels,
             )
             for seed in params.seeds
         }
@@ -2000,7 +2341,7 @@ def run_indep_ai(
     else:  # 阶段十一：先取齐每个成员种子的样本外预测，再逐组做原始预测等权平均（主键校验不过就报错，不会带着错位的预测往下走）
         members = {
             seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
-                                   importance=params.feature_importance)
+                                   importance=params.feature_importance, aux_labels=aux_labels)
             for seed in params.seeds
         }
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
@@ -2033,6 +2374,8 @@ def run_indep_ai(
         }
     if params.run_name.startswith("p14_"):  # 阶段十四-G2：抬头标阶段十四（只改标注，不改任何数值；旧运行名不走这里）
         summary["stage"] = STAGE_P14
+    if params.run_name.startswith("p15_") or params.phase15:  # 阶段十五-B：抬头标阶段十五-B（只改标注；扩展特征等开关开启时也不标成十三）
+        summary["stage"] = STAGE_P15
     summary["elapsed_sec"] = time.perf_counter() - started
     markdown = rp.summary_markdown(summary)
     for table in rp.rich_tables(rp.summary_sections(summary)):

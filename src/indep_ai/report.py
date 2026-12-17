@@ -19,6 +19,7 @@ from rich.table import Table
 
 from ..config import UTC
 from .dataset import AUX_GROUPS, AUX_GROUP_LABELS, AUX_GROUP_NAMES  # 阶段十三-A2 的扩展特征维度组（只取组名与维数用于报告，不含计算）
+from .grid_5m import VALUE_COLUMNS, WINDOW_HOURS, WINDOW_SLOTS  # 阶段十五-B：5 分钟网格的通道名与窗口槽数（只用于覆盖率报告的排版）
 
 
 @dataclass(frozen=True)
@@ -307,7 +308,68 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
         "成交只计指令成交，缺线强平另计。",
     ))
     sections.extend(_phase11_sections(summary, unit, count))
+    sections.extend(_phase15_sections(summary))
     return tuple(sections)
+
+
+def _phase15_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段十五-B 的两节（汇总里没有对应键时不出）：同口径训练曲线，与「无法估计的附加列」的单列告警。"""
+    sections: list[Section] = []
+    curves = summary.get("training_curves")
+    if curves:
+        rows = []
+        for fold, block in curves["by_fold"].items():
+            fit_mid = (block["fit_main"] or {}).get("median")
+            val_mid = (block["val_main"] or {}).get("median")
+            rows.append((
+                str(fold), span(block["fit_main"], lambda value: fmt(value, 6)), span(block["val_main"], lambda value: fmt(value, 6)),
+                fmt(None if fit_mid is None or val_mid is None else val_mid - fit_mid, 6), span(block["best_epoch"], lambda value: fmt(value, 1)),
+                fmt((block["n_epochs"] or {}).get("median"), 1), str(block["n"]),
+            ))
+        gap = curves.get("median_gap_val_minus_fit") or {}
+        sections.append(Section(
+            "同口径训练曲线（阶段十五-B；eval 模式、同一轮权重，最佳轮上的主任务 SmoothL1）",
+            ("折", "拟合段主任务损失（跨种子中位 [min, max]）", "验证段主任务损失（跨种子中位 [min, max]）", "中位之差（验证 − 拟合）",
+             "最佳轮（中位 [min, max]）", "跑过轮数（中位）", "种子数"), tuple(rows),
+            note=f"跨全部种子 × 折（{curves['n_runs']} 次拟合）：拟合段中位 {fmt((curves.get('median_fit_main') or {}).get('median'), 6)}、"
+            f"验证段中位 {fmt((curves.get('median_val_main') or {}).get('median'), 6)}、逐个「验证 − 拟合」的中位 {fmt(gap.get('median'), 6)} "
+            f"[{fmt(gap.get('min'), 6)}, {fmt(gap.get('max'), 6)}]；最佳轮 = 第 1 轮的 {curves.get('n_first_epoch_best')} / {curves['n_runs']}，"
+            f"早停（未跑满 {curves.get('max_epochs')} 轮）的 {curves.get('n_early_stopped')} / {curves['n_runs']}。"
+            "损失与早停盯的是同一份 float32 目标；拟合段损失是训练结束后在同一轮权重、关闭 Dropout 时回算的，不是训练态的逐批平均。",
+        ))
+    unestimatable = summary.get("unestimatable_columns")
+    if unestimatable is not None:
+        if unestimatable["columns"]:
+            rows = tuple(
+                (fold, str(len(block["columns"])), "、".join(block["columns"]), f"{block['n_runs_with']} / {block['n_runs']}")
+                for fold, block in unestimatable["by_fold"].items()
+            )
+            headline = "、".join(unestimatable["columns"])
+        else:
+            rows, headline = (("全部", "0", "无", "-"),), "无"
+        sections.append(Section(
+            "无法估计的附加列（拟合段整列缺失 → 对全部行固定填 0.0；单列告警）",
+            ("折", "列数", "列名", "出现的种子数 / 该折种子数"), rows,
+            note=f"{unestimatable.get('rule') or ''}全场出现过的列：{headline}。",
+        ))
+    minute = summary.get("minute_branch")
+    if minute:  # 阶段十五-B 第二批：分钟分支的结构登记（只描述）
+        parts, fields, grid = minute["n_params_by_branch"], minute["receptive_fields"], minute["grid"]
+        empty = minute["n_empty_minute_window"]
+        sections.append(Section(
+            "分钟分支（阶段十五-B 第二批；双分支因果 TCN）",
+            ("项目", "取值"), (
+                ("分钟分支输入视图", f"{minute['view']}：{minute['view_label']}"),
+                ("可训练参数量：分支 A 小时行情 / 分支 B 分钟网格 / 融合层与任务头", f"{parts['hour']:,} / {parts['minute']:,} / {parts['fusion_and_heads']:,}"),
+                ("感受野：分支 A（小时）/ 分支 B（槽）", f"{fields['hour_hours']}h / {fields['minute_slots']} 槽（分钟窗口 288 槽）"),
+                ("等效批量 / 梯度累积步数", f"{minute['batch_size']} / {minute['accum_steps']}"),
+                ("5 分钟网格：行数 / 合约数 / 首末槽", f"{grid.get('n_rows', 0):,} / {grid.get('n_symbols', 0):,} / {grid.get('first', '-')} ~ {grid.get('last', '-')}"),
+                ("整窗全屏蔽（分钟分支输出固定为 0）的样本数：拟合 / 验证 / 测试（第一个重复单元的全部折合计）",
+                 f"{empty['fit']:,} / {empty['val']:,} / {empty['test']:,}"),
+            ),
+            note="分支 C 是原始 28 维表格特征（不带第一批的 6 个聚合特征）；三路表征拼接后经融合层接与 M0 相同的 5 个线性头。",
+        ))
+    return sections
 
 
 def _median_of(values: list[float]) -> float:
@@ -846,8 +908,122 @@ def inventory_markdown(inventory: dict[str, Any], *, summary: dict[str, Any], fo
     return markdown_report(header, inventory_sections(inventory, folds=folds, top_n=top_n))
 
 
+# --------------------------------------------------------------------------------------
+# 阶段十五-B：入池样本的 5 分钟 metrics 覆盖率（规格书 3.1「先看覆盖再训练」；只描述）
+# --------------------------------------------------------------------------------------
+COVERAGE_SELECTIONS: dict[str, str] = {
+    "trade_utc00": "Top-20 交易池成员 × 每日 UTC 00 决策时点（主比较口径）", "trade_4h": "Top-20 交易池成员 × 全部 4H 决策时点",
+    "train_4h": "训练池（样本表全部行）× 全部 4H 决策时点",
+}
+COVERAGE_SPLIT: dict[str, str] = {"fit": "样本外起点前（拟合专用期）", "test": "样本外窗内"}
+COVERAGE_FOLD_SPLIT: dict[str, str] = {"fit": "拟合", "val": "验证", "test": "测试"}  # 逐折表：与训练完全相同的折内分区
+COVERAGE_COLUMNS: tuple[str, ...] = (
+    "样本数", "整窗全屏蔽样本", "任一通道有效槽", "任一通道有效小时", *(f"{name} 有效槽 / 有效小时" for name in VALUE_COLUMNS),
+)
+
+
+def _coverage_row(n: int, empty: int, slots: dict[str, int], hours: dict[str, int]) -> tuple[str, ...]:
+    """一行覆盖率：占比的分母是该组样本的 288 × 样本数（槽）或 24 × 样本数（小时）。"""
+
+    def ratio(count: int, per: int) -> str:
+        return DASH if n == 0 else f"{100.0 * count / (per * n):.1f}%"
+
+    return (
+        f"{n:,}", f"{empty:,}", ratio(slots["any"], WINDOW_SLOTS), ratio(hours["any"], WINDOW_HOURS),
+        *(f"{ratio(slots[name], WINDOW_SLOTS)} / {ratio(hours[name], WINDOW_HOURS)}" for name in VALUE_COLUMNS),
+    )
+
+
+def _monthly_rows(block: dict[str, Any], months: list[str], split: str) -> list[tuple[str, ...]]:
+    rows = []
+    for k, month in enumerate(months):
+        if block["n"][k]:
+            rows.append((
+                month, COVERAGE_SPLIT[split], *_coverage_row(
+                    block["n"][k], block["n_empty_window"][k],
+                    {**{name: block[name]["valid_slots"][k] for name in VALUE_COLUMNS}, "any": block["any"]["valid_slots"][k]},
+                    {**{name: block[name]["hours_any"][k] for name in VALUE_COLUMNS}, "any": block["any"]["hours_any"][k]},
+                ),
+            ))
+    return rows
+
+
+def _totals_row(label: str, split: str, totals: dict[str, Any]) -> tuple[str, ...]:
+    return (label, COVERAGE_SPLIT[split], *_totals_cells(totals))
+
+
+def coverage_markdown(report: dict[str, Any]) -> str:
+    """阶段十五-B 的 ``metrics_5m`` 覆盖率报告（:func:`src.indep_ai.grid_5m.coverage_report` 的结果 → Markdown）。"""
+    coverage, grid, window = report["coverage"], report["grid"], report["window"]
+    lines = [
+        "# 阶段十五-B · 入池样本的 5 分钟 metrics 覆盖率（只描述）", "",
+        f"- 生成时间：{report['created_at']}",
+        f"- 数据：面板 `{report['data']['source']}`（{report['data']['n_rows']:,} 行 / {report['data']['n_symbols']} 个合约，{clock(window['panel_start'])} ~ "
+        f"{clock(window['panel_end'])} UTC）；严格 5 分钟网格 `{grid['source']}`（{grid['n_rows']:,} 行 / {grid['n_symbols']} 个合约，"
+        f"{clock(grid['first'])} ~ {clock(grid['last'])}）",
+        f"- 样本外窗：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_folds']} 折）；"
+        "窗口性质：开发验证窗，按 AGENTS.md 第 6 节属于开发与内部验证池，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读",
+        f"- 口径：样本表里全部 {coverage['n_eligible']:,} 个入窗样本，每个取决策时刻 t 的分钟窗口 [t − 24h, t)（{WINDOW_SLOTS} 个槽）；"
+        f"{coverage['note']}。本报告只读面板与网格导出产物，不训练、不回测、不进任何计分",
+        "",
+    ]
+    main = coverage["selections"]["trade_utc00"]
+    rows = [row for split in COVERAGE_SPLIT for row in _monthly_rows(main[split], coverage["months"], split)]
+    lines += [
+        f"## 1. {COVERAGE_SELECTIONS['trade_utc00']}：逐月 × 样本外起点前 / 样本外窗内", "",
+        md_table(("月", "分区", *COVERAGE_COLUMNS), rows), "",
+    ]
+    number = 2
+    for name, per_fold in (coverage.get("folds") or {}).items():
+        lines += [
+            f"## {number}. {COVERAGE_SELECTIONS[name]}：逐折 × 拟合 / 验证 / 测试", "",
+            "分区与训练完全相同（同一套切分给出的每折行下标；拟合 / 验证只收训练目标有效的入窗样本，测试段在训练 / 交易币池解耦时只收交易池成员）。"
+            "每一折的「拟合」行就是模型在这一折里拿去拟合（也是估计分钟通道均值 / 标准差）的全部样本。", "",
+            md_table(
+                ("折", "测试窗起", "测试窗止", "分区", *COVERAGE_COLUMNS),
+                [
+                    (str(fold["fold"] + 1), str(fold["test_start"])[:10], str(fold["test_end"])[:10], label, *_totals_cells(fold[split]))
+                    for fold in per_fold for split, label in COVERAGE_FOLD_SPLIT.items()
+                ],
+            ), "",
+        ]
+        number += 1
+    rows = [
+        _totals_row(COVERAGE_SELECTIONS[name], split, block[f"slice_{split}"])
+        for name, block in coverage["selections"].items() for split in COVERAGE_SPLIT
+        if split == "test" or block[f"slice_{split}"]["n"]
+    ]
+    lines += [
+        f"## {number}. {coverage['slice']['start']} ~ {coverage['slice']['end']} 完整覆盖补充切片", "",
+        f"切片整个落在样本外窗内，所以只列「{COVERAGE_SPLIT['test']}」的行；它不缩短主计分窗。", "",
+        md_table(("选样", "分区", *COVERAGE_COLUMNS), rows), "",
+        f"## {number + 1}. 全窗汇总（三种选样 × 分区）", "",
+        md_table(
+            ("选样", "分区", *COVERAGE_COLUMNS),
+            [_totals_row(COVERAGE_SELECTIONS[name], split, {**_flatten_counts(block[split])}) for name, block in coverage["selections"].items() for split in COVERAGE_SPLIT],
+        ), "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _totals_cells(totals: dict[str, Any]) -> tuple[str, ...]:
+    """一组汇总计数的覆盖率各格（不带行首的标签列）。"""
+    return _coverage_row(
+        totals["n"], totals["n_empty_window"], {**{name: totals[name]["valid_slots"] for name in VALUE_COLUMNS}, "any": totals["any"]["valid_slots"]},
+        {**{name: totals[name]["hours_any"] for name in VALUE_COLUMNS}, "any": totals["any"]["hours_any"]},
+    )
+
+
+def _flatten_counts(block: dict[str, Any]) -> dict[str, Any]:
+    """把逐月统计（每个键是逐月列表）汇总成与 ``_slice_totals`` 同构的一组数。"""
+    out: dict[str, Any] = {"n": int(sum(block["n"])), "n_empty_window": int(sum(block["n_empty_window"]))}
+    for name in (*VALUE_COLUMNS, "any"):
+        out[name] = {"valid_slots": int(sum(block[name]["valid_slots"])), "hours_any": int(sum(block[name]["hours_any"]))}
+    return out
+
+
 __all__ = [
-    "DASH", "RESEARCH_WINDOW_END", "RESEARCH_WINDOW_FROM_PHASE", "RESEARCH_WINDOW_NOTE", "RESEARCH_WINDOW_START", "STAGE_P9", "Section",
-    "blank", "clock", "fmt", "inventory_markdown", "inventory_sections", "jsonable", "make_console", "markdown_report", "md_table", "mult",
+    "COVERAGE_COLUMNS", "COVERAGE_SELECTIONS", "COVERAGE_SPLIT", "DASH", "RESEARCH_WINDOW_END", "RESEARCH_WINDOW_FROM_PHASE", "RESEARCH_WINDOW_NOTE", "RESEARCH_WINDOW_START", "STAGE_P9", "Section",
+    "blank", "clock", "coverage_markdown", "fmt", "inventory_markdown", "inventory_sections", "jsonable", "make_console", "markdown_report", "md_table", "mult",
     "pct", "research_window_note", "rich_tables", "span", "summary_header", "summary_markdown", "summary_sections", "yamlable",
 ]
