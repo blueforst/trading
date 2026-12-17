@@ -4,8 +4,9 @@
 # 对照与用途：S2 − S1（主比较）：小时内轨迹相对小时均值的增量。全部常数是规格书事前锁定的值，本文件不做任何调参。
 #
 # 三组 S0 / S1 / S2 只差 run.name 与 model.params.minute_view；与 p14_g2_p.yaml 正文（run: 起）的差别只有：run.name、
-# model 段（双分支因果 TCN，111,405 参数）、data.grid_5m_dir（阶段十五-B 的 5 分钟时间网格导出产物）与 run.fold_cache
-# （按折完成标记 + 输入指纹，断点续跑；不改任何训练数值）。
+# model 段（双分支因果 TCN，111,405 参数，含研发团队 2026-12-17 指示的三项工程提速登记：mixed_precision / cudnn_benchmark /
+# deterministic）、data.grid_5m_dir（阶段十五-B 的 5 分钟时间网格导出产物）、run.fold_cache（按折完成标记 + 输入指纹，断点续跑）
+# 与 diagnostics.training_curves（同口径训练曲线；拟合段只在最优权重上算一次）。工程提速不改网络结构、损失与种子。
 # 不变项：5 头多任务目标与权重、3 组 × 3 种子、AdamW / Dropout / 等效批量 256 / SmoothL1 / 30 轮 / 早停耐心 6、
 # 决策规则 D0（资金费过滤、敞口上限、波动缩放、开平仓门槛；关闭 D1 与 crash_guard）、5 档成本、6 相位。
 # 分钟分支输入：决策时刻 t 的窗口严格是 [t − 24h, t) 共 288 槽（最后允许槽 t − 5min），差分只在相邻两槽恰好相隔 5 分钟时计算，
@@ -26,7 +27,7 @@ run:
     - [2026, 3026, 4026]        # Group 3
   output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
   reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
-  fold_cache: true              # 阶段十五-B：按 (种子, 折) 落盘完成标记与输入指纹，中断后原样续跑（不改任何数值）
+  fold_cache: true              # 阶段十五-B：按 (种子, 折) 落盘完成标记与输入指纹，中断后从已完成的折继续（输入指纹一致才复用）
 
 data:                            # 只读本地面板，零新下载
   panel_dir: outputs/p13a_dev_panels/panel  # 阶段十三-A 开发验证面板（与 data/panel 同构，由 data_ext 只读导出）
@@ -89,7 +90,9 @@ model:                           # 阶段十五-B 第二批：双分支因果 TC
     grad_clip: 1.0
     smooth_l1_beta: 1.0
     aux_weight: 0.25
-    resident_limit_mb: 2560      # 拟合段输入张量合计不超过它时整块常驻显存、设备侧切片，否则留在 CPU 逐批搬运（两者逐位相同）
+    mixed_precision: true         # 工程提速（研发团队 2026-12-17）：CUDA 训练前向 bf16 autocast（损失自动升回 float32；评估仍用 float32）
+    cudnn_benchmark: true         # 工程提速：torch.backends.cudnn.benchmark = True（输入张量全程留在 CPU，逐微批 pin_memory 送设备）
+    deterministic: false          # 工程提速：关闭确定性算法（种子照旧固定；同一配置跨进程不再保证逐位相同，S0 / S1 / S2 同口径）
     device: auto
 
 trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
@@ -126,3 +129,4 @@ cost:                            # 5 档成本各做一次完整独立重放（�
 
 diagnostics:
   shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
+  training_curves: true          # 同口径训练曲线（eval 模式、float32）：验证段逐轮照记；拟合段只在恢复最优权重后算一次（curve_best）

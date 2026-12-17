@@ -386,7 +386,9 @@ class AiParams:
                 f"C={p.channels_minute}（7 个因果残差块，感受野 {dual.RECEPTIVE_FIELD_MINUTE} 槽；{g5.VIEW_LABELS[p.minute_view]}）+ 分支 C 原始 28 维表格，"
                 f"融合层 {p.fusion}，{dual.param_count(p):,} 个可训练参数，{dual.N_HEADS} 个线性头；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
                 f"等效批量 {p.batch_size}（梯度累积 {p.accum_steps} 步），≤{p.max_epochs} 轮早停耐心 {p.patience}，SmoothL1 beta={p.smooth_l1_beta:g}，"
-                f"辅助头权重 {p.aux_weight:g}"
+                f"辅助头权重 {p.aux_weight:g}；执行口径（研发团队 2026-12-17）：输入张量留在 CPU 逐微批 pin_memory 送设备，CUDA 训练前向"
+                f"{'bf16 autocast' if p.mixed_precision else 'float32'}，cudnn.benchmark {'开' if p.cudnn_benchmark else '关'}，确定性算法"
+                f"{'开' if p.deterministic else '关'}，评估 float32、批量 {dual.EVAL_BATCH}；S0 或整批空窗时分钟分支短路"
             )
         if name == tr.RIDGE:
             return f"alpha={self.model_params.alpha:g}，折内中位数填补 + 标准化 + 截断 ±{self.window.table_clip:g}"
@@ -910,8 +912,9 @@ def fit_fold(
         row["unestimatable_columns"] = list(info["all_nan_feature_names"] or info["all_nan_columns"])
     if phase15 and params.model_kind in PARAM_KINDS:  # 实际可训练张量元素总数与真实输入宽度（训练函数里已与闭式核对相等）
         row["n_params"], row["n_features"] = int(info["n_params"]), int(info["n_features"])
-    if phase15 and params.model_kind == TCN_DUAL:  # 分钟分支视图与整窗全屏蔽的样本数（只描述）
+    if phase15 and params.model_kind == TCN_DUAL:  # 分钟分支视图与整窗全屏蔽的样本数（只描述）；被短路掉的训练微批数（工程提速，只描述）
         row["minute_view"], row["n_empty_minute_window"] = info.get("minute_view"), info.get("n_empty_minute_window")
+        row["n_minute_skipped_batches"] = info.get("n_minute_skipped_batches")
     if importance and result.model is not None:
         row["feature_importance"] = tr.gain_share(result.model, params.model_kind).tolist()
     return test, result.pred_test, row, result.model
@@ -1604,7 +1607,8 @@ def training_curves_summary(params: AiParams, public: dict[str, Any]) -> dict[st
         }
     max_epochs = int(getattr(params.model_params, "max_epochs", 0) or 0)
     return {
-        "basis": "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；与早停用的是同一份 float32 目标",
+        "basis": "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；与早停用的是同一份 float32 目标"
+        + ("；双分支 TCN 的拟合段曲线只在恢复最优权重之后算一次（curve_best），验证段逐轮照记" if params.model_kind == TCN_DUAL else ""),
         "n_runs": len(rows), "max_epochs": max_epochs,
         "by_fold": by_fold,
         "median_fit_main": _stats([(row["curve"]["best"].get("fit") or {}).get("main_loss") for row in rows], 0),
@@ -1750,6 +1754,7 @@ def build_summary(
             split: int(sum((row.get("n_empty_minute_window") or {}).get(split, 0) for row in folds[0]))
             for split in ("fit", "val", "test")
         }
+        skipped = [row.get("n_minute_skipped_batches") or {} for row in folds[0]]
         summary["minute_branch"] = {
             "view": spec.minute_view, "view_label": g5.VIEW_LABELS[spec.minute_view], "n_params_by_branch": {
                 "hour": dual.branch_param_count(spec.channels_hour, N_CHANNELS, len(dual.DILATIONS_HOUR)),
@@ -1760,6 +1765,12 @@ def build_summary(
             "receptive_fields": {"hour_hours": dual.RECEPTIVE_FIELD_HOUR, "minute_slots": dual.RECEPTIVE_FIELD_MINUTE},
             "grid": world.grid.info, "n_empty_minute_window": empty,
             "accum_steps": spec.accum_steps, "batch_size": spec.batch_size,
+            # 工程提速（研发团队 2026-12-17，只描述）：执行口径与被短路掉的训练微批数（第一个重复单元的逐折登记合计）
+            "execution": {"mixed_precision": spec.mixed_precision, "cudnn_benchmark": spec.cudnn_benchmark, "deterministic": spec.deterministic,
+                          "eval_batch": dual.EVAL_BATCH},
+            "n_minute_skipped_batches": {
+                key: int(sum(item.get(key, 0) for item in skipped)) for key in ("fit", "fit_total")
+            } if any(skipped) else None,
         }
     if read_only:
         summary["read_only_diagnostics"] = True

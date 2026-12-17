@@ -7,8 +7,10 @@
 三、第一批四份配置只登记它们的差别，冒烟跑通并在汇总里带曲线与告警；
 四、5 分钟 288 槽时间网格：导出的去重 / 整点 / 不跨缺口差分 / 小时屏蔽规则、封存断言、窗口严格是 [t − 24h, t)、窗口首槽屏蔽、
    扰动未来零变化、同小时交换 S1 逐位不变而 S2 变化、折内标准化只看拟合段；
-五、双分支因果 TCN：参数量闭式 = 实际张量元素总数且落在锁定区间、整窗全屏蔽硬置零、确定性训练、梯度累积、显存常驻与逐批搬运逐位相同，
-   第二批三份配置只登记差别并冒烟跑通（横向对比见 compare_phase15b 的用例）。
+五、双分支因果 TCN：参数量闭式 = 实际张量元素总数且落在锁定区间、整窗全屏蔽硬置零、CPU 上确定性训练、梯度累积；工程提速（研发团队
+   2026-12-17）：CUDA 上 bf16 autocast + cudnn.benchmark + 非确定性算法 + 逐微批 pin_memory 送设备且进程级开关用完即恢复、S0 与整批
+   空窗短路分钟分支、拟合段曲线只在最优权重上算一次；
+   第二批三份配置只登记差别（含执行口径与同口径曲线开关）并冒烟跑通（横向对比见 compare_phase15b 的用例）。
 """
 from __future__ import annotations
 
@@ -713,7 +715,12 @@ def test_dual_tcn_trains_deterministically_with_the_g2p_recipe():
     assert info["n_epochs"] <= 2 and all(entry["val"]["main_loss"] == entry["val_loss"] for entry in info["history"])  # 同口径曲线 = 早停量
     assert info["curve_best"]["epoch"] == info["best_epoch"] and info["curve_best"]["fit"]["n_main"] == 280
     assert set(info["curve_best"]["fit"]["aux_losses"]) == set(mlp.AUX_NAMES) and info["all_nan_columns"] == []
-    assert info["resident"] is False and info["accum_steps"] == 1 and info["device"] == "cpu"
+    # 工程提速（2026-12-17）：输入不再常驻显存；拟合段曲线只在恢复最优权重之后算一次（逐轮里只有最优轮这一个点），与同轮的验证曲线同一份权重
+    assert "resident" not in info and info["accum_steps"] == 1 and info["device"] == "cpu"
+    assert (info["pin_memory"], info["mixed_precision"], info["cudnn_benchmark"], info["deterministic"], info["eval_batch"]) == (False, False, False, True, 512)
+    assert [entry["epoch"] for entry in info["history"] if "fit" in entry] == [info["best_epoch"]]
+    assert info["history"][info["best_epoch"] - 1]["fit"] == info["curve_best"]["fit"] and info["history"][info["best_epoch"] - 1]["val"] == info["curve_best"]["val"]
+    assert info["n_minute_skipped_batches"]["fit"] == 0 and info["n_minute_skipped_batches"]["fit_total"] == 2 * info["n_epochs"]
     again = _dual_fit(parts)
     assert np.array_equal(out.pred_test, again.pred_test) and info["target_stats"] == again.info["target_stats"]
     assert not np.array_equal(out.pred_test, _dual_fit(parts, seed=12).pred_test)
@@ -727,12 +734,91 @@ def test_dual_tcn_trains_deterministically_with_the_g2p_recipe():
 
 
 @pytest.mark.skipif(not CUDA_AVAILABLE, reason="需要 CUDA")
-def test_dual_tcn_resident_and_streamed_paths_are_bit_identical_on_cuda():
+def test_dual_tcn_cuda_path_uses_amp_and_pinned_batches_and_restores_the_process_flags():
+    import torch
+
+    def flags() -> tuple[bool, ...]:
+        return (torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic, torch.are_deterministic_algorithms_enabled(),
+                torch.backends.cudnn.allow_tf32, torch.backends.cuda.matmul.allow_tf32)
+
+    parts, before = _dual_data(), None
+    before = flags()
+    spec = dataclasses.replace(dual.DualParams(), max_epochs=2, patience=2, device="cuda")
+    out = dual.fit_predict_dual(*parts, spec, 42, label_clip=0.25, table_clip=5.0, curves=True)
+    info = out.info
+    assert np.isfinite(out.pred_test).all() and flags() == before  # 进程级的 torch 开关在函数结束时恢复，别的模型不受影响
+    assert (info["pin_memory"], info["mixed_precision"], info["cudnn_benchmark"], info["deterministic"], info["eval_batch"]) == (True, True, True, False, 512)
+    assert info["n_minute_skipped_batches"] == {"fit": 0, "fit_total": 2 * info["n_epochs"]} and info["curve_best"]["fit"]["n_main"] == 280
+    plain = dual.fit_predict_dual(*parts, dataclasses.replace(spec, mixed_precision=False, cudnn_benchmark=False, deterministic=True), 42, label_clip=0.25, table_clip=5.0)
+    assert (plain.info["mixed_precision"], plain.info["cudnn_benchmark"], plain.info["deterministic"]) == (False, False, True) and flags() == before
+    assert np.isfinite(plain.pred_test).all()
+    again = dual.fit_predict_dual(*parts, spec, 42, label_clip=0.25, table_clip=5.0)
+    assert np.allclose(again.pred_test, out.pred_test, rtol=1e-3, atol=1e-4)  # 种子固定：bf16 + 非确定性算法下同进程复跑只有浮点末位级差异
+
+
+def test_dual_tcn_skips_the_minute_branch_for_s0_and_all_empty_batches():
+    import torch
+
+    torch.manual_seed(0)
+    raw, rng = dual.build_dual(dual.DualParams()).eval(), np.random.default_rng(0)
+    zero_view = dual.build_dual(dual.DualParams(minute_view=g5.VIEW_ZERO)).eval()
+    zero_view.load_state_dict(raw.state_dict())  # 同一份权重，只差视图
+    hour, table = rng.normal(size=(6, 6, 168)).astype(np.float32), rng.normal(size=(6, 28)).astype(np.float32)
+    hour[:, 5, :] = 1.0
+    minute = np.zeros((6, 8, 288), dtype=np.float32)
+    minute[:, :4] = rng.normal(size=(6, 4, 288))
+    minute[:, 4:] = 1.0
+    minute[:3, 4:] = 0.0  # 前 3 行整窗全屏蔽
+    hour_t, minute_t, table_t = (torch.from_numpy(part) for part in (hour, minute, table))
+    calls: list[bool] = []  # 分钟分支每被前向一次记一笔（True = S0 模型的那一个）
+    handles = [model.minute.register_forward_hook(lambda module, inputs, output, is_zero=model is zero_view: calls.append(is_zero)) for model in (raw, zero_view)]
+
+    def expected(model, rep_minute: "torch.Tensor") -> "torch.Tensor":
+        z = model.drop(torch.nn.functional.gelu(model.norm(model.fusion(torch.cat([model.hour(hour_t, hour_t[:, 5, :]), rep_minute, table_t], dim=1)))))
+        return torch.cat([head(z) for head in model.heads], dim=1)
+
+    with torch.no_grad():
+        present = minute_t[:, g5.N_GRID_VALUES :, :].amax(dim=1)
+        computed = raw.minute(minute_t, present) * (present.amax(dim=1) > 0).unsqueeze(1).to(torch.float32)  # 原式：整窗全屏蔽的行乘 0
+        zeros = torch.zeros((6, 2 * raw.minute_channels))
+        mixed, empty = raw(hour_t, minute_t, table_t), raw(hour_t[:3], minute_t[:3], table_t[:3])  # 混合批走原路径；整批全空自动短路
+        s0, forced = zero_view(hour_t, minute_t, table_t), raw(hour_t, minute_t, table_t, minute_empty=True)  # S0 的视图；调用方声明的整批全空
+    for handle in handles:
+        handle.remove()
+    assert calls == [False, False]  # 只有「原式」里的手动调用与混合批：整批全空 / S0 / 声明全空的三次前向都没有碰分钟分支
+    close = lambda a, b: torch.allclose(a, b, rtol=1e-5, atol=1e-6)  # noqa: E731  批大小不同时卷积核的求和次序不同，只有浮点末位差异
+    assert torch.equal(mixed, expected(raw, computed)) and close(empty, expected(raw, computed)[:3])  # 逐行独立：前 3 行即整批全空的结果
+    assert torch.equal(s0, expected(zero_view, zeros)) and torch.equal(forced, expected(raw, zeros))
+    assert close(s0[:3], mixed[:3]) and np.isfinite(s0.numpy()).all()  # S0 与「原路径下整窗全屏蔽的行」是同一个数
     parts = _dual_data()
-    resident = dataclasses.replace(dual.DualParams(), max_epochs=2, patience=2, device="cuda", resident_limit_mb=1e9)
-    streamed = dataclasses.replace(resident, resident_limit_mb=1.0)
-    a, b = dual.fit_predict_dual(*parts, resident, 42, label_clip=0.25, table_clip=5.0), dual.fit_predict_dual(*parts, streamed, 42, label_clip=0.25, table_clip=5.0)
-    assert a.info["resident"] is True and b.info["resident"] is False and np.array_equal(a.pred_test, b.pred_test)
+    plain = _dual_fit(parts)
+    total = 2 * plain.info["n_epochs"]  # 拟合段 280 行、微批 256：每轮 2 个微批
+    assert plain.info["n_minute_skipped_batches"] == {"fit": 0, "fit_total": total}  # 50 个空窗样本分散在微批里，没有整批全空的微批
+    all_empty = list(parts)
+    all_empty[1] = parts[1].copy()
+    all_empty[1][:, g5.N_GRID_VALUES :] = 0.0
+    s0_fit, empty_fit = _dual_fit(parts, params={"minute_view": g5.VIEW_ZERO}), _dual_fit(tuple(all_empty))
+    assert s0_fit.info["n_minute_skipped_batches"] == {"fit": total, "fit_total": total} and s0_fit.info["minute_view"] == g5.VIEW_ZERO
+    assert empty_fit.info["n_minute_skipped_batches"] == {"fit": total, "fit_total": total} and empty_fit.info["minute_view"] == g5.VIEW_RAW
+    assert np.isfinite(s0_fit.pred_test).all() and np.isfinite(empty_fit.pred_test).all()
+
+
+def test_dual_tcn_fit_curve_is_computed_once_at_the_best_weights(monkeypatch):
+    parts, seen = _dual_data(), []
+    origin = dual._predict
+
+    def counted(model, hour, minute, table, device, batch=dual.EVAL_BATCH, empty=None):
+        seen.append(int(hour.shape[0]))
+        return origin(model, hour, minute, table, device, batch, empty)
+
+    monkeypatch.setattr(dual, "_predict", counted)
+    plain = _dual_fit(parts)
+    n_fit, n_val, n_test = plain.info["n_fit"], plain.info["n_val"], plain.info["n_test"]
+    assert seen.count(n_fit) == 0 and seen == [n_val] * plain.info["n_epochs"] + [n_test]  # 不开曲线：拟合段从不前向；验证段每轮一次（早停）
+    seen.clear()
+    curved = _dual_fit(parts, curves=True)
+    assert np.array_equal(curved.pred_test, plain.pred_test)  # 曲线开关不改任何训练数值
+    assert seen == [n_val] * curved.info["n_epochs"] + [n_test, n_fit, n_val]  # 拟合段只在恢复最优权重之后前向一次
 
 
 # ======================================================================================
@@ -745,17 +831,21 @@ def test_batch2_configs_register_only_their_differences(stem: str):
     params = ai.load_params(cfg)
     flat, flat_base = flat_config(cfg), flat_config(base)
     diff = {key for key in set(flat) | set(flat_base) if flat.get(key) != flat_base.get(key)}
-    assert diff - {"run.name", "run.fold_cache", "data.grid_5m_dir"} <= {"model.kind", "model.params.hidden1", "model.params.hidden2"} | {
+    assert diff - {"run.name", "run.fold_cache", "data.grid_5m_dir", "diagnostics.training_curves"} <= {"model.kind", "model.params.hidden1", "model.params.hidden2"} | {
         key for key in diff if key.startswith("model.params.")
-    } and {"model.kind", "data.grid_5m_dir", "run.fold_cache"} <= diff
+    } and {"model.kind", "data.grid_5m_dir", "run.fold_cache", "diagnostics.training_curves"} <= diff
     shared = ("model.params.dropout", "model.params.lr", "model.params.weight_decay", "model.params.batch_size", "model.params.max_epochs",
               "model.params.patience", "model.params.grad_clip", "model.params.smooth_l1_beta", "model.params.aux_weight", "model.params.device")
     assert all(flat[key] == flat_base[key] for key in shared)  # 训练超参与 G2-P 逐键相同
-    for section in ("trading", "cost", "universe", "folds", "window", "diagnostics"):
+    for section in ("trading", "cost", "universe", "folds", "window"):
         assert cfg[section] == base[section], section
+    assert {key: value for key, value in cfg["diagnostics"].items() if key != "training_curves"} == base["diagnostics"]  # 诊断段只多打开同口径曲线
+    assert cfg["diagnostics"]["training_curves"] is True and "resident_limit_mb" not in cfg["model"]["params"]
     assert params.model_kind == ai.TCN_DUAL == dual.TCN_DUAL and params.model_params == dataclasses.replace(dual.DualParams(), minute_view=view)
     assert params.n_table_features == 28 and params.n_extended == () and not params.window.extended_features and params.aux_panel_dir is None
-    assert params.grid_5m_dir == REPO_ROOT / "outputs" / "p15_dev_5m_grid" and params.fold_cache and not params.training_curves and params.phase15
+    assert params.grid_5m_dir == REPO_ROOT / "outputs" / "p15_dev_5m_grid" and params.fold_cache and params.training_curves and params.phase15
+    speed = params.model_params  # 工程提速（研发团队 2026-12-17）：三组统一的执行口径登记在 model.params 里
+    assert speed.mixed_precision and speed.cudnn_benchmark and not speed.deterministic and dual.EVAL_BATCH == 512
     assert params.sealed_from == DEV_SEALED_FROM and params.data_end < DEV_SEALED_FROM
     assert params.rules.calibration is None and params.rules.crash_guard is None  # 决策规则固定为 D0
     assert dual.param_count(params.model_params) == 111_405 and "111,405" in params.model_detail() and g5.VIEW_LABELS[view] in params.model_detail()
@@ -768,6 +858,7 @@ def test_batch2_configs_register_only_their_differences(stem: str):
     resolved = yaml.safe_load(ai.snapshot(cfg, params))["resolved"]
     assert str(resolved["data"]["grid_5m_dir"]).replace("\\", "/").endswith("outputs/p15_dev_5m_grid")
     assert resolved["run"]["fold_cache"] is True and resolved["model"]["minute_view"] == view
+    assert (resolved["model"]["mixed_precision"], resolved["model"]["cudnn_benchmark"], resolved["model"]["deterministic"]) == (True, True, False)
     missing = copy.deepcopy(cfg)
     missing["data"].pop("grid_5m_dir")
     with pytest.raises(ValueError, match="grid_5m_dir"):
@@ -826,15 +917,22 @@ def test_batch2_configs_smoke_end_to_end(stem: str):
     for group in summary["runs"].values():
         for folds in group["training"]["members"].values():
             for row in folds:
-                assert (row["n_params"], row["n_features"], row["minute_view"]) == (111_405, 28, view) and "curve" not in row
+                assert (row["n_params"], row["n_features"], row["minute_view"]) == (111_405, 28, view)
+                assert row["curve"]["best_epoch"] == row["best_epoch"] and row["curve"]["best"]["fit"]["n_main"] == row["n_fit"]  # 拟合段曲线只在最优轮
+                assert [k for k, value in enumerate(row["curve"]["fit_main"]) if value is not None] == [row["best_epoch"] - 1]
+                assert all(value is not None for value in row["curve"]["val_main"])  # 验证段曲线逐轮都有
                 if view == "zero":
                     assert row["n_empty_minute_window"] == {"fit": row["n_fit"], "val": row["n_val"], "test": row["n_test"]}
                 else:
                     assert row["n_empty_minute_window"]["test"] < row["n_test"]
-    assert "training_curves" not in summary and summary["unestimatable_columns"]["columns"] == []
+    assert summary["training_curves"]["n_runs"] == 3 * len(summary["folds"]) and "curve_best" in summary["training_curves"]["basis"]
+    assert summary["unestimatable_columns"]["columns"] == []
+    assert branch["execution"] == {"mixed_precision": True, "cudnn_benchmark": True, "deterministic": False, "eval_batch": dual.EVAL_BATCH}
+    skipped = branch["n_minute_skipped_batches"]
+    assert (skipped["fit"] == skipped["fit_total"] > 0) if view == "zero" else (0 <= skipped["fit"] <= skipped["fit_total"] and skipped["fit_total"] > 0)
     markdown = rp.summary_markdown(summary)
     TABLES_WELL_FORMED(markdown)
-    assert "分钟分支" in markdown and "同口径训练曲线" not in markdown and "无法估计的附加列" in markdown
+    assert "分钟分支" in markdown and "同口径训练曲线" in markdown and "无法估计的附加列" in markdown
     assert "阶段十五-B" in "\n".join(rp.summary_header(summary)) and not (REPO_ROOT / "p15_dual_unused").exists()
 
 
@@ -931,7 +1029,7 @@ def _p15_summary(code: str, run_id: str, series: dict[str, list[float]], spec: d
         "reused_predictions_from": None, "calibration": None,
         "upgrade": {"train_pool": None, "crash_guard": None, "extended_features": None, "label_mode": "cs_residual", "blend": None},
     }
-    if code in cp.P15_BATCH1:
+    if code in cp.P15_BATCH1 or cp.P15_SPECS[code]["kind"] == dual.TCN_DUAL:  # 第一批逐轮记录；第二批只在最优权重上记（都有同口径曲线汇总）
         stat = lambda value: {"median": value, "min": value - 0.01, "max": value + 0.01, "median_seed": value}  # noqa: E731
         summary["training_curves"] = {
             "n_runs": 189, "max_epochs": 30, "basis": "fixture", "median_fit_main": stat(spec["val"] - 0.05), "median_val_main": stat(spec["val"]),
@@ -948,6 +1046,8 @@ def _p15_summary(code: str, run_id: str, series: dict[str, list[float]], spec: d
             "n_params_by_branch": {"hour": hour, "minute": minute, "fusion_and_heads": dual.param_count() - hour - minute},
             "receptive_fields": {"hour_hours": dual.RECEPTIVE_FIELD_HOUR, "minute_slots": dual.RECEPTIVE_FIELD_MINUTE}, "grid": {},
             "n_empty_minute_window": {"fit": 45148, "val": 0, "test": 0}, "accum_steps": 1, "batch_size": 256,
+            "execution": {"mixed_precision": True, "cudnn_benchmark": True, "deterministic": False, "eval_batch": dual.EVAL_BATCH},
+            "n_minute_skipped_batches": {"fit": 378 if code == "S0" else 40, "fit_total": 378},
         }
     return summary
 
@@ -1038,7 +1138,8 @@ def test_p15_comparison_reads_the_fabricated_tree_and_judges_by_hand(p15_report,
     assert abs(m1["turnover"]["value"] - 108.0) < 1e-9 and abs(s2["turnover"]["value"] - 72.0) < 1e-9 and abs(s2["seed_range"]["value"] - 0.09) < 1e-9
     fits = data["fits"]
     assert fits["G2-0"] is None and fits["M0"]["val_loss"]["median"] == pytest.approx(0.80) and fits["M1"]["val_loss"]["median"] == pytest.approx(0.75)
-    assert fits["M0"]["curves"] is None and fits["M1"]["curves"]["fit_main"]["median"] == pytest.approx(0.70) and fits["S2"]["curves"] is None
+    assert fits["M0"]["curves"] is None and fits["M1"]["curves"]["fit_main"]["median"] == pytest.approx(0.70)
+    assert fits["S2"]["curves"]["fit_main"]["median"] == pytest.approx(0.71) and fits["S0"]["curves"]["val_main"]["median"] == pytest.approx(0.78)
     assert fits["M0"]["n_fits"] == 189 and fits["M1"]["n_first_epoch_best"] == 27 and fits["M1"]["n_early_stopped"] == 189
     assert data["answers"]["minute"]["coverage"]["first_fold_fit_any"] == pytest.approx(0.05) and data["answers"]["minute"]["coverage"]["n_folds"] == 21
     underfit = data["answers"]["underfit"]
@@ -1050,7 +1151,11 @@ def test_p15_comparison_reads_the_fabricated_tree_and_judges_by_hand(p15_report,
     assert TABLES_WELL_FORMED(text) and "**入复核名单：`S2`**" in text and "没有候选进入复核名单" not in text
     assert "S2 − S1 +0.220 [" in text and "A0 − M0 +0.020 [" in text and "(A1 − M1) − (A0 − M0) +0.030 [" in text  # 首页的数字来自入库汇总
     assert "第 1 折 5.00% → 第 21 折 65.00%" in text and "入复核名单** | ✓" in text
-    assert "第 1 轮即最优" in text and "`S0` / `S1` / `S2`）没有开" in text  # 曲线范围如实说明
+    assert "第 1 轮即最优" in text and "拟合段只在早停结束、恢复最优权重之后算一次" in text  # 曲线范围如实说明
+    # 工程提速（2026-12-17）的口径如实说明：3b 表的执行口径行 + 口径说明里的「请研发团队确认」
+    assert "S0 bf16 autocast / cudnn.benchmark 开 / 确定性算法 关 / 评估批量 512 / 分钟分支被短路的训练微批 378 / 378" in text
+    assert "S1 bf16 autocast / cudnn.benchmark 开 / 确定性算法 关 / 评估批量 512 / 分钟分支被短路的训练微批 40 / 378" in text
+    assert "跨进程不再保证逐位相同" in text and "短路分钟分支（表征恒为 0，与原式完全相同" in text and "逐微批 `pin_memory()` 后 `non_blocking` 送设备" in text
     assert text.count("| 2021-03 ~ 2022-11") == 9 and text.count("| 2022-12 ~ 2026-05（补充切片） |") == 9  # 三段时代 + 补充切片每场一行
     phase_row = f"| G2-0 | {' | '.join(['1.00 [0.90, 1.10]'] * len(bt.PHASE_HOURS))} | 0.00 | 1.00 |"
     assert phase_row in text and "| G2-0 | 0.05% | 0.87 [0.81, 0.92] |" in text and "| M2 | 0.08%（基准） | 1.22 [1.15, 1.35] |" in text  # 6 相位与 5 档
@@ -1178,6 +1283,7 @@ def test_p15_comparison_refuses_inconsistent_inputs(landed_p15, tmp_path: Path) 
         ("n_params", json_case(M2, lambda s: s["model"].__setitem__("n_params", 112260)), "参数量"),
         ("n_features", json_case(A0, lambda s: s["model"].__setitem__("n_features", 28)), "输入宽度"),
         ("minute", json_case(S1, lambda s: s["minute_branch"]["n_params_by_branch"].__setitem__("minute", 1)), "分钟分支"),
+        ("execution", json_case(S0, lambda s: s["minute_branch"]["execution"].__setitem__("mixed_precision", False)), "执行口径"),
         ("mapping", json_case(M1, lambda s: s["mapping"].__setitem__("signal_mode", "raw")), "交易映射"),
         ("funding", json_case(M1, lambda s: s["funding_filter"].__setitem__("cap", 0.0005)), "资金费过滤"),
         ("quoted", json_case("p14_g2_p", turn_over), "规格书 1.1"),

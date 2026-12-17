@@ -5840,6 +5840,10 @@ def check_p15_runs(models: dict[str, dict[str, Any]], root: Path) -> dict[str, A
             branch = run["minute_branch"] or {}
             if branch.get("view") != spec["view"] or sum(branch.get("n_params_by_branch", {}).values()) != spec["n_params"]:
                 raise ValueError(f"{run['run_id']} 的分钟分支登记与规格书不符：{branch}")
+            locked = dual.DualParams()  # 上面已核对配置快照的超参 = 锁定超参 + 分钟视图：入库汇总登记的执行口径必须与之一致
+            if branch.get("execution") != {"mixed_precision": locked.mixed_precision, "cudnn_benchmark": locked.cudnn_benchmark,
+                                          "deterministic": locked.deterministic, "eval_batch": dual.EVAL_BATCH}:
+                raise ValueError(f"{run['run_id']} 登记的执行口径与配置里的工程提速参数不符：{branch.get('execution')}")
         elif spec["kind"] != "lgbm":
             if model.get("params") != {**P14_MLP_PARAMS_LOCKED, **{key: spec[key] for key in P15_WIDTH_KEYS}}:
                 raise ValueError(f"{run['run_id']} 的 MLP 超参不是「G2-P 锁定超参只换隐藏层宽度」：{model.get('params')}")
@@ -6234,12 +6238,32 @@ def _p15_batch2_sections(data: dict[str, Any]) -> list[Block]:
         "3b. 第二批三组的窗口拆解与分钟分支登记（0.08% 基准档）",
         "净夏普是跨 3 组中位数：全窗、规格书 4 的补充切片（2022-12 ~ 2026-05，5 分钟数据完整覆盖的时段）与近期子时代"
         f"（{P15_RECENT_LABEL}）。「整窗全屏蔽样本」= 窗口 [t − 24h, t) 内没有任何有效槽的样本数（分钟分支输出硬置零），按第一个重复单元的"
-        "拟合 / 验证 / 测试段合计；参数量按分支登记（小时行情分支 / 5 分钟分支 / 融合层与 5 个线性头），总和 = 闭式核对的总参数量。",
+        "拟合 / 验证 / 测试段合计；参数量按分支登记（小时行情分支 / 5 分钟分支 / 融合层与 5 个线性头），总和 = 闭式核对的总参数量。"
+        + _p15_execution_note(data),
         ["实验", "分钟分支输入", "净夏普 · 全窗", f"净夏普 · 补充切片 {P15_SLICE_LABEL}", f"净夏普 · 近期 {P15_RECENT_LABEL}", "年化换手（单边）", "整窗全屏蔽样本 拟合 / 验证 / 测试",
          "参数量 · 小时分支", "参数量 · 分钟分支", "参数量 · 融合与头"],
         rows,
     )
     return [contrast, detail]
+
+
+def _p15_execution_note(data: dict[str, Any]) -> str:
+    """第二批三组登记的执行口径（研发团队 2026-12-17 的工程提速，只描述）：混合精度 / cudnn.benchmark / 确定性算法 / 评估批量，以及被短路掉的
+    训练微批数（第一个重复单元的逐折合计）。入库汇总没有登记时如实说明。"""
+    parts = []
+    for code in P15_BATCH2:
+        branch = data["runs"][code]["minute_branch"] or {}
+        item, skipped = branch.get("execution") or {}, branch.get("n_minute_skipped_batches") or {}
+        if not item:
+            continue
+        parts.append(
+            f"{code} {'bf16 autocast' if item.get('mixed_precision') else 'float32'} / cudnn.benchmark {'开' if item.get('cudnn_benchmark') else '关'} / "
+            f"确定性算法 {'开' if item.get('deterministic') else '关'} / 评估批量 {item.get('eval_batch', DASH)} / 分钟分支被短路的训练微批 "
+            f"{skipped.get('fit', DASH)} / {skipped.get('fit_total', DASH)}"
+        )
+    if not parts:
+        return "执行口径：入库汇总没有登记。"
+    return "执行口径（三组同口径；输入张量留在 CPU 逐微批 pin_memory 送设备）——" + "；".join(parts) + "。"
 
 
 def _p15_fit_section(data: dict[str, Any]) -> Block:
@@ -6260,9 +6284,10 @@ def _p15_fit_section(data: dict[str, Any]) -> Block:
     note = (
         "逐种子 × 折（每场 189 次拟合）的统计。主任务验证损失 = 早停盯着的验证段主任务 Huber 损失（最佳轮上，折内标准化尺度；各场同一份目标与"
         "同一套切分，可以互比）。最佳轮 = 验证主任务损失最低的轮（最多 30 轮、耐心 6 轮）；「第 1 轮即最优」= 最佳轮为 1 的折次；"
-        "「早停折次」= 没有跑满 30 轮的折次。同口径训练曲线 = 每轮结束后在 eval 模式（Dropout 关闭）下、同一轮权重上的拟合段 / 验证段主任务"
-        "损失，取最佳轮上的种子 × 折中位 [min, max]——`M0` 是阶段十四入库的运行、第二批三场未开曲线开关，如实记 -。秒数与显存只作参考："
-        "`M0` 是阶段十四的逐批搬运实现，第一批是 GPU 常驻实现（两者预测逐位相同），不可直接比快慢。"
+        "「早停折次」= 没有跑满 30 轮的折次。同口径训练曲线 = eval 模式（Dropout 关闭）、最优轮权重上的拟合段 / 验证段主任务损失，"
+        "取种子 × 折的中位 [min, max]——第一批逐轮记录；第二批的验证段逐轮照记、拟合段只在恢复最优权重之后算一次（`curve_best`）；"
+        "`M0` 是阶段十四入库的运行、当时还没有这个开关，如实记 -。秒数与显存只作参考：`M0` 是阶段十四的逐批搬运实现，第一批是 GPU 常驻的"
+        "float32 确定性实现，第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现，不可直接比快慢。"
     )
     return (
         "4. 主任务验证损失与训练诊断（M0 / 第一批 / 第二批）", note,
@@ -6432,9 +6457,9 @@ def _p15_note_section(data: dict[str, Any]) -> Block:
         ["第一批的工程口径", "动态输入宽度：模型构建、输入校验、参数量统计与摘要统一读取真实特征维度；参数量 = 实际可训练张量元素总数，训练函数里与闭式"
          "核对相等才允许训练。`run.fold_cache`（按折完成标记 + 输入指纹，断点续跑）与 `diagnostics.training_curves`（同口径训练曲线）都是"
          "默认关闭的新开关，都不改任何训练数值；指纹只哈希这一类模型的训练路径模块（模型、数据集、稠密面板；第二批另加 5 分钟网格模块）。"],
-        ["同口径训练曲线的范围", "第一批四场（`M1` / `M2` / `A0` / `A1`）逐轮记录；`M0` 是阶段十四入库的运行、当时还没有这个开关，第二批三场（`S0` / `S1` / "
-         "`S2`）没有开（折内拟合段的前向约占每轮三成时间；早停盯的仍是验证段主任务损失，与曲线无关）。所以第 4 节的「同口径」三列只有第一批"
-         "四场有值，其余如实记 - —— **口径说明，请研发团队确认**：规格书 1.2 的曲线要求写在 MLP 前置改造里，第二批是否也要补记。"],
+        ["同口径训练曲线的范围", "第一批四场（`M1` / `M2` / `A0` / `A1`）逐轮记录拟合段与验证段；第二批三场（`S0` / `S1` / `S2`）的验证段逐轮照记，"
+         "拟合段只在早停结束、恢复最优权重之后算一次（`curve_best`，研发团队 2026-12-17 工程提速的第 4 项），所以第 4 节的三列取的都是最优轮"
+         "权重上的值、口径一致；`M0` 是阶段十四入库的运行、当时还没有这个开关，如实记 -。曲线开关不改任何训练数值。"],
         ["6 维 micro_5m 聚合特征", "`A0` / `A1` 只开 `window.extended_features` 且只选 `window.extended_feature_groups: [micro_5m]`："
          + "、".join(f"`{name}`" for name in ds.MICRO_FEATURES) + "（阶段十三-A 的扩展面板）；折内只用拟合段估计中位数填补与标准化统计量，"
          "拟合段整列缺失的附加列对全部行固定填 0.0 并单列登记（`A0` / `A1` 登记的列：" + "；".join(
@@ -6452,8 +6477,12 @@ def _p15_note_section(data: dict[str, Any]) -> Block:
          f"（膨胀 {'/'.join(str(d) for d in dual.DILATIONS_HOUR)}，感受野 {dual.RECEPTIVE_FIELD_HOUR}h）；5 分钟分支 {spec.channels_minute} 通道、"
          f"{len(dual.DILATIONS_MINUTE)} 个因果残差块（膨胀 {'/'.join(str(d) for d in dual.DILATIONS_MINUTE)}，感受野 {dual.RECEPTIVE_FIELD_MINUTE} 槽 ≥ "
          f"{g5.WINDOW_SLOTS} 槽）；融合层 {spec.fusion} 维；5 个线性头与 `M0` 完全相同；总参数量 {dual.param_count():,}（闭式 = 实际可训练张量元素总数，"
-         f"落在规格书锁定的 {dual.PARAM_RANGE[0]:,} ~ {dual.PARAM_RANGE[1]:,}）。三组 `accum_steps` 都是 {spec.accum_steps}（显存不紧张，没有用梯度累积）；"
-         "拟合段张量常驻显存与留在 CPU 逐批搬运两条路径逐位相同（CUDA 单测）。"],
+         f"落在规格书锁定的 {dual.PARAM_RANGE[0]:,} ~ {dual.PARAM_RANGE[1]:,}）。三组 `accum_steps` 都是 {spec.accum_steps}（没有用梯度累积）。"
+         "**口径说明，请研发团队确认（工程提速，研发团队 2026-12-17 指示）**：输入张量全程留在 CPU、逐微批 `pin_memory()` 后 `non_blocking` 送设备"
+         f"（不整折常驻显存），评估批量 {dual.EVAL_BATCH}；三组统一在 CUDA 上开 bf16 autocast（评估仍用 float32）、`cudnn.benchmark`、关闭确定性算法"
+         "（`mixed_precision` / `cudnn_benchmark` / `deterministic` 三个参数登记在配置快照里）——网络结构、损失与种子都不变，`S0` / `S1` / `S2` 仍是"
+         "同口径对照，但同一份配置跨进程不再保证逐位相同（按折完成标记续跑时，补上的折与不中断时可能有浮点末位差异）；`S0` 与整批都没有有效"
+         "分钟槽的微批短路分钟分支（表征恒为 0，与原式完全相同，不前向也不反向）。"],
         ["覆盖率的口径", "「先看覆盖再训练」的报告是 `metrics_5m_coverage.md`：样本外起点前的样本只会进拟合段；样本外窗内的样本在唯一一折里是测试样本、"
          "也是更晚各折的训练来源；逐折表的拟合 / 验证 / 测试与训练用同一套切分。分钟分支输入在拟合段样本里的占比从第 1 折的 "
          f"{pct(coverage['first_fold_fit_any']) if coverage else DASH} 升到第 {coverage['n_folds'] if coverage else DASH} 折的 "
@@ -6471,7 +6500,8 @@ def _p15_note_section(data: dict[str, Any]) -> Block:
          "验证损失可以在 `M0` / 第一批 / 第二批之间互比；它不是扣费后的交易指标，只说明拟合质量。"],
         ["相关性窗口", "与 `T3_ASVOL` 的相关性只在重叠窗上计算：开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值，同一套规则在早期历史盲测窗上的"
          "单跑是联合层产物，独立 AI 线的隔离锁不允许本模块读它。"],
-        ["计时与显存", "`M0` 是阶段十四的逐批搬运实现、第一批是 GPU 常驻实现，第二批带 5 分钟分支；第 4 节的秒数与显存只作工程参考，不进入任何判定。"],
+        ["计时与显存", "`M0` 是阶段十四的逐批搬运实现、第一批是 GPU 常驻实现、第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的"
+         "工程提速实现（带 5 分钟分支）；第 4 节的秒数与显存只作工程参考，不进入任何判定。"],
     ]
     return ("12. 口径说明", "", ["项目", "说明"], rows)
 
