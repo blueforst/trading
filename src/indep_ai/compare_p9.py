@@ -5758,6 +5758,22 @@ P15_QUOTED: dict[str, dict[str, float]] = {  # 规格书 1.1 抄录的两条参�
     "G2-0": {"sharpe": 0.963, "recent_sharpe": 1.286, "turnover": 66.9}, "M0": {"sharpe": 1.040, "recent_sharpe": 0.641, "turnover": 126.7},
 }
 P15_QUOTED_TOL: dict[str, float] = {"sharpe": 5e-4, "recent_sharpe": 5e-4, "turnover": 5e-2}  # 抄录容差 = 半个末位（净夏普抄 3 位小数，换手抄 1 位）
+P15_BATCH2_DEFERRAL: dict[str, str] = {  # 研发团队 2026-12-17 的裁定（阶段十六任务书 Step 0）：第二批三场暂缓、工程底座保留
+    "ruled_on": "2026-12-17",
+    "reason": "第一批的瓶颈在换手与监督目标（逐样本标签缺少时间 / 成本的全局视角），在换手归因与交易成本感知训练完成之前，继续投入 5 分钟序列训练的优先级低",
+    "kept": "双分支 TCN 的代码、配置、单测与 5 分钟网格导出产物全部原样保留（不删代码、不删测试）；恢复时按折完成标记续跑，落盘后本报告自动补全第二批",
+}
+P15_DEFERRED_LABEL = "未执行（第二批暂缓）"
+
+
+def p15_batch2_status(root: Path | str) -> dict[str, Any]:
+    """第二批三场的落盘状态：有入库汇总的算已落盘，没有的算暂缓（研发团队 2026-12-17 的裁定，见 :data:`P15_BATCH2_DEFERRAL`）；
+    ``status`` 取 landed / partial / deferred。两条参照与第一批四场必须齐全，不在此列（缺失即报错）。"""
+    run_of = dict(P15_RUNS)
+    landed = tuple(code for code in P15_BATCH2 if (Path(root) / AI_DIR / run_of[code] / "summary.json").exists())
+    deferred = tuple(code for code in P15_BATCH2 if code not in landed)
+    status = "landed" if not deferred else ("deferred" if not landed else "partial")
+    return {"status": status, "landed": landed, "deferred": deferred, "ruling": None if not deferred else dict(P15_BATCH2_DEFERRAL)}
 
 
 def load_p15_run(code: str, run_id: str, root: Path) -> dict[str, Any]:
@@ -5782,11 +5798,14 @@ def p15_levels(model: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def check_p15_runs(models: dict[str, dict[str, Any]], root: Path) -> dict[str, Any]:
+def check_p15_runs(models: dict[str, dict[str, Any]], root: Path, *, deferred: tuple[str, ...] = ()) -> dict[str, Any]:
     """受控实验自洽核对（阶段十五-B）：窗口 / 折数 / 映射 / 集成分组 / 封存声明 / D0 状态机常数 / 模型结构常数逐场核对，并把规格书
-    1.1 抄录的两条参照数字与入库汇总对一遍；任何一项对不上直接报错。"""
-    if list(models) != [code for code, _ in P15_RUNS]:
-        raise ValueError(f"阶段十五-B 的实验集合不是登记的 {[code for code, _ in P15_RUNS]}")
+    1.1 抄录的两条参照数字与入库汇总对一遍；任何一项对不上直接报错。``deferred`` 是暂缓（没有入库汇总）的第二批代号，其余必须齐全。"""
+    if not set(deferred) <= set(P15_BATCH2):
+        raise ValueError(f"暂缓的只能是第二批三场 {P15_BATCH2}，收到 {deferred}")
+    expected = [code for code, _ in P15_RUNS if code not in deferred]
+    if list(models) != expected:
+        raise ValueError(f"阶段十五-B 的实验集合不是登记的 {expected}")
     windows = {(m["window"]["oos_start"], m["window"]["oos_end"], m["window"]["n_folds"]) for m in models.values()}
     if len(windows) != 1:
         raise ValueError("各场的样本外窗口 / 折数不一致，不能同台对比")
@@ -5918,9 +5937,16 @@ def p15_bootstrap(
     seed: int = int(P15_BOOT["seed"]), confidence: float = float(P15_BOOT["confidence"]),
 ) -> dict[str, Any]:
     """规格书 4 的配对区块 Bootstrap：:data:`P15_CONTRASTS` 的每一项对照（含双重差分）在净夏普与复利净收益两个统计量上的
-    点估计与置信区间；全部对照共用同一组 10 天循环区块。区间含 0 标「证据不足」。"""
+    点估计与置信区间；全部对照共用同一组 10 天循环区块。区间含 0 标「证据不足」。第二批暂缓（没有入库汇总）时，涉及它的对照
+    两个统计量都记 None 并在 ``missing`` 里列出缺席的代号，其余对照照算（区块与落全时相同）。"""
     res = {metric: p15_resamples(models, metric, block_days=block_days, n_boot=n_boot, seed=seed) for metric in ("sharpe", "total_return")}
-    contrasts = {name: {metric: p15_contrast(res[metric], terms, confidence=confidence) for metric in res} for name, terms in P15_CONTRASTS}
+    contrasts: dict[str, Any] = {}
+    for name, terms in P15_CONTRASTS:
+        missing = sorted({code for _, code in terms if code not in models})
+        contrasts[name] = (
+            {metric: p15_contrast(res[metric], terms, confidence=confidence) for metric in res} if not missing
+            else {**{metric: None for metric in res}, "missing": missing}
+        )
     return {"block_days": block_days, "n_boot": n_boot, "seed": seed, "confidence": confidence, "n_days": res["sharpe"]["n_days"], "contrasts": contrasts}
 
 
@@ -5958,11 +5984,14 @@ def p15_fit_facts(root: Path, run: dict[str, Any]) -> dict[str, Any] | None:
 def p15_promotion(
     models: dict[str, dict[str, Any]], eras: dict[str, dict[str, Any]], correlation: dict[str, Any], *, gate_1: str = "unknown", sealed: bool = False,
 ) -> dict[str, Any]:
-    """规格书 4 的晋级判定：六项核心标准沿用 G2（唯一参照 G2-0 = P13_BASE）逐候选判定；达标只进复核名单，封存盲测集照旧封存。"""
+    """规格书 4 的晋级判定：六项核心标准沿用 G2（唯一参照 G2-0 = P13_BASE）逐候选判定；达标只进复核名单，封存盲测集照旧封存。
+    第二批暂缓的候选不判定、记在 ``deferred`` 里。"""
     base = p15_levels(models[P15_BASE])
     base.update(recent_sharpe=eras[P15_BASE][P15_RECENT]["sharpe"]["median"], sharpe_floor=None if base["sharpe"] is None else base["sharpe"] + P15_PROMOTION["sharpe_gain"])
-    out: dict[str, Any] = {"base": base, "recent_era": P15_RECENT, "sealed": sealed, "gate_1": gate_1, "candidates": {}}
-    for code in P15_CANDIDATES:
+    candidates = [code for code in P15_CANDIDATES if code in models]
+    out: dict[str, Any] = {"base": base, "recent_era": P15_RECENT, "sealed": sealed, "gate_1": gate_1, "candidates": {},
+                           "deferred": [code for code in P15_CANDIDATES if code not in models]}
+    for code in candidates:
         levels = p15_levels(models[code])
         recent = eras[code][P15_RECENT]["sharpe"]["median"]
         gain = None if levels["sharpe"] is None or base["sharpe"] is None else levels["sharpe"] - base["sharpe"]
@@ -5986,7 +6015,7 @@ def p15_promotion(
             "sharpe": levels["sharpe"], "recent_sharpe": recent, "spread": levels["spread"], "turnover": levels["turnover"],
             "checks": checks, "n_core_passed": n_core, "review": n_core == len(checks),
         }
-    out["review_list"] = [code for code in P15_CANDIDATES if out["candidates"][code]["review"]]
+    out["review_list"] = [code for code in candidates if out["candidates"][code]["review"]]
     return out
 
 
@@ -6034,6 +6063,8 @@ def p15_answers(
 
     def brief(name: str) -> dict[str, Any]:
         item = contrasts[name]["sharpe"]
+        if item is None:  # 第二批暂缓：对照没有执行
+            return {"point": None, "ci_low": None, "ci_high": None, "uncertain": True, "direction": P15_UNKNOWN}
         return {**{key: item[key] for key in ("point", "ci_low", "ci_high", "uncertain")}, "direction": p15_direction(item)}
 
     m1, m2 = brief(P15_C_M1M0), brief(P15_C_M2M1)
@@ -6071,27 +6102,38 @@ def p15_answers(
         P15_SIG_POS: "小时内轨迹相对小时均值有显著增量", P15_SIG_NEG: "小时内轨迹相对小时均值显著更差",
         P15_WEAK_POS: "方向为正但证据不足", P15_NOT_POS: "方向不为正", P15_UNKNOWN: "无法判定",
     }
+    deferred = [code for code in P15_BATCH2 if code not in models]
     minute = {
-        "verdict": verdicts[s21["direction"]],
-        "rule": "只看主比较 S2 − S1 的净夏普 90% 区间：不含 0 且为正 → 有显著增量；不含 0 且为负 → 显著更差；含 0 且点估计 > 0 → 方向为正但证据不足；"
-                "点估计 ≤ 0 → 方向不为正",
-        "s2_minus_s1": s21, "s1_minus_s0": s10, "s2_minus_s0": s20,
+        "verdict": "无法判定（第二批暂缓）" if deferred else verdicts[s21["direction"]],
+        "rule": ("第二批三场经研发团队裁定暂缓、没有入库汇总：主比较 S2 − S1 等对照未执行，直答「无法判定」，不拿第一批的数字代替；落盘后按同一规则判定。"
+                 if deferred else
+                 "只看主比较 S2 − S1 的净夏普 90% 区间：不含 0 且为正 → 有显著增量；不含 0 且为负 → 显著更差；含 0 且点估计 > 0 → 方向为正但证据不足；"
+                 "点估计 ≤ 0 → 方向不为正"),
+        "s2_minus_s1": s21, "s1_minus_s0": s10, "s2_minus_s0": s20, "deferred": deferred,
         "sharpe_by_window": {
             code: {
                 P15_WHOLE: p15_levels(models[code])["sharpe"], P15_SLICE[0]: eras[code][P15_SLICE[0]]["sharpe"]["median"],
                 P15_RECENT: eras[code][P15_RECENT]["sharpe"]["median"],
             }
-            for code in P15_BATCH2
+            for code in P15_BATCH2 if code in models
         },
         "coverage": coverage,
     }
     keep = {
         "review_list": list(promotion["review_list"]),
-        "n_core_passed": {code: promotion["candidates"][code]["n_core_passed"] for code in P15_CANDIDATES},
-        "rule": "六项核心标准全达的候选只进复核名单（不等于晋级，也不解封 2026-06-01 起的封存盲测集）；其余不留",
+        "n_core_passed": {code: promotion["candidates"][code]["n_core_passed"] for code in promotion["candidates"]},
+        "deferred": list(promotion.get("deferred") or []),
+        "rule": "六项核心标准全达的候选只进复核名单（不等于晋级，也不解封 2026-06-01 起的封存盲测集）；其余不留；暂缓的第二批不判定",
         "gate_1": promotion["gate_1"],
     }
     return {"underfit": underfit, "micro": micro, "minute": minute, "keep": keep}
+
+
+def _p15_brief_text(label: str, item: dict[str, Any]) -> str:
+    """首页一格里的对照数字；没有执行（第二批暂缓）的对照如实写明，不留空。"""
+    if _blank(item.get("point")):
+        return f"{label} {P15_DEFERRED_LABEL}"
+    return f"{label} {_p15_ci(item, lambda v: fmt(v, 3))}（{item['direction']}）"
 
 
 def _p15_ci(item: dict[str, Any], render) -> str:
@@ -6122,14 +6164,22 @@ def _p15_summary_section(data: dict[str, Any]) -> Block:
         ],
         [
             "③ 288 槽 5 分钟原始轨迹 vs 小时均值", f"**{minute['verdict']}**",
-            f"S2 − S1 {_p15_ci(minute['s2_minus_s1'], three)}（{minute['s2_minus_s1']['direction']}）；S1 − S0 {_p15_ci(minute['s1_minus_s0'], three)}；"
-            f"S2 − S0 {_p15_ci(minute['s2_minus_s0'], three)}。净夏普（全窗 / 补充切片 {P15_SLICE_LABEL} / 近期 {P15_RECENT_LABEL}）：" + "；".join(
-                f"{code} {fmt(by_window[code][P15_WHOLE], 2)} / {fmt(by_window[code][P15_SLICE[0]], 2)} / {fmt(by_window[code][P15_RECENT], 2)}" for code in P15_BATCH2
-            ) + f"。{coverage_text}",
+            "；".join((
+                _p15_brief_text("S2 − S1", minute["s2_minus_s1"]), _p15_brief_text("S1 − S0", minute["s1_minus_s0"]),
+                _p15_brief_text("S2 − S0", minute["s2_minus_s0"]),
+            )) + "。"
+            + (f"第二批 {' / '.join(f'`{code}`' for code in minute['deferred'])} 经研发团队 {P15_BATCH2_DEFERRAL['ruled_on']} 裁定暂缓、没有入库汇总，"
+               "工程底座全部保留，落盘后本报告自动补全。" if minute["deferred"] else
+               "净夏普（全窗 / 补充切片 " + P15_SLICE_LABEL + " / 近期 " + P15_RECENT_LABEL + "）：" + "；".join(
+                   f"{code} {fmt(by_window[code][P15_WHOLE], 2)} / {fmt(by_window[code][P15_SLICE[0]], 2)} / {fmt(by_window[code][P15_RECENT], 2)}"
+                   for code in P15_BATCH2 if code in by_window
+               ) + "。")
+            + coverage_text,
         ],
         [
             "④ 去留与提名", ("**入复核名单：" + "、".join(f"`{code}`" for code in keep["review_list"]) + "**") if keep["review_list"] else "**没有候选进入复核名单**",
-            "六项核心标准通过项数：" + "、".join(f"`{code}` {keep['n_core_passed'][code]} / 6" for code in P15_CANDIDATES)
+            "六项核心标准通过项数：" + "、".join(f"`{code}` {keep['n_core_passed'][code]} / 6" for code in keep["n_core_passed"])
+            + ("" if not keep.get("deferred") else "；" + "、".join(f"`{code}`" for code in keep["deferred"]) + " 暂缓、不判定")
             + "。达标只进复核名单，不等于晋级；封存盲测集（2026-06-01 起）一个字节都没有读，继续封存。",
         ],
     ]
@@ -6153,16 +6203,20 @@ def _p15_row(code: str, run: dict[str, Any]) -> list[str]:
 
 def _p15_main_section(data: dict[str, Any]) -> Block:
     rows = [[*_p15_row(code, data["runs"][code]), data["facts"]["kinds"][code]] for code in data["codes"]]
+    deferred = data["batch2_status"]["deferred"]
     note = (
         "每格是 3 个集成组的中位数 [min, max]；夏普极差 = 3 组 0.08% 档净夏普的 max − min（单个数）。除「净夏普 · 各档」外的各列都在 0.08% 基准档上；"
         "年化换手 = 月度单边换手 × 12；手续费拖拽 / 年 = 基准档手续费合计 ÷ 年数（净值单位）。净夏普在日权益序列上按 365 天年化，各档都已扣除真实资金费率。"
         "`G2-0`（= 阶段十三-A 的 `P13_BASE`）与 `M0`（= 阶段十四的 `G2-P`）是只读参照，不参与判定。"
+        + ("" if not deferred else f"第二批 {' / '.join(f'`{code}`' for code in deferred)} 经研发团队 {P15_BATCH2_DEFERRAL['ruled_on']} 裁定暂缓，没有入库汇总，不在表内（见第 3 节）。")
     )
     header = [
         "实验", *(f"净夏普 · {LEVEL_LABELS[tag]}" for tag, _ in LEVELS), "夏普极差（max − min）", "日线 MDD", "年化收益", "年化换手（单边）",
         "手续费拖拽 / 年", "RankIC", "ICIR", "最差自然月", "输入宽度", "参数量", "模型",
     ]
-    return ("1. 21 折全窗总表（2021-03 ~ 2026-05；两条参照 + 第一批四场 + 第二批三场）", note, header, rows)
+    batch2 = ("第一批封口：两条参照 + 第一批四场；第二批三场暂缓" if len(deferred) == len(P15_BATCH2)
+              else ("第一批封口：两条参照 + 第一批四场 + 第二批部分落盘" if deferred else "两条参照 + 第一批四场 + 第二批三场"))
+    return (f"1. 21 折全窗总表（2021-03 ~ 2026-05；{batch2}）", note, header, rows)
 
 
 def _p15_sides(terms: list[list[Any]]) -> tuple[list[str], list[str]]:
@@ -6182,6 +6236,9 @@ def _p15_contrast_rows(names: tuple[str, ...], data: dict[str, Any]) -> list[lis
     rows = []
     for name in names:
         item, total = (data["bootstrap"]["contrasts"][name][metric] for metric in ("sharpe", "total_return"))
+        if item is None:
+            rows.append([name, *(DASH for _ in P15_CONTRAST_HEADER[1:5]), P15_DEFERRED_LABEL, *(DASH for _ in P15_CONTRAST_HEADER[6:])])
+            continue
         left, right = _p15_sides(item["terms"])
         levels, turnover, recent = item["levels"], {}, {}
         for code in (*left, *right):
@@ -6214,16 +6271,26 @@ def _p15_batch1_section(data: dict[str, Any]) -> Block:
     )
 
 def _p15_batch2_sections(data: dict[str, Any]) -> list[Block]:
+    landed = [code for code in P15_BATCH2 if code in data["runs"]]
+    if not landed:
+        return [(
+            "3. 第二批：暂缓（研发团队 2026-12-17 裁定，未执行）",
+            f"第二批三场没有入库汇总：经研发团队 {P15_BATCH2_DEFERRAL['ruled_on']} 裁定暂缓——{P15_BATCH2_DEFERRAL['reason']}（阶段十六任务书）。"
+            f"{P15_BATCH2_DEFERRAL['kept']}。规格书 3.2 的三组对照（`S1 − S0` / `S2 − S0` / 主比较 `S2 − S1`）都没有执行，问题 ③ 直答「无法判定」。",
+            ["实验", "分钟分支输入（登记）", "状态"],
+            [[code, f"`{P15_SPECS[code]['view']}`", "暂缓：没有入库汇总"] for code in P15_BATCH2],
+        )]
     note = (
         "对照 = 左 − 右（跨 3 组中位数之差）；主比较是 S2 − S1（小时内轨迹相对小时均值的增量），同时披露 S1 − S0 与 S2 − S0。"
         "S0 的分钟分支数值与掩码全置零（阻断缺失模式泄露年代），S1 / S2 共用同一份通道与掩码。其余各列口径同第 2 节。"
+        + ("" if len(landed) == len(P15_BATCH2) else f"{' / '.join(f'`{code}`' for code in P15_BATCH2 if code not in landed)} 暂缓，涉及的对照未执行。")
     )
     contrast = (
         "3. 第二批：288 槽 5 分钟轨迹 vs 小时均值（规格书 3.2 的三组对照，不择优单报）", note, P15_CONTRAST_HEADER,
         _p15_contrast_rows(tuple(name for name, _ in P15_CONTRASTS[5:8]), data),
     )
     rows = []
-    for code in P15_BATCH2:
+    for code in landed:
         run, eras = data["runs"][code], data["eras"][code]  # eras 已是这一场的切片：下面不再按代号取
         branch, levels = run["minute_branch"] or {}, p15_levels(run)
         empty = branch.get("n_empty_minute_window") or {}
@@ -6252,6 +6319,8 @@ def _p15_execution_note(data: dict[str, Any]) -> str:
     训练微批数（第一个重复单元的逐折合计）。入库汇总没有登记时如实说明。"""
     parts = []
     for code in P15_BATCH2:
+        if code not in data["runs"]:
+            continue
         branch = data["runs"][code]["minute_branch"] or {}
         item, skipped = branch.get("execution") or {}, branch.get("n_minute_skipped_batches") or {}
         if not item:
@@ -6267,7 +6336,7 @@ def _p15_execution_note(data: dict[str, Any]) -> str:
 
 
 def _p15_fit_section(data: dict[str, Any]) -> Block:
-    rows = []
+    rows, deferred = [], data["batch2_status"]["deferred"]
     for code in data["codes"]:
         info = data["fits"].get(code)
         if info is None:
@@ -6285,12 +6354,18 @@ def _p15_fit_section(data: dict[str, Any]) -> Block:
         "逐种子 × 折（每场 189 次拟合）的统计。主任务验证损失 = 早停盯着的验证段主任务 Huber 损失（最佳轮上，折内标准化尺度；各场同一份目标与"
         "同一套切分，可以互比）。最佳轮 = 验证主任务损失最低的轮（最多 30 轮、耐心 6 轮）；「第 1 轮即最优」= 最佳轮为 1 的折次；"
         "「早停折次」= 没有跑满 30 轮的折次。同口径训练曲线 = eval 模式（Dropout 关闭）、最优轮权重上的拟合段 / 验证段主任务损失，"
-        "取种子 × 折的中位 [min, max]——第一批逐轮记录；第二批的验证段逐轮照记、拟合段只在恢复最优权重之后算一次（`curve_best`）；"
-        "`M0` 是阶段十四入库的运行、当时还没有这个开关，如实记 -。秒数与显存只作参考：`M0` 是阶段十四的逐批搬运实现，第一批是 GPU 常驻的"
-        "float32 确定性实现，第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现，不可直接比快慢。"
+        "取种子 × 折的中位 [min, max]——第一批逐轮记录；"
+        + ("" if not deferred else f"第二批 {' / '.join(f'`{code}`' for code in deferred)} 暂缓、本节没有它的行（恢复后的口径：")
+        + "第二批的验证段逐轮照记、拟合段只在恢复最优权重之后算一次（`curve_best`）"
+        + ("；" if not deferred else "）；")
+        + "`M0` 是阶段十四入库的运行、当时还没有这个开关，如实记 -。秒数与显存只作参考：`M0` 是阶段十四的逐批搬运实现，第一批是 GPU 常驻的 "
+        "float32 确定性实现"
+        + ("，第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现，不可直接比快慢。" if not deferred
+           else "；第二批暂缓（若恢复，是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现），不可直接比快慢。")
     )
+    scope = "M0 / 第一批 / 第二批" if not deferred else ("M0 / 第一批" if len(deferred) == len(P15_BATCH2) else "M0 / 第一批 / 第二批（部分）")
     return (
-        "4. 主任务验证损失与训练诊断（M0 / 第一批 / 第二批）", note,
+        f"4. 主任务验证损失与训练诊断（{scope}）", note,
         ["实验", "参数量", "主任务验证损失", "最佳轮", "第 1 轮即最优（折次）", "早停折次", "同口径 · 拟合段主任务损失", "同口径 · 验证段主任务损失",
          "同口径 · 验证 − 拟合", "单折秒数（中位）", "显存峰值 MB", "设备"], rows,
     )
@@ -6309,8 +6384,8 @@ def _p15_tier_section(data: dict[str, Any]) -> Block:
                 _median_text([run["seed_fees"][group][tag] for group in run["seeds"]], lambda v: fmt(v, 3)),
             ])
     note = (
-        "每格是 3 个集成组的中位数 [min, max]；换手在各成本档上相同（同一份预测，成本只改账本），手续费合计随档位变化（净值单位，初始净值 1）。"
-        "Maker 档：常规调仓 0.03%、缺线强平 0.08%。"
+        "每格是 3 个集成组的中位数 [min, max]；阶段十映射开启后组合波动缩放让各档账本各有自己的路径，所以换手与手续费合计都随档位变化"
+        "（同一份预测，成本只改账本；净值单位，初始净值 1）。Maker 档：常规调仓 0.03%、缺线强平 0.08%。"
     )
     return ("5. 5 档成本 × 日线 MDD × 换手 × 手续费", note, ["实验", "成本档", "净夏普", "日线 MDD", "年化换手（单边）", "手续费合计（净值单位）"], rows)
 
@@ -6380,8 +6455,11 @@ def _p15_metric_render(metric: str):
 
 
 def _p15_boot_section(data: dict[str, Any]) -> Block:
-    rows = []
+    rows, unexecuted = [], []
     for name, pair in data["bootstrap"]["contrasts"].items():
+        if pair["sharpe"] is None:
+            unexecuted.append(name)
+            continue
         for metric, label in (("sharpe", "净夏普差"), ("total_return", "净收益差")):
             item = pair[metric]
             left, right = _p15_sides(item["terms"])
@@ -6394,14 +6472,17 @@ def _p15_boot_section(data: dict[str, Any]) -> Block:
     return [(
         f"10. 配对区块 Bootstrap 全表（10 天循环区块 × {int(data['bootstrap']['n_boot']):,} 次，固定种子 {int(data['bootstrap']['seed'])}，90% 置信区间）",
         "每一项对照的全部实验共用同一组循环区块；统计量是「跨 3 组中位数」的加权差（双重差分 = 四场共用区块）。区间含 0 标「证据不足」。"
-        "「左 / 右」是各实验原始序列的跨组中位数（净夏普或 21 折复利净收益）；双重差分两侧各含两场，记 -。",
+        "「左 / 右」是各实验原始序列的跨组中位数（净夏普或 21 折复利净收益）；双重差分两侧各含两场，记 -。"
+        + ("" if not unexecuted else "未执行的对照（" + "、".join(unexecuted) + "）：涉及暂缓的第二批，不重采样、不补算。"),
         ["对照", "指标", "左（3 组中位）", "右（3 组中位）", "差（点估计）", "90% 置信区间", "区间不含 0", "判读"], rows,
     )]
 
 def _p15_verdict_sections(data: dict[str, Any]) -> list[Block]:
     promotion, base = data["promotion"], data["promotion"]["base"]
+    candidates = list(promotion["candidates"])
+    deferred = list(promotion.get("deferred") or [])
     rows = []
-    for code in P15_CANDIDATES:
+    for code in candidates:
         item = promotion["candidates"][code]
         rows.append([
             code, f"{item['n_core_passed']} / 6", "**入复核名单**" if item["review"] else "不留", _p13_mark(item["review"]), fmt(item["sharpe"], 3),
@@ -6411,7 +6492,7 @@ def _p15_verdict_sections(data: dict[str, Any]) -> list[Block]:
     for number, (key, label) in enumerate(P15_CHECKS, start=1):
         cells = [
             f"{_p13_mark(promotion['candidates'][code]['checks'][key]['passed'])} {p14_check_text(key, promotion['candidates'][code]['checks'][key])}"
-            for code in P15_CANDIDATES
+            for code in candidates
         ]
         detail.append([str(number), label, *cells])
     base_cells = (
@@ -6419,19 +6500,20 @@ def _p15_verdict_sections(data: dict[str, Any]) -> list[Block]:
         f"{P15_RECENT_LABEL} 子时代中位净夏普 {fmt(base['recent_sharpe'], 3)}、夏普极差 {fmt(base['spread'], 3)}（规格书写作 < 0.275）、"
         f"年化换手 {fmt(base['turnover'], 1)}"
     )
+    scope = "" if not deferred else "本报告只判定已落盘的候选；" + "、".join(f"`{code}`" for code in deferred) + " 经研发团队 2026-12-17 裁定暂缓，不判定、不补算。"
     return [
         (
             "11a. 规格书第 4 节晋级判定（六项核心标准沿用 G2，只用未取整的入库数值）",
             "六项须同时满足才进复核名单；" + base_cells + "。第 6 项取调用方如实告知的 Gate 1 结论（pytest 全绿、Ruff 零新增、反泄露测试与封存红线通过），"
             "封存声明由 `check_p15_runs` 逐场核对（数据右端与 sealed_from 不在 2026-06-01 之后），否则报告生成即报错。达标只入复核名单，"
-            "`2026-06-01` 起的封存盲测集照旧封存。",
+            "`2026-06-01` 起的封存盲测集照旧封存。" + scope,
             ["候选", "核心通过项数", "结论", "六项全过", "净夏普 0.08%", f"近期净夏普（{P15_RECENT_LABEL}）", "夏普极差", "年化换手", "abs(ρ) 中位"], rows,
         ),
         (
             "11b. 逐项判定",
             "第 1 项：相对 G2-0 的 0.08% 档跨组中位净夏普之差 ≥ +0.15；第 3 项：种子组净夏普极差（max − min）低于 G2-0；第 4 项：年化单边换手 = "
             "月度单边换手 × 12，取 3 组中位数；第 5 项只在重叠窗上计算。",
-            ["项", "标准", *P15_CANDIDATES], detail,
+            ["项", "标准", *candidates], detail,
         ),
         (
             "11c. 第 6 项的分项证据（Gate 1 与账本恒等式）",
@@ -6447,6 +6529,7 @@ def _p15_verdict_sections(data: dict[str, Any]) -> list[Block]:
 
 def _p15_note_section(data: dict[str, Any]) -> Block:
     spec = dual.DualParams()
+    deferred = data["batch2_status"]["deferred"]
     unestimatable = {code: (data["runs"][code].get("unestimatable") or {}) for code in ("A0", "A1")}
     coverage = data["answers"]["minute"]["coverage"]
     rows = [
@@ -6454,10 +6537,18 @@ def _p15_note_section(data: dict[str, Any]) -> Block:
         ["两条参照的性质", "`G2-0` 直接复用阶段十三-A 已入库的 `P13_BASE`（LightGBM + D0），`M0` 直接复用阶段十四已入库的 `G2-P`（9,637 参数多任务 MLP + D0），"
          "都不重跑；`M0` 是阶段十四的逐批搬运实现跑出来的，阶段十五-B 的 GPU 常驻实现在真实面板的折上与它预测逐位相同、训练历史逐位相同"
          "（`tests/test_phase15b_mlp_5m.py`）。"],
+        *([] if not deferred else [[
+            "第二批的暂缓",
+            f"研发团队 {P15_BATCH2_DEFERRAL['ruled_on']} 裁定（阶段十六任务书 Step 0）：第二批 {' / '.join(f'`{code}`' for code in deferred)} 暂缓——"
+            f"{P15_BATCH2_DEFERRAL['reason']}。{P15_BATCH2_DEFERRAL['kept']}。暂缓的场次没有生成任何入库汇总、也没有读取任何绩效数字；"
+            "主比较 `S2 − S1` 缺席时问题 ③ 直答「无法判定」。",
+        ]]),
         ["第一批的工程口径", "动态输入宽度：模型构建、输入校验、参数量统计与摘要统一读取真实特征维度；参数量 = 实际可训练张量元素总数，训练函数里与闭式"
          "核对相等才允许训练。`run.fold_cache`（按折完成标记 + 输入指纹，断点续跑）与 `diagnostics.training_curves`（同口径训练曲线）都是"
          "默认关闭的新开关，都不改任何训练数值；指纹只哈希这一类模型的训练路径模块（模型、数据集、稠密面板；第二批另加 5 分钟网格模块）。"],
-        ["同口径训练曲线的范围", "第一批四场（`M1` / `M2` / `A0` / `A1`）逐轮记录拟合段与验证段；第二批三场（`S0` / `S1` / `S2`）的验证段逐轮照记，"
+        ["同口径训练曲线的范围", "第一批四场（`M1` / `M2` / `A0` / `A1`）逐轮记录拟合段与验证段；"
+         + ("" if not deferred else "第二批暂缓、没有入库汇总，下面是它恢复后的登记口径：")
+         + "第二批三场（`S0` / `S1` / `S2`）的验证段逐轮照记，"
          "拟合段只在早停结束、恢复最优权重之后算一次（`curve_best`，研发团队 2026-12-17 工程提速的第 4 项），所以第 4 节的三列取的都是最优轮"
          "权重上的值、口径一致；`M0` 是阶段十四入库的运行、当时还没有这个开关，如实记 -。曲线开关不改任何训练数值。"],
         ["6 维 micro_5m 聚合特征", "`A0` / `A1` 只开 `window.extended_features` 且只选 `window.extended_feature_groups: [micro_5m]`："
@@ -6493,15 +6584,18 @@ def _p15_note_section(data: dict[str, Any]) -> Block:
          "点名了配对 Bootstrap，双重差分 (A1 − M1) − (A0 − M0) 与各候选对 G2-0 的差按同一口径一并给出。"],
         ["晋级判定的口径", f"六项核心标准沿用 G2、唯一参照 `G2-0`：净夏普提升 ≥ +{P15_PROMOTION['sharpe_gain']:.2f}、{P15_RECENT_LABEL} 子时代净夏普 ≥ "
          f"{P15_PROMOTION['recent_sharpe']:.2f}、夏普极差低于 G2-0、年化换手 ≤ {P15_PROMOTION['turnover_max']:.0f}×、与 T3_ASVOL 的 abs(ρ) ≤ "
-         f"{P15_PROMOTION['abs_corr']:.2f}、Gate 1 与封存全绿；判定用未取整的入库数值（规格书里的 1.113 / 0.275 是取整后的写法）。"
-         "**口径说明，请研发团队确认**：判定对象是第一批四场 + 第二批三场共七场（`S0` 在规格书里是「小时行情 + 28 维表格基线」，这里同样按六项判一遍）。"
-         "达标只入复核名单，不解封 `2026-06-01` 起的封存盲测集。"],
+        f"{P15_PROMOTION['abs_corr']:.2f}、Gate 1 与封存全绿；判定用未取整的入库数值（规格书里的 1.113 / 0.275 是取整后的写法）。"
+        + ("**口径说明，请研发团队确认**：判定对象是第一批四场 + 第二批三场共七场（`S0` 在规格书里是「小时行情 + 28 维表格基线」，这里同样按六项判一遍）。"
+           if not deferred else "本报告只判定已落盘的第一批四场；第二批暂缓的候选不判定，落盘后按同一标准补判。")
+        + "达标只入复核名单，不解封 `2026-06-01` 起的封存盲测集。"],
         ["主任务验证损失的可比性", "各场同一份目标（24H 含资金费横截面残差收益）、同一套折内标准化（目标只在拟合段上标准化）与同一套切分，所以第 4 节的"
          "验证损失可以在 `M0` / 第一批 / 第二批之间互比；它不是扣费后的交易指标，只说明拟合质量。"],
         ["相关性窗口", "与 `T3_ASVOL` 的相关性只在重叠窗上计算：开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值，同一套规则在早期历史盲测窗上的"
          "单跑是联合层产物，独立 AI 线的隔离锁不允许本模块读它。"],
-        ["计时与显存", "`M0` 是阶段十四的逐批搬运实现、第一批是 GPU 常驻实现、第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的"
-         "工程提速实现（带 5 分钟分支）；第 4 节的秒数与显存只作工程参考，不进入任何判定。"],
+        ["计时与显存", "`M0` 是阶段十四的逐批搬运实现、第一批是 GPU 常驻实现"
+         + ("、第二批是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现（带 5 分钟分支）" if not deferred
+            else "；第二批暂缓（若恢复，是留在 CPU 逐微批 pin_memory 送设备 + CUDA bf16 autocast 的工程提速实现，带 5 分钟分支）")
+         + "；第 4 节的秒数与显存只作工程参考，不进入任何判定。"],
     ]
     return ("12. 口径说明", "", ["项目", "说明"], rows)
 
@@ -6525,13 +6619,15 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
 
     数据来源：两条只读参照（`G2-0` / `M0`）、第一批四场与第二批三场的入库汇总（日收益序列就在汇总里）；与 `T3_ASVOL` 的相关性读它的
     本地逐日净值（先与入库汇总交叉核对）；覆盖率读本包自己的入库汇总。不重跑、不重训、不调参；晋级只按规格书第 4 节的原文判定。
+    第二批没有入库汇总的场次按研发团队 2026-12-17 的裁定记「暂缓」：不进任何表、不判定，涉及的对照不补算，报告里如实标注。
     """
     if gate_1 not in GATE_1_STATUSES:
         raise ValueError(f"gate_1 只能是 {GATE_1_STATUSES}，收到 {gate_1!r}")
     root = Path(root)
     created = datetime.now(tz=UTC).isoformat()
-    models = {code: load_p15_run(code, run_id, root) for code, run_id in P15_RUNS}
-    facts = check_p15_runs(models, root)
+    batch2 = p15_batch2_status(root)
+    models = {code: load_p15_run(code, run_id, root) for code, run_id in P15_RUNS if code not in batch2["deferred"]}
+    facts = check_p15_runs(models, root, deferred=batch2["deferred"])
     window = facts["window"]
     rule_runs = {run.code: run for run in RULE_RUNS}
     if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
@@ -6552,6 +6648,7 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
     data: dict[str, Any] = {
         "created_at": created, "gate_1": gate_1, "gate_1_note": gate_1_note, "window": window, "codes": list(models),
         "candidates": list(P15_CANDIDATES), "base": P15_BASE, "mlp_base": P15_MLP_BASE, "batch1": list(P15_BATCH1), "batch2": list(P15_BATCH2),
+        "batch2_status": batch2,
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "facts": facts, "runs": {code: _p11_public(model) for code, model in models.items()},
@@ -6561,20 +6658,30 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
         "thresholds": {"promotion": P15_PROMOTION, "bootstrap": P15_BOOT, "mlp_params": P14_MLP_PARAMS_LOCKED, "dual_params": dataclasses.asdict(dual.DualParams())},
     }
     review = promotion["review_list"]
+    deferred = batch2["deferred"]
+    judged = list(promotion["candidates"])
     groups = " / ".join(f"[{', '.join(str(seed) for seed in group)}]" for group in P11_LOCKED_GROUPS)
     header = [
-        "# 阶段十五-B · 多任务 MLP 扩容与 5 分钟衍生品时序验证：第一批（M0 / M1 / M2 / A0 / A1）+ 第二批（S0 / S1 / S2）", "",
+        ("# 阶段十五-B · 多任务 MLP 扩容与 5 分钟衍生品时序验证：第一批（M0 / M1 / M2 / A0 / A1）+ 第二批（S0 / S1 / S2）" if not deferred else
+         "# 阶段十五-B · 多任务 MLP 扩容与 5 分钟衍生品时序验证：第一批封口对比（M0 / M1 / M2 / A0 / A1；第二批 "
+         + " / ".join(deferred) + " 经研发团队裁定暂缓）"), "",
         f"- 窗口性质：{data['window_note']}",
         f"- 样本外窗口：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_folds']} 折滚动训练）；"
         f"全部实验同为 3 组不重叠 3 种子 {groups} 的集成，每格是跨组中位数 [min, max]。",
         f"- 生成时间：{created}",
         f"- Gate 1（工程与因果硬门槛）：{_gate_text(gate_1, gate_1_note)}",
-        "- 数据来源：`G2-0` 取阶段十三-A 已入库的 `P13_BASE`、`M0` 取阶段十四已入库的 `G2-P`（都只读复用，不重跑）；第一批四场与第二批三场为本轮 GPU "
-        "顺序训练（21 折 × 9 种子各 189 次拟合，各只跑一次、零调参）。与 `T3_ASVOL` 的相关性读它的本地逐日净值 "
+        *([] if not deferred else [
+            f"- 第二批状态：**暂缓**——{' / '.join(f'`{code}`' for code in deferred)} 经研发团队 {P15_BATCH2_DEFERRAL['ruled_on']} 裁定暂缓"
+            f"（{P15_BATCH2_DEFERRAL['reason']}）；{P15_BATCH2_DEFERRAL['kept']}。涉及第二批的对照与判定都没有执行，问题 ③ 直答「无法判定」。",
+        ]),
+        "- 数据来源：`G2-0` 取阶段十三-A 已入库的 `P13_BASE`、`M0` 取阶段十四已入库的 `G2-P`（都只读复用，不重跑）；"
+        + ("第一批四场与第二批三场为本轮 GPU 顺序训练" if not deferred else "第一批四场为本轮 GPU 顺序训练")
+        + "（21 折 × 9 种子各 189 次拟合，各只跑一次、零调参）。与 `T3_ASVOL` 的相关性读它的本地逐日净值 "
         "`outputs/p9_ctrl_t3_acct_svol/daily_nav.csv`（读前与入库汇总交叉核对）；覆盖率读本包自己的入库汇总。本报告不重跑、不重训、不调参。",
         "- 晋级判定（规格书第 4 节：沿用 G2 六项核心标准，唯一参照 `G2-0`；达标只入复核名单）："
         + (("**入复核名单：**" + "、".join(f"`{code}`" for code in review)) if review else "**没有任何候选通过全部六项核心标准，不入复核名单**")
-        + "；逐候选核心通过项数：" + "、".join(f"`{code}` {promotion['candidates'][code]['n_core_passed']} / 6" for code in P15_CANDIDATES) + "。",
+        + "；逐候选核心通过项数：" + "、".join(f"`{code}` {promotion['candidates'][code]['n_core_passed']} / 6" for code in judged)
+        + ("。" if not deferred else "；" + "、".join(f"`{code}`" for code in deferred) + " 暂缓、未判定。"),
     ]
     return {"markdown": p15_markdown(data, header), "data": data}
 
@@ -6614,7 +6721,7 @@ __all__ = [
     "P14_VERIFY_RUN_IDS", "build_p14_comparison", "check_p14_runs", "p14_attribution", "p14_bootstrap", "p14_calibration_facts",
     "p14_check_text", "p14_equal_risk", "p14_gate_1_components", "p14_markdown", "p14_promotion",
     # 阶段十五-B 多任务 MLP 扩容与 5 分钟衍生品时序验证
-    "P15_BASE", "P15_BATCH1", "P15_BATCH2", "P15_BOOT", "P15_CANDIDATES", "P15_CHECKS", "P15_CONTRASTS", "P15_COVERAGE", "P15_GRID_DIR", "P15_MLP_BASE", "P15_OUT_DIR", "P15_PROMOTION", "P15_QUOTED", "P15_QUOTED_TOL", "P15_RECENT", "P15_RUNS", "P15_SLICE", "P15_SPECS", "build_p15_comparison", "check_p15_runs", "load_p15_run", "p15_answers", "p15_bootstrap", "p15_contrast", "p15_coverage_facts", "p15_direction", "p15_fit_facts", "p15_levels", "p15_markdown", "p15_promotion", "p15_resamples",
+    "P15_BASE", "P15_BATCH1", "P15_BATCH2", "P15_BATCH2_DEFERRAL", "P15_BOOT", "P15_CANDIDATES", "P15_CHECKS", "P15_CONTRASTS", "P15_COVERAGE", "P15_DEFERRED_LABEL", "P15_GRID_DIR", "P15_MLP_BASE", "P15_OUT_DIR", "P15_PROMOTION", "P15_QUOTED", "P15_QUOTED_TOL", "P15_RECENT", "P15_RUNS", "P15_SLICE", "P15_SPECS", "build_p15_comparison", "check_p15_runs", "load_p15_run", "p15_answers", "p15_batch2_status", "p15_bootstrap", "p15_contrast", "p15_coverage_facts", "p15_direction", "p15_fit_facts", "p15_levels", "p15_markdown", "p15_promotion", "p15_resamples",
 ]
 
 

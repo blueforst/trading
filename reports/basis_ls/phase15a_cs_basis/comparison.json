@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-17T02:42:55.806622+00:00",
+  "created_at": "2026-12-17T12:12:53.735405+00:00",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -q → 1470 passed, 1 skipped（跳过项：阶段十五-B 横向对比的落盘复现，待第二批 S0 / S1 / S2 落盘后执行）",
+  "gate_1_note": "uv run pytest -q → 1473 passed, 1 skipped（跳过项：阶段十五-B 横向对比的落盘复现，其入库报告生成后单独执行转绿）；Ruff（F / E9 / B）只剩 src/judge/ 既有的 6 条 B905",
   "window": {
     "panel_start": "2020-01-01T00:00:00+00:00",
     "panel_end": "2026-05-31T23:00:00+00:00",

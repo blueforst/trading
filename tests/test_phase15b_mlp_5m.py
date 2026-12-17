@@ -10,7 +10,9 @@
 五、双分支因果 TCN：参数量闭式 = 实际张量元素总数且落在锁定区间、整窗全屏蔽硬置零、CPU 上确定性训练、梯度累积；工程提速（研发团队
    2026-12-17）：CUDA 上 bf16 autocast + cudnn.benchmark + 非确定性算法 + 逐微批 pin_memory 送设备且进程级开关用完即恢复、S0 与整批
    空窗短路分钟分支、拟合段曲线只在最优权重上算一次；
-   第二批三份配置只登记差别（含执行口径与同口径曲线开关）并冒烟跑通（横向对比见 compare_phase15b 的用例）。
+   第二批三份配置只登记差别（含执行口径与同口径曲线开关）并冒烟跑通（横向对比见 compare_phase15b 的用例）；
+六、横向对比的封口模式（研发团队 2026-12-17 裁定第二批暂缓）：没有入库汇总的第二批不进任何表、不判定、涉及的对照不补算，
+   已落盘部分的对照与判定和第二批落全时逐位相同，部分落盘只判已落盘的场次。
 """
 from __future__ import annotations
 
@@ -1287,7 +1289,7 @@ def test_p15_comparison_refuses_inconsistent_inputs(landed_p15, tmp_path: Path) 
         ("mapping", json_case(M1, lambda s: s["mapping"].__setitem__("signal_mode", "raw")), "交易映射"),
         ("funding", json_case(M1, lambda s: s["funding_filter"].__setitem__("cap", 0.0005)), "资金费过滤"),
         ("quoted", json_case("p14_g2_p", turn_over), "规格书 1.1"),
-        ("missing", lambda t: shutil.rmtree(t / cp.AI_DIR / S2), "缺少实验汇总"),
+        ("missing", lambda t: shutil.rmtree(t / cp.AI_DIR / M2), "缺少实验汇总"),  # 两条参照与第一批必须齐全；第二批缺席记暂缓、不报错
     ]
     for name, change, message in cases:
         target = tmp_path / name
@@ -1327,6 +1329,96 @@ def _assert_landed_p15_rebuild_matches(root: Path) -> None:
     differing = [i for i, (before, after) in enumerate(zip(committed, lines, strict=True)) if before != after]
     assert len(differing) == 1 and committed[differing[0]].startswith("- 生成时间："), differing  # 只有生成时间那一行可以不同
     assert {key: value for key, value in rp.jsonable(fresh["data"]).items() if key != "created_at"} == {key: value for key, value in saved.items() if key != "created_at"}
+
+
+def _p15_copy_without(root: Path, target: Path, codes: tuple[str, ...]) -> Path:
+    """把伪造入库树复制到 target，但不带 ``codes`` 的入库汇总目录（模拟第二批暂缓 / 部分落盘）。"""
+    run_of = dict(cp.P15_RUNS)
+    return shutil.copytree(root, target, ignore=shutil.ignore_patterns(*(run_of[code] for code in codes)))
+
+
+def test_p15_comparison_closes_batch1_while_batch2_is_deferred(landed_p15, tmp_path: Path, capsys) -> None:
+    """研发团队 2026-12-17 裁定第二批暂缓：没有入库汇总的第二批不进任何表、不判定，涉及的对照不补算；第一批的对照与判定
+    和第二批落全时逐位相同；部分落盘只判已落盘的场次。"""
+    root, _ = landed_p15
+    full = cp.build_p15_comparison(root, gate_1="passed", gate_1_note="fixture")["data"]
+    assert full["batch2_status"]["status"] == "landed" and full["batch2_status"]["deferred"] == () and full["batch2_status"]["ruling"] is None
+    deferred_root = _p15_copy_without(root, tmp_path / "deferred", cp.P15_BATCH2)
+    data, text = (lambda report: (report["data"], report["markdown"]))(cp.build_p15_comparison(deferred_root, gate_1="passed", gate_1_note="fixture"))
+    assert data["codes"] == ["G2-0", "M0", "M1", "M2", "A0", "A1"] and data["batch2"] == list(cp.P15_BATCH2)
+    assert data["batch2_status"] == {"status": "deferred", "landed": (), "deferred": cp.P15_BATCH2, "ruling": cp.P15_BATCH2_DEFERRAL}
+    assert data["batch2_status"]["ruling"]["ruled_on"] == "2026-12-17"
+    assert list(data["promotion"]["candidates"]) == list(cp.P15_BATCH1) and data["promotion"]["deferred"] == list(cp.P15_BATCH2)
+    assert data["promotion"]["review_list"] == [] and data["promotion"]["base"] == full["promotion"]["base"]
+    assert data["promotion"]["candidates"] == {code: full["promotion"]["candidates"][code] for code in cp.P15_BATCH1}
+    assert data["answers"]["keep"]["n_core_passed"] == {code: full["answers"]["keep"]["n_core_passed"][code] for code in cp.P15_BATCH1}
+    assert data["answers"]["keep"]["deferred"] == list(cp.P15_BATCH2) and data["answers"]["keep"]["review_list"] == []
+    assert data["answers"]["underfit"] == full["answers"]["underfit"] and data["answers"]["micro"] == full["answers"]["micro"]
+    minute = data["answers"]["minute"]
+    assert minute["verdict"] == "无法判定（第二批暂缓）" and minute["deferred"] == list(cp.P15_BATCH2) and minute["sharpe_by_window"] == {}
+    assert all(minute[key] == {"point": None, "ci_low": None, "ci_high": None, "uncertain": True, "direction": cp.P15_UNKNOWN} for key in ("s2_minus_s1", "s1_minus_s0", "s2_minus_s0"))
+    assert minute["coverage"] == full["answers"]["minute"]["coverage"] and "不拿第一批的数字代替" in minute["rule"]
+    contrasts, full_contrasts = data["bootstrap"]["contrasts"], full["bootstrap"]["contrasts"]
+    assert list(contrasts) == list(full_contrasts) and len(contrasts) == 8 + len(cp.P15_CANDIDATES)
+    executed = {name: pair for name, pair in contrasts.items() if pair["sharpe"] is not None}
+    assert len(executed) == 5 + len(cp.P15_BATCH1) and all(pair == full_contrasts[name] for name, pair in executed.items())  # 与落全时逐位相同
+    missing = {name: pair["missing"] for name, pair in contrasts.items() if pair["sharpe"] is None}
+    assert missing == {
+        cp.P15_C_S1S0: ["S0", "S1"], cp.P15_C_S2S0: ["S0", "S2"], cp.P15_C_S2S1: ["S1", "S2"],
+        "S0 − G2-0（晋级标准第 1 项）": ["S0"], "S1 − G2-0（晋级标准第 1 项）": ["S1"], "S2 − G2-0（晋级标准第 1 项）": ["S2"],
+    }
+    assert all(pair["total_return"] is None for pair in contrasts.values() if pair["sharpe"] is None)
+    assert data["fits"].keys() == {"G2-0", "M0", "M1", "M2", "A0", "A1"} and data["eras"].keys() == {"G2-0", "M0", "M1", "M2", "A0", "A1"}
+    lines = text.splitlines()
+    assert lines[0] == "# 阶段十五-B · 多任务 MLP 扩容与 5 分钟衍生品时序验证：第一批封口对比（M0 / M1 / M2 / A0 / A1；第二批 S0 / S1 / S2 经研发团队裁定暂缓）"
+    assert "- 第二批状态：**暂缓**——`S0` / `S1` / `S2` 经研发团队 2026-12-17 裁定暂缓" in text and "落盘后本报告自动补全第二批" in text
+    assert "**无法判定（第二批暂缓）**" in text and "S2 − S1 未执行（第二批暂缓）；S1 − S0 未执行（第二批暂缓）；S2 − S0 未执行（第二批暂缓）" in text
+    assert "`S0`、`S1`、`S2` 暂缓、不判定" in text and "`S0`、`S1`、`S2` 暂缓、未判定" in text
+    titles = [line for line in lines if line.startswith("## ")]
+    assert titles[1].startswith("## 1. 21 折全窗总表（2021-03 ~ 2026-05；第一批封口：两条参照 + 第一批四场；第二批三场暂缓）")
+    assert titles[3] == "## 3. 第二批：暂缓（研发团队 2026-12-17 裁定，未执行）" and not any(title.startswith("## 3b.") for title in titles)
+    assert titles[4] == "## 4. 主任务验证损失与训练诊断（M0 / 第一批）" and titles[-1] == "## 12. 口径说明"
+    assert "| S0 | `zero` | 暂缓：没有入库汇总 |" in text and "| S1 | `hour_mean` | 暂缓：没有入库汇总 |" in text and "| S2 | `raw` | 暂缓：没有入库汇总 |" in text
+    assert "| 第二批的暂缓 | 研发团队 2026-12-17 裁定（阶段十六任务书 Step 0）" in text and "本报告只判定已落盘的第一批四场" in text
+    assert "未执行的对照（S1 − S0、S2 − S0、S2 − S1（主比较" in text and "不重采样、不补算" in text
+    rows = [line for line in lines if line.startswith(("| M1 |", "| M2 |", "| A0 |", "| A1 |", "| S0 |", "| S1 |", "| S2 |"))]
+    assert not any(line.startswith(("| S0 | 1.", "| S1 | 1.", "| S2 | 1.")) for line in rows)  # 第二批不进第 1 / 11a 节的行
+    assert TABLES_WELL_FORMED(text) and "S2 − S1 +" not in text and "| S2 | fixture |" not in text
+    assert all(cell.count("|") == 0 for row in cp._p15_summary_section(data)[3] for cell in row)
+    assert all(cell.count("|") == 0 for row in cp._p15_batch2_sections(data)[0][3] for cell in row)
+
+    partial_root = _p15_copy_without(root, tmp_path / "partial", ("S1", "S2"))
+    partial = cp.build_p15_comparison(partial_root, gate_1="passed", gate_1_note="fixture")
+    pdata, ptext = partial["data"], partial["markdown"]
+    assert pdata["codes"] == ["G2-0", "M0", "M1", "M2", "A0", "A1", "S0"] and pdata["batch2_status"]["status"] == "partial"
+    assert pdata["batch2_status"]["landed"] == ("S0",) and pdata["batch2_status"]["deferred"] == ("S1", "S2")
+    assert list(pdata["promotion"]["candidates"]) == [*cp.P15_BATCH1, "S0"] and pdata["promotion"]["deferred"] == ["S1", "S2"]
+    assert pdata["promotion"]["candidates"]["S0"] == full["promotion"]["candidates"]["S0"]
+    assert pdata["answers"]["minute"]["verdict"] == "无法判定（第二批暂缓）" and list(pdata["answers"]["minute"]["sharpe_by_window"]) == ["S0"]
+    assert pdata["answers"]["minute"]["sharpe_by_window"]["S0"] == full["answers"]["minute"]["sharpe_by_window"]["S0"]
+    pcontrasts = pdata["bootstrap"]["contrasts"]
+    assert pcontrasts[cp.P15_C_S1S0]["missing"] == ["S1"] and pcontrasts["S0 − G2-0（晋级标准第 1 项）"] == full_contrasts["S0 − G2-0（晋级标准第 1 项）"]
+    assert all(pcontrasts[name] == full_contrasts[name] for name in executed)
+    assert ptext.splitlines()[0].endswith("第二批 S1 / S2 经研发团队裁定暂缓）") and "`S1`、`S2` 暂缓、未判定" in ptext
+    assert TABLES_WELL_FORMED(ptext) and "## 3b." in ptext and "| S2 − S1（主比较：小时内轨迹相对小时均值的增量） | - | - | - | - | 未执行（第二批暂缓） | - | - | - |" in ptext
+    assert ptext.count(" | fixture | ") == 1 and "## 4. 主任务验证损失与训练诊断（M0 / 第一批 / 第二批（部分））" in ptext  # 3b 只有已落盘的 S0
+
+    from scripts.compare_phase15b import main as cli
+
+    assert cli(["--root", str(deferred_root), "--gate-1", "passed", "--gate-1-note", "1500 passed"]) == 0
+    out = capsys.readouterr().out
+    assert "第二批状态：暂缓——S0、S1、S2 经研发团队 2026-12-17 裁定暂缓" in out and "③ 288 槽 5 分钟轨迹 vs 小时均值：无法判定（第二批暂缓）" in out
+    assert "Bootstrap S2 − S1（主比较：小时内轨迹相对小时均值的增量）：未执行（第二批暂缓）" in out and "S2 6 / 6" not in out
+    landed = deferred_root / cp.P15_OUT_DIR
+    saved = json.loads((landed / "comparison.json").read_text(encoding="utf-8"))
+    assert saved["batch2_status"]["status"] == "deferred" and list(saved["promotion"]["candidates"]) == list(cp.P15_BATCH1)
+    assert list(saved["bootstrap"]["contrasts"][cp.P15_C_S2S1]) == ["sharpe", "total_return", "missing"]
+    _assert_landed_p15_rebuild_matches(deferred_root)  # 封口状态的落盘复现断言先在伪造入库树上演练一遍
+    assert cli(["--root", str(partial_root), "--gate-1", "passed", "--gate-1-note", "1500 passed"]) == 0
+    capsys.readouterr()
+    _assert_landed_p15_rebuild_matches(partial_root)
+    with pytest.raises(ValueError, match="暂缓的只能是第二批三场"):
+        cp.check_p15_runs({code: cp.load_p15_run(code, run_id, root) for code, run_id in cp.P15_RUNS}, root, deferred=("M1",))
 
 
 @pytest.mark.skipif(not LANDED_P15.exists(), reason="阶段十五-B 的横向对比尚未入库")

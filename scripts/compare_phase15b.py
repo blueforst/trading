@@ -16,7 +16,8 @@
     # 如实告知 Gate 1（工程与因果硬门槛）的结论
     uv run python scripts/compare_phase15b.py --gate-1 passed --gate-1-note "uv run pytest -q → <测试数> passed"
 
-退出码：报告写完即为 0（裁决见报告，不与程序错误混淆）。缺少某场实验的汇总、或各场的窗口 / 映射 / 结构 / 封存声明对不上登记时直接报错。
+退出码：报告写完即为 0（裁决见报告，不与程序错误混淆）。缺少两条参照或第一批任何一场的汇总、或各场的窗口 / 映射 / 结构 / 封存声明对不上
+登记时直接报错；第二批 `S0 / S1 / S2` 没有入库汇总时按研发团队 2026-12-17 的裁定记「暂缓」（不进任何表、不判定，报告与控制台如实标注）。
 """
 from __future__ import annotations
 
@@ -59,8 +60,16 @@ def main(argv: list[str] | None = None) -> int:
             f"第 {number} 项 {'✓' if item['checks'][key]['passed'] else '✗'} {cp.p14_check_text(key, item['checks'][key])}"
             for number, (key, _) in enumerate(cp.P15_CHECKS, start=1)
         ))
+    batch2 = data["batch2_status"]
+    if batch2["deferred"]:
+        print(
+            "第二批状态：暂缓——" + "、".join(batch2["deferred"]) + f" 经研发团队 {cp.P15_BATCH2_DEFERRAL['ruled_on']} 裁定暂缓（没有入库汇总，不判定、不补算）"
+        )
     for name, pair in data["bootstrap"]["contrasts"].items():
         sh, tr = pair["sharpe"], pair["total_return"]
+        if sh is None:
+            print(f"Bootstrap {name}：{cp.P15_DEFERRED_LABEL}")
+            continue
         print(
             f"Bootstrap {name}：净夏普差 {sh['point']:+.3f} [{sh['ci_low']:+.3f}, {sh['ci_high']:+.3f}]（{cp.p15_direction(sh)}）；"
             f"净收益差 {tr['point']:+.2%} [{tr['ci_low']:+.2%}, {tr['ci_high']:+.2%}]"
