@@ -33,6 +33,7 @@ import numpy as np
 import polars as pl
 
 from . import backtester as bt
+from . import train_schedule as ts
 from .dataset import FoldFit, forward_aux_labels, split_indices
 from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
 from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
@@ -643,6 +644,16 @@ def fit_predict_cost_aware(
         raise ValueError(
             "交易成本感知训练只在 D0 规则上定义（无 D1 校准、无崩盘防线、不反手关闭、每日 UTC 00 决策、cs_demean）"
         )
+    if ca.enabled and (rules.order_risk_review or rules.decision_stride_days > 1):
+        # 阶段十八 P0：可导账本的交易项没有定义订单复核 / 主动调仓日历下的成交；纯监督快速路径（λ_f = λ_g = 0）不回放，不受影响
+        raise ValueError(
+            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义订单复核 / 主动调仓日历下的可导账本："
+            "order_risk_review / decision_stride_days 只能配纯监督路径（λ_f = λ_g = 0）"
+        )
+    schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关，逐块按时间顺序，与阶段十六逐位相同）
+    shuffle = schedule is not None and schedule.shuffle_chunks
+    if shuffle and ca.enabled:
+        raise ValueError("cost_aware.shuffle_chunks 只配纯监督路径（λ_f = λ_g = 0）：交易项的可导账本按时间接力，块序不能乱")
     started = time.perf_counter()
     table = world.table
     fit, val, test = split_indices(table, world.codes, fold)
@@ -778,6 +789,7 @@ def fit_predict_cost_aware(
                 )
         return total
 
+    order_rng = np.random.default_rng(seed) if shuffle else None  # 打乱块序用独立的生成器：不动 torch / numpy 的全局随机数流（关闭时逐位不变）
     for epoch in range(1, spec.max_epochs + 1):
         clock = time.perf_counter()
         state: bt.BacktestState | None = (
@@ -793,7 +805,7 @@ def fit_predict_cost_aware(
             "days": 0.0,
             "rows": 0.0,
         }
-        for item in chunks:
+        for item in chunks if order_rng is None else [chunks[k] for k in ts.chunk_order(order_rng, len(chunks), shuffle=True)]:  # 阶段十八 P1：可打乱块序
             model.train()
             index = item.index
             out = model(x_fit[index])

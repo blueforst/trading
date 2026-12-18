@@ -46,6 +46,7 @@ import numpy as np
 
 from .dataset import FoldFit, TableScaler
 from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
+from .train_schedule import SAMPLE_SHUFFLE, SAMPLE_TIME  # 阶段十八 P1：样本次序的两个取值（缺省 shuffle 走原代码路径）
 
 MLP_SINGLE, MLP_MULTITASK = "mlp_single", "mlp_multitask"
 MLP_KINDS: tuple[str, ...] = (MLP_SINGLE, MLP_MULTITASK)
@@ -240,7 +241,7 @@ def _aux_picks(order: np.ndarray, mask: np.ndarray, batch: int) -> tuple[np.ndar
 def fit_predict_mlp(
     tab: np.ndarray, main_target: np.ndarray, aux_targets: dict[str, np.ndarray] | None, fit: np.ndarray, val: np.ndarray,
     test: np.ndarray, params: MlpParams, kind: str, seed: int, *, label_clip: float, table_clip: float,
-    feature_names: Sequence[str] | None = None, curves: bool = False,
+    feature_names: Sequence[str] | None = None, curves: bool = False, sample_order: str | None = None,
 ) -> FoldFit:
     """在一折上训练 G2-S / G2-P 并预测测试段。
 
@@ -250,6 +251,7 @@ def fit_predict_mlp(
         aux_targets: 多任务时的 4 个辅助标签 ``{名称: [n]}``（``AUX_NAMES`` 的每个名称都要有）；单任务时为 None。
         fit / val / test: 三个分区的行下标。
         params / kind / seed / label_clip / table_clip: 锁定超参、模型类型、随机种子与截断常数。
+        sample_order: 阶段十八 P1 的每轮样本次序；None / ``shuffle`` = 缺省的打乱次序（与阶段十四及以前逐位相同），``time`` = 按时间升序。
     """
     import torch
     import torch.nn.functional as F
@@ -258,6 +260,9 @@ def fit_predict_mlp(
         raise ValueError(f"MLP 模型类型只能是 {MLP_KINDS}，得到 {kind!r}")
     if kind == MLP_MULTITASK and (aux_targets is None or set(aux_targets) != set(AUX_NAMES)):
         raise ValueError(f"多任务 MLP 需要全部 {len(AUX_NAMES)} 个辅助标签 {AUX_NAMES}")
+    if sample_order not in (None, SAMPLE_SHUFFLE, SAMPLE_TIME):  # 阶段十八 P1：None / shuffle 走原来的打乱次序（逐位不变）
+        raise ValueError(f"sample_order 只能是 None / {SAMPLE_SHUFFLE} / {SAMPLE_TIME}，得到 {sample_order!r}")
+    time_ordered = sample_order == SAMPLE_TIME
 
     started = time.perf_counter()
     tab = np.asarray(tab)
@@ -351,7 +356,7 @@ def fit_predict_mlp(
     for epoch in range(1, params.max_epochs + 1):
         clock = time.perf_counter()
         model.train()
-        order = rng.permutation(n_fit)
+        order = np.arange(n_fit, dtype=np.int64) if time_ordered else rng.permutation(n_fit)  # 按时间升序（拟合段行下标本已按时间、合约升序）
         order_gpu = torch.from_numpy(order).to(device)  # 整轮的打乱次序一次送上设备，每步只在设备侧切片
         picks = None
         if mask_fit_np is not None:

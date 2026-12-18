@@ -437,14 +437,28 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
     configs = sorted(AI_DIR.glob("*.yaml"))
     assert configs
     with_block = [path.name for path in configs if "cost_aware" in (_yaml_of(path.stem).get("model") or {}).get("params") or {}]
-    assert with_block and all(name.startswith(("p16_c", "p17_db_")) for name in with_block)  # 只有阶段十六的四份配置与阶段十七-ENG 的验证配置声明这个块
-    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
+    assert with_block and all(name.startswith(("p16_c", "p17_db_", "p18_")) for name in with_block)  # 只有阶段十六的四份配置与阶段十七 / 十八在其上加开关的验证配置声明这个块
+    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_", "p18_")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
     assert not offenders  # 其余（含已入库的 M0 / G2-0 / M2 / A1）解析后都是关闭
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
     assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置
     assert (_yaml_of("p17_db_c0_seq")["model"]["params"]["cost_aware"], ai.load_params(_yaml_of("p17_db_c0_seq")).rules.deadband_post_scale) == (
         _yaml_of("p16_c0_seq")["model"]["params"]["cost_aware"], True)
+    # 阶段十八 P0：C0-seq 再多打开订单复核的新基线配置（复用预测、零重训，声明这个块只为通过复用校验）；
+    # 阶段十八 P1：时间块路径上的五场（M2-seq / B-shuffle / H24 / H48 / H72）同样只在新基线的执行规则上
+    p18 = [
+        "p18_bshuffle.yaml", "p18_fr_c0_seq_2d.yaml", "p18_fr_c0_seq_2d_ph1.yaml", "p18_fr_c0_seq_3d.yaml", "p18_fr_c0_seq_3d_ph1.yaml",
+        "p18_fr_c0_seq_3d_ph2.yaml", "p18_fr_h24_3d.yaml", "p18_fr_h72_3d.yaml", "p18_h24.yaml", "p18_h48.yaml", "p18_h72.yaml", "p18_m2_seq.yaml",
+        "p18_or_c0_seq.yaml",
+    ]  # 降频的五场与条件触发的 D 批两场是零重训的预测复用回放：声明这个块只为通过复用校验
+    assert [name for name in with_block if name.startswith("p18_")] == p18
+    base_block = _yaml_of("p16_c0_seq")["model"]["params"]["cost_aware"]
+    for name in p18:
+        params = ai.load_params(_yaml_of(name[:-5]))
+        assert (_yaml_of(name[:-5])["model"]["params"]["cost_aware"], params.rules.deadband_post_scale, params.rules.order_risk_review, params.fold_cache) == (
+            {**base_block, "shuffle_chunks": True} if name == "p18_bshuffle.yaml" else base_block, True, True, True), name
+        assert params.cost_aware == ai.load_params(_yaml_of("p16_c0_seq")).cost_aware, name  # 块序开关在 TrainSchedule 里，不进这六个锁定常数
     for name, (fee, gross) in ca.COST_VARIANTS.items():
         params = ai.load_params(_yaml_of(f"p16_{name}"))
         assert params.model_kind == "mlp_multitask" and params.fold_cache and params.phase16

@@ -311,7 +311,72 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     sections.extend(_phase11_sections(summary, unit, count))
     sections.extend(_phase15_sections(summary))
     sections.extend(_phase16_sections(summary))
+    sections.extend(_phase18_sections(summary))
     return tuple(sections)
+
+
+def _phase18_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段十八的小节（汇总里没有对应键时不出）：订单复核的账本级汇总，与主动调仓日历的基准档相位敏感性。"""
+    sections: list[Section] = []
+    if block := summary.get("order_review"):
+        rows = []
+        for unit in (str(that) for that in summary["seeds"]):
+            item = block["base"].get(unit)
+            if item is None:
+                continue
+            rows.append((
+                unit, str(item["n_decisions"]), f"{item['n_pre_breach']} → {item['n_eff_breach']}", str(item["n_infeasible"]),
+                f"{item['max_pre_net']:.4f} → {item['max_eff_net']:.4f}", f"{item['max_pre_gross']:.4f} → {item['max_eff_gross']:.4f}",
+                f"{item['n_review_compressed']} / {item['n_review_cut']}", str(item["n_review_forced"]),
+                f"{item['risk_reduce_fills']} / {item['risk_reduce_notional']:.4f} / {item['risk_reduce_fees']:.4f}",
+            ))
+        sections.append(Section(
+            "订单复核（阶段十八 P0；基准成本档；决策价上的有效订单组合 = 真实保留仓位 + 有效订单）",
+            ("重复单元", "决策点数", "超限决策点数 复核前 → 后", "其中冻结导致无解", "最大 |净敞口| 前 → 后", "最大总名义 前 → 后",
+             "压缩 / 撤销的新增笔数", "必要减仓笔数", "必要减仓：成交 / 名义 / 手续费"), tuple(rows),
+            note=block["rule"] + f"；净敞口上限 {block['net_exposure_cap']}、总名义上限 {block['max_gross_leverage']}、容差 {block['tol']:g}。"
+            "冻结导致无解的决策点只禁止加重风险、不做部分减仓；必要减仓的成交动作记 risk_reduce，手续费在这里单列。",
+        ))
+    if summary.get("day_phase_sensitivity"):
+        rows = []
+        for phase in sorted({str(that) for item in summary["day_phase_sensitivity"].values() if item for that in item}):
+            for unit, item in summary["day_phase_sensitivity"].items():
+                if not item:
+                    continue
+                level = item.get(phase)
+                if level is None:
+                    continue
+                rows.append((
+                    phase, unit, fmt(level["metrics"]["sharpe"], 3), pct(level["metrics"]["ann_return"]), pct(level["metrics"]["max_drawdown"]),
+                    pct(12.0 * float(level["turnover"]["monthly_one_way_turnover"]), 1), f"{level['pnl']['net']:.4f}",
+                ))
+        calendar = summary.get("rebalance_calendar") or {}
+        sections.append(Section(
+            f"主动调仓日历的相位敏感性（基准成本档；每 {calendar.get('stride_days', '-')} 个自然日只有相位那一天读预测，锚点 {calendar.get('anchor', '-')} UTC；"
+            f"主结果取相位 {calendar.get('day_phase', '-')}，其余相位各一条完整重放）",
+            ("相位", "重复单元", "净夏普", "净年化", "日线最大回撤", "年化单边换手", "净盈亏"), tuple(rows),
+            note="相位 = (决策日期 − 锚点) % 步长；跳过日仍执行退池、账户级约束、顺延挂单的成交、资金费与缺线保护。",
+        ))
+    if block := summary.get("train_schedule"):  # 阶段十八 P1：训练安排（只描述；三个开关全关时没有这个键）
+        def span(item: Any) -> str:
+            return "-" if item is None else f"{item['median']:g} [{item['min']:g}, {item['max']:g}]"
+
+        rows = []
+        for unit, part in block["units"].items():
+            coverage = part.get("label_coverage")
+            rows.append((
+                unit, str(part["n_fits"]), span(part["updates_per_epoch"]), span(part["best_epoch"]), span(part["cumulative_steps"]),
+                "-" if coverage is None else " / ".join(
+                    pct(coverage[name]["n_labeled"] / coverage[name]["n"]) if coverage[name]["n"] else "-" for name in ("fit", "val", "test")
+                ),
+            ))
+        sections.append(Section(
+            f"训练安排（阶段十八 P1；样本次序 {block['sample_order']}；主标签跨度 {block['label_horizon_hours'] or '24（不换标签）'} 小时；"
+            f"时间块的块序 {'打乱' if block['shuffle_chunks'] else '时间顺序'}；隔离带 {block['purge_hours']} 小时）",
+            ("重复单元", "拟合次数", "每轮更新步数 中位 [min, max]", "最佳轮 中位 [min, max]", "累计更新步数 中位 [min, max]", "H 标签有效占比 拟合 / 验证 / 测试"),
+            tuple(rows), note=block["rule"],
+        ))
+    return sections
 
 
 def _phase16_sections(summary: dict[str, Any]) -> list[Section]:
@@ -819,6 +884,16 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
     if block := summary.get("deadband_post_scale"):  # 阶段十七-ENG：缩放后死区的登记（开关关闭时没有这个键）
         extra.append(
             f"- 缩放后死区：{block['rule']}（`trading.deadband_post_scale: true`；调仓死区 {block['rebalance_deadband']:g}，全部成本档相同）"
+        )
+    if block := summary.get("order_review"):  # 阶段十八 P0：订单复核的登记（开关关闭时没有这个键）
+        extra.append(
+            f"- 订单复核：{block['rule']}（`trading.order_risk_review: true`；净敞口上限 {block['net_exposure_cap']}、总名义上限 "
+            f"{block['max_gross_leverage']}、容差 {block['tol']:g}，全部成本档相同）"
+        )
+    if block := summary.get("rebalance_calendar"):  # 阶段十八：主动调仓日历（decision_stride_days > 1）
+        extra.append(
+            f"- 主动调仓日历：每 {block['stride_days']} 个自然日只有相位 {block['day_phase']} 那一天读预测、走状态机（锚点 {block['anchor']} UTC，跨折连续）；"
+            "其余日子只做风险控制（退池、账户级约束、顺延挂单的成交、资金费与缺线保护）。主结果取该相位，基准档另报全部相位。"
         )
     if note := research_window_note(summary):
         extra.insert(0, f"- 窗口性质：{note}")

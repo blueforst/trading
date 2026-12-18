@@ -1,0 +1,121 @@
+{
+  "created_at": "2026-12-18T14:14:07.577771+00:00",
+  "config": "configs/indep_ai/p18_or_c0_seq.yaml",
+  "run_config": "p18_or_c0_seq",
+  "fold": 20,
+  "n_folds": 21,
+  "seed": 42,
+  "device": "cuda",
+  "n_fit": 229511,
+  "n_val": 3500,
+  "n_test": 11040,
+  "n_chunks": 103,
+  "chunk_days": 20,
+  "chunk": {
+    "rows": 2400,
+    "n_decisions": 400,
+    "start": "2021-02-02 00:00:00+00:00",
+    "end": "2021-02-21 23:00:00+00:00",
+    "n_tied": 83,
+    "rows_min": 260,
+    "rows_max": 2400
+  },
+  "tolerance": 1e-05,
+  "float32": {
+    "n_rows": 2400,
+    "n_aux_valid": [
+      2400,
+      2400,
+      2400,
+      2400
+    ],
+    "batch": 256,
+    "n_slices": 10,
+    "loss_before_a": 1.895456314086914,
+    "loss_after_a": 1.807811975479126,
+    "loss_before_b": 1.8954564332962036,
+    "loss_after_b": 1.8078120946884155,
+    "grads": {
+      "max_abs": 5.960464477539063e-08,
+      "norm": 2.398490655233436,
+      "norm_rel": 9.301336660589403e-08
+    },
+    "clipped_grads": {
+      "max_abs": 2.9802322387695312e-08,
+      "norm": 0.999999615503297,
+      "norm_rel": 9.50237968780773e-08
+    },
+    "weights_after": {
+      "max_abs": 1.043081283569336e-07,
+      "norm": 14.696713854123917,
+      "norm_rel": 7.569017407721384e-09
+    },
+    "loss_gap_a_b": 1.1920928955078125e-07,
+    "immediate": {
+      "n_updates": 10,
+      "samples_per_epoch": 229511,
+      "updates_per_epoch": 897,
+      "loss_after_c": 1.6843039989471436
+    }
+  },
+  "float64": {
+    "n_rows": 2400,
+    "n_aux_valid": [
+      2400,
+      2400,
+      2400,
+      2400
+    ],
+    "batch": 256,
+    "n_slices": 10,
+    "loss_before_a": 1.8954562634737595,
+    "loss_after_a": 1.807811954764877,
+    "loss_before_b": 1.8954562634737597,
+    "loss_after_b": 1.807811954764877,
+    "grads": {
+      "max_abs": 1.1102230246251565e-16,
+      "norm": 2.3984906065867895,
+      "norm_rel": 3.032856028050449e-16
+    },
+    "clipped_grads": {
+      "max_abs": 5.551115123125783e-17,
+      "norm": 0.9999995830712947,
+      "norm_rel": 3.0536652142903495e-16
+    },
+    "weights_after": {
+      "max_abs": 1.3877787807814457e-16,
+      "norm": 14.69671402889378,
+      "norm_rel": 1.0627701911572047e-17
+    },
+    "loss_gap_a_b": 2.220446049250313e-16,
+    "immediate": {
+      "n_updates": 10,
+      "samples_per_epoch": 229511,
+      "updates_per_epoch": 897,
+      "loss_after_c": 1.6843040034959964
+    }
+  },
+  "self_check": {
+    "max_abs_pred_diff": 0.0,
+    "n_test": 11040,
+    "passed": true,
+    "device_name": "NVIDIA GeForce RTX 3060 Laptop GPU"
+  },
+  "verdict": {
+    "float32": {
+      "grads": true,
+      "clipped_grads": true,
+      "weights_after": true,
+      "loss": true,
+      "consistent": true
+    },
+    "float64": {
+      "grads": true,
+      "clipped_grads": true,
+      "weights_after": true,
+      "loss": true,
+      "consistent": true
+    }
+  },
+  "passed": true
+}

@@ -98,12 +98,24 @@ sqrt(24), 0.01, 0.30)``：
 ``run_backtest(..., flat_windows=...)`` 是规格书 4.3.4「完整重放」附录专用的诊断入口：落在给定小时窗口 ``[起, 止)`` 内的每个
 决策点都强制空仓（全部持仓发平仓指令、不建任何新仓），窗口之外一切照旧。它缺省为空、**配置里没有对应的键**，只能由诊断命令行
 传入窗口——任何日期都进不了策略规则；正式账本（:func:`replay`）从不经过它。
+
+阶段十八 P0（docs/PHASE18_REGISTER.md 第 2 节；两个开关默认关闭）
+------------------------------------------------------------------
+* ``trading.order_risk_review``：账户级约束之后对最后一版有效订单做一次复核（规则见 :mod:`src.indep_ai.order_review`）——真实保留仓位 +
+  仍然有效的订单在决策价上必须满足净敞口上限与总名义上限；超限时先压缩会加重违规的新增，仍不够才让可成交的仓位穿过死区做必要减仓
+  （成交动作 ``risk_reduce``，费用单独标记），缺线的冻结仓位不动。开关关闭时本模块与阶段十七逐位一致，``max_net_exposure`` 仍读目标净敞口。
+* ``trading.decision_stride_days`` / ``trading.decision_day_phase``：默认关闭的**主动调仓日历**——以 :data:`REBALANCE_ANCHOR`（2021-03-01 UTC）
+  为日历锚点、跨折连续，每 ``stride`` 个自然日只有 ``phase`` 那一天读预测、走状态机；其余日子只做风险控制（退池、账户级约束、订单复核、
+  顺延挂单的成交、资金费、缺线保护）。「主动信号」与「风险检查」分开：跳过日不是跳过决策点。``stride > 1`` 时 :func:`replay` 另在基准档
+  把其余全部相位各重放一遍（``day_phase_sensitivity``）。
+* ``run_backtest(..., exposure_trace=...)`` 是只读的敞口追踪（:class:`ExposureTrace`）：每个决策点的约束后目标、有效订单组合、真实成交后
+  组合与小时末盯市组合，外加逐合约明细与逐小时盯市敞口；不改任何交易，缺省不记录。
 """
 from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -113,6 +125,9 @@ import polars as pl
 
 from ..judge import metrics as mt
 from .dataset import AuxPanel
+from .order_review import (
+    CUT, COMPRESSED, FORCED, FROZEN, ORDER_REVIEW_RULE, REVIEW_COUNT_KEYS, REVIEW_TOL, RISK_REDUCE, effective_before_review, review_orders,
+)
 from .universe import DensePanel
 
 OPEN, REVERSE, EXIT, EXIT_POOL, RESIZE, HOLD, STAY = "open", "reverse", "exit", "exit_pool", "resize", "hold", "stay"
@@ -151,6 +166,48 @@ DEADBAND_POST_SCALE_RULE = (
     "开仓 / 反手 / 平仓 / 退池不变"
 )
 QTY_TOLERANCE = 1e-12  # position_episodes：成交后数量的绝对值不超过它即视为回到空仓（增量累加会留下浮点残渣）
+# ---- 阶段十八 P0：订单复核与主动调仓日历（docs/PHASE18_REGISTER.md 第 2 / 3 节；全部默认关闭 = 阶段十七及以前的原行为）----
+PHASE18_TRADING_KEYS: tuple[str, ...] = ("order_risk_review", "decision_stride_days", "decision_day_phase")
+REBALANCE_ANCHOR = date(2021, 3, 1)  # 主动调仓日历的锚点（UTC）：相位按「(日期 − 锚点) % stride」计，跨折连续，不依赖回放起点
+PHASE_SENSITIVITY_KEYS: tuple[str, ...] = (  # replay().day_phase_sensitivity 里每个相位保留的字段（基准档）
+    "metrics", "pnl", "turnover", "counts", "identity_error", "max_target_leverage", "max_mtm_leverage", "order_review", "rebalance_calendar",
+    "daily_dates", "daily_returns",
+)
+EXPOSURE_DECISION_SCHEMA: dict[str, pl.DataType] = {  # ExposureTrace.decisions：阶段十映射下每个决策点一行（逐小时回放里补齐成交后 / 小时刻两项）
+    "hour_idx": pl.Int64, "equity_dec": pl.Float64, "signal": pl.Boolean,  # signal：这个决策点读预测、走状态机（主动调仓日的相位）
+    "n_orders": pl.UInt32,
+    "target_net": pl.Float64,  # 约束后目标（map_targets 的最终目标权重）
+    "target_gross": pl.Float64,
+    "pre_net": pl.Float64,  # 复核之前的有效订单组合（真实保留仓位 + 状态机 / 账户级约束之后要发的指令 + 顺延旧单）
+    "pre_gross": pl.Float64,
+    "eff_net": pl.Float64,  # 复核之后的有效订单组合（开关关闭时与 pre 相同）
+    "eff_gross": pl.Float64,
+    "frozen_net": pl.Float64,  # 冻结（当前缺线）合约自己的合计
+    "frozen_gross": pl.Float64,
+    "n_frozen": pl.UInt32, "n_compressed": pl.UInt32, "n_cut": pl.UInt32, "n_forced": pl.UInt32, "infeasible": pl.Boolean,
+    "post_net": pl.Float64,  # 真实成交后组合：同一小时开盘成交之后，按开盘价、同一决策权益
+    "post_gross": pl.Float64, "post_equity": pl.Float64,
+    "mtm_net": pl.Float64,  # 小时刻盯市组合：账本该小时收盘
+    "mtm_gross": pl.Float64, "mtm_equity": pl.Float64,
+    "n_filled": pl.UInt32,  # 这个小时成交的指令数
+}
+EXPOSURE_HOUR_SCHEMA: dict[str, pl.DataType] = {  # ExposureTrace.hours：逐小时盯市敞口
+    "hour_idx": pl.Int64, "mtm_net": pl.Float64, "mtm_gross": pl.Float64, "n_frozen": pl.UInt32,
+}
+EXPOSURE_CONTRACT_SCHEMA: dict[str, pl.DataType] = {  # ExposureTrace.contracts：每个决策点、每个进入最终目标的合约一行
+    "hour_idx": pl.Int64,  # 决策时点（小时下标）
+    "symbol": pl.String,
+    "tradable": pl.Boolean,  # 这一小时有有效 K 线（指令能成交）
+    "retained_w": pl.Float64,  # 真实保留权重 qty × 最后有效价 / 决策权益（空仓 0）
+    "pending_w": pl.Float64,  # 这次没有新指令时仍然有效的顺延旧单此刻的权重；没有旧单为 null
+    "pre_label": pl.String,  # 复核之前有效的指令（这次要发的，或仍然有效的顺延旧单）；没有指令为 null
+    "pre_w": pl.Float64,  # 复核之前这个合约在有效订单组合里的权重（指令的目标；缺线的减仓单按保留仓位；没有指令 = 保留仓位）
+    "target_w": pl.Float64,  # 账户级约束之后的目标权重（复核之前；不发指令的合约也有）
+    "order": pl.String,  # 最终发出的指令（复核可以压缩 / 撤销 / 改写 / 追加 risk_reduce）；没有为 null
+    "order_w": pl.Float64,  # 最终指令的目标权重；没有指令为 null
+    "eff_w": pl.Float64,  # 有效订单组合里这个合约的权重（发了指令取指令权重，否则取旧单或保留仓位）
+    "note": pl.String,  # 复核标记 compressed / cut / forced_reduce；未改写为 null
+}
 PENDING_EXIT, PENDING_STAY = "pending_exit", "pending_stay"  # 只读追踪：顺延未成交的建腿指令被资金费过滤降级 / 撤销
 CRASH_EXIT, CRASH_STAY = "crash_exit", "crash_stay"  # 只读追踪：崩盘防线把反手做多降级 / 拦截新开多
 NO_REVERSAL_RULE = "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变"
@@ -213,6 +270,10 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段十八 P0：订单复核与主动调仓日历（默认关闭 = 阶段十七及以前的原行为；排在 deadband_post_scale 之前，旧键的相对位置不变）----
+    order_risk_review: bool = False
+    decision_stride_days: int = 1
+    decision_day_phase: int = 0
     # ---- 阶段十七-ENG：缩放后死区（默认关闭 = 原行为；同向调仓的死区比较挪到账户级缩放之后；排在 no_reversal 之前，不破坏旧键的相对位置）----
     deadband_post_scale: bool = False
     # ---- 阶段十六：不反手对照（默认关闭 = 原行为；纯规则对照开关，只改状态机的两个反手分支；排在阶段十四 / 十三-A / 十一 / 十的键之前：那些键的位置被测试锁定）----
@@ -257,6 +318,14 @@ class TradingRules:
             raise ValueError("no_reversal（阶段十六不反手对照）只与阶段十交易映射同时使用（对照四组都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
         if self.deadband_post_scale and not self.phase10:
             raise ValueError("deadband_post_scale（阶段十七-ENG 缩放后死区）只与阶段十交易映射同时使用（死区比较挪到账户级缩放之后）")
+        if self.decision_stride_days < 1 or isinstance(self.decision_stride_days, bool):
+            raise ValueError("decision_stride_days 必须 >= 1（1 = 每日决策）")
+        if not 0 <= self.decision_day_phase < self.decision_stride_days:
+            raise ValueError("decision_day_phase 必须落在 [0, decision_stride_days) 内")
+        if self.decision_stride_days > 1 and (self.decision_hours != 24 or not self.phase10):
+            raise ValueError("decision_stride_days > 1（主动调仓日历）只与 decision_hours = 24 的阶段十交易映射同时使用（每日 UTC 00 风险检查照常）")
+        if self.order_risk_review and not self.phase10:
+            raise ValueError("order_risk_review（阶段十八 P0 订单复核）只与阶段十交易映射同时使用（复核的是账户级约束之后的最后一版订单）")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -302,6 +371,41 @@ class TradingRules:
     def phase17(self) -> bool:
         """阶段十七-ENG 的缩放后死区开启（``deadband_post_scale``）：同向调仓的死区比较挪到账户级缩放之后。"""
         return self.deadband_post_scale
+
+    @property
+    def phase18(self) -> bool:
+        """阶段十八 P0 的任一开关开启（订单复核 / 主动调仓日历）。"""
+        return self.order_risk_review or self.decision_stride_days > 1
+
+
+def signal_day(now: datetime, rules: TradingRules) -> bool:
+    """这个决策时点是否读预测、走状态机（主动调仓日历）：``stride = 1`` 恒为真；否则 ``(now.date() − REBALANCE_ANCHOR).days % stride ==
+    decision_day_phase``。锚点是固定日历日期，所以相位跨折连续、与回放起点无关；锚点之前的日期按同一算式取模。"""
+    if rules.decision_stride_days == 1:
+        return True
+    return (now.date() - REBALANCE_ANCHOR).days % rules.decision_stride_days == rules.decision_day_phase
+
+
+class ExposureTrace:
+    """只读的敞口追踪（``run_backtest(..., exposure_trace=ExposureTrace())``；缺省不记录、不改任何交易）。
+
+    * ``decisions``：阶段十映射下每个决策点一行（:data:`EXPOSURE_DECISION_SCHEMA`）——约束后目标、有效订单组合（复核前 / 后）、冻结仓位自己的
+      合计、复核计数；同一小时开盘成交之后与小时末分别补上「真实成交后组合」（按开盘价、同一决策权益）与「小时末盯市组合」；
+    * ``contracts``：每个决策点、每个进入最终目标的合约一行（:data:`EXPOSURE_CONTRACT_SCHEMA`）；
+    * ``hours``：逐小时 ``(hour_idx, 盯市净敞口, 盯市总名义, 冻结合约数)``（:data:`EXPOSURE_HOUR_SCHEMA`）。
+    """
+
+    def __init__(self) -> None:
+        self.decisions: list[dict[str, Any]] = []
+        self.contracts: list[tuple] = []
+        self.hours: list[tuple] = []
+
+    def frames(self) -> dict[str, pl.DataFrame]:
+        return {
+            "decisions": pl.DataFrame(self.decisions, schema=EXPOSURE_DECISION_SCHEMA, orient="row"),
+            "contracts": pl.DataFrame(self.contracts, schema=EXPOSURE_CONTRACT_SCHEMA, orient="row"),
+            "hours": pl.DataFrame(self.hours, schema=EXPOSURE_HOUR_SCHEMA, orient="row"),
+        }
 
 
 @dataclass(frozen=True)
@@ -807,6 +911,9 @@ class BacktestResult:
     decision_trace: pl.DataFrame | None = None  # 阶段十六只读追踪（调用方给出 decision_trace 列表时才有），否则 None
     no_reversal: dict[str, Any] | None = None  # 阶段十六不反手对照开启时 {n_exit_flip, rule}，否则 None
     state: BacktestState | None = None  # 阶段十六：return_state 为真时是窗口末的账户状态（分块续跑用），否则 None
+    exposure: ExposureTrace | None = None  # 阶段十八 P0：调用方给出 exposure_trace 时才有，否则 None
+    review: dict[str, Any] | None = None  # 阶段十八 P0：订单复核打开时的账本级汇总（有效订单组合的超限次数 / 最大值、复核计数、必要减仓的费用），否则 None
+    calendar: dict[str, Any] | None = None  # 阶段十八：主动调仓日历（decision_stride_days > 1）的登记，否则 None
 
 
 @dataclass(frozen=True)
@@ -899,11 +1006,53 @@ def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: Tradin
     return {j: (scores[j], hit[1]) for j, hit in valid.items()}
 
 
+@dataclass(frozen=True)
+class _DecisionPlan:
+    """一个决策点在复核之前的「最后一版订单」（阶段十八 P0；只在订单复核或敞口追踪打开时计算，纯读取、不改任何状态）：
+    ``orders`` 是状态机与账户级约束之后这次要发的指令 ``{合约: (动作, 目标权重)}``；``carry`` 是这次没有新指令、仍然有效的顺延旧单
+    ``{合约: (动作, 此刻的有效权重)}``；``retained`` 是全部有关合约的真实保留权重；``frozen`` 是这一小时成交不了的合约。"""
+
+    orders: dict[int, tuple[str, float]]
+    carry: dict[int, tuple[str, float]]
+    retained: dict[int, float]
+    frozen: set[int]
+
+
+def _decision_plan(
+    final: Mapping[int, float], kinds: Mapping[int, str], book: Mapping[int, float], positions: Mapping[int, _Pos], pending: Mapping[int, _Order],
+    equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool],
+) -> _DecisionPlan:
+    """把 :func:`_phase10_decision` 的发单规则在一个决策点上原样推演一遍（不发指令、不改状态）。与下面的正式发单逐步同一套判断：
+    ``stay`` 撤销未成交的开仓指令；缩放后死区抑制的 ``resize`` 不发、顺延的旧调仓指令一并撤销；其余按动作必发，``hold`` / ``kept``
+    只在出了防抖死区时发 ``resize``。"""
+    orders: dict[int, tuple[str, float]] = {}
+    carry: dict[int, tuple[str, float]] = {}
+    for j in sorted(final):
+        weight, kind = final[j], kinds[j]
+        held = book.get(j, 0.0)
+        resize = kind in (HOLD, KEPT) and j in book and abs(weight - held) > rules.rebalance_deadband
+        suppressed = rules.deadband_post_scale and kind == RESIZE and j in book and abs(weight - held) <= rules.rebalance_deadband
+        if kind not in (HOLD, STAY, KEPT) or resize:
+            if not suppressed:
+                orders[j] = (RESIZE if resize and kind != RESIZE else kind, weight)
+            elif j in pending and pending[j].kind == RESIZE:
+                continue  # 顺延未成交的旧调仓指令一并撤销
+        stale = pending.get(j)
+        if stale is not None and kind != STAY and j not in orders:
+            carry[j] = (stale.kind, stale.target_notional / equity_dec)
+    retained = {
+        j: (pos.qty * pos.last_price / equity_dec if pos is not None and pos.qty != 0.0 and equity_dec > 0.0 else 0.0)
+        for j, pos in ((j, positions.get(j)) for j in final)
+    }
+    return _DecisionPlan(orders, carry, retained, {j for j in final if not tradable(j)})
+
+
 def _phase10_decision(
     positions: dict[int, _Pos], pending: dict[int, _Order], current: Sequence[int], lookup: dict, i: int, now: datetime,
     equity_dec: float, rules: TradingRules, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int],
     dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False, *, aux: AuxPanel | None = None,
-    crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None,
+    crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
+    exposure: ExposureTrace | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -919,9 +1068,20 @@ def _phase10_decision(
     阶段十七-ENG 的缩放后死区（``rules.deadband_post_scale``，默认关闭）：状态机给出的 ``resize`` 统一在 :func:`map_targets` 输出 ``final``
     之后按 ``|最终目标权重 − 当前权重| > rebalance_deadband`` 决定发不发指令，没出死区的不发（追踪里 ``final_kind`` 仍是 ``resize``、
     ``order`` 为空）；``open`` / ``reverse`` / ``exit`` / ``exit_pool`` / ``exit_flip`` 不变。
+
+    阶段十八 P0（``rules.order_risk_review``，默认关闭）：发单之前先按同一套规则推演出「最后一版订单」（:func:`_decision_plan`），交给
+    :func:`src.indep_ai.order_review.review_orders` 复核，再以复核结论发单——被压缩的新增改目标权重，被撤销的不发，反手的新腿压到 0 记
+    ``exit``，必要的风险减仓记 ``risk_reduce``，没被改写的顺延旧单原样留着；开关关闭时这一段不存在。``signal`` 为假（主动调仓日历的
+    跳过日，``trading.decision_stride_days > 1``）时这一刻不读预测：只有退池与账户级约束，持仓全部按账面权重进流水线。
+    ``exposure`` 给出时另记只读的敞口追踪（:class:`ExposureTrace`），不改任何数值。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
-    scores = None if flat else _decision_scores(lookup, current, i, rules, beta=beta)
+    if flat or not signal:
+        if not signal:
+            counts["n_skipped_decisions"] = counts.get("n_skipped_decisions", 0) + 1  # 主动调仓日历的跳过日（只在 decision_stride_days > 1 时出现这个计数键）
+        scores = None
+    else:
+        scores = _decision_scores(lookup, current, i, rules, beta=beta)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
     kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
     raw: dict[int, tuple[float, float, float, float, str]] = {}  # 追踪用：合约 → (分数, sigma_day, w_base, 状态机目标权重, 状态机动作)
@@ -972,6 +1132,16 @@ def _phase10_decision(
             initial[j], kinds[j] = weight, KEPT
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
     final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages)
+    plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i])) if rules.order_risk_review or exposure is not None else None
+    reviewed: dict[int, Any] | None = None
+    review: dict[str, Any] | None = None
+    if plan is not None and rules.order_risk_review:  # 阶段十八 P0：对最后一版订单做复核（开关关闭时不存在这一段）
+        reviewed, review = review_orders(
+            plan.orders, retained=plan.retained, pending=plan.carry, frozen=plan.frozen, net_cap=rules.net_exposure_cap,
+            gross_cap=rules.max_gross_leverage, exit_kinds=(EXIT, EXIT_FLIP, EXIT_POOL), exit_label=EXIT,
+        )
+        for key in REVIEW_COUNT_KEYS:
+            counts[key] = counts.get(key, 0) + int(review[key])
     n_orders = 0
     for j in sorted(final):
         weight, kind = final[j], kinds[j]
@@ -994,6 +1164,20 @@ def _phase10_decision(
             counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1  # 只在开关打开时出现这个计数键
         elif kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
+        carried = False
+        if reviewed is not None:
+            # 阶段十八 P0：以复核结论改写这一笔（压缩 / 撤销 / 降级 / 追加必要减仓）。顺延的旧单没被改写就原样留着（追踪里仍记这道继续
+            # 有效的旧指令，但不重新排队）；复核没有改写的指令与账面目标权重都保持原路径的结论，发单规则（取代旧指令、退池只计一次）不变
+            item = reviewed[j]
+            if item.cancel:
+                pending.pop(j, None)
+            carried = item.carried and j in pending
+            if carried:
+                label = pending[j].kind
+            elif item.label != label or (item.label is not None and item.weight != weight):
+                label, weight = item.label, item.weight
+                pos.w_cur = item.effective
+        if label is not None and not carried:
             prior = pending.get(j)
             repeated = prior is not None and prior.kind == label and label == EXIT_POOL
             pending[j] = _Order(weight * equity_dec, now, weight, label)  # 同一合约的新指令取代旧指令
@@ -1007,6 +1191,36 @@ def _phase10_decision(
                 i, dense.symbols[j], j in current, j in raw, score, sigma, base, state.get(j, 0.0), book.get(j, 0.0), prev_target,
                 raw_kind, raw_weight, filter_action.get(j), kind, weight, label, info["s_vol"], equity_dec, *stages[j],
             ))
+    if exposure is not None:  # 阶段十八 P0：只读的敞口追踪（约束后目标 / 有效订单组合 / 逐合约明细；成交后与小时末两项由逐小时回放补齐）
+        assert plan is not None
+        pre = effective_before_review(plan.orders, plan.carry, plan.retained, plan.frozen, (EXIT, EXIT_FLIP, EXIT_POOL))  # 复核前 = 旧路径这一小时的真实组合
+        eff = {j: reviewed[j].effective for j in final} if reviewed is not None else pre
+        frozen = {j: eff[j] for j in plan.frozen}
+        exposure.decisions.append({
+            "hour_idx": i, "equity_dec": equity_dec, "signal": bool(signal), "n_orders": n_orders,
+            "target_net": info["net_after"], "target_gross": info["gross_after"],
+            "pre_net": math.fsum(pre.values()), "pre_gross": math.fsum(abs(value) for value in pre.values()),
+            "eff_net": math.fsum(eff.values()), "eff_gross": math.fsum(abs(value) for value in eff.values()),
+            "frozen_net": math.fsum(frozen.values()), "frozen_gross": math.fsum(abs(value) for value in frozen.values()),
+            "n_frozen": len(frozen), "n_compressed": int(review["n_review_compressed"]) if review else 0,
+            "n_cut": int(review["n_review_cut"]) if review else 0, "n_forced": int(review["n_review_forced"]) if review else 0,
+            "infeasible": bool(review and review["infeasible"]),
+        })
+        for j in sorted(final):
+            order = plan.orders.get(j)
+            item = reviewed.get(j) if reviewed is not None else None
+            if item is not None:
+                final_label, order_w, note = item.label, (item.weight if item.label is not None else None), item.note
+            else:
+                final_label, order_w, note = (
+                    order[0] if order else plan.carry[j][0] if j in plan.carry else None,
+                    order[1] if order else plan.carry[j][1] if j in plan.carry else None, None,
+                )
+            # 复核之前的有效指令与权重：这次要发的指令、顺延的旧单（缺线的减仓单按保留仓位计）、都没有就是保留仓位——逐合约之和 = 决策行的 pre
+            exposure.contracts.append((
+                i, dense.symbols[j], j not in plan.frozen, plan.retained[j], plan.carry[j][1] if j in plan.carry else None,
+                order[0] if order else plan.carry[j][0] if j in plan.carry else None, pre[j], final[j], final_label, order_w, eff[j], note,
+            ))
     return info["gross_after"], (
         i, info["s_vol"], info["vol_days"], info["sigma"], info["gross_before"], info["gross_after"], info["net_before"],
         info["net_after"], n_orders,
@@ -1019,7 +1233,7 @@ def run_backtest(
     flat_windows: Sequence[tuple[int, int]] = (), aux: AuxPanel | None = None,
     calibration_betas: Mapping[tuple[int, int], float] | None = None,
     folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
-    init_state: BacktestState | None = None, return_state: bool = False,
+    init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1038,9 +1252,14 @@ def run_backtest(
         init_state / return_state: 阶段十六的分块续跑（缺省 None / False = 从初始状态起、不导出，逐位不变）：给出 ``init_state``
             （上一次 :func:`run_backtest` 在 ``return_state=True`` 下导出的 :class:`BacktestState`）时从那一份账户状态接着回放，
             ``return_state`` 为真时把窗口末的账户状态放在 :attr:`BacktestResult.state`。
+        exposure_trace: 阶段十八 P0 的只读敞口追踪（缺省 None = 不记录、逐位不变）：给出一个 :class:`ExposureTrace` 时要求阶段十映射，
+            每个决策点与每个小时各追加记录（模块文档），结果同时放在 :attr:`BacktestResult.exposure`；不改任何交易。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
+    if exposure_trace is not None and not rules.phase10:
+        raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
+    exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review else None)
     lookup = preds.lookup()
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
     stamps = sorted(pools)
@@ -1109,6 +1328,8 @@ def run_backtest(
             pointer += 1
         flows = [0.0, 0.0, 0.0, 0.0]  # [现金收支, 价格损益, 费用, 成交名义]
         funding_flow = 0.0
+        filled_before = len(fill_rows)
+        decided = None
         # 1) 决策点：缺省每个 decision_hours 小时一次；decision_hours = 24 时每天只在 00:00 UTC 一次（相位重放按固定小时）
         if ((now.hour in phases if phases is not None else now.hour == 0) if rules.decision_hours == 24
                 else i % rules.decision_hours == 0 and (phases is None or now.hour in phases)):
@@ -1122,9 +1343,11 @@ def run_backtest(
                         targets[j] = (0.0, EXIT_POOL)
             equity_dec = cash + _unrealized(positions)
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
+                decided = len(exposure.decisions) if exposure is not None else None
                 gross, row = _phase10_decision(
                     positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
                     filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour), decision_trace=decision_trace,
+                    signal=signal_day(now, rules), exposure=exposure,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1198,6 +1421,17 @@ def run_backtest(
             if abs(notional) > 1e-12:  # 目标与现状无差的指令不产生成交
                 book(positions[j], j, order.kind, price, target_qty, cost.fee_one_way, "open", order.weight, flows)
                 counts["n_fills"] += 1
+        if exposure is not None and decided is not None:  # 阶段十八 P0：真实成交后组合——同一小时开盘成交之后，按开盘价（缺线的沿用最后有效价）、同一决策权益
+            opened = {
+                j: (float(dense.open[j, i]) if dense.valid[j, i] else pos.last_price)
+                for j, pos in positions.items() if pos.qty != 0.0
+            }
+            post_equity = cash + flows[0] + math.fsum(pos.qty * (opened[j] - pos.avg_cost) for j, pos in positions.items() if pos.qty != 0.0)
+            post = {j: positions[j].qty * price / post_equity for j, price in opened.items()} if post_equity > 0.0 else {}
+            exposure.decisions[decided].update(
+                post_net=math.fsum(post.values()), post_gross=math.fsum(abs(value) for value in post.values()), post_equity=post_equity,
+                n_filled=len(fill_rows) - filled_before,
+            )
         # 3) 资金费结算：结算小时结束时仍持仓的合约（结算小时 K 线无效则没有结算）
         for j, pos in positions.items():
             rate = dense.funding_rate[j, i]
@@ -1232,6 +1466,13 @@ def run_backtest(
         )
         if now.hour == 23:
             day_equity.append(equity)  # 该自然日 23:00 的权益已闭合，之后的决策点才可以用它
+        if exposure_trace is not None:  # 阶段十八 P0：小时末盯市组合与逐小时敞口
+            held = {j: pos.qty * pos.last_price for j, pos in positions.items() if pos.qty != 0.0}
+            net_w = math.fsum(held.values()) / equity if equity > 0.0 else 0.0
+            gross_w = math.fsum(abs(value) for value in held.values()) / equity if equity > 0.0 else 0.0
+            exposure_trace.hours.append((i, net_w, gross_w, sum(1 for j in held if not dense.valid[j, i])))
+            if decided is not None:
+                exposure_trace.decisions[decided].update(mtm_net=net_w, mtm_gross=gross_w, mtm_equity=equity)
     ledger = pl.DataFrame(rows, schema=LEDGER_SCHEMA, orient="row")
     equity = ledger["equity"].to_numpy()
     symbol_rows = [
@@ -1278,6 +1519,30 @@ def run_backtest(
                 "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
             },
         }
+    review = None
+    if rules.order_risk_review and exposure is not None:  # 阶段十八 P0：订单复核的账本级汇总（开关关闭时没有这个键）
+        cap, limit, tol = rules.net_exposure_cap, rules.max_gross_leverage, REVIEW_TOL
+        over = lambda net, gross: ((cap is not None and abs(net) > cap + tol) or gross > limit + tol)  # noqa: E731
+        reduced = [row for row in fill_rows if row[2] == RISK_REDUCE]
+        review = {
+            "rule": ORDER_REVIEW_RULE, "net_cap": cap, "gross_cap": limit, "tol": tol, "n_decisions": len(exposure.decisions),
+            "n_pre_breach": sum(1 for row in exposure.decisions if over(row["pre_net"], row["pre_gross"])),
+            "n_eff_breach": sum(1 for row in exposure.decisions if over(row["eff_net"], row["eff_gross"])),
+            "n_infeasible": int(counts.get("n_review_frozen", 0)),
+            "max_pre_net": max((abs(row["pre_net"]) for row in exposure.decisions), default=0.0),
+            "max_pre_gross": max((row["pre_gross"] for row in exposure.decisions), default=0.0),
+            "max_eff_net": max((abs(row["eff_net"]) for row in exposure.decisions), default=0.0),
+            "max_eff_gross": max((row["eff_gross"] for row in exposure.decisions), default=0.0),
+            **{key: int(counts.get(key, 0)) for key in ("n_review_compressed", "n_review_cut", "n_review_forced", "n_risk_reduce")},
+            "risk_reduce_fills": len(reduced), "risk_reduce_notional": math.fsum(abs(row[5]) for row in reduced),
+            "risk_reduce_fees": math.fsum(row[7] for row in reduced),
+        }
+    calendar = None
+    if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的登记（开关关闭时没有这个键）
+        calendar = {
+            "stride_days": rules.decision_stride_days, "day_phase": rules.decision_day_phase, "anchor": REBALANCE_ANCHOR.isoformat(),
+            "n_decisions": int(counts["n_decisions"]), "n_skipped_decisions": int(counts.get("n_skipped_decisions", 0)),
+        }
     return BacktestResult(
         start=start, end=end, cost=cost, rules=rules, ledger=ledger, fills=pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row"),
         symbols=symbols, equity=equity, timestamps=ledger["timestamp"], counts=dict(counts), pnl=pnl,
@@ -1291,6 +1556,7 @@ def run_backtest(
             "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
         },
         state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity)),
+        exposure=exposure, review=review, calendar=calendar,
     )
 
 
@@ -1554,6 +1820,10 @@ def evaluate(
         }
     if result.no_reversal is not None:  # 阶段十六：不反手对照这一条账本里反手转平仓的次数（开关关闭时没有这个键）
         out["no_reversal"] = dict(result.no_reversal)
+    if result.review is not None:  # 阶段十八 P0：订单复核的账本级汇总（开关关闭时没有这个键）
+        out["order_review"] = dict(result.review)
+    if result.calendar is not None:  # 阶段十八：主动调仓日历的登记（decision_stride_days > 1）
+        out["rebalance_calendar"] = dict(result.calendar)
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -1597,6 +1867,16 @@ def replay(
             calibration_betas=calibration_betas, folds=folds,
         )
         out["phases"][str(hour)] = evaluate(result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
+    if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的相位敏感性——基准档上其余全部相位各一条完整逐小时重放（主相位就是上面那条）
+        out["day_phase_sensitivity"] = {}
+        for phase in range(rules.decision_stride_days):
+            if phase == rules.decision_day_phase:
+                out["day_phase_sensitivity"][str(phase)] = {key: out["levels"][base_tag][key] for key in PHASE_SENSITIVITY_KEYS if key in out["levels"][base_tag]}
+                continue
+            shifted = dataclasses.replace(rules, decision_day_phase=phase)
+            other = run_backtest(dense, pools, preds, shifted, base, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds)
+            evaluated = evaluate(other, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=True)
+            out["day_phase_sensitivity"][str(phase)] = {key: value for key, value in evaluated.items() if key in PHASE_SENSITIVITY_KEYS}
     return out
 
 
@@ -1829,6 +2109,9 @@ __all__ = [
     "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
     "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
     "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
+    "PHASE18_TRADING_KEYS", "REBALANCE_ANCHOR", "PHASE_SENSITIVITY_KEYS", "EXPOSURE_DECISION_SCHEMA", "EXPOSURE_CONTRACT_SCHEMA",
+    "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
+    "CUT", "FORCED", "FROZEN", "review_orders",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",
     "decision_hour_of", "decide_target", "demean_scores", "evaluate", "filter_counterfactual", "filter_reconciliation", "fit_gross",
     "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",

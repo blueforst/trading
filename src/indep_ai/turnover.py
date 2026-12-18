@@ -61,12 +61,14 @@ T_RESIZE_ACCOUNT = "同向调仓 · 账户级约束（{causes}）"
 T_RESIZE_MULTI = "同向调仓 · 账户级约束（{causes}）+ 盯市漂移（多因素）"
 T_RESIZE_UNKNOWN = "同向调仓 · 未识别"
 T_UNMATCHED = "未匹配到决策记录"
+T_RISK_REDUCE = "风险减仓 · 订单复核（可成交仓位穿过死区的必要减仓）"  # 阶段十八 P0：成交动作 risk_reduce，只在 order_risk_review 打开时出现
+T_REVERSE_CUT = "反手 · 新腿被订单复核压到 0（只平旧腿）"  # 阶段十八 P0：状态机给反手、复核后只发 exit
 G_ACTIVE, G_ACCOUNT, G_MULTI, G_FORCED, G_UNKNOWN = "主动交易（信号驱动）", "账户级约束（风控）", "多因素", "强制退出", "未匹配 / 未识别"
 ACTIVE_LABELS: tuple[str, ...] = (
     T_OPEN, T_EXIT, T_REVERSE_CLOSE, T_REVERSE_OPEN, T_RESIZE_STATE, T_RESIZE_DRIFT, T_RESIZE_DRIFT_ONLY, T_RESIZE_OTHER,
 )
 MULTI_LABELS: tuple[str, ...] = (T_RESIZE_BOTH, T_RESIZE_MULTI)
-FORCED_LABELS: tuple[str, ...] = (T_EXIT_POOL, T_STALE, T_EXIT_FILTER, T_EXIT_FLIP)
+FORCED_LABELS: tuple[str, ...] = (T_EXIT_POOL, T_STALE, T_EXIT_FILTER, T_EXIT_FLIP, T_RISK_REDUCE)
 UNKNOWN_LABELS: tuple[str, ...] = (T_UNMATCHED, T_RESIZE_UNKNOWN)
 REOPEN_HOURS = 24  # 不反手对照：原账本的反手新腿成交后 24 小时内，对照账本是否重新开仓
 TOL = 1e-9  # 对账的绝对容差（初始净值单位）
@@ -352,8 +354,14 @@ def classify_legs(legs: pl.DataFrame, *, deadband: float, cancelled_by_scaling: 
         kind, leg = row["kind"], row["leg"]
         if kind == bt.OPEN:
             label, why, a, b, c = T_OPEN, [], None, None, None
+        elif kind == bt.RISK_REDUCE:  # 阶段十八 P0：订单复核的必要减仓（强制退出组；手续费在汇总里另列）
+            label, why, a, b, c = T_RISK_REDUCE, [], None, None, None
         elif kind == bt.EXIT:
-            label = T_EXIT_FILTER if row["filter_action"] in (bt.DEGRADE_REVERSE, bt.PENDING_EXIT, bt.CRASH_EXIT) else T_EXIT
+            # 阶段十八 P0：状态机给的是反手、复核把新腿压到 0 之后只发 exit（没有资金费 / 崩盘防线的降级标记）
+            label = (
+                T_EXIT_FILTER if row["filter_action"] in (bt.DEGRADE_REVERSE, bt.PENDING_EXIT, bt.CRASH_EXIT)
+                else T_REVERSE_CUT if row["raw_kind"] == bt.REVERSE else T_EXIT
+            )
             why, a, b, c = [], None, None, None
         elif kind == bt.EXIT_FLIP:
             label, why, a, b, c = T_EXIT_FLIP, [], None, None, None
@@ -421,7 +429,10 @@ def aggregate(legs: pl.DataFrame, fills: pl.DataFrame, *, deadband: float) -> di
     rank = {G_ACTIVE: 0, G_ACCOUNT: 1, G_MULTI: 2, G_FORCED: 3, G_UNKNOWN: 4}
     order = sorted(labels, key=lambda name: (rank[group_of(name)], name))  # 五组的固定顺序，组内按标签名
     by_trigger = {name: _bucket(legs.filter(pl.col("trigger") == name)) for name in order}
-    kinds = [name for name in (bt.OPEN, bt.REVERSE, bt.RESIZE, bt.EXIT, bt.EXIT_FLIP, bt.EXIT_POOL, bt.STALE_CLOSE) if name in set(legs["kind"].to_list())]
+    kinds = [
+        name for name in (bt.OPEN, bt.REVERSE, bt.RESIZE, bt.EXIT, bt.EXIT_FLIP, bt.EXIT_POOL, bt.STALE_CLOSE, bt.RISK_REDUCE)
+        if name in set(legs["kind"].to_list())
+    ]
     by_kind = {name: _bucket(legs.filter(pl.col("kind") == name)) for name in kinds}
     by_group = {name: _bucket(legs.filter(pl.col("group") == name)) for name in (G_ACTIVE, G_ACCOUNT, G_MULTI, G_FORCED, G_UNKNOWN) if name in set(legs["group"].to_list())}
     if abs(math.fsum(item["fees"] for item in by_trigger.values()) - total["fees"]) > 1e-12 * max(1.0, total["fees"]):
@@ -643,7 +654,7 @@ def attribute_run(root: Path, run_id: str, *, dense: DensePanel, out_dir: Path |
 __all__ = [
     "ACCOUNT_CAUSES", "ACTIVE_LABELS", "AI_REPORTS", "CONTROL_NAME", "DECISION_COLUMNS", "DETAIL_NAME", "EPISODE_SCHEMA", "FORCED_LABELS", "G_ACCOUNT", "G_ACTIVE",
     "G_FORCED", "G_MULTI", "G_UNKNOWN", "LEG_SCHEMA", "MULTI_LABELS", "OUT_DIR", "REOPEN_HOURS", "T_EXIT", "T_EXIT_FILTER", "T_EXIT_FLIP", "T_EXIT_POOL", "T_OPEN",
-    "T_REVERSE_CLOSE", "T_REVERSE_OPEN", "T_RESIZE_ACCOUNT", "T_RESIZE_BOTH", "T_RESIZE_DRIFT", "T_RESIZE_DRIFT_ONLY", "T_RESIZE_OTHER", "T_RESIZE_RESCALE", "T_RESIZE_STATE",
+    "T_REVERSE_CLOSE", "T_REVERSE_CUT", "T_REVERSE_OPEN", "T_RISK_REDUCE", "T_RESIZE_ACCOUNT", "T_RESIZE_BOTH", "T_RESIZE_DRIFT", "T_RESIZE_DRIFT_ONLY", "T_RESIZE_OTHER", "T_RESIZE_RESCALE", "T_RESIZE_STATE",
     "T_RESIZE_MULTI", "T_RESIZE_UNKNOWN", "T_STALE", "T_UNMATCHED", "UNKNOWN_LABELS", "aggregate", "attach_decisions", "attribute_run", "classify_legs",
     "compare_control", "group_of", "holding_episodes", "is_multi", "load_dense", "load_group_predictions", "read_local_details", "reconcile", "replay_legs", "split_legs",
     "traced_replay",
