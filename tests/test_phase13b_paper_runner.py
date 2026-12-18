@@ -352,7 +352,7 @@ def test_synthetic_panels_round_trip_through_the_forward_cache(tmp_path: Path):
     assert positive.height > 0  # 12 份复制的样本聚合回原值（taker 均值只差浮点尾差）；列值不是正数的小时没有有效样本，不出行
     assert_frame_equal(
         forward.metrics.drop("n_samples_5m").sort(keys), positive.drop("n_samples_5m").select(forward.metrics.drop("n_samples_5m").columns).sort(keys),
-        check_dtypes=False, rtol=1e-12, atol=1e-15,
+        check_dtypes=False, rel_tol=1e-12, abs_tol=1e-15,
     )
     assert (forward.metrics["n_samples_5m"] == 12).all()
     assert forward.gaps["max_gap_hours"].max() >= 0 and forward.gaps.height == forward.perp["symbol"].n_unique()

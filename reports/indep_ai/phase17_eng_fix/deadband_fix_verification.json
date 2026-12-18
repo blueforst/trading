@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-18T07:53:38.159469+00:00",
+  "created_at": "2026-12-18T11:40:30.817044+00:00",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -q → 1557 passed in 1385.38s",
+  "gate_1_note": "uv run pytest -q → 1558 passed in 1311.62s",
   "stage": "阶段十七-ENG · 缩放后死区修复的零重训验证",
   "switch": "deadband_post_scale",
   "rule": "同向调仓的死区比较挪到账户级约束（净敞口上限 → 组合波动缩放 → 总名义杠杆上限）之后：最终目标权重与当前权重之差不超过 rebalance_deadband 时不发调仓指令（状态机给出的 resize 被抑制时，target 状态下目标权重保持上一次的取值、顺延未成交的旧调仓指令撤销）；开仓 / 反手 / 平仓 / 退池不变",

@@ -60,13 +60,28 @@ torch = [
     { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 
+[tool.ruff]
+# 阶段十七-ENG 补充：此前仓库没有 Ruff 配置，uvx ruff check 会默默套用 Ruff 默认规则集（含 I / RUF / UP 等，583 条），
+# 与收工 Gate 1 的 `--select F,E9,B` 口径不一致。这里显式锁定与 Gate 1 相同的规则集与目标 Python 版本
+# （requires-python >= 3.10），让不带参数的 `uvx ruff check` 与 Gate 1 同口径。锁定区 src/judge/ 既有 6 条 B905
+# 不在配置里豁免（锁定文件不改，余量如实报告）。
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["F", "E9", "B"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
 addopts = "-ra"
+asyncio_default_fixture_loop_scope = "fixture-scope"
 markers = [
     "slow: 耗时的端到端全窗回放、历史快照复现或重型训练测试（阶段十七-ENG 固定口径：基线全量 pytest 实测单函数耗时 >= 0.5 秒即打标；日常回归用 -m \"not slow\"，收工 Gate 1 仍跑全量）",
 ]
 filterwarnings = [
-    "ignore::DeprecationWarning",
+    # 阶段十七-ENG 补充：本轮把全量 pytest 的所有告警逐条修掉（Polars is_in / assert_frame_equal 弃用参数、
+    # FoldCache.load 截断 npz 的未关闭句柄、pytest-asyncio 未设默认 fixture loop scope），并把 RuntimeWarning /
+    # UserWarning 按错误拦截（此前只有 `ignore::DeprecationWarning` 一条大范围屏蔽）。现在全量不加过滤也应为 0 告警。
+    "error::RuntimeWarning",
+    "error::UserWarning",
 ]

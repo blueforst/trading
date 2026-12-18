@@ -95,6 +95,8 @@ uv sync --extra indep_ai               # 阶段九：另装 torch（CUDA 轮子�
 
 测试分层（阶段十七-ENG 修复 5）：`pyproject.toml` 注册了 `slow` marker，按基线全量 `pytest --durations` 实测给重型用例（单函数合计 ≥ 0.5 秒）打 `@pytest.mark.slow`，没有删减或弱化任何一条测试；收工 Gate 1 仍以全量 `uv run pytest -q` 为准。
 
+静态检查（阶段十七-ENG 补充）：`pyproject.toml` 新增 `[tool.ruff]`（`target-version = "py310"`、`[tool.ruff.lint] select = ["F", "E9", "B"]`），不带参数的 `uvx ruff check` 与收工 Gate 1 的 `uvx ruff check --select F,E9,B src/ scripts/ tests/` 同口径；当前只剩锁定裁判层 `src/judge/` 既有 6 条 B905（锁定文件不改，不在配置里豁免）。同一轮把全量 pytest 的告警逐条修掉（Polars `is_in` / `assert_frame_equal` 弃用、`FoldCache.load` 未关闭句柄、pytest-asyncio 默认 loop scope），`filterwarnings` 去掉大范围 `ignore::DeprecationWarning` 并改为按错误拦截 `RuntimeWarning` / `UserWarning`，全量不加过滤也为 0 告警。
+
 ## 数据构建
 
 ```bash

@@ -6,7 +6,9 @@
 三、``cost_aware`` 在 λ_f = λ_g = 0 时的纯监督快速路径与完整路径（λ = 0 仍回放）等价，且不准备回放专用输入；
 四、组级预测复用的汇总文案（验收遗留 L2）；
 五、新运行的配置快照把仓内路径记成 POSIX 相对路径（修复 4），仓外路径与历史快照的读法不变；
-六、四份零重训验证配置只换 ``run.name`` 与一个开关。
+六、四份零重训验证配置只换 ``run.name`` 与一个开关；
+七、联合统一账户层（``src/joint/quad_pillar.py``）：``deadband_post_scale`` 默认关闭时 Q1_GUARD 联合回放与改动前逐位一致，
+    开启时与 2.2× 硬约束的 ``_apply_cap()`` 协同无冲突（缩放只动新开 / 加仓部分、死区抑制在缩放之前、账务恒等式成立）。
 """
 from __future__ import annotations
 
@@ -25,13 +27,15 @@ import yaml
 
 import test_phase10_ai_r15 as T10
 import test_phase9_indep_ai as T9
-from src.config import REPO_ROOT, repo_path_text
+from src.config import REPO_ROOT, load_config, repo_path_text
 from src.indep_ai import backtester as bt
 from src.indep_ai import cost_aware as ca
 from src.indep_ai import pipeline as ai
 from src.indep_ai import report as rp
 from src.indep_ai import turnover as tv
 from src.indep_ai import universe as un
+from src.joint import quad_pillar as qp
+from src.joint import quad_pipeline as qd
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 HOUR = dt.timedelta(hours=1)
@@ -439,3 +443,150 @@ def test_p17_summaries_regenerate_byte_for_byte(code: str, tmp_path: Path):
         assert (tmp_path / name).read_text(encoding="utf-8") == (committed / name).read_text(encoding="utf-8"), name
     snapshot = (committed / "config_snapshot.yaml").read_text(encoding="utf-8")
     assert "\\" not in snapshot and str(REPO_ROOT) not in snapshot
+
+
+# ======================================================================================
+# 七、联合统一账户层（quad_pillar）：默认关闭逐位一致，开启后与 _apply_cap() 无冲突
+# ======================================================================================
+# 基线提交 ad633dc 的未改动代码在 Q1_GUARD 冒烟世界（configs/joint/p12b_quad_q1_guard.yaml，合成行情，seed 12、std 0.004）
+# 上的联合回放黄金摘要：当前代码 `deadband_post_scale=False` 必须逐位复现；开关打开后摘要变为 OPEN，且与 `_apply_cap()` 协同成立。
+Q1_GUARD_GOLDEN = "f057e8723e5be92d25c2330e9b6c8e3aa966adcc48c965170920115ba2b05ecd"
+Q1_GUARD_GOLDEN_COUNTS = {
+    "n_decisions": 62, "n_orders": 523, "n_fills": 523, "n_deferred": 3, "n_stale_closes": 0, "n_exit_pool": 0, "n_open_end": 9,
+}
+Q1_GUARD_GOLDEN_OPEN = "1ae70b7fc9cafe5b319402fffecbf75963c2563cdabec04c896471c6dc5dc2e1"
+
+
+def _joint_digest(result: Any) -> str:
+    """四支柱联合回放结果的摘要：账本、权益、四条腿的逐笔记录、AI 计数 / 损益、保证金警戒逐项哈希（顺序与值都锁定）。"""
+    h = hashlib.sha256()
+    items = (
+        ("ledger", result.ledger.write_csv().encode()), ("equity", np.ascontiguousarray(result.equity).tobytes()),
+        ("ai_fills", result.ai_result.fills.write_csv().encode()), ("ai_trace", result.ai_result.trace.write_csv().encode()),
+        ("ai_symbols", result.ai_result.symbols.write_csv().encode()), ("cta_trades", result.cta_result.trades.write_csv().encode()),
+        ("cta_stops", result.cta_result.stops.write_csv().encode()), ("carry_trades", result.carry_result.trades.write_csv().encode()),
+        ("carry_fills", result.carry_result.fills.write_csv().encode()), ("oi_trades", result.oi_result.trades.write_csv().encode()),
+        ("ai_counts", repr(sorted(result.ai_result.counts.items())).encode()), ("ai_pnl", repr(sorted(result.ai_result.pnl.items())).encode()),
+        ("deleverage", json.dumps(result.deleverage, sort_keys=True, default=str).encode() if result.deleverage is not None else b"none"),
+    )
+    for name, payload in items:
+        h.update(name.encode() + b"\0" + hashlib.sha256(payload).digest())
+    return h.hexdigest()
+
+
+class _CapTrackedLeg(qp.AiLeg):
+    """在每次 ``_apply_cap()`` 前后记录排队指令与账户约束诊断（只读包装，不改变任何数值）。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.decision_log: list[tuple[int, bool]] = []  # (本决策被死区抑制的 resize 笔数, 本决策是否触发 2.2× 缩减)
+        self.cap_log: list[dict[str, Any]] = []
+
+    def on_decided(self, t: dt.datetime, i: int) -> None:
+        before = self.counts.get("n_suppressed_resize", 0)
+        super().on_decided(t, i)
+        self.decision_log.append((self.counts.get("n_suppressed_resize", 0) - before, self.cap_touched_now))
+
+    def _apply_cap(self) -> None:
+        plan_before, orders_before = self.cap_plan()
+        pending_before = {j: (order.target_notional, order.weight, order.kind) for j, order in self.pending.items()}
+        w_cur_before = {j: self.positions[j].w_cur for j in self.pending}
+        suppressed_before = self.counts.get("n_suppressed_resize", 0)
+        super()._apply_cap()
+        if not self.cap_touched_now:
+            return
+        plan_after, orders_after = self.cap_plan()
+        pending_after = {j: (order.target_notional, order.weight, order.kind) for j, order in self.pending.items()}
+        self.cap_log.append({
+            "plan_before": plan_before, "plan_after": plan_after, "orders_before": orders_before, "orders_after": orders_after,
+            "pending_before": pending_before, "pending_after": pending_after, "w_cur_before": w_cur_before,
+            "w_cur_after": {j: self.positions[j].w_cur for j in self.pending}, "scaled": self.cap_scaled_now,
+            "suppressed_inside": self.counts.get("n_suppressed_resize", 0) - suppressed_before,
+            "factor_after": self.account.cap_factor(self, plan_after) if plan_after.new_gross > 0.0 else 1.0,
+        })
+
+
+@pytest.mark.slow
+def test_joint_quad_deadband_post_scale_off_matches_baseline_and_on_coexists_with_cap():
+    """联合层 ``quad_pillar.AiLeg.on_decided`` 调用独立 AI 线的 ``_phase10_decision`` 再调用 ``_apply_cap``（2.2× 硬约束）。
+    1）``deadband_post_scale`` 默认关闭时，Q1_GUARD 联合回放（账本 / 权益 / 四腿逐笔 / 计数 / 损益 / 保证金警戒）与基线提交
+       ``ad633dc`` 逐位相同；显式传 False 同样，且计数里没有 ``n_suppressed_resize``；
+    2）打开时：同一世界摘要改变且记录 ``n_suppressed_resize``；在 2.2× 约束会实际触发的行情上，死区抑制与 ``_apply_cap``
+       在同一决策点可以同时发生且互不改写——缩减只动新开 / 加仓 / 反手的当次新增部分，固定持仓与减仓 / 全平一个比特不动，
+       被缩减后的新 plan 满足约束（``cap_factor == 1``），死区抑制计数只由 ``_phase10_decision`` 递增，逐小时账务恒等式成立。
+    """
+    cfg = load_config(REPO_ROOT / "configs" / "joint" / "p12b_quad_q1_guard.yaml")
+    base_params = qd.load_quad_params(cfg, run_id="p12b_quad_q1_guard")
+    markets, params = qd.smoke_windows(base_params, qd.synthetic_markets(base_params.tri.seed))
+    tri = params.tri
+    inputs = qd.rule_inputs(markets, tri)
+    dense = un.build_dense(markets.perp, tri.carry.panel_start, tri.carry.panel_end)
+    members = list(dense.symbols[:16])
+    pools = {stamp: members for stamp in un.month_starts(tri.carry.oos_start, tri.carry.oos_end)}
+
+    def make_preds(seed: int, std: float, p_present: float) -> bt.Predictions:
+        rng = np.random.default_rng(seed)
+        hours = np.arange(dense.hour_index(tri.carry.oos_start), dense.hour_index(tri.carry.oos_end) + 1, 4)
+        rows = [(int(h), j) for h in hours for j in range(len(members)) if rng.random() < p_present]
+        return bt.Predictions(
+            hour_idx=np.array([r[0] for r in rows]), symbol_idx=np.array([r[1] for r in rows]), y_hat=rng.normal(0.0, std, len(rows)),
+            sigma_day=np.abs(rng.normal(0.04, 0.02, len(rows))) + 0.005,
+        )
+
+    def replay(preds: bt.Predictions, rules: bt.TradingRules, leverage: float = 2.2, tracked: bool = False) -> tuple[Any, _CapTrackedLeg | None]:
+        tri_used = tri if leverage == 2.2 else dataclasses.replace(
+            tri, carry=dataclasses.replace(tri.carry, account=dataclasses.replace(tri.carry.account, max_futures_leverage=leverage))
+        )
+        leg = (_CapTrackedLeg if tracked else qp.AiLeg)(dense, pools, preds, rules, bt.CostSpec(0.0008, 0.0008))
+        level = qd.quad_level(
+            inputs, tri_used, tri_used.carry.cost.at(0.0008), ai_leg=leg, cta_cost=0.0008, oi_cost=0.0008, guard=params.guard,
+        )
+        return level.result, (leg if tracked else None)
+
+    # ---- 1) 默认关闭：与基线提交 ad633dc 的黄金摘要逐位一致 ----
+    default_preds = make_preds(12, 0.004, 0.85)
+    assert params.ai.rules.deadband_post_scale is False and params.ai.rules.phase10  # Q1_GUARD 是阶段十映射（cs_demean / mtm）
+    result_off, _ = replay(default_preds, params.ai.rules)
+    assert _joint_digest(result_off) == Q1_GUARD_GOLDEN
+    assert result_off.ai_result.counts == Q1_GUARD_GOLDEN_COUNTS and "n_suppressed_resize" not in result_off.ai_result.counts
+    assert result_off.ai_cap == {"n_cap_decisions": 0, "cap_scaled_notional": 0.0}
+    assert result_off.deleverage is not None and result_off.deleverage["n_triggers"] == 1  # Q1_GUARD 的保证金警戒生效
+    result_explicit_off, _ = replay(default_preds, dataclasses.replace(params.ai.rules, deadband_post_scale=False))
+    assert _joint_digest(result_explicit_off) == Q1_GUARD_GOLDEN  # 默认值与显式 False 逐位相同
+    result_on_default, _ = replay(default_preds, dataclasses.replace(params.ai.rules, deadband_post_scale=True))
+    assert _joint_digest(result_on_default) == Q1_GUARD_GOLDEN_OPEN
+    assert result_on_default.ai_result.counts["n_suppressed_resize"] == 66 and result_on_default.ai_result.fills.height == 469
+
+    # ---- 2) 打开开关且 2.2× 硬约束实际触发：死区抑制与 _apply_cap 协同，无冲突 ----
+    for preds, leverage in ((make_preds(12, 0.012, 0.9), 1.0), (make_preds(13, 0.02, 0.9), 2.2)):
+        on_rules = dataclasses.replace(params.ai.rules, deadband_post_scale=True)
+        result_on, leg = replay(preds, on_rules, leverage=leverage, tracked=True)
+        assert leg is not None and result_on.ai_cap is not None
+        suppressed_total = int(result_on.ai_result.counts["n_suppressed_resize"])
+        cap_hours = int(result_on.ai_cap["n_cap_decisions"])
+        assert suppressed_total > 0 and cap_hours > 0 and leg.cap_log  # 两种机制都真实发生
+        assert cap_hours == int(result_on.ledger["ai_cap_touched"].sum()) == len(leg.cap_log)
+        assert result_on.ai_cap["cap_scaled_notional"] == pytest.approx(float(result_on.ledger["ai_cap_scaled_notional"].sum()), rel=0, abs=1e-12)
+        assert any(sup > 0 and capped for sup, capped in leg.decision_log)  # 至少一个决策点同时发生死区抑制与 2.2× 缩减
+        # 逐次 _apply_cap 的不变量：死区抑制只在 _phase10_decision 递增；缩减只动新开 / 加仓 / 反手的当次新增部分
+        for event in leg.cap_log:
+            before, after = event["plan_before"], event["plan_after"]
+            assert event["suppressed_inside"] == 0
+            assert before.new_gross > 0.0 and after.new_gross <= before.new_gross + 1e-15
+            assert before.new_gross - after.new_gross == pytest.approx(event["scaled"], rel=1e-12, abs=1e-12)
+            assert after.fixed_gross == before.fixed_gross and after.fixed_traded == before.fixed_traded
+            assert event["factor_after"] >= 1.0 - 1e-9  # 缩减后的 plan 已满足约束，不重复缩减
+            assert set(event["pending_before"]) == set(event["pending_after"])  # 缩减不改指令集 / 不凭空撤销
+            for j, (notional0, weight0, kind0) in event["pending_before"].items():
+                notional1, weight1, kind1 = event["pending_after"][j]
+                kind_before = next(kind for key, kind, _, _ in event["orders_before"] if key == j)
+                if kind_before == "reduce":  # 同向减仓 / 全平：一个比特都不动
+                    assert (notional1, weight1, kind1) == (notional0, weight0, kind0)
+                else:  # 新开 / 加仓 / 反手：只按缩放系数改写目标名义与权重；缩到 0 的反手降级为 EXIT
+                    assert abs(notional1) <= abs(notional0) + 1e-15 and weight1 == pytest.approx(weight0 * notional1 / notional0, rel=1e-12)
+                    assert kind1 == (kind0 if notional1 != 0.0 else bt.EXIT)
+                    assert event["w_cur_after"][j] == weight1 and weight1 != event["w_cur_before"][j]  # 状态机目标权重同步为缩减后的权重
+        # 账务恒等式
+        check = qp.quad_account_check(result_on.ledger, initial_equity=1.0)
+        assert check["max_balance_sheet_error"] == 0.0 and check["max_attribution_error"] < 1e-12
+        assert result_on.ai_result.identity_error < 1e-12

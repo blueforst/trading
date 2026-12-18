@@ -1126,7 +1126,7 @@ class FoldCache:
         if not path.exists():
             return None
         try:
-            with np.load(path, allow_pickle=False) as data:
+            with path.open("rb") as handle, np.load(handle, allow_pickle=False) as data:
                 if str(data["fingerprint"]) != self.fingerprint:
                     return None
                 return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))

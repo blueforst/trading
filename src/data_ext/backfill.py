@@ -204,7 +204,7 @@ def fetch_backfill(
         parts = []
         for (month,), part in inside.group_by(pl.from_epoch(pl.col("open_time_ms"), time_unit="ms").dt.strftime("%Y-%m"), maintain_order=True):
             opens = in_archive(vision_symbol, month)
-            parts.append(part.filter(~pl.col("open_time_ms").is_in(opens)) if opens is not None else part)
+            parts.append(part.filter(~pl.col("open_time_ms").is_in(opens.implode())) if opens is not None else part)
         kept = pl.concat(parts, how="vertical") if parts else inside
         summary.n_discarded_in_archive += inside.height - kept.height
         inside = kept
