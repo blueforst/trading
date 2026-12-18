@@ -236,6 +236,7 @@ def test_entry_scripts_each_touch_only_their_own_branch(script, own):
 
 
 @pytest.mark.parametrize("first, other", (("src.cta.pipeline", "src.meta_ai"), ("src.meta_ai.pipeline", "src.cta")))
+@pytest.mark.slow
 def test_importing_one_branch_never_loads_the_other(first, other):
     """子进程里只导入一个分支：另一个分支的任何模块都不应出现在 ``sys.modules`` 里。"""
     code = f"import sys, {first}; print([m for m in sys.modules if m == {other!r} or m.startswith({other + '.'!r})])"
@@ -255,6 +256,7 @@ def test_branch_configs_cannot_override_the_macro_alignment():
 # 2. 与分支一逐位一致
 # --------------------------------------------------------------------------------------
 @pytest.mark.parametrize("lookbacks, donchian", (((18, 60, 180), 20), ((30, 90, 240), 60)))
+@pytest.mark.slow
 def test_bars_and_shared_indicators_are_bit_identical_to_the_cta_branch(world, lookbacks, donchian):
     cta_params = cs.SignalParams(tsmom_lookbacks=lookbacks, donchian_window=donchian)
     ours = mf.BarParams(tsmom_lookbacks=lookbacks, donchian_window=donchian)
@@ -285,6 +287,7 @@ def test_midrank_pct_hand_example_with_ties_and_missing():
     assert np.isnan(mf.midrank_pct(np.array([1.0, 2.0]), 3)).all()  # 不满窗
 
 
+@pytest.mark.slow
 def test_new_indicators_match_hand_formulas(world):
     part = world.table.filter(pl.col("symbol") == "S005/USDT:USDT").sort("bar_time")
     close, atr = part["close"].to_numpy(), part["atr"].to_numpy()
@@ -308,6 +311,7 @@ def test_new_indicators_match_hand_formulas(world):
         assert 0.0 < part["atr_pct_rank_180"][t] <= 1.0 and 0.0 < part["funding_pct_rank_180"][t] <= 1.0
 
 
+@pytest.mark.slow
 def test_new_indicators_are_null_before_their_windows_fill_and_never_explode(world):
     per_symbol = world.table.filter(pl.col("symbol") == "S005/USDT:USDT").sort("bar_time")
     first_atr = next(i for i, value in enumerate(per_symbol["atr"].to_list()) if value is not None)
@@ -322,6 +326,7 @@ def test_new_indicators_are_null_before_their_windows_fill_and_never_explode(wor
 # --------------------------------------------------------------------------------------
 # 16 个特征的接线与手算恒等式
 # --------------------------------------------------------------------------------------
+@pytest.mark.slow
 def test_feature_wiring_against_the_indicator_table(world):
     frame = world.enriched
     table = world.table.with_columns(pl.col("close_time").cast(mf.TS_US))
@@ -424,6 +429,7 @@ def test_features_have_zero_lookahead(world, offset_days, hour):
 
 
 @pytest.mark.parametrize("offset_days", (12, 60))
+@pytest.mark.slow
 def test_walk_forward_predictions_have_zero_lookahead(world, offset_days):
     """端到端：篡改 cutoff 之后的一切，cutoff 及之前的样本外候选单的 HMM 概率与盈利概率逐位不变。"""
     cutoff = world.oos_start + dt.timedelta(days=offset_days)
@@ -558,6 +564,7 @@ def test_forward_filter_has_zero_lookahead_and_is_prefix_invariant():
 
 
 @pytest.mark.parametrize("seed", (0, 1, 2, 3, 4))
+@pytest.mark.slow
 def test_state_labels_are_locked_by_the_er_mean(seed):
     """换不同的数据种子（EM 的初始化随之不同），0 号状态恒为低效率的 chop，过滤概率与真实体制一致。"""
     x, truth = regime_series(1500, seed=seed)
@@ -625,6 +632,7 @@ def test_purged_train_mask_is_strictly_before_the_fold_boundary():
     assert mt.purged_train_mask(signal[:1], exit_[:1], np.array([True]), boundary).tolist() == [False]  # 未平仓的一律踢出
 
 
+@pytest.mark.slow
 def test_straddling_trades_never_enter_a_training_set(world):
     base = run_wf(world.enriched, world)
     bounds = mt.fold_bounds(world.oos_start, world.window_end)
@@ -668,6 +676,7 @@ def test_each_fold_hmm_is_fitted_only_on_bars_before_the_fold_start(world):
         assert info["n_purged"] >= 0 and info["test_start"] == t0.isoformat()
 
 
+@pytest.mark.slow
 def test_walk_forward_is_deterministic(world):
     first, second = run_wf(world.enriched, world), run_wf(world.enriched, world)
     assert np.array_equal(first.p, second.p, equal_nan=True) and np.array_equal(first.hmm_chop_prob, second.hmm_chop_prob, equal_nan=True)
@@ -878,6 +887,7 @@ def local_config(world, tmp_path: Path, config: Path) -> dict:
     return cfg
 
 
+@pytest.mark.slow
 def test_pipeline_end_to_end_writes_outputs_and_report(tmp_path, world):
     cfg = local_config(world, tmp_path, A1_CONFIG)
     path = tmp_path / "trades.csv"
@@ -908,6 +918,7 @@ def test_pipeline_end_to_end_writes_outputs_and_report(tmp_path, world):
     assert "肥尾审计" in text and "逐折 Purged Walk-Forward" in text and "硬过滤 p ≥ 0.38" in text
 
 
+@pytest.mark.slow
 def test_pipeline_without_save_writes_nothing(tmp_path, world):
     diagnostics = mp.run_phase4_meta_ai(
         local_config(world, tmp_path, A2_CONFIG), candidates=world.trades, panel=world.panel, macro_daily=world.macro,
@@ -936,6 +947,7 @@ def _tree_stamp(root: Path) -> dict[str, int]:
     return {str(path.relative_to(root)): path.stat().st_mtime_ns for path in root.rglob("*") if path.is_file()} if root.exists() else {}
 
 
+@pytest.mark.slow
 def test_cli_smoke_test_runs_the_whole_file_interface_under_ten_seconds():
     """整条文件接口链路（分支一导出候选池 → 训练 → 分支一带乘数回放）10 秒内跑通，且不往 outputs/ 与 reports/ 写任何东西。"""
     stamps = {name: _tree_stamp(REPO_ROOT / name) for name in ("outputs", "reports")}
@@ -946,6 +958,7 @@ def test_cli_smoke_test_runs_the_whole_file_interface_under_ten_seconds():
     assert {name: _tree_stamp(REPO_ROOT / name) for name in stamps} == stamps
 
 
+@pytest.mark.slow
 def test_cli_smoke_test_reports_the_replay():
     diagnostics = smoke_test(A2_CONFIG, run_id="smoke_a2", console=quiet_console())
     replay = diagnostics["smoke_replay"]

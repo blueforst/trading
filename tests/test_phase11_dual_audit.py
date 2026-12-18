@@ -124,18 +124,21 @@ def static_src_names(script: str) -> set[str]:
 
 
 @pytest.mark.parametrize("script", ("compare_phase11.py", "run_phase9_indep_ai.py", "compare_phase10.py"))
+@pytest.mark.slow
 def test_ai_entry_scripts_touch_only_the_shared_base_and_indep_ai(script: str):
     roots, static = script_roots(script), static_src_names(script)
     assert roots <= SHARED | {"src.indep_ai"} and {"src.config", "src.indep_ai"} <= roots  # 导入期的真实依赖闭包
     assert {".".join(name.split(".")[:2]) for name in static} <= SHARED | {"src.indep_ai"} and any(name.startswith("src.indep_ai.") for name in static)
 
 
+@pytest.mark.slow
 def test_the_rule_audit_entry_script_stays_inside_the_portfolio_layer_and_never_touches_the_ai_line():
     roots, static = script_roots("run_phase11_rule_audit.py"), static_src_names("run_phase11_rule_audit.py")
     assert roots <= SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio"} and {"src.portfolio", "src.carry"} <= roots
     assert not roots & {"src.indep_ai", "src.meta_ai"} and "src.portfolio.audit_p11" in static
 
 
+@pytest.mark.slow
 def test_the_two_lines_stay_apart_and_the_phase11_comparison_lives_in_compare_p9():
     """阶段九的隔离测试把 ``src/indep_ai`` 的模块集合精确锁死为九个、且要求既有测试零修改，所以阶段十一的对比与阶段九 / 十同住。"""
     folder = REPO_ROOT / "src" / "indep_ai"
@@ -233,12 +236,12 @@ GOLDEN: dict[str, str] = {
     "replay_ledger": "d85b760bf68889e93f11b5a7622d42a7b98a0717d0904132f85c33fe802a3a97", "result_lvl0050": "5320511c1d7c595cad22d036cde4b646cc476b5b0789775cc9db02ccbb30570b",
     "result_lvl0100": "f32014076620b1947e7e7e5ffda939a685c621cf0f7f1111baf8019e52c0ede2", "result_lvl0150": "1a1ee35791d2566f5649bd9dd6f05e38ecbf8378395976d60dc5e4fa1fae7a38",
     "result_main": "8d5769ba8e6885e39e7a814dd4be38668a500701c79d01a7f2ecf3f58741982f", "result_maker": "0c2f98678fd38973fb9f9310e8cbe62d7a6b36099cd547a90de55ea1a5208445",
-    "result_phase4": "50e18e9cb39bca4d834d531882e4ba579a4b0fd25927910d9043f905d7197d57", "smoke_p10_ai_m_b1_ridge_snapshot": "44ea292b5c80c18dcf126ae474a6bef91f747b74b2b6196baec264c6be3c788c",
-    "smoke_p10_ai_m_b1_ridge_summary": "a4190ad503612790950b9a2adbff450669e1dd49dc9fe62b9970a1919dc82c00", "smoke_p10_ai_m_b2_lgbm_snapshot": "a707259778ff2010c667ccfdd087527dfe72bf34403a538467a77caf8fc75dd8",
-    "smoke_p10_ai_m_b2_lgbm_summary": "a8feba6b42cd5257e50f96b2845c23ca80132131167956308eea6d435865de0b", "smoke_p10_ai_m_b3_catboost_snapshot": "505b1ee861b109b6865755cc4aeee6fa5e3bd0db6040cbb943a3e564e76c5bc1",
-    "smoke_p10_ai_m_b3_catboost_summary": "69758911dd21092aecf80d7ccb91412329bd72148c4d5cefd78ae0116d6fac11", "smoke_p10_ai_m_n2_tcn100k_snapshot": "20c89f5211b5b51a784fad60d995f22b0e450e1389b065c6203b008f6e2c408f",
-    "smoke_p10_ai_m_n2_tcn100k_summary": "0d97983ddaa4d24bc7ef958dd568fca2038cb677510e912298fb27137c87daf0", "smoke_p10_ai_r_b2_lgbm_snapshot": "61bd820a170ddc7970c2e2d0485e07df07838d64fa13444d34b01a4983fd082d",
-    "smoke_p10_ai_r_b2_lgbm_summary": "a64c963d1e2884d83e768367eeba0441087f931b972924f1d7b553e732a4f674", "smoke_p10_ai_r_b3_catboost_snapshot": "957702c7070c24f1c76ebc819f3a36cfaddf175003f9870803b2fa39104ba3a5",
+    "result_phase4": "50e18e9cb39bca4d834d531882e4ba579a4b0fd25927910d9043f905d7197d57", "smoke_p10_ai_m_b1_ridge_snapshot": "1f0ab37605f3c81c38e3619e6264467487c704b2504b2001e89fad177c962b34",
+    "smoke_p10_ai_m_b1_ridge_summary": "a4190ad503612790950b9a2adbff450669e1dd49dc9fe62b9970a1919dc82c00", "smoke_p10_ai_m_b2_lgbm_snapshot": "69d7c857a0eee99e94e8affc060e6243799a88935038b7f62cf5eeec7553645c",
+    "smoke_p10_ai_m_b2_lgbm_summary": "a8feba6b42cd5257e50f96b2845c23ca80132131167956308eea6d435865de0b", "smoke_p10_ai_m_b3_catboost_snapshot": "50c4b869c1960cff391b4727cde59bd3265907672920fa38d433f45ecb254e5a",
+    "smoke_p10_ai_m_b3_catboost_summary": "69758911dd21092aecf80d7ccb91412329bd72148c4d5cefd78ae0116d6fac11", "smoke_p10_ai_m_n2_tcn100k_snapshot": "1862b2ba3ccdb596fd7e596240d24814a81e49d10c8be1f6eb11ffc5b959d6c2",
+    "smoke_p10_ai_m_n2_tcn100k_summary": "0d97983ddaa4d24bc7ef958dd568fca2038cb677510e912298fb27137c87daf0", "smoke_p10_ai_r_b2_lgbm_snapshot": "c287dca26f178fa9952963ab158a12bebecf69eb89b8ca5d77ed3c21fd97fd11",
+    "smoke_p10_ai_r_b2_lgbm_summary": "a64c963d1e2884d83e768367eeba0441087f931b972924f1d7b553e732a4f674", "smoke_p10_ai_r_b3_catboost_snapshot": "8c33974a1b0826a5d93c6b5dc14cc6e6e5f3fdaf1244e97c6ac9d68abd713b44",
     "smoke_p10_ai_r_b3_catboost_summary": "257986c8fb38f4636a87c96882bd43598df3ea95bc94e611e93c493a95f0e020", "symbols_lvl0050": "b310a9c2cd05d05b8696af11273bc533c8bac56e137fc1a83cb8758dc1886a02",
     "symbols_lvl0100": "0fc0a49f19878ff25b73cd011720fcd78ce7a2d3a7fcac94f04d8f83fb30e1ad", "symbols_lvl0150": "1dbfcbaaeb71463c1408a613e389dfab5101b4b28ba3e994efd3fa234553feb7",
     "symbols_main": "9060a3370b67240f7b88486a436915c23558a3a3d4fc7c340ecae9a931f1e101", "symbols_maker": "bb201f74d39952467cf2b095661172608b6cef000019459ce7b9d438f641de14",
@@ -294,12 +297,14 @@ def golden_smoke_digests(names: tuple[str, ...]) -> tuple[dict[str, str], list[d
     return out, summaries
 
 
+@pytest.mark.slow
 def test_the_phase10_mapping_ledgers_are_bit_identical_to_the_phase11_baseline(world):
     out = golden_backtester_digests(world)
     assert len(out) == 39
     assert {key: value for key, value in GOLDEN.items() if key in out} == out
 
 
+@pytest.mark.slow
 def test_the_phase10_locked_configs_smoke_bit_identically_and_carry_no_phase11_key():
     names = tuple(name for name in GOLDEN_CONFIGS if not name.endswith("tcn100k") or importlib.util.find_spec("torch"))
     out, summaries = golden_smoke_digests(names)
@@ -483,6 +488,7 @@ def test_a_blocked_pending_reverse_degrades_to_closing_the_old_leg_only(monkeypa
 
 
 @pytest.mark.parametrize("cutoff", T10.LEDGER_CUTOFFS)
+@pytest.mark.slow
 def test_tampering_the_future_leaves_the_filtered_ledger_before_the_cutoff_bit_identical(world, panel, cutoff: dt.datetime):
     rules = bt.TradingRules(**T10.ALL_ON, funding_filter_24h_cap=TINY)
     other, preds = tampered_world(panel, cutoff), T10.fixed_predictions(world)  # 固定预测与行情无关：两边用同一份
@@ -611,6 +617,7 @@ def p11_stable(summary: dict[str, Any]) -> str:
     return json_digest(out)
 
 
+@pytest.mark.slow
 def test_ensemble_checks_keys_averages_exactly_and_is_order_invariant(world):
     table, members = world.table, fake_members(world, 5)
     seeds = (42, 1042, 2042)
@@ -643,6 +650,7 @@ def test_ensemble_checks_keys_averages_exactly_and_is_order_invariant(world):
         ai.ensemble_predictions(table, [*members[:2], dict(members[2], rows=np.append(members[2]["rows"][:-1], spare))], seeds=seeds)
 
 
+@pytest.mark.slow
 def test_multi_source_reuse_covers_the_union_of_seeds_and_matches_a_full_run(tmp_path: Path):
     ai.run_indep_ai(redirected(RIDGE, tmp_path / "a"), smoke=True, console=quiet())  # 原 3 个种子
     ai.run_indep_ai(redirected(RIDGE, tmp_path / "b", run={"seeds": list(EXT_SEEDS)}), smoke=True, console=quiet())  # 新增 6 个种子
@@ -705,6 +713,7 @@ def test_flat_windows_come_from_the_command_line_only(smoke_params):
     assert "flat" not in ai.snapshot(config, ai.load_params(config)).lower()
 
 
+@pytest.mark.slow
 def test_forced_flat_windows_close_everything_inside_and_change_nothing_before(world):
     preds, dense, pools = T10.fixed_predictions(world), world.dense, world.universe.pools
     rules, window = bt.TradingRules(**T10.ALL_ON), dict(start=T10.OOS_START, end=T10.OOS_END)
@@ -732,6 +741,7 @@ def ai_world(smoke_params) -> Any:
     return ai.build_world(smoke_params, smoke=True)
 
 
+@pytest.mark.slow
 def test_read_only_diagnostics_and_the_flat_replay_leave_the_formal_ledger_untouched(ai_world, smoke_params):
     params, base = smoke_params, smoke_params.cost.base_tag
     member = ai.seed_predictions(ai_world, params, 42, con=quiet())
@@ -790,6 +800,7 @@ def a3_smoke(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any], 
     return summary, root / "outputs" / "smoke_lgbm", rp.summary_markdown(summary)
 
 
+@pytest.mark.slow
 def test_all_switch_smoke_reports_every_phase11_block_and_writes_one_ledger_per_group(a3_smoke):
     summary, out, _ = a3_smoke
     base = summary["cost"]["base_tag"]
@@ -831,6 +842,7 @@ def test_all_switch_smoke_reports_every_phase11_block_and_writes_one_ledger_per_
     assert list(summary["flat_window_replay"]["repetitions"]) == summary["seeds"]
 
 
+@pytest.mark.slow
 def test_the_report_renders_the_phase11_sections_and_smoke_skips_the_research_window(a3_smoke):
     summary, out, markdown = a3_smoke
     assert markdown == (out / "summary.md").read_text(encoding="utf-8")
@@ -871,6 +883,7 @@ def test_the_report_renders_the_phase11_sections_and_smoke_skips_the_research_wi
     assert_tables_well_formed(rp.summary_markdown(report)) and "历史研究对照窗" in rp.summary_markdown(report)
 
 
+@pytest.mark.slow
 def test_the_a0_control_arm_smoke_equals_the_phase10_r_b2_run_apart_from_its_label(tmp_path: Path):
     pytest.importorskip("lightgbm")
     out = {
@@ -888,6 +901,7 @@ def test_the_a0_control_arm_smoke_equals_the_phase10_r_b2_run_apart_from_its_lab
 RN3_CONFIG = AI_DIR / "p11_ai_r_n3_tcn300k.yaml"
 
 
+@pytest.mark.slow
 def test_every_p11_run_is_labelled_phase11_in_its_report_header(tmp_path: Path):
     pytest.importorskip("lightgbm")
     summary = ai.run_indep_ai(redirected(AI_DIR / "p11_ai_rb2_seeds_ext.yaml", tmp_path), smoke=True, console=quiet())
@@ -895,6 +909,7 @@ def test_every_p11_run_is_labelled_phase11_in_its_report_header(tmp_path: Path):
     assert f"— {ai.STAGE_P11}样本外报告" in rp.summary_header(summary)[0]  # 没有任何阶段十一开关的配对 / 副产物运行同样标阶段十一
 
 
+@pytest.mark.slow
 def test_the_r_n3_smoke_records_fold_training_losses_and_labels_the_phase(tmp_path: Path):
     pytest.importorskip("torch")
     summary = ai.run_indep_ai(redirected(RN3_CONFIG, tmp_path), smoke=True, console=quiet(), read_only=True)
@@ -936,6 +951,7 @@ def audit_smoke(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any
     return json.loads((outputs / "t3_asvol_audit.json").read_text(encoding="utf-8")), outputs, reports
 
 
+@pytest.mark.slow
 def test_masked_replays_open_no_oi_trade_inside_the_masked_windows_and_keep_the_hourly_identity(audit_smoke):
     result, out, _ = audit_smoke
     assert result["smoke"] is True and result["run_id"] == ap.AUDIT_FOLDER and "历史研究对照窗" in result["window"]["label"]
@@ -978,6 +994,7 @@ def test_masked_replays_open_no_oi_trade_inside_the_masked_windows_and_keep_the_
         assert {leg: read_stamped(out / f"{row['name']}_{leg}_trades.csv").height for leg in base_legs} == base_legs
 
 
+@pytest.mark.slow
 def test_the_audit_report_labels_the_research_window_and_the_borrowed_floor(audit_smoke):
     result, out, _ = audit_smoke
     markdown = (out / "t3_asvol_audit.md").read_text(encoding="utf-8")
@@ -1000,6 +1017,7 @@ def test_the_audit_report_labels_the_research_window_and_the_borrowed_floor(audi
         )  # 屏蔽的是同一组窗口（不论先后）时两次重放逐项相同；窗口不同时结果不同
 
 
+@pytest.mark.slow
 def test_cta_and_carry_attributions_are_hand_counted_from_the_trade_files(audit_smoke):
     result, out, _ = audit_smoke
     cta = read_stamped(out / "base_cta_trades.csv").filter(~pl.col("is_open")).sort("net_pnl", descending=True)
@@ -1274,6 +1292,7 @@ def _p11_land(root: Path) -> Path:
 def landed_p11(tmp_path: Path) -> Path:
     return _p11_land(tmp_path)
 
+@pytest.mark.slow
 def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     data = report["data"]
@@ -1343,6 +1362,7 @@ def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: P
     assert n3["values"]["max_mtm_leverage"] == {"median": 1.35, "min": 1.296, "max": 1.512, "n": 3} and n3["values"]["leverage_ceiling"] == 1.30
 
 
+@pytest.mark.slow
 def test_p11_pairs_dispersion_buckets_and_diagnoses_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     assert list(data["pairs"]) == [name for name, _, _ in cp.P11_PAIRS]
@@ -1403,6 +1423,7 @@ def _rule_series(root: Path) -> tuple[list[str], np.ndarray]:
     return rule["daily"]["dates"], np.asarray(cp._daily_returns(rule["daily"]["nav"]).tolist())
 
 
+@pytest.mark.slow
 def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     first, last = cp.P11_APPENDIX_WINDOW
@@ -1460,6 +1481,7 @@ def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11
         assert 0.0 < item["weight_ai_min"] <= item["weight_ai_mean"] <= item["weight_ai_max"] <= 0.5
 
 
+@pytest.mark.slow
 def test_the_p11_report_is_labelled_well_formed_and_names_no_historical_date_as_a_rule(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     markdown = report["markdown"]
@@ -1515,6 +1537,7 @@ def test_the_p11_report_is_labelled_well_formed_and_names_no_historical_date_as_
 VERDICT_KEYS = ("baseline", "pairs", "ensemble", "funding", "n3", "conclusions", "sharpe_ci", "dispersion", "buckets", "active", "reconciliation", "phase_summary")
 
 
+@pytest.mark.slow
 def test_without_local_details_the_report_dashes_them_and_keeps_every_verdict(tmp_path: Path):
     root = _p11_land(tmp_path)
     full = cp.build_p11_comparison(root)["data"]
@@ -1541,6 +1564,7 @@ def _edit(root: Path, run_id: str, mutate: Any) -> None:
     P9._write_json(path, summary)
 
 
+@pytest.mark.slow
 def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path: Path):
     base = _p11_land(tmp_path / "base")  # 一棵完整的树：逐例复制后再破坏，各例互不影响
 
@@ -1572,6 +1596,7 @@ def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path
         cp.build_p11_comparison(root)
 
 
+@pytest.mark.slow
 def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
     def appendix(root: Path, name: str, mutate: Any) -> Path:
         path = root / cp.DETAILS_DIR / cp.P11_RN2_APPENDIX / "summary.json"
@@ -1603,6 +1628,7 @@ def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
         cp.build_p11_comparison(appendix(_p11_land(tmp_path / "units"), "units", lambda b: b["repetitions"].pop("2026")))
 
 
+@pytest.mark.slow
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed_p11: Path, capsys: pytest.CaptureFixture[str]):
     assert compare_cli(["--root", str(landed_p11), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed_p11 / cp.P11_OUT_DIR
@@ -1634,6 +1660,7 @@ def p11_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not p11_comparison_ready(), reason="阶段十一的对比报告尚未生成，或本地没有只读诊断要用的明细")
+@pytest.mark.slow
 def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
     for _code, run_id, inputs, funding in cp.P11_RUNS:
         folder = REPO_ROOT / cp.AI_DIR / run_id
@@ -1645,7 +1672,7 @@ def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
         assert "历史研究对照窗" in "\n".join(committed.splitlines()[:12])  # 正式报告的抬头注明 P0-05
         assert_tables_well_formed(committed)
         assert committed == rp.summary_markdown(summary)
-        assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+        assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == T10.normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
         assert ((summary.get("funding_filter") or {}).get("cap") is not None) == (funding != "关")  # 登记为开的运行才带资金费过滤块
         assert bool(summary.get("ensemble")) == (inputs.startswith("3 组")) and bool(summary.get("flat_window_replay")) == (not reference)  # 阶段十一的五场都带只读附录
         assert (REPO_ROOT / cp.DETAILS_DIR / run_id / "config_snapshot.yaml").exists()  # 本地明细目录还在（预测与账本不入库）
@@ -1691,6 +1718,7 @@ def test_published_t3_windows_come_from_the_landed_phase8_audit_and_match_the_lo
             ap.published_t3_windows(root)
 
 
+@pytest.mark.slow
 def test_the_formal_only_report_branches_render(audit_smoke):
     result, _, _ = audit_smoke
     published = ap.published_t3_windows(REPO_ROOT)

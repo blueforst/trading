@@ -70,6 +70,7 @@ from test_phase6_oi import SHORT_SIGNAL
 from test_phase6_oi import flat, run as oi_run, sig as oi_sig, signals as oi_signals
 from test_phase6_oi import tamper_metrics
 from test_phase6_tri_pillar import BRANCH_RULES
+from landed_paths import normalize_text
 
 UTC = dt.timezone.utc
 TS = pl.Datetime("ms", "UTC")
@@ -820,6 +821,7 @@ def cta_world() -> SimpleNamespace:
     return world
 
 
+@pytest.mark.slow
 def test_06_switches_off_by_default_leave_c1_bit_for_bit_unchanged(cta_world):
     c1, s0, s1 = cta_world.c1, cta_world.s0, cta_world.s1
     assert not cp.spot_used(c1.params) and c1.params.spot_match == cu.SpotMatchParams() and c1.params.spot_panel_dir is None
@@ -854,6 +856,7 @@ def test_06_switches_off_by_default_leave_c1_bit_for_bit_unchanged(cta_world):
     }
 
 
+@pytest.mark.slow
 def test_06_spot_flow_audit_groups_closed_trades_by_the_spot_flow_on_their_own_signal_bar(cta_world):
     s0 = cta_world.s0
     trades, lookup = s0.level.result.trades, cp.spot_ratio_lookup(s0.inputs.signals)
@@ -1045,6 +1048,7 @@ def oi_world() -> SimpleNamespace:
     return world
 
 
+@pytest.mark.slow
 def test_08_switches_off_by_default_leave_o2_bit_for_bit_unchanged(oi_world):
     o2, m1, m2 = oi_world.o2, oi_world.m1, oi_world.m2
     assert not ov.spot_used(o2.params) and not ov.timing_used(o2.params) and o2.params.spot_panel_dir is None
@@ -1119,6 +1123,7 @@ def assert_trades_equal(before: pl.DataFrame, after: pl.DataFrame, cutoff: dt.da
 
 
 @pytest.mark.parametrize("cutoff_day, seed", P8_CUTOFFS)
+@pytest.mark.slow
 def test_zero_lookahead_s1_spot_confirm(cta_world, cutoff_day: int, seed: int):
     s1 = cta_world.s1
     cutoff = s1.params.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H 决策点或月初上
@@ -1174,6 +1179,7 @@ def assert_oi_zero_lookahead(base, shocked, cutoff: dt.datetime, *, at_least: in
 
 @pytest.mark.parametrize("cutoff_day, seed", P8_CUTOFFS)
 @pytest.mark.parametrize("name", ["m1", "m2"])
+@pytest.mark.slow
 def test_zero_lookahead_m1_timing_and_m2_spot_absorb(oi_world, name: str, cutoff_day: int, seed: int):
     base = getattr(oi_world, name)
     cutoff = base.params.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H 决策点或月初上
@@ -1220,6 +1226,7 @@ def test_06_spot_ratio_does_not_depend_on_the_row_order_of_the_spot_panel():
         assert csig.spot_delta_bars(frame).equals(base) and osig.spot_delta_bars(frame).equals(base)
 
 
+@pytest.mark.slow
 def test_08_m2_pipeline_blocks_every_long_signal_when_the_spot_never_absorbs_the_selling(oi_world):
     m2, o2 = oi_world.m2, oi_world.o2
     assert ov.spot_used(m2.params) and not ov.spot_used(o2.params) and o2.result.counts["n_signal_long"] == 4
@@ -1392,6 +1399,7 @@ def test_p0_02_verdict_and_p0_03_bridge_follow_the_pre_registered_rules():
     assert rows[-1]["config_changes"] == ["x: 1 -> 2"] and rows[0]["diff_max_drawdown_hourly"] is None  # 缺一项就不算增量
 
 
+@pytest.mark.slow
 def test_p0_audit_smoke_runs_end_to_end_on_synthetic_data_and_never_writes_reports(tmp_path):
     reports, out_dir = tmp_path / "reports", tmp_path / "outputs"
     result = p0.run_p0_audit(REPO_ROOT, smoke=True, output_dir=out_dir, reports_dir=reports, console=ov.make_quiet_console(), write_report=True)
@@ -1526,6 +1534,7 @@ def verdicts_of(report: dict[str, Any]) -> tuple[str, str, str]:
     return tuple(report["verdicts"][key]["verdict"] for key in ("s1", "m1", "m2"))
 
 
+@pytest.mark.slow
 def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_path, monkeypatch, capsys):
     root = tmp_path / "fake"
     write_fake_root(root)
@@ -1578,6 +1587,7 @@ def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_
     ({"m2_nav": {2024: 1.0}}, (c8.CONTINUE, c8.CONTINUE, c8.INSUFFICIENT)),  # 2024 年净值低于 O2
     ({"m2_stop": 40, "m2_nav": {2024: 1.0, 2026: 1.0}}, (c8.CONTINUE, c8.CONTINUE, c8.STOP)),
 ], ids=["all", "s1-gain-0.07", "s1-gain-0.03", "s1-dd", "s1-retain", "m1-leave", "m1-both", "m2-stop", "m2-nav", "m2-both"])
+@pytest.mark.slow
 def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, expected: tuple):
     root = tmp_path / "fake"
     write_fake_root(root, **overrides)
@@ -1587,6 +1597,7 @@ def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, ex
     assert_tables_well_formed(c8.comparison_markdown(report))
 
 
+@pytest.mark.slow
 def test_comparison_without_the_audit_json_cannot_adjudicate_m1_and_rejects_smoke_inputs(tmp_path):
     root = tmp_path / "fake"
     audit = write_fake_root(root)
@@ -1627,6 +1638,7 @@ def smoke_outputs(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("config, spot", [(C1_CONFIG, False), (S0_CONFIG, True), (S1_CONFIG, True)], ids=["C1", "S0", "S1"])
+@pytest.mark.slow
 def test_cta_smoke_adds_the_spot_outputs_only_when_a_spot_switch_is_on(tmp_path, config: str, spot: bool):
     summary = cp.run_phase4_cta(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=ov.make_quiet_console())
     out_dir = smoke_outputs(tmp_path)
@@ -1655,6 +1667,7 @@ def test_cta_smoke_adds_the_spot_outputs_only_when_a_spot_switch_is_on(tmp_path,
 
 
 @pytest.mark.parametrize("config, timing", [(M1_CONFIG, True), (M2_CONFIG, False)], ids=["M1", "M2"])
+@pytest.mark.slow
 def test_oi_smoke_adds_only_the_section_of_the_switch_that_is_on(tmp_path, config: str, timing: bool):
     summary = ov.run_phase6_oirev(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=ov.make_quiet_console())
     out_dir = smoke_outputs(tmp_path)
@@ -1682,6 +1695,7 @@ def test_oi_smoke_adds_only_the_section_of_the_switch_that_is_on(tmp_path, confi
         assert rules["require_spot_absorb"] is True and (resolved["spot_match"]["ratio_min"], resolved["spot_match"]["ratio_max"]) == (0.85, 1.15)
 
 
+@pytest.mark.slow
 def test_portfolio_smokes_keep_both_controls_legs_spot_free(tmp_path):
     p109 = pp.run_phase5_portfolio(redirected(P109_CONFIG, tmp_path / "p109"), smoke=True, run_id="unit_smoke", console=ov.make_quiet_console())
     out = smoke_outputs(tmp_path / "p109")
@@ -1707,6 +1721,7 @@ def test_portfolio_smokes_keep_both_controls_legs_spot_free(tmp_path):
     assert tq.spot_legs(load(T2PS_CONFIG)) == (False, False)
 
 
+@pytest.mark.slow
 def test_portfolio_hands_the_spot_panel_to_a_leg_only_when_that_legs_switch_is_on(tmp_path):
     cfg = redirected(T2PS_CONFIG, tmp_path / "tri")
     cfg["oi_rev"] = {**cfg["oi_rev"], "rules": {**cfg["oi_rev"]["rules"], "require_spot_absorb": True}}  # 三支柱里只给 OI 腿打开现货承接
@@ -1739,6 +1754,7 @@ def test_portfolio_hands_the_spot_panel_to_a_leg_only_when_that_legs_switch_is_o
 # ======================================================================================
 # 十一、命令行、分支隔离（AST 静态断言 + 子进程导入）与已入库汇总的回归
 # ======================================================================================
+@pytest.mark.slow
 def test_entry_scripts_smoke_test_all_six_new_configs(capsys):
     for cli, configs in ((cta_cli, (S0_CONFIG, S1_CONFIG)), (oirev_cli, (M1_CONFIG, M2_CONFIG)), (port_cli, (P109_CONFIG,)), (tri_cli, (T2PS_CONFIG,))):
         for config in configs:
@@ -1781,6 +1797,7 @@ def test_phase8_entry_scripts_touch_only_allowed_branches(script: str, allowed: 
 
 
 @pytest.mark.parametrize("branch", sorted(BRANCH_RULES))
+@pytest.mark.slow
 def test_every_branch_module_still_depends_only_on_the_shared_base_and_its_own_modules(branch: str):
     files = sorted((REPO_ROOT / "src" / branch).rglob("*.py"))
     assert files
@@ -1788,6 +1805,7 @@ def test_every_branch_module_still_depends_only_on_the_shared_base_and_its_own_m
         assert src_roots(imported_modules(path)) <= BRANCH_RULES[branch], f"{path}"
 
 
+@pytest.mark.slow
 def test_importing_the_phase8_modules_never_loads_a_forbidden_branch():
     for code, banned in (
         ("src.cta.universe, src.cta.signals, src.cta.backtester, src.cta.pipeline", ("src.carry", "src.oi_rev", "src.meta_ai", "src.portfolio")),
@@ -1801,6 +1819,7 @@ def test_importing_the_phase8_modules_never_loads_a_forbidden_branch():
         assert out == "[]", code
 
 
+@pytest.mark.slow
 def test_phase8_modules_and_scripts_have_no_hardcoded_absolute_paths_or_archive_references():
     assert len(P8_MODULES) == 10 and all(path.exists() for path in P8_MODULES)
     slash, backslash = chr(47), chr(92)
@@ -1845,15 +1864,18 @@ def phase8_reports_ready() -> bool:
 
 @pytest.mark.skipif(not p8_reports_ready(), reason="阶段八的六场实验尚未运行")
 @pytest.mark.parametrize("run_id", sorted(P8_RUNS))
+@pytest.mark.slow
 def test_phase8_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
-    """阶段八六场实验的三个汇总文件，用当前代码 + 已入库的 summary.json 重新生成后逐字节相同。"""
+    """阶段八六场实验的三个汇总文件，用当前代码 + 已入库的 summary.json 重新生成后逐字节相同
+    （检出目录的绝对路径归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。"""
     config, loader, writer = P8_RUNS[run_id]
     committed = p8_report_dir(run_id)
     summary = json.loads((committed / "summary.json").read_text(encoding="utf-8"))
     assert summary["run_id"] == run_id and summary["smoke"] is False
     writer(tmp_path, loader(load_config(config), run_id=run_id), summary, load_config(config))
     for name in SUMMARY_FILES:
-        assert (tmp_path / name).read_bytes().replace(b"\r\n", b"\n") == (committed / name).read_bytes().replace(b"\r\n", b"\n"), f"{run_id} 的 {name}"
+        mine, saved = ((normalize_text((folder / name).read_text(encoding="utf-8")) for folder in (tmp_path, committed)))
+        assert mine == saved, f"{run_id} 的 {name}"
 
 
 @pytest.mark.skipif(not phase8_reports_ready(), reason="阶段八的体检汇总与六场实验尚未入库")

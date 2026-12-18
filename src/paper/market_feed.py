@@ -36,7 +36,13 @@ from typing import Any
 
 import polars as pl
 
-from ..carry.spot_data import SPOT_COLUMNS, SPOT_SCHEMA, pair_candidates, read_spot_panel, vision_to_spot
+from ..carry.spot_data import (
+    SPOT_COLUMNS,
+    SPOT_SCHEMA,
+    pair_candidates,
+    read_spot_panel,
+    vision_to_spot,
+)
 from ..config import FORWARD_SEALED_FROM, UTC
 from ..data.ingest import from_vision_symbol
 from ..data.panel_builder import PANEL_SCHEMA, read_panel
@@ -130,7 +136,7 @@ def closed_hour_end(now: datetime) -> datetime:
 
 
 class RestClient:
-    """只读 GET + JSON（``urllib``，可经本机代理）：429 / 5xx / 超时按 ``Retry-After`` 与指数退避重试；按接口分组限速。"""
+    """只读 GET + JSON（``urllib``，可经本机代理）：429 / 5xx / 超时 / 响应体不是 JSON 按 ``Retry-After`` 与指数退避重试；按接口分组限速。"""
 
     def __init__(
         self, *, proxy: str | None = None, timeout: float = 20.0, retries: int = 5, workers: int = 4, data_rate: float = 2.5,
@@ -166,15 +172,23 @@ class RestClient:
         for attempt in range(self.retries + 1):
             self._gate(group)
             try:
-                return json.loads(self._fetch(url))
+                body = self._fetch(url)
             except urllib.error.HTTPError as error:
                 retry_after = error.headers.get("Retry-After") if error.headers is not None else None
                 if error.code not in RETRY_STATUS or attempt == self.retries:
                     raise RuntimeError(f"GET {parsed.path} 失败：HTTP {error.code} {error.read()[:160]!r}") from error
                 self._sleep(float(retry_after) if retry_after else min(60.0, 2.0 ** attempt))
+                continue
             except (urllib.error.URLError, TimeoutError, OSError) as error:
                 if attempt == self.retries:
                     raise RuntimeError(f"GET {parsed.path} 失败：{error}") from error
+                self._sleep(min(60.0, 2.0 ** attempt))
+                continue
+            try:
+                return json.loads(body)
+            except ValueError as error:  # HTTP 200 但响应体不是 JSON（网关 / 代理的错误页、被截断的响应）：同样按临时故障退避重试
+                if attempt == self.retries:
+                    raise RuntimeError(f"GET {parsed.path} 失败：响应不是合法 JSON（{error}；响应前 160 字节 {body[:160]!r}）") from error
                 self._sleep(min(60.0, 2.0 ** attempt))
         raise AssertionError("unreachable")
 
@@ -535,18 +549,20 @@ def sync_forward(client: RestClient, cache: Path, candidates: Candidates, window
     单个标的 REST 已不认（已下架）时登记为 ``unavailable`` 并保留缓存；其它任何失败直接抛出（不带着缺口往下走）。
     """
     started, cache = time.perf_counter(), cache / "forward"
-    jobs = [(sync_perp, vision) for vision in sorted(map(vision_of, candidates.perp))]
-    jobs += [(sync_spot, vision) for vision in sorted(map(vision_of, candidates.spot))]
+    jobs = [(sync_perp, vision_of(symbol), symbol) for symbol in sorted(candidates.perp, key=vision_of)]  # (任务, 归档名, 统一符号)
+    jobs += [(sync_spot, vision_of(symbol), symbol) for symbol in sorted(candidates.spot, key=vision_of)]
     rows: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=client.workers) as pool:
-        futures = [pool.submit(job, client, cache, vision, window) for job, vision in jobs]
-        for future in futures:
+        futures = [pool.submit(job, client, cache, vision, window) for job, vision, _ in jobs]
+        for (_, vision, symbol), future in zip(jobs, futures, strict=True):
             try:
                 rows.append(future.result())
-            except RuntimeError as error:
-                if not _unavailable(error):
-                    raise
-                rows.append({"vision": "unknown", "unavailable": True, "error": str(error)[:200]})
+            except Exception as error:
+                if isinstance(error, RuntimeError) and _unavailable(error):
+                    rows.append({"vision": "unknown", "unavailable": True, "error": str(error)[:200]})
+                    continue
+                log(f"[feed] {symbol}（{vision}）同步失败（{type(error).__name__}），本次运行终止、没有追加任何小时：{error}")  # 定时任务的中断原因要留下标的与接口
+                raise
     summary = {
         "forward_start": window.forward_start.isoformat(), "last_closed": window.last_closed.isoformat(), "synced_at": window.now.isoformat(),
         "month_start": candidates.month_start.isoformat(), "n_perp": len(candidates.perp), "n_spot": len(candidates.spot),
@@ -675,7 +691,7 @@ def forward_gaps(perp: pl.DataFrame, window: Window) -> pl.DataFrame:
     for (symbol,), part in perp.group_by("symbol", maintain_order=True):
         hours = [to_ms(stamp) // HOUR_MS for stamp in part["timestamp"].sort()]  # 距纪元的整小时数
         steps = [hours[0] - to_ms(window.forward_start) // HOUR_MS]  # 首根之前的空档 + 相邻间隔（窗口里只有一根时不比较相邻间隔）
-        steps += [b - a for a, b in zip(hours[:-1], hours[1:], strict=True)] if len(hours) > 1 else []
+        steps += [hours[k + 1] - hours[k] for k in range(len(hours) - 1)]
         rows.append((symbol, expected, part.height, expected - part.height, float(max(steps) - 1 if steps else 0)))
     return pl.DataFrame(rows, schema=GAP_SCHEMA, orient="row").sort(["max_gap_hours", "symbol"], descending=[True, False])
 

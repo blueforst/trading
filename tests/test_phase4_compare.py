@@ -414,6 +414,7 @@ def test_refuses_smoke_summaries_missing_files_and_mismatched_windows(tmp_path):
     assert cc.load_cta_run(cc.CTA_RUNS[0], reports)["gate_3"] is False
 
 
+@pytest.mark.slow
 def test_cli_writes_the_report(tmp_path):
     reports, snapshot = write_reports(tmp_path)
     out_dir = tmp_path / "comparison"
@@ -434,6 +435,7 @@ def test_cli_writes_the_report(tmp_path):
     assert stored["exp_e_snapshot"] == snapshot.as_posix()
 
 
+@pytest.mark.slow
 def test_cli_skips_exp_e_without_a_snapshot_or_on_request(tmp_path):
     """快照文件不存在，或显式 --no-exp-e：不报错，照常出报告并在抬头如实注明已跳过 Exp E。"""
     reports, snapshot = write_reports(tmp_path)

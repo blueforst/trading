@@ -82,6 +82,21 @@ def resolve_path(p: str | Path) -> Path:
     return path if path.is_absolute() else (REPO_ROOT / path).resolve()
 
 
+def repo_path_text(p: str | Path) -> str:
+    """路径的落盘文本：仓库根目录内的路径记 POSIX 风格的相对路径（与检出位置无关，:func:`resolve_path` 的逆运算），
+    仓库之外的原样记绝对路径。
+
+    自阶段十七-ENG 起只用于**新运行**写配置快照（``config_snapshot.yaml`` 的 ``resolved`` 段）与运行汇总里的来源登记：
+    已入库的历史快照不改写，它们的绝对路径由测试侧的复现断言归一化后比对。"""
+    path = Path(p)
+    if not path.is_absolute():
+        return str(path)
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def parse_utc(value: Any, *, default: datetime | None = None) -> datetime | None:
     """把 YAML 里的日期 / 日期时间 / ISO 字符串解析为 UTC 的 aware datetime（naive 值按 UTC 处理）。"""
     if value is None:

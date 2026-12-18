@@ -206,6 +206,7 @@ def test_older_run_names_need_no_seal(name: str):
     assert ai.load_params(cfg, run_id="unit").sealed_from == DEV_SEALED_FROM
 
 
+@pytest.mark.slow
 def test_a_sealed_smoke_run_goes_through_end_to_end_and_reports_the_seal(tmp_path: Path):
     cfg = _cfg(tmp_path / "unused")
     summary = ai.run_indep_ai(cfg, smoke=True, save=False, console=ai.rp.make_console())
@@ -481,6 +482,7 @@ def dev_export(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     }
 
 
+@pytest.mark.slow
 def test_dev_export_seals_both_panels_at_the_dev_boundary(dev_export: dict[str, Any]):
     audit, panel, aux = (dev_export[key] for key in ("audit", "panel", "aux"))
     assert audit["window"] == {"start": START.isoformat(), "end": LAST_DEV_HOUR.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat()}
@@ -494,6 +496,7 @@ def test_dev_export_seals_both_panels_at_the_dev_boundary(dev_export: dict[str, 
     assert set(audit["partitions"]) == set(adapter.P13_SUBDIRS) and sorted(path.name for path in dev_export["out"].iterdir()) == ["aux_panel", "panel"]
 
 
+@pytest.mark.slow
 def test_dev_export_reuses_the_causal_rules_of_phase_12b(dev_export: dict[str, Any]):
     audit, panel = dev_export["audit"], dev_export["panel"]
     assert panel["symbol"].unique().sort().to_list() == ["AAA/USDT:USDT", "LUNA/USDT:USDT", "LUNA_OLD/USDT:USDT"]
@@ -509,6 +512,7 @@ def test_dev_export_reuses_the_causal_rules_of_phase_12b(dev_export: dict[str, A
     assert float(aaa.filter(pl.col("timestamp") == HOURS[27])["mark_close"][0]) == pytest.approx(127.0 * 1.0005)
 
 
+@pytest.mark.slow
 def test_dev_export_aux_panel_is_keyed_on_the_panel_and_keeps_missing_as_null(dev_export: dict[str, Any]):
     audit, panel, aux = (dev_export[key] for key in ("audit", "panel", "aux"))
     assert aux.columns == list(adapter.AUX_SCHEMA) and aux.height == panel.height
@@ -528,6 +532,7 @@ def test_dev_export_aux_panel_is_keyed_on_the_panel_and_keeps_missing_as_null(de
     assert audit["aux_coverage"]["index_close"]["n_non_null"] == 31 * 24 * 2 - 1
 
 
+@pytest.mark.slow
 def test_dev_export_refuses_the_seal_and_data_directories_and_reexports_cleanly(dev_export: dict[str, Any]):
     root, out, audit = (dev_export[key] for key in ("root", "out", "audit"))
     with pytest.raises(ValueError, match="越过封存起点"):
@@ -600,9 +605,9 @@ def smoke_of(path: Path) -> tuple[dict[str, Any], str]:
 GOLDEN_BASELINE = "4f7847290112a387b8237e206bb4c681d574ee64"  # 抓取所在提交（阶段十三-B 收工，任何阶段十三-A 改动之前）
 GOLDEN: dict[str, str] = {
     "smoke_p11_ai_a3_rb2_ens_fund_summary": "df3c86ecf506f4585a3ce8aebc658df407ec281be34932001c22577ec550728e",
-    "smoke_p11_ai_a3_rb2_ens_fund_snapshot": "c5fd0f3ce0e8f430c260b4b44c0c02bd032fccaa45f501d8e5a13665625f125b",
+    "smoke_p11_ai_a3_rb2_ens_fund_snapshot": "b763f9bd6ac058f8ed306f4ab314965ff0fdca03d2bc4acde856b296949161ef",
     "smoke_p10_ai_r_b3_catboost_summary": "257986c8fb38f4636a87c96882bd43598df3ea95bc94e611e93c493a95f0e020",
-    "smoke_p10_ai_r_b3_catboost_snapshot": "ceb03b3f9475e9c199e0310a419f3ea89c8248f07cb45ec35c61687b6f55c950",
+    "smoke_p10_ai_r_b3_catboost_snapshot": "3c401de3c504d1c2b148fefedfadad4b929cba54da8a175d1d7601bdafec8989",
 }
 
 
@@ -637,6 +642,7 @@ def test_the_phase13_switches_default_off_and_validate_their_values():
     assert wide.train_top_n == 50 and wide.train_min_adv_usd == 2.0e7 and wide.top_n == 20 and wide.min_adv_usd == 5.0e7
 
 
+@pytest.mark.slow
 def test_the_incumbent_a3_and_catboost_smokes_are_bit_identical_to_the_baseline():
     out: dict[str, str] = {}
     for name in ("p11_ai_a3_rb2_ens_fund", "p10_ai_r_b3_catboost"):
@@ -651,6 +657,7 @@ def test_the_incumbent_a3_and_catboost_smokes_are_bit_identical_to_the_baseline(
     assert out == GOLDEN and not (REPO_ROOT / "p13_golden_unused").exists()  # save=False：不落任何文件
 
 
+@pytest.mark.slow
 def test_p13_base_with_all_switches_off_is_the_a3_run_on_the_smoke_calendar():
     base, a3 = smoke_of(AI_DIR / "p13a_base.yaml")[0], smoke_of(A3_CONFIG)[0]
     assert base["stage"] == ai.STAGE_P13 and "upgrade" in base  # 对照组只换阶段抬头并登记「全关」
@@ -737,6 +744,7 @@ def test_the_decoupled_inventory_funnel_closes_and_counts_the_trade_pool(_decoup
         ds.sample_inventory(table, world.universe, world.folds, world.window, TRADE.top_n)
 
 
+@pytest.mark.slow
 def test_without_decoupling_the_table_and_inventory_are_the_phase9_ones() -> None:
     panel = make_synthetic_panel(**ai.SMOKE_PANEL)
     world = decoupled_world(panel)
@@ -979,6 +987,7 @@ def panel_world() -> tuple[Any, Any]:
     return world, ds.synthetic_aux(world.dense)
 
 
+@pytest.mark.slow
 def test_extended_features_are_chunk_invariant_causal_and_only_see_their_own_window(panel_world, monkeypatch: pytest.MonkeyPatch) -> None:
     world, aux = panel_world
     dense, pools = world.dense, world.universe.pools
@@ -1038,6 +1047,7 @@ def test_cross_section_ranks_and_rank_gauss_labels_match_hand_values():
         ds.rank_gauss_scale(hours, y, np.array([6]))
 
 
+@pytest.mark.slow
 def test_the_rank_label_and_the_rank_feature_reference_pool_follow_the_registered_switches(_decoupled) -> None:
     world = _decoupled
     gauss = ds.build_samples(world.dense, world.train.pools, FIT_START, OOS_END, ds.WindowParams(label_mode=ds.LABEL_RANK_GAUSS), trade_pools=world.universe.pools)
@@ -1066,6 +1076,7 @@ def test_the_rank_label_and_the_rank_feature_reference_pool_follow_the_registere
 # ======================================================================================
 # 六、双树集成与特征重要性（规格书 3 实验 3 / 4.5）
 # ======================================================================================
+@pytest.mark.slow
 def test_blend_predictions_demean_each_sub_model_within_the_timestamp_and_mix_fifty_fifty(panel_world, tmp_path: Path) -> None:
     table = panel_world[0].table
     rng = np.random.default_rng(3)
@@ -1220,6 +1231,7 @@ def p13_smokes() -> dict[str, dict[str, Any]]:
     return {stem: smoke_of(AI_DIR / f"{stem}.yaml")[0] for stem in P13_STEMS}
 
 
+@pytest.mark.slow
 def test_each_p13_smoke_registers_exactly_its_switches(p13_smokes) -> None:
     for stem, summary in p13_smokes.items():
         later = stem != "p13a_base"
@@ -1266,6 +1278,7 @@ def tables_are_well_formed(markdown: str) -> bool:
     return not widths or flush()
 
 
+@pytest.mark.slow
 def test_the_p13_smoke_reports_render_exactly_the_registered_blocks(p13_smokes) -> None:
     base, f1 = (rp.summary_markdown(p13_smokes[stem]) for stem in ("p13a_base", "p13a_f1_pool_guard"))
     f2, f3 = (rp.summary_markdown(p13_smokes[stem]) for stem in ("p13a_f2_rich_features", "p13a_f3_rank_blend"))
@@ -1289,6 +1302,7 @@ def test_the_p13_smoke_reports_render_exactly_the_registered_blocks(p13_smokes) 
     assert "阶段十三-A 独立 AI 线特征、币池与风控升级" not in rp.summary_markdown(smoke_of(A3_CONFIG)[0])  # A3 自己仍标阶段十一
 
 
+@pytest.mark.slow
 def test_the_f3_smoke_writes_the_crash_events_with_closed_ledgers_and_the_gain_shares(tmp_path: Path) -> None:
     cfg = T10.redirected(AI_DIR / "p13a_f3_rank_blend.yaml", tmp_path)
     summary = ai.run_indep_ai(cfg, smoke=True, console=quiet())
@@ -1326,6 +1340,7 @@ def script_roots(script: str) -> set[str]:
     return {f"src.{name}" for name in ast.literal_eval(out)}
 
 
+@pytest.mark.slow
 def test_the_panel_export_script_stays_inside_the_joint_layer_and_never_touches_the_ai_line() -> None:
     static = {name.removeprefix("scripts.") for name in imported_modules(REPO_ROOT / "scripts" / "build_p13a_dev_panels.py") if name.startswith(("src.", "scripts.src."))}
     assert "src.joint.data_ext_adapter" in static and {".".join(name.split(".")[:2]) for name in static} <= SHARED | {"src.joint", "src.carry"}
@@ -1475,6 +1490,7 @@ def landed_p13(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str
     return root, _p13_tree(root)
 
 
+@pytest.mark.slow
 def test_p13_comparison_matches_hand_computed_numbers_and_the_registered_verdicts(landed_p13) -> None:
     root, made = landed_p13
     report = cp.build_p13_comparison(root, gate_1="passed", gate_1_note="1234 passed")
@@ -1529,6 +1545,7 @@ def test_p13_comparison_matches_hand_computed_numbers_and_the_registered_verdict
     assert unknown["nominated"] == [] and unknown["candidates"]["P13_F1"]["n_passed"] == 5
 
 
+@pytest.mark.slow
 def test_p13_comparison_refuses_inconsistent_inputs_and_flags_a_trend_divergence(landed_p13) -> None:
     root, _ = landed_p13
     folder = root / cp.AI_DIR / "p13a_f2_rich_features"
@@ -1564,6 +1581,7 @@ def test_p13_comparison_refuses_inconsistent_inputs_and_flags_a_trend_divergence
     blind.write_bytes(original_blind)
 
 
+@pytest.mark.slow
 def test_the_p13_compare_cli_writes_both_reports_and_prints_the_verdicts(landed_p13, capsys) -> None:
     root, _ = landed_p13
     assert compare_cli(["--root", str(root), "--gate-1", "passed", "--gate-1-note", "1234 passed"]) == 0
@@ -1577,6 +1595,7 @@ def test_the_p13_compare_cli_writes_both_reports_and_prints_the_verdicts(landed_
     assert tables_are_well_formed((out / "comparison.md").read_text(encoding="utf-8"))
 
 
+@pytest.mark.slow
 def test_p13_coverage_reads_the_local_aux_panel_and_names_the_sparse_columns(landed_p13) -> None:
     root, _ = landed_p13
     folder = root / cp.P13_AUX_DIR / "year=2021" / "month=05"
@@ -1617,6 +1636,7 @@ def test_p13_coverage_reads_the_local_aux_panel_and_names_the_sparse_columns(lan
     assert cp.load_aux_coverage(root) is None  # 面板不在：明说缺失，不报错
 
 
+@pytest.mark.slow
 def test_p13_flat_facts_read_the_local_ledgers_fills_and_predictions(landed_p13) -> None:
     root, _ = landed_p13
     folder = root / cp.DETAILS_DIR / "p13a_base"
@@ -1661,6 +1681,7 @@ def p13_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not p13_comparison_ready(), reason="阶段十三-A 的对比报告尚未生成，或本地没有它要读的明细")
+@pytest.mark.slow
 def test_committed_phase13_summaries_and_comparison_regenerate_byte_for_byte():
     for _code, run_id in cp.P13_RUNS:
         folder = REPO_ROOT / cp.AI_DIR / run_id
@@ -1673,7 +1694,7 @@ def test_committed_phase13_summaries_and_comparison_regenerate_byte_for_byte():
         assert "历史研究对照窗" in "\n".join(committed.splitlines()[:8])  # 正式报告的抬头注明 P0-05（窗口碰到 2023-12 ~ 2026-11）
         assert tables_are_well_formed(committed)
         assert committed == rp.summary_markdown(summary)
-        assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+        assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == T10.normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
         assert (REPO_ROOT / cp.DETAILS_DIR / run_id / "config_snapshot.yaml").exists()  # 本地明细目录还在（预测与账本不入库）
     saved = json.loads((REPO_ROOT / cp.P13_OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     report = cp.build_p13_comparison(REPO_ROOT, gate_1=saved["gate_1"], gate_1_note=saved["gate_1_note"])  # Gate 1 的状态与备注以入库的为准
@@ -1688,5 +1709,6 @@ def test_committed_phase13_summaries_and_comparison_regenerate_byte_for_byte():
     assert {key: value for key, value in regenerated.items() if key != "created_at"} == {key: value for key, value in saved.items() if key != "created_at"}
 
 
+@pytest.mark.slow
 def test_the_p13_compare_script_touches_only_the_shared_base_and_indep_ai() -> None:
     assert script_roots("compare_phase13a.py") <= SHARED | {"src.indep_ai"} and "src.indep_ai" in script_roots("compare_phase13a.py")

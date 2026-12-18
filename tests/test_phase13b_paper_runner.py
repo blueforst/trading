@@ -110,6 +110,7 @@ def test_no_network_or_system_library_is_imported():
                 assert name.split(".")[0] not in FORBIDDEN_IMPORTS, f"{path.name} 导入了 {name}"
 
 
+@pytest.mark.slow
 def test_every_url_path_in_the_sources_is_on_the_public_read_only_whitelist():
     pattern = re.compile(r"""["'](/(?:fapi|api|sapi|papi|dapi|vapi|ticker|futures)/[^"'\s]*)["']""")
     for path, text in _sources():
@@ -177,6 +178,21 @@ def test_rest_client_retries_transient_failures_with_backoff():
         fatal.get_json("https://fapi.binance.com/fapi/v1/klines")
     with pytest.raises(ValueError):
         feed.RestClient(workers=0)
+
+
+def test_rest_client_retries_malformed_json_bodies_and_names_the_endpoint():
+    """阶段十七-ENG S5：HTTP 200 但响应体不是 JSON（网关 / 代理的错误页、被截断的响应）按临时故障指数退避重试；重试用尽时抛带接口路径的
+    ``RuntimeError``（以前 ``JSONDecodeError`` 直接穿透：不重试，``sync_forward`` 的 ``except RuntimeError`` 也接不住，定时任务只留下一段没有
+    接口与标的上下文的回溯）。"""
+    bodies = iter([b"<html>502 Bad Gateway</html>", b'{"ok": ', b'{"ok": 1}'])
+    sleeps: list[float] = []
+    client = feed.RestClient(retries=2, fetch=lambda url: next(bodies), sleep=sleeps.append, default_rate=1e9)
+    assert client.get_json("https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT") == {"ok": 1}
+    assert client.n_requests == 3 and [slept for slept in sleeps if slept > 1e-3] == [1.0, 2.0]
+    fatal = feed.RestClient(retries=1, fetch=lambda url: b"<html>maintenance</html>", sleep=sleeps.append, default_rate=1e9)
+    with pytest.raises(RuntimeError, match=r"GET /fapi/v1/klines 失败：响应不是合法 JSON（.*maintenance") as caught:
+        fatal.get_json("https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT")
+    assert fatal.n_requests == 2 and isinstance(caught.value.__cause__, ValueError)
 
 
 # ======================================================================================
@@ -317,6 +333,7 @@ def test_hourly_metrics_aggregation_is_strictly_causal_and_waits_for_the_full_wi
     assert feed.aggregate_metrics_hourly(five.head(0), data_end=T0).height == 0
 
 
+@pytest.mark.slow
 def test_synthetic_panels_round_trip_through_the_forward_cache(tmp_path: Path):
     markets = qd.synthetic_markets(seed=3)
     start = markets.perp["timestamp"].max() - 71 * HOUR
@@ -447,6 +464,42 @@ def test_forward_sync_runs_offline_against_rest_shaped_payloads(tmp_path: Path):
     assert forward.metrics["taker_ls_vol_ratio"].to_list() == pytest.approx(
         [sum(1.0 + 0.01 * k for k in range(1, 12)) / 11] + [sum(1.0 + 0.01 * k for k in range(12 * hour, 12 * (hour + 1))) / 12 for hour in range(1, 7)]
     )
+
+
+class _BrokenSymbol(_RestShaped):
+    """某个接口上每个请求都出同一种错的假服务器（``error`` 为空时是 HTTP 400 的「REST 不认」）。"""
+
+    def __init__(self, path: str, error: BaseException | None) -> None:
+        super().__init__()
+        self.broken, self.error = path, error
+
+    def get_json(self, url: str, *, group: str = "default") -> list[dict[str, Any]]:
+        if urllib.parse.urlparse(url).path == self.broken:
+            if self.error is None:
+                raise RuntimeError("GET /fapi/v1/klines 失败：HTTP 400 b'Invalid symbol'")
+            raise self.error
+        return super().get_json(url, group=group)
+
+
+def test_forward_sync_names_the_symbol_before_it_aborts_and_still_registers_unavailable_symbols(tmp_path: Path):
+    """阶段十七-ENG S5：同步失败终止运行前，日志里留下出错的标的与异常类型（任何异常类型都留）；REST 不认的标的照旧登记为 ``unavailable``。"""
+    start = T0
+    window = feed.Window(start, start + 6 * HOUR, start + 7 * HOUR)
+    candidates = feed.Candidates(perp=("AAA/USDT:USDT", "BBB/USDT:USDT"), spot=("AAA/USDT", "BBB/USDT"), month_start=start)
+    lines: list[str] = []
+    with pytest.raises(RuntimeError, match="响应不是合法 JSON"):
+        feed.sync_forward(_BrokenSymbol(feed.PERP_KLINES, RuntimeError("GET /fapi/v1/klines 失败：响应不是合法 JSON（Expecting value）")), tmp_path, candidates, window, log=lines.append)
+    assert len(lines) == 1 and lines[0].startswith(
+        "[feed] AAA/USDT:USDT（AAAUSDT）同步失败（RuntimeError），本次运行终止、没有追加任何小时：GET /fapi/v1/klines 失败：响应不是合法 JSON"
+    )
+    lines.clear()
+    with pytest.raises(KeyError, match="boom"):  # 不是 RuntimeError 的异常同样先留日志再原样抛出
+        feed.sync_forward(_BrokenSymbol(feed.MARK_KLINES, KeyError("boom")), tmp_path, candidates, window, log=lines.append)
+    assert len(lines) == 1 and lines[0].startswith("[feed] AAA/USDT:USDT（AAAUSDT）同步失败（KeyError），本次运行终止、没有追加任何小时：'boom'")
+    lines.clear()
+    # 前两次失败时线程池里其余标的照旧跑完（缓存已写），换一个空目录让现货 K 线真的发请求
+    summary = feed.sync_forward(_BrokenSymbol(feed.SPOT_KLINES, None), tmp_path / "fresh", candidates, window, log=lines.append)
+    assert len(summary["unavailable"]) == 2 and not any("同步失败" in line for line in lines)
 
 
 def test_forward_candidates_and_snapshot_helpers(tmp_path: Path):
@@ -931,6 +984,7 @@ def test_open_ai_positions_show_the_window_end_close_and_fall_back_to_the_last_f
     assert fills.height == 4 and fills["price"].to_list() == [10.0, 12.0, 14.0, 5.0]  # 成交表原样：没有任何数字被改写
 
 
+@pytest.mark.slow
 def test_a_booked_replay_report_says_it_did_not_sync_and_does_not_alert_on_clock_lag(smoke):
     """``--replay-booked`` 的看板：如实写明本次没有同步、只读重放已入账的小时；窗口右端故意停在最后一个已入账小时，所以不报「数据滞后」。"""
     summary = copy.deepcopy(smoke["first"])
@@ -983,6 +1037,7 @@ def _smoke_settings(smoke: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     return cfg, first, datetime.fromisoformat(first["window"]["sealed_from"])
 
 
+@pytest.mark.slow
 def test_offline_smoke_runs_the_whole_pipeline_without_network_or_touching_reports(smoke):
     first, workspace, scale = smoke["first"], smoke["workspace"], 10000.0
     window = first["window"]
@@ -1010,6 +1065,7 @@ def test_offline_smoke_runs_the_whole_pipeline_without_network_or_touching_repor
     assert "\r" not in text and json.loads(text, parse_constant=lambda token: pytest.fail(f"汇总里出现了 {token}"))["accounts"] == first["accounts"]
 
 
+@pytest.mark.slow
 def test_rerunning_once_appends_nothing_and_reproduces_both_ledgers_bit_for_bit(smoke, tmp_path: Path):
     first, workspace = smoke["first"], smoke["workspace"]
     second = runner.run_smoke(smoke["params"], workspace, resume=True, write_reports=False, log=lambda *args: None)
@@ -1060,12 +1116,14 @@ def _first_model(manifest: dict[str, Any], target: Path) -> tuple[dict[str, Any]
         ("model_set", lambda manifest, target: manifest["models"].pop(next(iter(manifest["models"]))), "种子清单"),
     ],
 )
+@pytest.mark.slow
 def test_a_forged_freeze_manifest_never_starts_the_runner(smoke, name: str, mutate: Any, message: str):
     cfg, _, seal = _smoke_settings(smoke)
     with pytest.raises(ValueError, match=message):
         freeze.load_frozen(_forge(smoke, name, mutate), cfg, sealed_from=seal, smoke=True)
 
 
+@pytest.mark.slow
 def test_formal_runs_refuse_smoke_models_and_the_freeze_happens_only_once(smoke):
     cfg, first, seal = _smoke_settings(smoke)
     models = smoke["workspace"] / "home" / "frozen_models"
@@ -1103,6 +1161,7 @@ def test_the_real_freeze_plan_trains_only_on_data_before_the_forward_seal():
     assert later.train_end_utc == datetime(2026, 11, 30, 23, tzinfo=UTC)
 
 
+@pytest.mark.slow
 def test_status_markdown_renders_every_section_from_the_json_with_balanced_tables(smoke):
     summary = smoke["first"]
     text = rp.status_markdown(summary)

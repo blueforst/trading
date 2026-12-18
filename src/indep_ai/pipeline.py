@@ -73,7 +73,7 @@ import polars as pl
 import yaml
 from rich.console import Console
 
-from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, parse_utc, resolve_path
+from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, parse_utc, repo_path_text, resolve_path
 from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
@@ -125,6 +125,7 @@ STAGE_P13A2 = "阶段十三-A2 独立 AI 线三点精准手术"  # 任一阶段�
 STAGE_P14 = "阶段十四-G2 第二代 AI 量化研究"  # run.name 以 p14_ 开头的运行（阶段十四的抬头标注；不改变阶段九 ~ 十三的任何数值）
 STAGE_P15 = "阶段十五-B 多任务 MLP 扩容与 5 分钟时序验证"  # run.name 以 p15_ 开头的运行（只改报告抬头的阶段标注）
 STAGE_P16 = "阶段十六 换手归因与交易成本感知训练"  # run.name 以 p16_ 开头的运行（只改报告抬头的标注；不改任何数值）
+STAGE_P17 = "阶段十七-ENG 缩放后死区修复的零重训验证"  # run.name 以 p17_ 开头的运行（只改报告抬头的标注；不改任何数值）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -335,6 +336,8 @@ class AiParams:
             )
         if rules.no_reversal:  # 阶段十六不反手对照（默认关闭：关闭时这一行不存在，旧配置的 config_line 逐字节不变）
             switches.append("不反手对照（状态机的反手改为只平旧仓，下一次决策按原规则重新判断）")
+        if rules.deadband_post_scale:  # 阶段十七-ENG 缩放后死区（默认关闭：关闭时这一行不存在）
+            switches.append(f"缩放后死区（同向调仓的死区比较在账户级缩放之后，差不超过 {rules.rebalance_deadband:g} 不发指令）")
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
             switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}）")
         if self.window.label_mode == LABEL_RANK_GAUSS:
@@ -1077,6 +1080,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     rules = dataclasses.asdict(params.rules)
     if not params.rules.no_reversal:  # 阶段十六的新键关闭时不计入：指纹与阶段十五及以前逐位相同，已落盘的按折完成标记不作废
         rules.pop("no_reversal")
+    if not params.rules.deadband_post_scale:  # 阶段十七-ENG 的新键同理（关闭时不计入，指纹逐位不变）
+        rules.pop("deadband_post_scale")
     h.update(json.dumps(rp.yamlable({
         "window": dataclasses.asdict(params.window), "universe": dataclasses.asdict(params.universe), "folds": dataclasses.asdict(params.folds),
         "rules": rules, "seeds": list(params.seeds), "model_kind": params.model_kind,
@@ -1740,6 +1745,11 @@ def build_summary(
             "rule": bt.NO_REVERSAL_RULE,
             "n_exit_flip": {str(unit): int(((runs[str(unit)]["levels"].get(base) or {}).get("no_reversal") or {}).get("n_exit_flip", 0)) for unit in units},
         }
+    if rules.deadband_post_scale:  # 阶段十七-ENG：缩放后死区的登记（开关关闭时没有这个键）
+        summary["deadband_post_scale"] = {
+            "rule": bt.DEADBAND_POST_SCALE_RULE, "rebalance_deadband": rules.rebalance_deadband,
+            "n_suppressed_resize": {str(unit): int(((runs[str(unit)]["levels"].get(base) or {}).get("counts") or {}).get("n_suppressed_resize", 0)) for unit in units},
+        }
     if params.ensemble_groups is not None:  # 阶段十一：原始预测等权集成（每组的成员种子、预测来源与逐成员 RankIC）
         summary["stage"] = STAGE_P11
         summary["ensemble"] = {
@@ -1857,6 +1867,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["trading"]:
             sections["trading"].pop(key)
     for key in bt.PHASE16_TRADING_KEYS:  # 阶段十六的新键同理（缺省关闭时快照与阶段十五及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
+    for key in bt.PHASE17_TRADING_KEYS:  # 阶段十七-ENG 的新键同理
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:
@@ -1999,6 +2012,13 @@ def resolve_existing(path: str | Path) -> Path:
     return Path.cwd() / folder if (Path.cwd() / folder).exists() else (REPO_ROOT / folder).resolve()
 
 
+def reuse_source_text(source: Path) -> str:
+    """``--reuse-preds`` 源目录的落盘文本（阶段十七-ENG）：仓库根目录内的记 POSIX 相对路径（与检出位置无关），
+    仓库之外的原样记 ``as_posix()``。只影响新运行写进汇总的来源登记。"""
+    text = repo_path_text(source)
+    return text if not Path(text).is_absolute() else source.as_posix()
+
+
 def resolve_sources(reuse_preds: str | Path | Sequence[str | Path] | None) -> list[Path]:
     """``--reuse-preds`` 的源目录列表（保持先后、去重）：一个路径，或用逗号 / 分号分隔的多个路径（阶段十一的集成要从几个运行
     目录各取一部分种子的预测）。"""
@@ -2121,9 +2141,9 @@ def load_reused_predictions(
             problems.append("源汇总里没有完整的逐折训练诊断")
         if problems:
             raise ValueError(f"--reuse-preds 拒绝：{path.name} 未通过完整性校验：" + "；".join(problems))
-        out[seed] = {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": folds, "source": source.as_posix()}
+        out[seed] = {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": folds, "source": reuse_source_text(source)}
     info = {
-        "dir": source.as_posix(), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
+        "dir": reuse_source_text(source), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
         "n_predictions_per_seed": int(rows.size), "config_sections": list(REUSE_SECTIONS),
     }
     return out, info
@@ -2240,17 +2260,17 @@ def load_reused_groups(
         group_entry = next((item for item in groups if str(item.get("id")) == rep), groups[params.repetitions.index(rep)])
         out[rep] = {
             "rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training.get("folds") or [],
-            "member_folds": members or {}, "source": source.as_posix(),
+            "member_folds": members or {}, "source": reuse_source_text(source),
             "member_info": [
                 {
-                    "seed": int(item["seed"]), "source": item.get("source") or source.as_posix(),
+                    "seed": int(item["seed"]), "source": item.get("source") or reuse_source_text(source),
                     "n_predictions": item.get("n_predictions"), "rank_ic": item.get("rank_ic"),
                 }
                 for item in group_entry.get("members", [])
             ],
         }
     info = {
-        "dir": source.as_posix(), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
+        "dir": reuse_source_text(source), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
         "n_predictions_per_seed": int(rows.size), "n_predictions_per_group": int(rows.size),
         "config_sections": list(REUSE_SECTIONS), "granularity": "ensemble_group",
     }
@@ -2446,6 +2466,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P15
     if params.run_name.startswith("p16_"):  # 阶段十六：抬头标阶段十六（只改标注，不改任何数值）
         summary["stage"] = STAGE_P16
+    if params.run_name.startswith("p17_"):  # 阶段十七-ENG：抬头标阶段十七（只改标注，不改任何数值）
+        summary["stage"] = STAGE_P17
     summary["elapsed_sec"] = time.perf_counter() - started
     markdown = rp.summary_markdown(summary)
     for table in rp.rich_tables(rp.summary_sections(summary)):

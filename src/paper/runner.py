@@ -35,7 +35,14 @@ from typing import Any
 
 import polars as pl
 
-from ..config import FORWARD_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, load_config, resolve_path
+from ..config import (
+    FORWARD_SEALED_FROM,
+    REPO_ROOT,
+    UTC,
+    assert_sealed,
+    load_config,
+    resolve_path,
+)
 from ..data.panel_builder import read_panel
 from ..indep_ai import dataset as ds
 from ..indep_ai import models_tree as tr
@@ -68,7 +75,7 @@ LEG_KEYS: tuple[str, ...] = ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl", "total_
 def _section(cfg: dict[str, Any], name: str, allowed: tuple[str, ...]) -> dict[str, Any]:
     node = cfg.get(name)
     if not isinstance(node, dict):
-        raise ValueError(f"配置缺少 `{name}` 段")
+        raise ValueError(f"配置缺少 `{name}` 段")  # noqa: TRY004 - 配置错误统一抛 ValueError（缺段与多余键同一类，调用方按它识别配置问题）
     if extra := set(node) - set(allowed):
         raise ValueError(f"`{name}` 段有未约定的键: {sorted(extra)}")
     return node
@@ -674,7 +681,27 @@ def run_smoke(
 
 
 __all__ = [
-    "CONFIG", "LEG_KEYS", "SMOKE_FIT_DAYS", "SMOKE_FORWARD_DAYS", "SMOKE_MODEL", "SNAPSHOTS", "STRATEGY", "PaperParams", "UnitReplay", "VIEW_KEYS",
-    "account_summaries", "clock_skew", "hour_records", "load_paper_params", "paper_windows", "positions_of", "replay_and_report", "replay_unit",
-    "run_paper", "run_smoke", "smoke_config", "snapshot_symbols", "sync_months",
+    "CONFIG",
+    "LEG_KEYS",
+    "SMOKE_FIT_DAYS",
+    "SMOKE_FORWARD_DAYS",
+    "SMOKE_MODEL",
+    "SNAPSHOTS",
+    "STRATEGY",
+    "VIEW_KEYS",
+    "PaperParams",
+    "UnitReplay",
+    "account_summaries",
+    "clock_skew",
+    "hour_records",
+    "load_paper_params",
+    "paper_windows",
+    "positions_of",
+    "replay_and_report",
+    "replay_unit",
+    "run_paper",
+    "run_smoke",
+    "smoke_config",
+    "snapshot_symbols",
+    "sync_months",
 ]

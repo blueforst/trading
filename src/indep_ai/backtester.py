@@ -84,6 +84,13 @@ sqrt(24), 0.01, 0.30)``：
 样本标准差不超过 ``1e-8`` 时这一期不进入状态机（已有持仓顺延，见 :func:`_decision_scores`）。``raw`` / ``cs_demean`` 两条老路径
 的代码与数值不变。
 
+阶段十七-ENG：缩放后死区（``trading.deadband_post_scale``，默认关闭；docs/PHASE17_ENG_FIX_SPEC.md 修复 1）
+----------------------------------------------------------------------------------------------------------
+开关关闭时本模块与阶段十六逐位一致。开启后，状态机给出的同向调仓（``resize``）不再无条件发出：统一在 :func:`map_targets` 的账户级
+缩放之后按「最终目标权重与当前权重之差 > ``rebalance_deadband``」决定发不发——状态机在缩放之前拿未缩放的定仓权重比出的死区，
+经账户级缩放后往往只剩一笔名义不到死区一半的空转成交。被抑制时 ``target`` 状态下目标权重保持上一次的取值、顺延未成交的旧调仓指令
+撤销；开仓 / 反手 / 平仓 / 退池不变。
+
 本模块另有一组**只读**事后诊断（不改任何交易，全部是纯函数）：:func:`position_episodes` 把成交明细切成「持仓段」
 （每段从一次开仓或反手新腿开始，到该合约回到空仓或再次反手为止），:func:`funding_bucket_attribution` 按开仓决策时刻的
 历史资金费负担给持仓段分桶，:func:`filter_counterfactual` 给被过滤拦截的开仓 / 反手新腿算一笔反事实的 24 小时损益。
@@ -137,6 +144,13 @@ EXIT_FLIP = "exit_flip"  # 阶段十六不反手对照（trading.no_reversal 开
 STALE_CLOSE = "stale_close"  # 缺线超过 stale_hours 后按最后有效 close 的强平（Taker 费）
 EXIT_KINDS: tuple[str, ...] = (EXIT, EXIT_FLIP, EXIT_POOL, STALE_CLOSE)  # 成交后数量精确归零的成交动作（:func:`fill_quantities`）
 PHASE16_TRADING_KEYS: tuple[str, ...] = ("no_reversal",)  # 阶段十六新增的 trading 键（默认值 = 关闭 = 阶段十五及以前的原行为）
+PHASE17_TRADING_KEYS: tuple[str, ...] = ("deadband_post_scale",)  # 阶段十七-ENG 新增的 trading 键（默认值 = 关闭 = 阶段十六及以前的原行为）
+DEADBAND_POST_SCALE_RULE = (
+    "同向调仓的死区比较挪到账户级约束（净敞口上限 → 组合波动缩放 → 总名义杠杆上限）之后：最终目标权重与当前权重之差不超过 "
+    "rebalance_deadband 时不发调仓指令（状态机给出的 resize 被抑制时，target 状态下目标权重保持上一次的取值、顺延未成交的旧调仓指令撤销）；"
+    "开仓 / 反手 / 平仓 / 退池不变"
+)
+QTY_TOLERANCE = 1e-12  # position_episodes：成交后数量的绝对值不超过它即视为回到空仓（增量累加会留下浮点残渣）
 PENDING_EXIT, PENDING_STAY = "pending_exit", "pending_stay"  # 只读追踪：顺延未成交的建腿指令被资金费过滤降级 / 撤销
 CRASH_EXIT, CRASH_STAY = "crash_exit", "crash_stay"  # 只读追踪：崩盘防线把反手做多降级 / 拦截新开多
 NO_REVERSAL_RULE = "状态机给出的反手改为只平旧仓（exit_flip），下一次决策按原规则重新判断是否开新仓；其余规则不变"
@@ -199,6 +213,8 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段十七-ENG：缩放后死区（默认关闭 = 原行为；同向调仓的死区比较挪到账户级缩放之后；排在 no_reversal 之前，不破坏旧键的相对位置）----
+    deadband_post_scale: bool = False
     # ---- 阶段十六：不反手对照（默认关闭 = 原行为；纯规则对照开关，只改状态机的两个反手分支；排在阶段十四 / 十三-A / 十一 / 十的键之前：那些键的位置被测试锁定）----
     no_reversal: bool = False
     # ---- 阶段十四-G2：决策线 D1 因果线性校准（默认关闭 = None；排在阶段十三-A 的键之前，阶段十 / 十一的键位置不动）----
@@ -239,6 +255,8 @@ class TradingRules:
             raise ValueError("calibration（D1）只配合 signal_mode: cs_demean 使用：校准作用在截面去均值后的预测分数上（规格书 3.2）")
         if self.no_reversal and not self.phase10:
             raise ValueError("no_reversal（阶段十六不反手对照）只与阶段十交易映射同时使用（对照四组都开启 cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
+        if self.deadband_post_scale and not self.phase10:
+            raise ValueError("deadband_post_scale（阶段十七-ENG 缩放后死区）只与阶段十交易映射同时使用（死区比较挪到账户级缩放之后）")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -279,6 +297,11 @@ class TradingRules:
     def phase16(self) -> bool:
         """阶段十六的不反手对照开启（``no_reversal``）：状态机的反手改为只平旧仓（动作记 ``exit_flip``）。"""
         return self.no_reversal
+
+    @property
+    def phase17(self) -> bool:
+        """阶段十七-ENG 的缩放后死区开启（``deadband_post_scale``）：同向调仓的死区比较挪到账户级缩放之后。"""
+        return self.deadband_post_scale
 
 
 @dataclass(frozen=True)
@@ -892,6 +915,10 @@ def _phase10_decision(
 
     阶段十六的只读决策追踪（``decision_trace`` 给出时每个决策点、每个进入 ``final`` 的合约追加一行 :data:`DECISION_TRACE_SCHEMA`：
     调仓前的盯市权重、送入状态机的分数、状态机的原始动作与目标、资金费过滤的裁决、约束后的目标、最终发出的指令）：只读、不改任何数值。
+
+    阶段十七-ENG 的缩放后死区（``rules.deadband_post_scale``，默认关闭）：状态机给出的 ``resize`` 统一在 :func:`map_targets` 输出 ``final``
+    之后按 ``|最终目标权重 − 当前权重| > rebalance_deadband`` 决定发不发指令，没出死区的不发（追踪里 ``final_kind`` 仍是 ``resize``、
+    ``order`` 为空）；``open`` / ``reverse`` / ``exit`` / ``exit_pool`` / ``exit_flip`` 不变。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
     scores = None if flat else _decision_scores(lookup, current, i, rules, beta=beta)
@@ -954,8 +981,18 @@ def _phase10_decision(
         if kind == STAY and j in pending:  # 尚未成交的开仓指令：当期信号已不支持开仓 → 撤单
             pending.pop(j, None)
         resize = kind in (HOLD, KEPT) and j in book and abs(weight - book[j]) > rules.rebalance_deadband
+        # 阶段十七-ENG（trading.deadband_post_scale，默认关闭）：状态机在账户级缩放之前拿未缩放的定仓权重比出的 resize，缩放后的最终目标
+        # 并没有出当前权重的死区 → 不发这笔空转指令；开关关闭时 suppress 恒为 False，逐位走原代码路径
+        suppress = rules.deadband_post_scale and kind == RESIZE and j in book and abs(weight - book[j]) <= rules.rebalance_deadband
         label = None
-        if kind not in (HOLD, STAY, KEPT) or resize:
+        if suppress:
+            stale = pending.get(j)
+            if stale is not None and stale.kind == RESIZE:  # 顺延未成交的旧调仓指令一并撤销：这一刻的结论是不需要调仓
+                pending.pop(j, None)
+            if rules.weight_state_mode == TARGET:  # 没有发出指令，账面目标权重保持上一次决策留下的取值
+                pos.w_cur = prev_target
+            counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1  # 只在开关打开时出现这个计数键
+        elif kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
             prior = pending.get(j)
             repeated = prior is not None and prior.kind == label and label == EXIT_POOL
@@ -1041,6 +1078,8 @@ def run_backtest(
     crash_rows: list[tuple] = []  # 阶段十三-A 崩盘防线开启时每一条被拦截的开仓 / 反手 / 撤销的做多指令一行
     filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
+    if rules.deadband_post_scale:  # 阶段十七-ENG：被抑制的状态机调仓次数（开关关闭时没有这个键，counts 与阶段十六逐字节相同）
+        counts["n_suppressed_resize"] = 0
     cash = rules.initial_equity if init_state is None else init_state.cash
     current: list[int] = []
     current_set: set[int] = set()
@@ -1593,6 +1632,10 @@ def position_episodes(dense: DensePanel, fills: pl.DataFrame) -> pl.DataFrame:
     各段的损益按账本自己的规则重算：价格损益沿用 :func:`_apply_fill` 的平均成本口径；反手那一笔成交的手续费按「平旧仓名义 /
     建新腿名义」分摊给前后两段；资金费只读 ``[entry_hour, exit_hour)``（建仓当小时付、开盘平仓的小时不付）。期末仍持仓的段
     ``is_open`` 为真、没有离场时刻，``unrealized_end`` = 数量 ×（最后有效收盘价 − 平均成本），与账本的期末浮动同一算式。
+
+    阶段十七-ENG 修复：成交后的数量口径与 :func:`turnover.holding_episodes` 完全一致——明确全平的成交动作（``kind`` 属于
+    :data:`EXIT_KINDS`）之后数量直接归零，其余成交按增量累加后绝对值不超过 :data:`QTY_TOLERANCE` 也归零（``old + (target − old)``
+    不一定恰等于 ``target``，按增量累加会在全平之后留下 1e-17 ~ 1e-13 量级的浮点残渣，把下一段开仓并进上一段）。
     """
     if fills.height == 0:
         return pl.DataFrame(schema=EPISODE_SCHEMA)
@@ -1622,7 +1665,10 @@ def position_episodes(dense: DensePanel, fills: pl.DataFrame) -> pl.DataFrame:
         timeline: list[tuple[int, float]] = []
         for row in part.iter_rows(named=True):
             price, rate = row["price"], row["fee_rate"]
-            old, new = pos.qty, pos.qty + row["qty_delta"]
+            old = pos.qty
+            new = 0.0 if row["kind"] in EXIT_KINDS else pos.qty + row["qty_delta"]  # 全平类成交之后数量精确归零
+            if abs(new) <= QTY_TOLERANCE:
+                new = 0.0
             pnl = _apply_fill(pos, price, new)
             hour = dense.hour_index(row["time"])
             if old == 0.0 and new != 0.0:  # 空仓开仓：新的一段
@@ -1782,6 +1828,7 @@ __all__ = [
     "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE11_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
     "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
     "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
+    "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",
     "decision_hour_of", "decide_target", "demean_scores", "evaluate", "filter_counterfactual", "filter_reconciliation", "fit_gross",
     "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",

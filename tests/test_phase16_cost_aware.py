@@ -95,6 +95,7 @@ def test_phase16_control_config_only_flips_the_one_switch_and_the_seal_stays_dec
 # ======================================================================================
 # 二、只读决策追踪
 # ======================================================================================
+@pytest.mark.slow
 def test_decision_trace_is_read_only_and_its_constraint_flags_are_exact(smoke: SimpleNamespace):
     plain = bt.run_backtest(smoke.dense, smoke.pools, smoke.preds, smoke.rules, smoke.cost, start=smoke.original.start, end=smoke.original.end)
     assert plain.decision_trace is None and plain.fills.equals(smoke.original.fills) and plain.ledger.equals(smoke.original.ledger)
@@ -157,6 +158,7 @@ def test_fill_quantities_reset_exactly_after_exits_and_refuse_inconsistent_ledge
         bt.fill_quantities(_fills([("open", 10.0, 0.1), ("exit", 10.0, 0.05)]))
 
 
+@pytest.mark.slow
 def test_split_legs_split_a_reversal_into_two_legs_and_keep_the_identities(smoke: SimpleNamespace):
     fills = smoke.original.fills
     legs = tv.split_legs(fills)
@@ -175,6 +177,7 @@ def test_split_legs_split_a_reversal_into_two_legs_and_keep_the_identities(smoke
     assert tv.split_legs(_fills([])).height == 0
 
 
+@pytest.mark.slow
 def test_holding_episodes_sum_to_the_ledger_and_cut_exactly(smoke: SimpleNamespace):
     for result in (smoke.original, smoke.control):
         episodes = tv.holding_episodes(smoke.dense, result.fills)
@@ -221,6 +224,7 @@ def test_classify_legs_follows_the_registered_label_tree():
     ]
 
 
+@pytest.mark.slow
 def test_attach_decisions_and_aggregate_are_consistent_on_the_smoke_ledger(smoke: SimpleNamespace):
     legs = tv.classify_legs(tv.attach_decisions(tv.split_legs(smoke.original.fills), smoke.original.decision_trace, smoke.dense), deadband=D)
     block = tv.aggregate(legs, smoke.original.fills, deadband=D)
@@ -238,6 +242,7 @@ def test_attach_decisions_and_aggregate_are_consistent_on_the_smoke_ledger(smoke
 # ======================================================================================
 # 四、不反手对照
 # ======================================================================================
+@pytest.mark.slow
 def test_no_reversal_control_closes_first_and_rejudges_at_the_next_decision(smoke: SimpleNamespace):
     original, control = smoke.original, smoke.control
     flips = control.fills.filter(pl.col("kind") == bt.EXIT_FLIP)
@@ -331,6 +336,7 @@ def _assert_turnover_rebuild_matches(root: Path) -> None:
     assert landed == rebuilt and (root / tv.OUT_DIR / f"{cp.TURNOVER_REPORT}.md").read_text(encoding="utf-8") == cp.render_turnover_markdown(rebuilt)
 
 
+@pytest.mark.slow
 def test_turnover_diagnosis_and_report_run_on_the_fabricated_tree(fabricated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from scripts import compare_phase16 as cli
     from scripts import diagnose_phase16_turnover as dg
@@ -392,6 +398,7 @@ def test_turnover_verdict_branches() -> None:
         cp.TURNOVER_RUNS = saved
 
 
+@pytest.mark.slow
 def test_turnover_inputs_refuse_missing_or_inconsistent_files(fabricated: Path) -> None:
     from scripts import compare_phase16 as cli
 

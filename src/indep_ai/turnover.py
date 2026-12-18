@@ -55,6 +55,7 @@ T_RESIZE_STATE = "同向调仓 · 状态机：定仓权重变化"
 T_RESIZE_DRIFT = "同向调仓 · 状态机：盯市漂移"
 T_RESIZE_BOTH = "同向调仓 · 状态机：定仓权重变化 + 盯市漂移（多因素）"
 T_RESIZE_OTHER = "同向调仓 · 状态机：与缩放后的仓位比较出了死区（账户级缩放随即抵消）"
+T_RESIZE_RESCALE = "同向调仓 · 状态机：与缩放后的仓位比较出了死区（两次决策之间账户级缩放变了）"
 T_RESIZE_DRIFT_ONLY = "同向调仓 · 盯市漂移（状态机未要求）"
 T_RESIZE_ACCOUNT = "同向调仓 · 账户级约束（{causes}）"
 T_RESIZE_MULTI = "同向调仓 · 账户级约束（{causes}）+ 盯市漂移（多因素）"
@@ -290,7 +291,14 @@ def attach_decisions(legs: pl.DataFrame, trace: pl.DataFrame, dense: DensePanel)
     )
 
 
-def _resize_label(row: Mapping[str, Any], *, deadband: float) -> tuple[str, list[str], float | None, float | None, float | None]:
+def _cancelled_by_scaling(row: Mapping[str, Any], deadband: float) -> bool:
+    """严格口径的「被账户级缩放抵消」：状态机要求调仓，但缩放后的最终目标权重与当前权重之差不超过死区（阶段十七-ENG 的开关
+    ``trading.deadband_post_scale`` 抑制的正是这一类）。追踪里缺这两个字段时不算。"""
+    final, book = row["final_weight"], row["book_weight"]
+    return final is not None and book is not None and abs(float(final) - float(book)) <= deadband
+
+
+def _resize_label(row: Mapping[str, Any], *, deadband: float, cancelled_by_scaling: bool = False) -> tuple[str, list[str], float | None, float | None, float | None]:
     """一笔同向调仓的 ``(标签, 起作用的账户级约束, 定仓权重变化, 盯市漂移, 状态机调仓差)``。
 
     * ``account``：追踪里逐合约的精确标记（这个合约的目标权重被净敞口上限 / 组合波动缩放 / 总杠杆上限改写）；
@@ -299,7 +307,11 @@ def _resize_label(row: Mapping[str, Any], *, deadband: float) -> tuple[str, list
     * ``gap``：定仓权重 − 盯市权重（状态机的调仓条件 ``|gap| > 死区``）。
     状态机要求调仓（``raw_kind == resize``）时按 ``wbase_change`` / ``drift`` 是否超过死区分成定仓权重变化 / 盯市漂移 / 两者（多因素）/
     其余（:data:`T_RESIZE_OTHER`：差距来自上一次决策的账户级缩放——状态机拿流水线之前的定仓权重去比缩放后的仓位，账户级约束随即把
-    新目标缩回去，只剩一笔很小的成交）；状态机没要求（``hold`` / ``kept``）时，成交只可能来自账户级缩放或盯市漂移出死区。"""
+    新目标缩回去，只剩一笔很小的成交）；状态机没要求（``hold`` / ``kept``）时，成交只可能来自账户级缩放或盯市漂移出死区。
+
+    ``cancelled_by_scaling``（默认关闭，阶段十七-ENG）：``T_RESIZE_OTHER`` 只给严格口径里「缩放后的最终目标与当前权重之差 ≤ 死区」的成交；
+    原启发式会并入、但缩放后确实出了死区的那一部分改记 :data:`T_RESIZE_RESCALE`（归账户级约束组）。关闭时逐标签与阶段十六已入库的
+    归因报告相同。"""
     causes = [name for name, flag in ACCOUNT_CAUSES if row[flag]]
     sw, pt, wb, pwb = row["state_weight"], row["prev_target"], row["w_base"], row["prev_w_base"]
     drift = None if sw is None or pt is None else sw - pt
@@ -310,14 +322,16 @@ def _resize_label(row: Mapping[str, Any], *, deadband: float) -> tuple[str, list
         return value is not None and abs(value) > deadband
 
     if row["raw_kind"] == bt.RESIZE:
-        if big(change) and big(drift):
+        if cancelled_by_scaling and _cancelled_by_scaling(row, deadband):
+            label = T_RESIZE_OTHER
+        elif big(change) and big(drift):
             label = T_RESIZE_BOTH
         elif big(change):
             label = T_RESIZE_STATE
         elif big(drift):
             label = T_RESIZE_DRIFT
         else:
-            label = T_RESIZE_OTHER
+            label = T_RESIZE_RESCALE if cancelled_by_scaling else T_RESIZE_OTHER
     elif causes and big(drift):
         label = T_RESIZE_MULTI.format(causes=" + ".join(causes))
     elif causes:
@@ -329,9 +343,10 @@ def _resize_label(row: Mapping[str, Any], *, deadband: float) -> tuple[str, list
     return label, causes, change, drift, gap
 
 
-def classify_legs(legs: pl.DataFrame, *, deadband: float) -> pl.DataFrame:
+def classify_legs(legs: pl.DataFrame, *, deadband: float, cancelled_by_scaling: bool = False) -> pl.DataFrame:
     """触发归因（事前登记的标签）：给每一腿一个 ``trigger``；同向调仓另给 ``account_causes``（起作用的账户级约束）、``wbase_change``、
-    ``drift``、``state_gap``（见 :func:`_resize_label`）；其余动作只按成交动作与追踪字段（资金费过滤 / 崩盘防线的降级）定标签。"""
+    ``drift``、``state_gap``（见 :func:`_resize_label`）；其余动作只按成交动作与追踪字段（资金费过滤 / 崩盘防线的降级）定标签。
+    ``cancelled_by_scaling`` 默认关闭（阶段十六的原口径）；打开时「被账户级缩放抵消」按严格口径判定。"""
     trigger, causes, change, drift, gap = [], [], [], [], []
     for row in legs.iter_rows(named=True):
         kind, leg = row["kind"], row["leg"]
@@ -351,7 +366,7 @@ def classify_legs(legs: pl.DataFrame, *, deadband: float) -> pl.DataFrame:
         elif kind == bt.STALE_CLOSE:
             label, why, a, b, c = T_STALE, [], None, None, None
         elif kind == bt.RESIZE and row["decision_hour"] is not None:
-            label, why, a, b, c = _resize_label(row, deadband=deadband)
+            label, why, a, b, c = _resize_label(row, deadband=deadband, cancelled_by_scaling=cancelled_by_scaling)
         elif kind == bt.RESIZE:
             label, why, a, b, c = T_RESIZE_UNKNOWN, [], None, None, None
         else:
@@ -573,10 +588,11 @@ def compare_control(dense: DensePanel, original: bt.BacktestResult, control: bt.
     }
 
 
-def attribute_run(root: Path, run_id: str, *, dense: DensePanel, out_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, bt.BacktestResult]]:
-    """一场运行三个集成组的换手归因：读配置快照与入库汇总 → 组级预测带追踪重放 → 对账 → 拆腿 → 挂决策 → 归因。
-    任何一组对账不过直接报错（不看绩效、不下结论）。``out_dir`` 给出时把逐腿明细（含追踪字段）写成 ``legs_<组>.parquet``（本地明细，
-    不入库）。返回 ``(归因汇总, {组: 带追踪的重放结果})``，重放结果留给不反手对照的配对统计。"""
+def replay_legs(root: Path, run_id: str, *, dense: DensePanel) -> dict[str, Any]:
+    """一场运行三个集成组的带追踪重放与逐腿明细：读配置快照与入库汇总 → 组级预测带追踪重放 → 对账 → 拆腿挂决策（未分类）。
+    任何一组对账不过直接报错（不看绩效、不下结论）。返回 ``{"legs": 逐组逐腿明细, "results": 逐组带追踪的重放结果, "params", "summary",
+    "reconciliation": 逐组对账结果}``；:func:`attribute_run` 在其上做触发归因，阶段十七-ENG 的验证报告在同一份明细上另做精确分类
+    （不重复重放）。"""
     import json
 
     import yaml
@@ -591,8 +607,9 @@ def attribute_run(root: Path, run_id: str, *, dense: DensePanel, out_dir: Path |
     folds = ai.build_folds(params.folds)
     pools = monthly_pools(dense, params.folds.fit_start, params.folds.oos_end, params.universe).pools
     base = params.cost.base_tag
-    out: dict[str, Any] = {"run_id": run_id, "model": summary["model"]["kind"], "config_line": params.config_line(), "groups": {}}
+    legs: dict[str, pl.DataFrame] = {}
     results: dict[str, bt.BacktestResult] = {}
+    checks: dict[str, dict[str, Any]] = {}
     for rep in params.repetitions:
         preds = load_group_predictions(local / f"predictions_{rep}.parquet", dense)
         result = traced_replay(dense, pools, preds, params.rules, params.cost.levels[base], start=folds[0].test_start, end=folds[-1].test_end)
@@ -602,18 +619,32 @@ def attribute_run(root: Path, run_id: str, *, dense: DensePanel, out_dir: Path |
         if not reconciliation["passed"]:
             failed = [name for name, item in reconciliation["checks"].items() if not item["ok"]]
             raise ValueError(f"{run_id} 的集成组 {rep} 重放与入库汇总对不上（{failed}），不做归因")
-        legs = classify_legs(attach_decisions(split_legs(result.fills), result.decision_trace, dense), deadband=params.rules.rebalance_deadband)
+        legs[rep] = attach_decisions(split_legs(result.fills), result.decision_trace, dense)
+        checks[rep] = reconciliation
+    return {"legs": legs, "results": results, "params": params, "summary": summary, "reconciliation": checks}
+
+
+def attribute_run(root: Path, run_id: str, *, dense: DensePanel, out_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, bt.BacktestResult]]:
+    """一场运行三个集成组的换手归因：:func:`replay_legs` 之后按阶段十六的原口径给每一腿定触发原因并汇总。
+    ``out_dir`` 给出时把逐腿明细（含追踪字段）写成 ``legs_<组>.parquet``（本地明细，不入库）。返回 ``(归因汇总, {组: 带追踪的重放结果})``，
+    重放结果留给不反手对照的配对统计。"""
+    replayed = replay_legs(root, run_id, dense=dense)
+    params, summary = replayed["params"], replayed["summary"]
+    out: dict[str, Any] = {"run_id": run_id, "model": summary["model"]["kind"], "config_line": params.config_line(), "groups": {}}
+    for rep in params.repetitions:
+        legs = classify_legs(replayed["legs"][rep], deadband=params.rules.rebalance_deadband)
         if out_dir is not None:
             out_dir.mkdir(parents=True, exist_ok=True)
             legs.write_parquet(out_dir / f"legs_{rep}.parquet")
-        out["groups"][rep] = {"reconciliation": reconciliation, **aggregate(legs, result.fills, deadband=params.rules.rebalance_deadband)}
-    return out, results
+        out["groups"][rep] = {"reconciliation": replayed["reconciliation"][rep], **aggregate(legs, replayed["results"][rep].fills, deadband=params.rules.rebalance_deadband)}
+    return out, replayed["results"]
 
 
 __all__ = [
     "ACCOUNT_CAUSES", "ACTIVE_LABELS", "AI_REPORTS", "CONTROL_NAME", "DECISION_COLUMNS", "DETAIL_NAME", "EPISODE_SCHEMA", "FORCED_LABELS", "G_ACCOUNT", "G_ACTIVE",
     "G_FORCED", "G_MULTI", "G_UNKNOWN", "LEG_SCHEMA", "MULTI_LABELS", "OUT_DIR", "REOPEN_HOURS", "T_EXIT", "T_EXIT_FILTER", "T_EXIT_FLIP", "T_EXIT_POOL", "T_OPEN",
-    "T_REVERSE_CLOSE", "T_REVERSE_OPEN", "T_RESIZE_ACCOUNT", "T_RESIZE_BOTH", "T_RESIZE_DRIFT", "T_RESIZE_DRIFT_ONLY", "T_RESIZE_OTHER", "T_RESIZE_STATE",
+    "T_REVERSE_CLOSE", "T_REVERSE_OPEN", "T_RESIZE_ACCOUNT", "T_RESIZE_BOTH", "T_RESIZE_DRIFT", "T_RESIZE_DRIFT_ONLY", "T_RESIZE_OTHER", "T_RESIZE_RESCALE", "T_RESIZE_STATE",
     "T_RESIZE_MULTI", "T_RESIZE_UNKNOWN", "T_STALE", "T_UNMATCHED", "UNKNOWN_LABELS", "aggregate", "attach_decisions", "attribute_run", "classify_legs",
-    "compare_control", "group_of", "holding_episodes", "is_multi", "load_dense", "load_group_predictions", "read_local_details", "reconcile", "split_legs", "traced_replay",
+    "compare_control", "group_of", "holding_episodes", "is_multi", "load_dense", "load_group_predictions", "read_local_details", "reconcile", "replay_legs", "split_legs",
+    "traced_replay",
 ]

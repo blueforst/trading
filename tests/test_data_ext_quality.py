@@ -196,6 +196,7 @@ def fake_rest(history: dict[str, list[int]], errors: dict[str, int] | None = Non
     return fetch, state
 
 
+@pytest.mark.slow
 def test_backfill_fills_archive_holes_and_the_reader_can_include_them(tmp_path: Path):
     cfg = make_cfg(tmp_path)
     world(cfg, {("DDDUSDT", "2020-01"): klines_zip("DDDUSDT", [0, 1, 2, 6, 7, 8])})  # DDD 缺 3 ~ 5 小时，但 REST 已不认它
@@ -224,6 +225,7 @@ def test_backfill_fills_archive_holes_and_the_reader_can_include_them(tmp_path: 
     assert backfill_dataset(cfg, client_for(fetch), "um_klines_1h", log=quiet, force=True).n_rows_backfilled == 2 and state.calls == 9
 
 
+@pytest.mark.slow
 def test_backfill_never_duplicates_a_bar_the_archive_now_holds(tmp_path: Path):
     """缺口表相对分区已经过期（归档里后来补上了 6 点）时：与归档同一根的回补行以归档为准丢弃，读取入口不出重复行。"""
     cfg = make_cfg(tmp_path)
@@ -407,6 +409,7 @@ AUDIT = {
 }
 
 
+@pytest.mark.slow
 def test_run_quality_and_build_reports_end_to_end(tmp_path: Path, monkeypatch, capsys):
     # 落盘根目录就叫 data_ext/：用法文档里的 DataExtReader("data_ext") 要能在 tmp_path 下原样执行
     cfg = make_cfg(tmp_path / "data_ext", core_start=date(2020, 1, 1))  # 对齐与交叉核对的窗口从核心窗起点算：测试数据在 2020 年
@@ -483,6 +486,7 @@ def test_run_quality_and_build_reports_end_to_end(tmp_path: Path, monkeypatch, c
     assert namespace["changes"].height == 0 and namespace["with_backfill"].height == 0 and namespace["lifecycle"].height == 5
 
 
+@pytest.mark.slow
 def test_coverage_marks_unfinished_downloads_honestly(tmp_path: Path):
     cfg = make_cfg(tmp_path)
     full_world(cfg)
@@ -629,6 +633,7 @@ def test_metrics_raw_provenance_only_counts_the_contracts_the_main_repo_download
     assert "**1 个是下架之后的占位快照**（每天只有 1 ~ 3 行、持仓量为 0 的日度文件）；一天里不止 3 行、真有数据的是 1 个" in details
 
 
+@pytest.mark.slow
 def test_coverage_reports_rewritten_archives_and_late_modifications(tmp_path: Path):
     cfg = make_cfg(tmp_path)
     full_world(cfg)  # collect_coverage 会读全部数据集的清单

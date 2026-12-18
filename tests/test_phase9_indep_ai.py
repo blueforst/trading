@@ -56,6 +56,7 @@ from src.indep_ai import report as rp
 from src.indep_ai import universe as un
 from test_phase4_meta_ai import imported_modules, src_roots
 from test_phase5_carry import assert_tables_well_formed
+from landed_paths import normalize_text
 
 HOUR = dt.timedelta(hours=1)
 T0 = dt.datetime(2024, 3, 1, tzinfo=UTC)  # 月初、周五
@@ -74,7 +75,7 @@ OTHER_BRANCH_TOKENS = ("src/cta", "src/carry", "src/oi_rev", "src/meta_ai", "src
 PORTFOLIO_TOKENS = ("src/portfolio", "src.portfolio", "reports/portfolio", "outputs/")
 COMPARISON_MODULE = "compare_p9.py"
 ENTRY_SCRIPTS = ("compare_phase9.py", "run_phase9_indep_ai.py", "run_phase9_sample_inventory.py")
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p9.py", "cost_aware.py", "dataset.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "pipeline.py", "report.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p9.py", "cost_aware.py", "dataset.py", "eval_common.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "pipeline.py", "report.py", "turnover.py", "universe.py"}
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 AI_CONFIGS = ("p9_ai_b1_ridge.yaml", "p9_ai_b2_lgbm.yaml", "p9_ai_b3_catboost.yaml", "p9_ai_n1_tcn30k.yaml", "p9_ai_n2_tcn100k.yaml",
               "p9_ai_n3_tcn300k.yaml")
@@ -164,6 +165,7 @@ def nan_equal(left: np.ndarray, right: np.ndarray) -> bool:
 # 1. 五分支 AST 隔离（双向）
 # ======================================================================================
 @pytest.mark.parametrize("branch, allowed", sorted(FIVE_BRANCH_RULES.items()))
+@pytest.mark.slow
 def test_six_packages_only_depend_on_the_shared_base_and_their_allowed_branches(branch: str, allowed: set[str]):
     files = sorted((REPO_ROOT / "src" / branch).rglob("*.py"))
     assert files
@@ -176,6 +178,7 @@ def test_phase9_entry_scripts_touch_only_the_shared_base_and_indep_ai(script: st
     assert src_roots(imported_modules(REPO_ROOT / "scripts" / script)) <= SHARED | {"src.indep_ai"}
 
 
+@pytest.mark.slow
 def test_indep_ai_names_no_other_branch_path_except_in_the_comparison_module():
     folder = REPO_ROOT / "src" / "indep_ai"
     assert {path.name for path in folder.glob("*.py")} == INDEP_MODULES  # 任务书一.2 列出的九个模块，一个不多一个不少
@@ -197,6 +200,7 @@ def test_no_other_branch_or_shared_base_file_mentions_indep_ai():
         assert "indep_ai" not in path.read_text(encoding="utf-8"), f"{path} 提到了第 5 分支"
 
 
+@pytest.mark.slow
 def test_importing_indep_ai_loads_neither_another_branch_nor_a_heavy_dependency():
     modules = ", ".join(f"src.indep_ai.{name[:-3]}" for name in sorted(INDEP_MODULES) if name != "__init__.py")
     banned = ("src.cta", "src.carry", "src.oi_rev", "src.meta_ai", "src.portfolio", "torch", "catboost", "lightgbm", "sklearn")
@@ -332,6 +336,7 @@ def test_formal_calendar_is_twelve_purged_folds_tiling_the_research_window():
     assert folds[0].fit_start < folds[0].fit_end
 
 
+@pytest.mark.slow
 def test_folds_tile_the_window_and_keep_purged_boundaries(world):
     folds, table, codes, dense = world.folds, world.table, world.codes, world.dense
     assert folds[0].test_start == OOS_START and folds[-1].test_end == OOS_END
@@ -351,6 +356,7 @@ def test_folds_tile_the_window_and_keep_purged_boundaries(world):
             assert np.unique(column[table.hour_idx == hour]).size == 1, (k, hour)
 
 
+@pytest.mark.slow
 def test_sample_inventory_funnel_closes_exactly(world):
     table, codes = world.table, world.codes
     inventory = ds.sample_inventory(table, world.universe, world.folds, ds.WindowParams(), 20)
@@ -375,6 +381,7 @@ def test_sample_inventory_funnel_closes_exactly(world):
 
 
 @pytest.mark.parametrize("cutoff", CUTOFFS)
+@pytest.mark.slow
 def test_tampering_everything_after_a_cutoff_leaves_the_past_bit_identical(world, cutoff: dt.datetime):
     torch = pytest.importorskip("torch")
     tampered = build_world(tamper(make_synthetic_panel(**ai.SMOKE_PANEL), cutoff))
@@ -424,6 +431,7 @@ def test_tampering_everything_after_a_cutoff_leaves_the_past_bit_identical(world
     assert not nan_equal(table.y[later], tampered.table.y[later]) and not np.array_equal(head, head2)
 
 
+@pytest.mark.slow
 def test_fold_standardization_statistics_come_only_from_the_fit_split(world):
     table, codes, params = world.table, world.codes, ds.WindowParams()
     for k in range(len(world.folds)):
@@ -516,6 +524,7 @@ def naive_sample(lookup: dict, symbol: str, i: int) -> tuple[bool, np.ndarray | 
     return True, seq, f, vols[72] * math.sqrt(24), y, n
 
 
+@pytest.mark.slow
 def test_features_and_labels_match_a_naive_slot_by_slot_reference(world):
     panel, table = world.panel, world.table
     names = ("open", "high", "low", "close", "quote_volume", "taker_buy_quote_volume", "funding_rate")
@@ -606,6 +615,7 @@ def test_tcn_features_depend_on_exactly_the_last_125_hours():
             assert torch.equal(model.features(tampered)[:, :, : cut + 1], full[:, :, : cut + 1])
 
 
+@pytest.mark.slow
 def test_tcn_training_is_reproducible_and_reports_its_curve():
     pytest.importorskip("torch")
     rng = np.random.default_rng(0)
@@ -632,6 +642,7 @@ def test_tcn_training_is_reproducible_and_reports_its_curve():
     assert mt.huber_loss(np.array([0.01, 0.02]), np.zeros(2), 0.05) == pytest.approx(0.5 * (0.01**2 + 0.02**2) / 2)
 
 
+@pytest.mark.slow
 def test_table_models_fit_on_the_fit_split_and_predict_a_finite_test_vector(world):
     pytest.importorskip("sklearn")
     pytest.importorskip("lightgbm")
@@ -883,6 +894,7 @@ def smoke(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     return SimpleNamespace(summary=summary, root=root)
 
 
+@pytest.mark.slow
 def test_smoke_writes_only_outputs_with_closed_ledgers(smoke: SimpleNamespace):
     summary, root = smoke.summary, smoke.root
     assert summary["smoke"] is True and summary["run_id"] == "smoke_ridge" and summary["seeds"] == [42, 1024, 2026]
@@ -907,6 +919,7 @@ def test_smoke_writes_only_outputs_with_closed_ledgers(smoke: SimpleNamespace):
 
 
 @pytest.mark.parametrize("name", AI_CONFIGS[1:])
+@pytest.mark.slow
 def test_the_other_five_models_smoke_run_end_to_end(name: str, tmp_path: Path):
     pytest.importorskip(HEAVY[load_config(AI_DIR / name)["model"]["kind"]])
     kind = load_config(AI_DIR / name)["model"]["kind"]
@@ -922,6 +935,7 @@ def test_the_other_five_models_smoke_run_end_to_end(name: str, tmp_path: Path):
         assert len(run["training"]["folds"]) == 2 and (run["training"]["folds"][0]["best_epoch"] is None) == (kind == "ridge")
 
 
+@pytest.mark.slow
 def test_formal_summary_header_names_the_research_window_right_after_the_window_line(smoke: SimpleNamespace):
     formal = ai.load_params(load_config(AI_DIR / AI_CONFIGS[0]))
     assert "窗口性质" not in rp.summary_markdown(smoke.summary)  # 合成行情的冒烟：不标
@@ -943,6 +957,7 @@ def _section(summary: dict[str, Any], prefix: str) -> rp.Section:
     return next(section for section in rp.summary_sections(summary) if section.title.startswith(prefix))
 
 
+@pytest.mark.slow
 def test_report_captions_separate_the_median_seed_column_from_the_cross_seed_median(smoke: SimpleNamespace):
     """第 2 列是中位种子自己的取值，第 3 列是 3 个种子各自指标的中位数 [min, max]；旧标题「中位种子 [min, max]」会把第 3 列读成中位种子的区间。"""
     summary, runs = smoke.summary, smoke.summary["runs"]
@@ -981,6 +996,7 @@ def test_report_captions_separate_the_median_seed_column_from_the_cross_seed_med
     assert "样本数 = 标签与预测都有效的测试币种窗口数" in _section(summary, "逐折诊断（").note
 
 
+@pytest.mark.slow
 def test_sample_inventory_smoke_writes_only_outputs_and_the_formal_header_is_noted(tmp_path: Path):
     result = ai.run_sample_inventory(redirected(AI_CONFIGS[0], tmp_path), smoke=True, console=quiet())
     assert result["summary"]["smoke"] is True and result["summary"]["run_id"] == ai.INVENTORY_RUN_ID == "phase9_sample_inventory"
@@ -1120,6 +1136,7 @@ def landed(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.mark.slow
 def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_path: Path):
     reports = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")
     data = reports["rule"]["data"]
@@ -1159,6 +1176,7 @@ def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_p
     assert "只在一侧写明的键" in markdown and "`cta.sizing.vol_target_ann`：0.18 → 0.1" in markdown
 
 
+@pytest.mark.slow
 def test_ai_comparison_bootstraps_correlates_and_rules_as_registered(landed: Path):
     reports = cp.build_comparison(landed)
     data, markdown = reports["ai"]["data"], reports["ai"]["markdown"]
@@ -1268,6 +1286,7 @@ def test_expansion_and_capacity_verdicts_need_every_clause(landed: Path):
     assert expansion["pairs"]["B2"]["base_gain"] == pytest.approx(-0.10) and expansion["passed"] is False
 
 
+@pytest.mark.slow
 def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="缺少实验汇总"):
         cp.build_comparison(tmp_path / "empty")
@@ -1307,6 +1326,7 @@ def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, t
     assert_tables_well_formed(reports["ai"]["markdown"])
 
 
+@pytest.mark.slow
 def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
     """对比表每格是 3 个种子的中位数 [min, max]：不得再写成会与中位种子混淆的「中位种子 [min, max]」。"""
     markdown = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")["ai"]["markdown"]
@@ -1315,6 +1335,7 @@ def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
     assert "- 口径：每格是 3 个固定种子 [42, 1024, 2026] 的中位数 [min, max]" in markdown
 
 
+@pytest.mark.slow
 def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only(landed: Path):
     """净损益不为正的种子没有占比：全部种子都不为正时整格记 -，只有 1 个种子为正时区间是一个点；表里写明参与计算的种子数。"""
     for run_id, nets in (("p9_ai_n1_tcn30k", (-0.5, 0.2, -0.3)), ("p9_ai_n2_tcn100k", (-0.5, -0.2, -0.3))):  # N1 只有种子 1024 为正；N2 全不为正
@@ -1342,6 +1363,7 @@ def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only
     assert rows["`N2`"][:3] == ["0 / 3", "-", "-"] and rows["`B3`"][:3] == ["3 / 3", "20.00% [20.00%, 20.00%]", "50.00% [50.00%, 50.00%]"]
 
 
+@pytest.mark.slow
 def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Path):
     """空仓的区间记「空仓」（不报复利收益与为正的天数占比）；T3 亏损日不连续，只报平均日收益与为正的天数占比。"""
     path = landed / cp.AI_DIR / "p9_ai_b2_lgbm" / "summary.json"
@@ -1367,6 +1389,7 @@ def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Pa
     assert "这些日子不连续，不计算复利收益" in "\n".join(lost) and "区间复利收益 = Π(1 + 日收益) − 1" in "\n".join(month)
 
 
+@pytest.mark.slow
 def test_compare_cli_writes_both_reports_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     for folder in (cp.RULE_OUT_DIR, cp.AI_OUT_DIR):
@@ -1376,6 +1399,7 @@ def test_compare_cli_writes_both_reports_and_prints_the_verdicts(landed: Path, c
         compare_cli(["--root", str(landed), "--gate-1", "maybe"])
 
 
+@pytest.mark.slow
 def test_runner_and_inventory_clis_smoke_without_writing_anything(capsys):
     before = sorted(path.name for path in (REPO_ROOT / "outputs").glob("smoke_*")) + sorted(path.name for path in (REPO_ROOT / "reports").glob("*"))
     assert inventory_cli(["--smoke-test", "--no-save"]) == 0
@@ -1407,14 +1431,15 @@ def phase9_comparison_ready() -> bool:
 @pytest.mark.skipif(not phase9_ai_ready(), reason="阶段九的六组 AI 模型尚未运行")
 @pytest.mark.parametrize("run_id", PHASE9_AI_RUNS)
 def test_phase9_ai_summaries_regenerate_byte_for_byte(run_id: str):
-    """六组模型入库的 summary.md 与 config_snapshot.yaml，用当前代码 + 已入库的 summary.json / 锁定配置重新生成后逐字节相同。"""
+    """六组模型入库的 summary.md 与 config_snapshot.yaml，用当前代码 + 已入库的 summary.json / 锁定配置重新生成后逐字节相同
+    （快照里的检出目录归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。"""
     committed = REPO_ROOT / cp.AI_DIR / run_id
     summary = json.loads((committed / "summary.json").read_text(encoding="utf-8"))
     assert summary["run_id"] == run_id and summary["smoke"] is False
     assert "历史研究对照窗" in "\n".join((committed / "summary.md").read_text(encoding="utf-8").splitlines()[:10])
     config = load_config(AI_DIR / f"{run_id}.yaml")
     assert (committed / "summary.md").read_text(encoding="utf-8") == rp.summary_markdown(summary)
-    assert (committed / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+    assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((committed / "config_snapshot.yaml").read_text(encoding="utf-8"))
 
 
 @pytest.mark.skipif(not (REPO_ROOT / cp.AI_DIR / ai.INVENTORY_RUN_ID / "sample_inventory.json").exists(), reason="阶段九的样本盘点尚未运行")
@@ -1425,11 +1450,12 @@ def test_phase9_sample_inventory_regenerates_byte_for_byte():
     params = ai.load_params(config)
     markdown = (folder / "sample_inventory.md").read_text(encoding="utf-8")
     assert markdown == rp.inventory_markdown(payload["inventory"], summary=payload["summary"], folds=ds.build_folds(params.folds), top_n=params.universe.top_n)
-    assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, params)
+    assert ai.snapshot(config, params) == normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
     assert "历史研究对照窗" in "\n".join(markdown.splitlines()[:10])
 
 
 @pytest.mark.skipif(not phase9_comparison_ready(), reason="阶段九的两张对比报告尚未生成，或本地没有各场纯规则实验的逐日净值")
+@pytest.mark.slow
 def test_committed_phase9_comparisons_match_what_the_current_code_generates():
     for part, folder in (("rule", cp.RULE_OUT_DIR), ("ai", cp.AI_OUT_DIR)):
         saved = json.loads((REPO_ROOT / folder / "comparison.json").read_text(encoding="utf-8"))

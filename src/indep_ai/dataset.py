@@ -62,6 +62,7 @@ from __future__ import annotations
 import calendar
 import dataclasses
 import math
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -947,7 +948,10 @@ class TableScaler:
         x = tab[rows]
         if x.shape[0] == 0:
             raise ValueError("拟合段为空，无法估计预处理统计量")
-        with np.errstate(all="ignore"):
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            # 阶段十七-ENG（补充 3）：整列缺失是已登记的情形（zero_unestimatable 时由 all_nan 标注并有调用方单列告警），
+            # 不把 np.nanmedian 的 All-NaN RuntimeWarning 抛给上层
+            warnings.simplefilter("ignore", RuntimeWarning)
             median = np.nan_to_num(np.nanmedian(x, axis=0), nan=0.0)  # 整列都缺失时中位数记 0
             filled = np.where(np.isnan(x), median, x)
             std = filled.std(axis=0)

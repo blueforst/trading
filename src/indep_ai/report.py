@@ -17,7 +17,7 @@ import numpy as np
 from rich.console import Console
 from rich.table import Table
 
-from ..config import UTC
+from ..config import UTC, repo_path_text
 from .dataset import AUX_GROUPS, AUX_GROUP_LABELS, AUX_GROUP_NAMES  # 阶段十三-A2 的扩展特征维度组（只取组名与维数用于报告，不含计算）
 from .grid_5m import VALUE_COLUMNS, WINDOW_HOURS, WINDOW_SLOTS  # 阶段十五-B：5 分钟网格的通道名与窗口槽数（只用于覆盖率报告的排版）
 
@@ -127,7 +127,8 @@ def jsonable(obj: Any) -> Any:
 
 
 def yamlable(obj: Any) -> Any:
-    """汇总字典 / 参数 → 可直接 ``yaml.safe_dump`` 的结构：路径记字符串，集合排序，NaN / Inf 记 null。"""
+    """汇总字典 / 参数 → 可直接 ``yaml.safe_dump`` 的结构：路径记字符串（仓内路径记 POSIX 相对路径，阶段十七-ENG 起），集合排序，
+    NaN / Inf 记 null。"""
     if isinstance(obj, dict):
         return {str(k): yamlable(v) for k, v in obj.items()}
     if isinstance(obj, (frozenset, set)):
@@ -137,7 +138,7 @@ def yamlable(obj: Any) -> Any:
     if isinstance(obj, np.generic):
         return yamlable(obj.item())
     if isinstance(obj, Path):
-        return str(obj)
+        return repo_path_text(obj)
     if hasattr(obj, "isoformat"):
         return obj.isoformat()
     if isinstance(obj, float):
@@ -803,10 +804,21 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
             "样本外诊断与逐小时交易账本仍用未截断的真实价格与真实资金费率"
         )
     if reused := summary.get("reused_predictions_from"):
+        checked = f"复用前已核对 {' / '.join(reused['config_sections'])} 六段配置逐键一致，"
+        if reused.get("granularity") == "ensemble_group":  # 阶段十四-G2 起的组级复用：源运行只落盘了每个集成组的等权平均预测，没有逐种子文件
+            n_groups = int((summary.get("ensemble") or {}).get("n_groups") or 0)
+            rows = int(reused.get("n_predictions_per_group") or reused["n_predictions_per_seed"])
+            unit = f"{n_groups} 个集成组级预测文件各 {rows:,} 行完整" if n_groups else f"集成组级预测文件各 {rows:,} 行完整"
+            copied = "逐成员逐折训练诊断照抄源运行"
+        else:
+            unit = f"每个种子 {reused['n_predictions_per_seed']:,} 行预测完整"
+            copied = "逐折训练诊断照抄源运行"
         extra.append(
-            f"- 样本外预测：复用 `{reused['dir']}`（run_id `{reused['run_id']}`）的预测文件，本场没有重新训练；"
-            f"复用前已核对 {' / '.join(reused['config_sections'])} 六段配置逐键一致，且每个种子 "
-            f"{reused['n_predictions_per_seed']:,} 行预测完整（逐折训练诊断照抄源运行）"
+            f"- 样本外预测：复用 `{reused['dir']}`（run_id `{reused['run_id']}`）的预测文件，本场没有重新训练；{checked}且{unit}（{copied}）"
+        )
+    if block := summary.get("deadband_post_scale"):  # 阶段十七-ENG：缩放后死区的登记（开关关闭时没有这个键）
+        extra.append(
+            f"- 缩放后死区：{block['rule']}（`trading.deadband_post_scale: true`；调仓死区 {block['rebalance_deadband']:g}，全部成本档相同）"
         )
     if note := research_window_note(summary):
         extra.insert(0, f"- 窗口性质：{note}")

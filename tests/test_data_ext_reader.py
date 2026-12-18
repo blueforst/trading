@@ -78,6 +78,7 @@ def test_hourly_metrics_never_use_samples_at_or_after_the_decision_time():
     assert_frame_equal(before, after)  # 误差为 0
 
 
+@pytest.mark.slow
 def test_reader_klines_window_as_of_and_symbol_lookup(tmp_path):
     cfg = make_cfg(tmp_path)
     lay_out(cfg, "um_klines_1h", {("BTCUSDT", "2020-01"): kline_zip("BTCUSDT", "2020-01", [T0 + i * HOUR for i in range(48)]),

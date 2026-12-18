@@ -52,6 +52,7 @@ from src.indep_ai import universe as un
 import test_phase9_indep_ai
 from test_phase4_meta_ai import imported_modules, src_roots
 from test_phase5_carry import assert_tables_well_formed
+from landed_paths import normalize_text
 
 HOUR = dt.timedelta(hours=1)
 T0 = dt.datetime(2024, 3, 1, tzinfo=UTC)  # 月初、周五
@@ -72,7 +73,7 @@ LOCKED_TRADING: dict[str, Any] = {
 }
 P10_SWITCH_KEYS = {"run.name", "window.label_mode", *(f"trading.{key}" for key in LOCKED_TRADING)}
 SHARED = {"src", "src.config", "src.data", "src.judge"}
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p9.py", "cost_aware.py", "dataset.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "pipeline.py", "report.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p9.py", "cost_aware.py", "dataset.py", "eval_common.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "pipeline.py", "report.py", "turnover.py", "universe.py"}
 START, N_HOURS = ai.SMOKE_PANEL["start"], ai.SMOKE_PANEL["n_hours"]
 FIT_START, OOS_START, OOS_END = ai.SMOKE_FIT_START, ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
 CUTOFFS = (dt.datetime(2024, 7, 5, 12, tzinfo=UTC), dt.datetime(2024, 8, 1, 4, tzinfo=UTC), dt.datetime(2024, 9, 12, 20, tzinfo=UTC))
@@ -270,9 +271,9 @@ GOLDEN: dict[str, str] = {
     "symbols_main": "138df976857e2b6e86272713523a226e2199e6f4b297d74aa10970dead4317da",
     "symbols_maker": "81947cef8aee254b3ecd466b3383cb8c09133ba9f87e251c3ccba2710febf2eb",
     "symbols_phase4": "d83b9b50382c92688b4c9e434efece81faab0f285f67043fb1204f7e1fe135c0",
-    "smoke_lgbm_snapshot": "8897d033967e168f897d64ca68f3a91b66190883e68a92d0744407329c785f07",
+    "smoke_lgbm_snapshot": "023beee671ccceb6a8a8adba8159ed390104e7796ad38ba38341caf4c61bdce6",
     "smoke_lgbm_summary": "fd6a029f46a33635940074ee2a3c7e1fdea2b8cd72a31e646deef6f1656eb861",
-    "smoke_ridge_snapshot": "3cb908b922efc053674435e9de12244a2e980feb584501fb796e7c32b46574bc",
+    "smoke_ridge_snapshot": "fc57f2fc73fb597447d8d1df0b9858e5968e19490c608fa006de49ee819c5aa1",
     "smoke_ridge_summary": "3b83f33a90ac72e3a75212f5b18ce085608aaeacd8e657e2d99eb7ab8cbc4310",
 }
 
@@ -285,6 +286,7 @@ def test_phase10_entry_scripts_touch_only_the_shared_base_and_indep_ai(script: s
     assert src_roots(imported_modules(REPO_ROOT / "scripts" / script)) <= SHARED | {"src.indep_ai"}
 
 
+@pytest.mark.slow
 def test_indep_ai_is_still_the_nine_locked_modules_and_the_phase10_comparison_lives_in_compare_p9():
     """阶段九的隔离测试把本包的模块集合精确锁死为九个、且要求既有测试零修改，所以阶段十的横向对比住进 compare_p9.py。"""
     folder = REPO_ROOT / "src" / "indep_ai"
@@ -383,6 +385,7 @@ def test_phase9_params_are_untouched_and_render_the_committed_config_line(run_id
     assert params.config_line() == committed["config_line"]
 
 
+@pytest.mark.slow
 def test_default_dataset_is_bit_identical_to_the_phase9_baseline(world):
     table, codes = world.table, world.codes
     assert digest(table.hour_idx, table.symbol_idx, table.month_idx, table.n_valid, table.eligible, table.y, table.sigma_day, table.seq, table.tab) == GOLDEN["dataset_arrays"]
@@ -397,6 +400,7 @@ def test_default_dataset_is_bit_identical_to_the_phase9_baseline(world):
     assert table.y_residual is None and table.y_fit is table.y
 
 
+@pytest.mark.slow
 def test_default_backtester_is_bit_identical_to_the_phase9_baseline(world):
     preds, dense, pools = fixed_predictions(world), world.dense, world.universe.pools
     levels = bt.cost_levels(0.0008, (0.0005, 0.0008, 0.001, 0.0015), 0.0003, 0.0008)
@@ -421,6 +425,7 @@ def test_default_backtester_is_bit_identical_to_the_phase9_baseline(world):
 
 
 @pytest.mark.parametrize("kind, name", (("ridge", "p9_ai_b1_ridge"), ("lgbm", "p9_ai_b2_lgbm")))
+@pytest.mark.slow
 def test_default_pipeline_smoke_is_bit_identical_to_the_phase9_baseline(kind: str, name: str):
     if kind == "lgbm":
         pytest.importorskip("lightgbm")
@@ -429,7 +434,7 @@ def test_default_pipeline_smoke_is_bit_identical_to_the_phase9_baseline(kind: st
     summary = ai.run_indep_ai(cfg, smoke=True, save=False, console=quiet())
     assert not (REPO_ROOT / "outputs" / "_golden_unused").exists()  # save=False 不落任何文件
     assert json_digest(stable_summary(summary)) == GOLDEN[f"smoke_{kind}_summary"]
-    assert text_digest(ai.snapshot(cfg, ai.smoke_params(ai.load_params(cfg)))) == GOLDEN[f"smoke_{kind}_snapshot"]
+    assert text_digest(normalize_text(ai.snapshot(cfg, ai.smoke_params(ai.load_params(cfg))))) == GOLDEN[f"smoke_{kind}_snapshot"]
     assert not {"mapping", "stage", "label_mode", "reused_predictions_from"} & set(summary)  # 开关全关：没有阶段十的键
     assert all("risk" not in level for level in summary["aggregate"]["levels"].values())
 
@@ -437,6 +442,7 @@ def test_default_pipeline_smoke_is_bit_identical_to_the_phase9_baseline(kind: st
 # ======================================================================================
 # 2. 残差标签 window.label_mode: cs_residual
 # ======================================================================================
+@pytest.mark.slow
 def test_residual_labels_match_a_hand_computation_and_demean_every_timestamp(world, residual_world):
     absolute, residual = world.table, residual_world.table
     assert residual.y_residual is not None and residual.y_fit is residual.y_residual
@@ -478,6 +484,7 @@ def test_residual_label_edge_cases_single_member_timestamps_and_unsorted_rows():
     assert ds.MIN_CS_MEMBERS == 2 and (ds.LABEL_ABSOLUTE, ds.LABEL_RESIDUAL) == ("absolute", "cs_residual")
 
 
+@pytest.mark.slow
 def test_residual_mode_splits_and_inventory_count_the_training_target_not_the_absolute_label(world, residual_world):
     table = residual_world.table
     labeled = table.eligible & np.isfinite(table.y_fit)
@@ -502,6 +509,7 @@ def test_residual_mode_splits_and_inventory_count_the_training_target_not_the_ab
 
 
 @pytest.mark.parametrize("cutoff", CUTOFFS)
+@pytest.mark.slow
 def test_tampering_the_future_leaves_residual_labels_before_the_cutoff_bit_identical(panel, residual_world, cutoff: dt.datetime):
     tampered = build_world(tamper(panel, cutoff), ds.LABEL_RESIDUAL)
     table, other = residual_world.table, tampered.table
@@ -514,6 +522,7 @@ def test_tampering_the_future_leaves_residual_labels_before_the_cutoff_bit_ident
     assert nan_equal(table.y_residual[~closed], other.y_residual[~closed]) is False
 
 
+@pytest.mark.slow
 def test_rank_ic_against_residuals_equals_rank_ic_against_absolute_returns(world, residual_world):
     table, codes = residual_world.table, residual_world.codes
     tests = [ds.split_indices(table, codes, k)[2] for k in range(2)]
@@ -695,6 +704,7 @@ def test_net_exposure_cap_shrinks_only_the_heavy_side_inside_the_ledger():
     assert evaluated["vol_scale"] == {"n_decisions": 1, "n_scaled": 0, "min": 1.0, "median": 1.0, "mean": 1.0}
 
 
+@pytest.mark.slow
 def test_vol_scaling_inside_the_ledger_reads_only_the_days_closed_before_each_decision(world):
     rules = bt.TradingRules(**ALL_ON)
     result = bt.run_backtest(world.dense, world.universe.pools, fixed_predictions(world), rules, COST, start=OOS_START, end=OOS_END)
@@ -767,6 +777,7 @@ def tampered_world(panel: pl.DataFrame, cutoff: dt.datetime) -> SimpleNamespace:
 
 @pytest.mark.parametrize("cutoff", LEDGER_CUTOFFS)
 @pytest.mark.parametrize("name", (*P10_RULE_SETS, "all_on"))
+@pytest.mark.slow
 def test_tampering_the_future_leaves_the_mapping_before_the_cutoff_bit_identical(world, panel, cutoff: dt.datetime, name: str):
     rules = bt.TradingRules(**(ALL_ON if name == "all_on" else P10_RULE_SETS[name]))
     other, preds = tampered_world(panel, cutoff), fixed_predictions(world)  # 固定预测与行情无关：两边用同一份
@@ -785,6 +796,7 @@ def test_tampering_the_future_leaves_the_mapping_before_the_cutoff_bit_identical
     assert frame_digest(cut(left.ledger, "timestamp", cutoff, before=False)) != frame_digest(cut(right.ledger, "timestamp", cutoff, before=False))
 
 
+@pytest.mark.slow
 def test_daily_decisions_happen_only_at_midnight_and_the_midnight_phase_equals_the_main_run(world):
     preds, dense, pools = fixed_predictions(world), world.dense, world.universe.pools
     rules, window = bt.TradingRules(**ALL_ON), dict(start=OOS_START, end=OOS_END)
@@ -828,6 +840,7 @@ class Recorder:
         self.lines.append(" ".join(str(item) for item in items))
 
 
+@pytest.mark.slow
 def test_reuse_preds_reproduces_the_full_run_bit_for_bit_without_retraining(tmp_path: Path):
     cfg = redirected(RIDGE, tmp_path)
     trained = ai.run_indep_ai(cfg, smoke=True, console=quiet())
@@ -852,6 +865,7 @@ def test_reuse_preds_reproduces_the_full_run_bit_for_bit_without_retraining(tmp_
     assert sorted(path.name for path in source.iterdir()) == sorted((*SEED_FILES, "summary.json", "summary.md", "config_snapshot.yaml"))
 
 
+@pytest.mark.slow
 def test_reuse_preds_refuses_any_change_in_the_six_locked_config_sections(tmp_path: Path):
     cfg = redirected(RIDGE, tmp_path)
     ai.run_indep_ai(cfg, smoke=True, console=quiet())
@@ -873,6 +887,7 @@ def test_reuse_preds_refuses_any_change_in_the_six_locked_config_sections(tmp_pa
         ai.check_reuse_config(ai.load_params(cfg), tmp_path / "no_snapshot")
 
 
+@pytest.mark.slow
 def test_reuse_preds_refuses_incomplete_or_mismatched_prediction_files(tmp_path: Path):
     cfg = redirected(RIDGE, tmp_path)
     ai.run_indep_ai(cfg, smoke=True, console=quiet())
@@ -930,6 +945,7 @@ def test_the_locked_m_n2_config_matches_the_phase9_n2_run_and_the_residual_one_d
             ai.check_reuse_config(ai.load_params(load_config(P10_DIR / "p10_ai_m_n2_tcn100k.yaml")), smaller)
 
 
+@pytest.mark.slow
 def test_runner_cli_passes_reuse_preds_through_and_fails_loudly_on_a_mismatch(tmp_path: Path):
     config = tmp_path / "ridge.yaml"
     config.write_text(yaml.safe_dump(redirected(RIDGE, tmp_path), allow_unicode=True), encoding="utf-8")
@@ -947,6 +963,7 @@ def test_runner_cli_passes_reuse_preds_through_and_fails_loudly_on_a_mismatch(tm
 # ======================================================================================
 # 6. 冒烟、窗口标注与报告抬头
 # ======================================================================================
+@pytest.mark.slow
 def test_all_switch_smoke_writes_only_outputs_and_skips_the_research_window_note(tmp_path: Path):
     pytest.importorskip("lightgbm")
     summary = ai.run_indep_ai(redirected(P10_DIR / "p10_ai_r_b2_lgbm.yaml", tmp_path), smoke=True, console=quiet())
@@ -970,6 +987,7 @@ def test_all_switch_smoke_writes_only_outputs_and_skips_the_research_window_note
     assert "标签 cs_residual（单时间戳横截面去均值）；" in summary["config_line"] and "交易映射：24H 决策" in summary["config_line"]
 
 
+@pytest.mark.slow
 def test_formal_headers_note_the_research_window_label_and_reuse_source(tmp_path: Path):
     mapping = ai.run_indep_ai(redirected(RIDGE, tmp_path), smoke=True, console=quiet())
     residual = ai.run_indep_ai(redirected(RIDGE, tmp_path, window={"label_mode": "cs_residual"}), smoke=True, console=quiet())
@@ -1006,6 +1024,7 @@ def test_formal_headers_note_the_research_window_label_and_reuse_source(tmp_path
     assert "交易映射：4H 决策，开仓/反手门槛" in plain["config_line"] and "cs_demean" not in plain["config_line"]
 
 
+@pytest.mark.slow
 def test_ledger_section_reads_the_base_cost_level_not_the_first_one(tmp_path: Path):
     summary = ai.run_indep_ai(redirected(RIDGE, tmp_path), smoke=True, console=quiet())
     base = summary["cost"]["base_tag"]
@@ -1127,6 +1146,7 @@ def landed(tmp_path: Path) -> Path:
     return _landed(tmp_path)
 
 
+@pytest.mark.slow
 def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
     data = cp.build_p10_comparison(landed, gate_1="passed", gate_1_note="999 passed")["data"]
     assert data["codes"] == [code for code, _ in cp.P10_RUNS] and data["mapping"] == LOCKED_TRADING and data["strongest"] == "R_B2"
@@ -1183,6 +1203,7 @@ def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
     assert (cp.VALID_SHARPE_FLOOR, cp.VALID_MDD_CEILING, cp.R15_VOL_CEILING, cp.R15_LEVERAGE_CEILING) == (0.50, 0.25, 0.22, 1.30)
 
 
+@pytest.mark.slow
 def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(landed: Path):
     data = cp.build_p10_comparison(landed)["data"]
     comp = data["complementarity"]
@@ -1226,6 +1247,7 @@ def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(
         assert item["blend"] == cp._nav_metrics(blended["returns"], dates)
 
 
+@pytest.mark.slow
 def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_there_is_no_blend(tmp_path: Path):
     root = _landed(tmp_path)
     (root / cp.DETAILS_DIR / "p9_ctrl_t3_acct_svol" / "daily_nav.csv").unlink()  # 缺 T3_ASVOL 的本地逐日净值
@@ -1243,6 +1265,7 @@ def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_
     assert_tables_well_formed(weak["markdown"])
 
 
+@pytest.mark.slow
 def test_comparison_refuses_unregistered_or_inconsistent_inputs(landed: Path):
     def patch(run_id: str, mutate: Any) -> None:
         path = landed / cp.AI_DIR / run_id / "summary.json"
@@ -1328,6 +1351,7 @@ def test_equal_vol_blend_hand_case():
         cp.equal_vol_blend(model, rule[:70])
 
 
+@pytest.mark.slow
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed / cp.P10_OUT_DIR
@@ -1365,6 +1389,7 @@ def phase10_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not phase10_comparison_ready(), reason="阶段十的对比报告尚未生成，或本地没有纯规则两场的逐日净值")
+@pytest.mark.slow
 def test_committed_phase10_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in (*cp.P10_RUNS, *P9_RUNS):
         folder = REPO_ROOT / cp.AI_DIR / run_id
@@ -1375,7 +1400,7 @@ def test_committed_phase10_summaries_and_comparison_regenerate_byte_for_byte():
         assert "历史研究对照窗" in "\n".join(committed.splitlines()[:8])  # 正式报告的抬头注明 P0-05
         assert_tables_well_formed(committed)
         assert committed == rp.summary_markdown(summary)
-        assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+        assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
         if code in dict(cp.P10_RUNS):
             assert summary["mapping"] == LOCKED_TRADING and summary["stage"] == ai.STAGE_P10
             # absolute 标签的运行不带 label_mode 键（与阶段九汇总同结构），cs_residual 的运行才登记

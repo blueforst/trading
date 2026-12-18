@@ -25,6 +25,7 @@ from ..config import DEV_SEALED_FROM
 from . import backtester as bt
 from . import compare_p9 as c9
 from . import cost_aware as ca
+from . import eval_common as ec
 from .report import clock, fmt, md_table, pct
 from .turnover import (
     ACCOUNT_CAUSES, CONTROL_NAME, DETAIL_NAME, G_ACCOUNT, G_ACTIVE, G_FORCED, G_MULTI, G_UNKNOWN, OUT_DIR,
@@ -374,7 +375,7 @@ COST_LOCKED: dict[str, Any] = dataclasses.asdict(ca.CostAwareParams())  # 四份
 
 
 def _read_cost_summary(root: Path, run_id: str) -> dict[str, Any]:
-    return c9._read_summary(Path(root) / c9.AI_DIR / run_id / "summary.json")
+    return ec._read_summary(Path(root) / ec.AI_DIR / run_id / "summary.json")
 
 
 def load_p16_run(code: str, run_id: str, root: Path) -> dict[str, Any]:
@@ -432,7 +433,7 @@ def check_p16_cost_runs(models: dict[str, dict[str, Any]], root: Path) -> dict[s
             raise ValueError(f"{code} 登记了 D1 校准或崩盘防线：成本感知训练只在 D0 规则上定义")
         if run.get("reused_predictions_from") is not None:
             raise ValueError(f"{code} 应为本场训练（无预测复用），却登记了复用来源 {run['reused_predictions_from']}")
-        snapshot = yaml.safe_load((Path(root) / c9.AI_DIR / run["run_id"] / "config_snapshot.yaml").read_text(encoding="utf-8"))["config"]
+        snapshot = yaml.safe_load((Path(root) / ec.AI_DIR / run["run_id"] / "config_snapshot.yaml").read_text(encoding="utf-8"))["config"]
         data, trading = snapshot.get("data") or {}, snapshot.get("trading") or {}
         if str(data.get("sealed_from", ""))[:10] != DEV_SEALED_FROM.date().isoformat() or str(data.get("end", ""))[:10] != c9.P13_DEV_END:
             raise ValueError(f"{run['run_id']} 的配置没有把数据右端封在 {c9.P13_DEV_END}（sealed_from = {DEV_SEALED_FROM.isoformat()}）")
@@ -488,20 +489,11 @@ def p16_promotion(
         recent = eras[code][P16_RECENT]["sharpe"]["median"]
         gain = None if levels["sharpe"] is None or base["sharpe"] is None else levels["sharpe"] - base["sharpe"]
         rho = correlation["max_abs_median"][code]
-        checks = {
-            "sharpe_gain": {"label": f"21 折 0.08% 档中位净夏普较 G2-0 提升 ≥ +{P16_PROMOTION['sharpe_gain']:.2f}", "value": gain,
-                            "threshold": P16_PROMOTION["sharpe_gain"], "passed": gain is not None and gain >= P16_PROMOTION["sharpe_gain"]},
-            "recent_sharpe": {"label": f"{c9.P15_RECENT_LABEL} 子时代 0.08% 档中位净夏普 ≥ {P16_PROMOTION['recent_sharpe']:.2f}", "value": recent,
-                              "threshold": P16_PROMOTION["recent_sharpe"], "passed": recent is not None and recent >= P16_PROMOTION["recent_sharpe"]},
-            "seed_range": {"label": "种子组净夏普极差（max − min）低于 G2-0", "value": levels["spread"], "threshold": base["spread"],
-                           "passed": levels["spread"] is not None and base["spread"] is not None and levels["spread"] < base["spread"]},
-            "turnover": {"label": f"21 折年化单边换手 ≤ {P16_PROMOTION['turnover_max']:.1f}×", "value": levels["turnover"],
-                         "ceiling": P16_PROMOTION["turnover_max"], "passed": levels["turnover"] is not None and levels["turnover"] <= P16_PROMOTION["turnover_max"]},
-            "corr": {"label": f"与 T3_ASVOL 日收益相关性 abs(ρ) ≤ {P16_PROMOTION['abs_corr']:.2f}（重叠窗 {c9.P13_RULE_SEGMENT}）", "value": rho,
-                     "threshold": P16_PROMOTION["abs_corr"], "passed": correlation["complete"] and rho is not None and rho <= P16_PROMOTION["abs_corr"]},
-            "gate_1": {"label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过", "value": gate_1, "sealed": sealed,
-                       "passed": gate_1 == "passed" and sealed},
-        }
+        checks = ec.g2_core_checks(
+            gain=gain, recent=recent, spread=levels["spread"], base_spread=base["spread"], turnover=levels["turnover"], rho=rho,
+            correlation_complete=correlation["complete"], gate_1=gate_1, sealed=sealed, thresholds=P16_PROMOTION,
+            recent_label=c9.P15_RECENT_LABEL, overlap_label=c9.P13_RULE_SEGMENT,
+        )
         n_core = sum(1 for check in checks.values() if check["passed"])
         out["candidates"][code] = {
             "sharpe": levels["sharpe"], "recent_sharpe": recent, "spread": levels["spread"], "turnover": levels["turnover"], "gain_vs_g2_0": gain,
@@ -557,7 +549,7 @@ def useless_facts(root: Path, model: dict[str, Any]) -> dict[str, Any]:
     summary = _read_cost_summary(Path(root), model["run_id"])
     groups: dict[str, Any] = {}
     for group in model["seeds"]:
-        level = summary["runs"][group]["levels"][c9.BASE_TAG]
+        level = summary["runs"][group]["levels"][ec.BASE_TAG]
         ledger = pl.read_csv(folder / f"ledger_base_{group}.csv", try_parse_dates=True)
         fills = pl.read_csv(folder / f"fills_base_{group}.csv", try_parse_dates=True)
         pnl = level["pnl"]
@@ -585,7 +577,7 @@ def useless_facts(root: Path, model: dict[str, Any]) -> dict[str, Any]:
             "turnover_per_exposure": turnover / float(exposure.mean()) if float(exposure.mean()) > 0.0 else None, "n_fills": int(fills.height), "n_hours": int(ledger.height),
         }
     keys = [key for key, _ in USELESS_KEYS] + ["flat_share", "holding_share", "median_holding_hours", "price_pnl", "n_episodes", "one_way_traded_multiple", "n_fills"]
-    return {"run_id": model["run_id"], "groups": groups, "median": {key: c9._median_of([groups[g][key] for g in model["seeds"]]) for key in keys}}
+    return {"run_id": model["run_id"], "groups": groups, "median": {key: ec._median_of([groups[g][key] for g in model["seeds"]]) for key in keys}}
 
 
 P16_EXPOSURE_RULE = (
@@ -623,9 +615,9 @@ def p16_bootstrap(models: dict[str, dict[str, Any]]) -> dict[str, Any]:
     for left, right, note in COST_PAIRS:
         pairs[f"{left} vs {right}"] = {
             "left": left, "right": right, "note": note,
-            **{metric: c9._paired_boot(series(left), series(right), metric=metric, **settings) for metric in ("sharpe", "total_return")},
+            **{metric: ec._paired_boot(series(left), series(right), metric=metric, **settings) for metric in ("sharpe", "total_return")},
         }
-    versus_base = {code: {metric: c9._paired_boot(series(code), series(COST_BASE), metric=metric, **settings) for metric in ("sharpe", "total_return")} for code in COST_CANDIDATES}
+    versus_base = {code: {metric: ec._paired_boot(series(code), series(COST_BASE), metric=metric, **settings) for metric in ("sharpe", "total_return")} for code in COST_CANDIDATES}
     return {"pairs": pairs, "vs_base": versus_base, **settings}
 
 
@@ -663,19 +655,19 @@ def _cost_fit_facts(model: Mapping[str, Any]) -> dict[str, Any]:
         return {}
     best = [item["best"] for item in items if item.get("best")]
     return {
-        "n_chunks_median": c9._median_of([item["n_chunks"] for item in items if item.get("n_chunks") is not None]),
+        "n_chunks_median": ec._median_of([item["n_chunks"] for item in items if item.get("n_chunks") is not None]),
         "identity_max": max((item["identity_max"] or 0.0) for item in items),
-        "best_g_median": c9._median_of([b["g"] for b in best]), "best_f_median": c9._median_of([b["f"] for b in best]),
-        "best_decision_fills_median": c9._median_of([b["n_decision_fills"] for b in best]),
-        "best_epoch_median": c9._median_of([int(f["best_epoch"]) for folds in (model.get("member_best_epoch") or {}).values() for f in folds if f["best_epoch"] is not None]),
-        "epochs_median": c9._median_of([int(item["n_epochs"]) for item in items if item.get("n_epochs") is not None]),
+        "best_g_median": ec._median_of([b["g"] for b in best]), "best_f_median": ec._median_of([b["f"] for b in best]),
+        "best_decision_fills_median": ec._median_of([b["n_decision_fills"] for b in best]),
+        "best_epoch_median": ec._median_of([int(f["best_epoch"]) for folds in (model.get("member_best_epoch") or {}).values() for f in folds if f["best_epoch"] is not None]),
+        "epochs_median": ec._median_of([int(item["n_epochs"]) for item in items if item.get("n_epochs") is not None]),
     }
 
 
 def _interval(item: Mapping[str, Any] | None, percent: bool = False) -> str:
     """点估计 [90% 区间]；净收益差默认是小数（1 = +100%），首页按百分比显示。"""
     if item is None or item.get("ci_low") is None or item.get("ci_high") is None:
-        return c9.DASH
+        return ec.DASH
     render = pct if percent else fmt
     return f"{render(item['point'], 1 if percent else 3)} [{render(item['ci_low'], 1 if percent else 3)}, {render(item['ci_high'], 1 if percent else 3)}]"
 
@@ -689,11 +681,11 @@ def build_cost_aware_report(
     （先与入库汇总交叉核对）；「无用交易」统计读各场本地基准档账本与成交明细（读前与入库汇总交叉核对）；首页问题 ① 读 Step 1 已落盘的
     换手归因。不重跑、不重训、不调参；晋级只按任务书登记的原 G2 六项门槛判定。任何一场没有入库汇总即报错（不补算、不猜）。
     """
-    if gate_1 not in c9.GATE_1_STATUSES:
-        raise ValueError(f"gate_1 只能是 {c9.GATE_1_STATUSES}，收到 {gate_1!r}")
+    if gate_1 not in ec.GATE_1_STATUSES:
+        raise ValueError(f"gate_1 只能是 {ec.GATE_1_STATUSES}，收到 {gate_1!r}")
     root = Path(c9.REPO_ROOT if root is None else root)
     created = (created_at or datetime.now(timezone.utc)).isoformat()
-    missing = [run_id for _, run_id in COST_RUNS if not (root / c9.AI_DIR / run_id / "summary.json").exists()]
+    missing = [run_id for _, run_id in COST_RUNS if not (root / ec.AI_DIR / run_id / "summary.json").exists()]
     if missing:
         raise FileNotFoundError(f"缺少已入库汇总：{', '.join(missing)}（阶段十六 Step 2 的六场必须齐全，不补算、不猜）")
     models = {code: load_p16_run(code, run_id, root) for code, run_id in COST_RUNS}
@@ -722,7 +714,7 @@ def build_cost_aware_report(
         "candidates": list(COST_CANDIDATES), "base": COST_BASE, "mlp_base": COST_MLP_BASE,
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
-        "facts": facts, "runs": {code: c9._p11_public(model) for code, model in models.items()},
+        "facts": facts, "runs": {code: ec._p11_public(model) for code, model in models.items()},
         "rules": {c9.P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
         "eras": eras, "crashes": crashes, "correlation": correlation, "bootstrap": bootstrap, "useless": useless, "exposure": exposure,
         "gate_components": gate_components, "promotion": promotion, "route": route, "fits": fits, "turnover": _turnover_summary(root),
@@ -797,7 +789,7 @@ def pairs_vs(block: Mapping[str, Any]) -> dict[str, dict[str, str]]:
 
 
 def _med(values: list[Any], render) -> str:
-    return c9._median_text(values, render)
+    return ec._median_text(values, render)
 
 
 def render_cost_markdown(data: Mapping[str, Any]) -> str:
@@ -812,7 +804,7 @@ def render_cost_markdown(data: Mapping[str, Any]) -> str:
         f"- 样本外窗口：{clock(window['oos_start'])} ~ {clock(window['oos_end'])} UTC（{window['n_days']} 天，{window['n_folds']} 折滚动训练）；"
         f"全部实验同为 3 组不重叠 3 种子 {groups} 的集成，每格是跨组中位数 [min, max]。",
         f"- 生成时间：{created}",
-        f"- Gate 1（工程与因果硬门槛）：{c9._gate_text(gate, data['gate_1_note'])}",
+        f"- Gate 1（工程与因果硬门槛）：{ec._gate_text(gate, data['gate_1_note'])}",
         "- 数据来源：`G2-0` 取阶段十三-A 已入库的 `P13_BASE`、`C0` 取阶段十四已入库的 `G2-P`（只读复用，不重跑）；第一批四场为本轮 GPU 顺序训练"
         f"（21 折 × 9 种子各 189 次拟合，各只跑一次、零调参）。与 `T3_ASVOL` 的相关性读它的本地逐日净值 `{c9.DETAILS_DIR}/{c9.P13_RULE_RUN}/daily_nav.csv`"
         "（读前与入库汇总交叉核对）；「无用交易」统计读各场本地基准档账本与成交明细（读前交叉核对）。本报告不重跑、不重训、不调参。",
@@ -829,7 +821,7 @@ def render_cost_markdown(data: Mapping[str, Any]) -> str:
     for code in COST_CANDIDATES:
         cand, item = promotion["candidates"][code], data["answers"]["increment"][code]
         recent = "—" if cand["recent_sharpe"] is None else fmt(cand["recent_sharpe"], 3)
-        rows.append([f"`{code}`", _med([models[code]["seed_levels"][g][c9.BASE_TAG]["sharpe"] for g in models[code]["seeds"]], lambda v: fmt(v, 3)),
+        rows.append([f"`{code}`", _med([models[code]["seed_levels"][g][ec.BASE_TAG]["sharpe"] for g in models[code]["seeds"]], lambda v: fmt(v, 3)),
                      item["vs_g2_0"]["sharpe"]["text"], item["vs_g2_0"]["total_return"]["text"], recent, f"{cand['n_core_passed']} / 6"])
     lines += ["### 候选对唯一参照 G2-0", "", md_table(header, rows), ""]
     rows = []
@@ -842,17 +834,17 @@ def render_cost_markdown(data: Mapping[str, Any]) -> str:
     lines += ["### 改善是否来自暴露下降（左对右；总敞口与持仓小时占比的相对变化）", "",
               md_table(["对照", "净夏普差", "平均总敞口变化", "持仓小时占比变化", "判读"], rows), "", f"判读规则：{P16_EXPOSURE_RULE}。", "",
               "## 1. 六场总表（基准成本档 0.08%；5 档成本的净夏普）", ""]
-    header = ["代号", "模型", *[tag for tag, _ in c9.LEVELS], "种子组极差", "日线最大回撤", "年化收益", "年化单边换手", "手续费拖拽 / 年", "RankIC"]
+    header = ["代号", "模型", *[tag for tag, _ in ec.LEVELS], "种子组极差", "日线最大回撤", "年化收益", "年化单边换手", "手续费拖拽 / 年", "RankIC"]
     rows = []
     for code in codes:
         model = models[code]
-        cells = [_med([model["seed_levels"][g][tag]["sharpe"] for g in model["seeds"]], lambda v: fmt(v, 2)) for tag, _ in c9.LEVELS]
-        base = [model["seed_levels"][g][c9.BASE_TAG] for g in model["seeds"]]
+        cells = [_med([model["seed_levels"][g][tag]["sharpe"] for g in model["seeds"]], lambda v: fmt(v, 2)) for tag, _ in ec.LEVELS]
+        base = [model["seed_levels"][g][ec.BASE_TAG] for g in model["seeds"]]
         kind = "LightGBM" if model["kind"] == "lgbm" else f"多任务 MLP（{int(model.get('n_params') or 0):,} 参数）"
         rows.append([f"`{code}`", kind, *cells, fmt(max(b["sharpe"] for b in base) - min(b["sharpe"] for b in base), 3),
                      _med([b["max_drawdown"] for b in base], lambda v: pct(v, 1)), _med([b["ann_return"] for b in base], lambda v: pct(v, 1)),
-                     _med([model["seed_turnover_annual"][g][c9.BASE_TAG] for g in model["seeds"]], lambda v: fmt(v, 1)),
-                     _med([c9._fee_drag(model, g) for g in model["seeds"]], lambda v: fmt(v, 3)),
+                     _med([model["seed_turnover_annual"][g][ec.BASE_TAG] for g in model["seeds"]], lambda v: fmt(v, 1)),
+                     _med([ec._fee_drag(model, g) for g in model["seeds"]], lambda v: fmt(v, 3)),
                      _med([model["seed_rank_ic"][g] for g in model["seeds"]], lambda v: fmt(v, 3))])
     lines += [md_table(header, rows), "", "## 2. 三段时代与三大崩盘切片（基准档；净夏普与复利净收益都是跨组中位 [min, max]）", ""]
     for name, start, end in (*c9.P13_ERAS, *c9.P13_CRASHES):

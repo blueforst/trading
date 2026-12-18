@@ -333,6 +333,7 @@ def _yaml_diff(left: Any, right: Any, path: tuple = ()) -> set[tuple]:
     return {path}
 
 
+@pytest.mark.slow
 def test_trainer_is_deterministic_and_replays_only_the_fit_segment(ca_world: ai.World, monkeypatch: pytest.MonkeyPatch) -> None:
     params = ai.smoke_params(_loaded())
     calls: list[tuple[datetime, datetime, bool]] = []
@@ -364,6 +365,7 @@ def test_trainer_is_deterministic_and_replays_only_the_fit_segment(ca_world: ai.
     assert first.info["best_epoch"] == second.info["best_epoch"]
 
 
+@pytest.mark.slow
 def test_c2_with_a_zero_fee_coefficient_is_bitwise_c2_gross_in_the_trainer(ca_world: ai.World) -> None:
     names = ("p16_c2_net", "p16_c2_gross")
     diff = _yaml_diff(*(yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8")) for name in names))
@@ -378,6 +380,7 @@ def test_c2_with_a_zero_fee_coefficient_is_bitwise_c2_gross_in_the_trainer(ca_wo
     assert _losses(full) != _losses(b) and not np.array_equal(full.pred_test, b.pred_test)  # 费用项真的进了训练
 
 
+@pytest.mark.slow
 def test_c0_seq_skips_the_replay_while_c1_replays_exactly_once_per_chunk(ca_world: ai.World, monkeypatch: pytest.MonkeyPatch) -> None:
     original, calls = bt.run_backtest, []
 
@@ -399,6 +402,7 @@ def test_c0_seq_skips_the_replay_while_c1_replays_exactly_once_per_chunk(ca_worl
     [{"calibration": bt.Calibration()}, {"crash_guard": bt.CrashGuard()}, {"no_reversal": True}, {"decision_hours": 4}, {"signal_mode": bt.RAW}],
     ids=["D1 校准", "崩盘防线", "不反手", "4H 决策", "原始分数"],
 )
+@pytest.mark.slow
 def test_trainer_refuses_everything_but_the_d0_rules(ca_world: ai.World, change: dict) -> None:
     params = ai.smoke_params(_loaded())
     broken = dataclasses.replace(params, rules=dataclasses.replace(params.rules, **change))
@@ -406,6 +410,7 @@ def test_trainer_refuses_everything_but_the_d0_rules(ca_world: ai.World, change:
         ca.fit_predict_cost_aware(ca_world, broken, 0, 5)
 
 
+@pytest.mark.slow
 def test_seal_assertion_refuses_a_chunk_reaching_into_validation(ca_world: ai.World, monkeypatch: pytest.MonkeyPatch) -> None:
     params, original = ai.smoke_params(_loaded()), ca.build_chunks
     seal = ca_world.dense.hour_index(ca_world.folds[0].val_start)
@@ -426,16 +431,20 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
+@pytest.mark.slow
 def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() -> None:
     assert {field.name: field.default for field in dataclasses.fields(ai.AiParams)}["cost_aware"] is None
     configs = sorted(AI_DIR.glob("*.yaml"))
     assert configs
     with_block = [path.name for path in configs if "cost_aware" in (_yaml_of(path.stem).get("model") or {}).get("params") or {}]
-    assert with_block and all(name.startswith("p16_c") for name in with_block)  # 只有阶段十六的四份配置声明这个块
-    offenders = [path.name for path in configs if not path.name.startswith("p16_c") and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
+    assert with_block and all(name.startswith(("p16_c", "p17_db_")) for name in with_block)  # 只有阶段十六的四份配置与阶段十七-ENG 的验证配置声明这个块
+    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
     assert not offenders  # 其余（含已入库的 M0 / G2-0 / M2 / A1）解析后都是关闭
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
-    assert {name[4:-5] for name in with_block} == set(ca.COST_VARIANTS)
+    assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
+    assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置
+    assert (_yaml_of("p17_db_c0_seq")["model"]["params"]["cost_aware"], ai.load_params(_yaml_of("p17_db_c0_seq")).rules.deadband_post_scale) == (
+        _yaml_of("p16_c0_seq")["model"]["params"]["cost_aware"], True)
     for name, (fee, gross) in ca.COST_VARIANTS.items():
         params = ai.load_params(_yaml_of(f"p16_{name}"))
         assert params.model_kind == "mlp_multitask" and params.fold_cache and params.phase16
@@ -458,6 +467,7 @@ def test_cost_aware_block_is_refused_for_other_model_kinds_and_unknown_keys_and_
     assert off.cost_aware is None and "交易成本感知训练" not in off.config_line()
 
 
+@pytest.mark.slow
 def test_fit_fold_registers_the_cost_aware_diagnostics_and_the_fold_cache_round_trips_them(ca_world: ai.World, tmp_path: Path) -> None:
     from src.indep_ai import models_mlp as mlp
     from src.indep_ai import report as rp

@@ -26,7 +26,12 @@ docs/PHASE10_AI_R15_SPEC.md）。
   监督项保留 4H 五头样本，交易项 = 每块经原始逐小时回测器精确回放得到的费用与含资金费损益，经事先登记的平滑代理把梯度只回传到
   决策驱动的成交数量上；账户状态逐块连续、梯度每块截断；样本外绩效只来自原始回测器的独立重放）；
 * :mod:`src.indep_ai.compare_p16`：阶段十六的横向对比与报告（换手归因、交易成本感知训练；按研发团队约定，新阶段的对比逻辑新建独立模块，
-  不再往 ``compare_p9`` 里追加）。
+  不再往 ``compare_p9`` 里追加）；
+* :mod:`src.indep_ai.eval_common`：阶段十七-ENG 从 ``compare_p9`` 抽出的与具体阶段无关的公共底座（入库汇总读取与完整性校验、循环区块配对
+  Bootstrap、G2 六项核心门槛的纯函数判定 ``g2_core_checks``、统计与跨组汇总、Markdown 表格工具）；受同一条双向 AST 隔离约束、不导入
+  ``compare_p9``，后者把这里的名字全部显式 re-export；
+* :mod:`src.indep_ai.compare_p17`：阶段十七-ENG 缩放后死区修复（``trading.deadband_post_scale``）的零重训验证报告。
 """
 
-__all__ = ["backtester", "compare_p16", "compare_p9", "cost_aware", "dataset", "grid_5m", "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "pipeline", "report", "turnover", "universe"]
+__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p9", "cost_aware", "dataset", "eval_common", "grid_5m", "models_mlp", "models_tcn", "models_tcn_dual",
+           "models_tree", "pipeline", "report", "turnover", "universe"]

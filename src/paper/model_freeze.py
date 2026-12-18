@@ -233,7 +233,9 @@ def load_frozen(model_dir: Path, cfg: dict[str, Any], *, sealed_from: datetime =
         raise ValueError("当前 AI 线配置与冻结时的配置不一致（模型、特征、币池、标签或超参变过），拒绝启动")
     if sha256_file(REPO_ROOT / SOURCE_CONFIG) != manifest["source_config_sha256"]:
         raise ValueError(f"{SOURCE_CONFIG} 自冻结之后有过改动，拒绝启动")
-    from lightgbm import Booster  # 惰性导入：未装可选依赖时本模块的冻结 / 校验部分仍可用
+    from lightgbm import (
+        Booster,  # 惰性导入：未装可选依赖时本模块的冻结 / 校验部分仍可用
+    )
 
     if set(manifest["models"]) != {str(seed) for seed in manifest["seeds"]}:
         raise ValueError("冻结清单里的模型文件与种子清单对不上")
@@ -305,7 +307,7 @@ def feature_skew_check(frozen: Frozen, train_perp: pl.DataFrame, paper_perp: pl.
     def stamp(dense: Any, table: Any) -> list[datetime]:
         return [dense.start + int(h) * HOUR for h in table.hour_idx]
 
-    key = lambda dense, table: {(s, dense.symbols[j]) for s, j in zip(stamp(dense, table), table.symbol_idx, strict=True)}  # noqa: E731
+    key = lambda dense, table: {(s, dense.symbols[j]) for s, j in zip(stamp(dense, table), table.symbol_idx, strict=True)}
     keys_a, keys_b = key(dense_a, a), key(dense_b, b)
     common = keys_a & keys_b
     index_a = {(s, dense_a.symbols[j]): i for i, (s, j) in enumerate(zip(stamp(dense_a, a), a.symbol_idx, strict=True))}
@@ -325,6 +327,18 @@ def feature_skew_check(frozen: Frozen, train_perp: pl.DataFrame, paper_perp: pl.
 
 
 __all__ = [
-    "MANIFEST", "SOURCE_CONFIG", "Frozen", "FreezePlan", "ai_settings", "canonical", "feature_skew_check", "freeze_plan", "git_commit",
-    "load_frozen", "paper_ai_inputs", "sha256_file", "sha256_text", "train_and_freeze",
+    "MANIFEST",
+    "SOURCE_CONFIG",
+    "FreezePlan",
+    "Frozen",
+    "ai_settings",
+    "canonical",
+    "feature_skew_check",
+    "freeze_plan",
+    "git_commit",
+    "load_frozen",
+    "paper_ai_inputs",
+    "sha256_file",
+    "sha256_text",
+    "train_and_freeze",
 ]

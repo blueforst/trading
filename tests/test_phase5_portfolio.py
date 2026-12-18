@@ -277,6 +277,7 @@ def world() -> SimpleNamespace:
     )
 
 
+@pytest.mark.slow
 def test_synthetic_world_keeps_every_identity_and_the_futures_equity_positive(world):
     ledger = world.result.ledger
     assert ledger.height == SMOKE_HOURS - 24 * 200 == world.carry_inputs.bars.n_hours == world.cta_inputs.bars.n_hours
@@ -298,6 +299,7 @@ def test_synthetic_world_keeps_every_identity_and_the_futures_equity_positive(wo
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (60, 1), (90, 2)])
+@pytest.mark.slow
 def test_zero_lookahead_at_three_cutoffs(world, cutoff_day: int, seed: int):
     cutoff = world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H / 8H 决策点或月初上
     perp, _ = tamper(world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改永续与资金费率
@@ -406,6 +408,7 @@ DETAILS = (
 
 
 @pytest.mark.parametrize("config, mode", [(P1_CONFIG, "discrete"), (P2_CONFIG, "continuous")])
+@pytest.mark.slow
 def test_portfolio_smoke_writes_outputs_and_reports(tmp_path, config: str, mode: str):
     cfg = load_config(config)
     cfg["run"] = {**cfg["run"], "output_dir": str(tmp_path / "outputs"), "reports_dir": str(tmp_path / "reports")}
@@ -430,6 +433,7 @@ def test_portfolio_smoke_writes_outputs_and_reports(tmp_path, config: str, mode:
     assert "max_gross_leverage: 1.0" in snapshot and "pair_spot_weight: 0.09" in snapshot
 
 
+@pytest.mark.slow
 def test_portfolio_cli_smoke_test(capsys):
     assert portfolio_cli(["--smoke-test", "--no-save", "--config", P2_CONFIG]) == 0
     assert "冒烟模式" in capsys.readouterr().out
@@ -499,6 +503,7 @@ SCRIPTS: dict[str, set[str]] = {
 
 
 @pytest.mark.parametrize("branch, allowed", sorted(BRANCH_RULES.items()))
+@pytest.mark.slow
 def test_branches_only_depend_on_the_shared_base_and_their_own_modules(branch: str, allowed: set[str]):
     files = sorted((REPO_ROOT / "src" / branch).rglob("*.py"))
     assert files
@@ -513,6 +518,7 @@ def test_phase5_entry_scripts_each_touch_only_allowed_branches(script: str, allo
     assert src_roots(imported_modules(REPO_ROOT / "scripts" / script)) <= allowed
 
 
+@pytest.mark.slow
 def test_importing_the_new_modules_never_loads_meta_ai():
     code = (
         "import sys, src.portfolio.pipeline, src.portfolio.compare_p5, src.carry.pipeline, src.cta.continuous, "

@@ -139,16 +139,16 @@ def fit_predict_lgbm(
         reg_lambda=params.reg_lambda, n_estimators=params.n_estimators, random_state=seed, deterministic=True,
         force_col_wise=True, verbosity=-1,
     )
+    # 阶段十七-ENG（补充 3）：LightGBM 4.7 起 ``eval_set`` 弃用（LGBMDeprecationWarning，497 条 pytest 告警的来源），改用等价的
+    # ``eval_X`` / ``eval_y``——验证集逐位相同（单测锁死同种子预测逐位一致），``eval_sample_weight`` 等其余参数不变
+    validation = (tab[val], _clip_target(y, val, label_clip))
+    callbacks = [early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)]
     if sample_weight is None and eval_weight is None:
-        model.fit(
-            tab[fit], _clip_target(y, fit, label_clip), eval_set=[(tab[val], _clip_target(y, val, label_clip))], eval_metric="huber",
-            callbacks=[early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)],
-        )
+        model.fit(tab[fit], _clip_target(y, fit, label_clip), eval_X=validation[0], eval_y=validation[1], eval_metric="huber", callbacks=callbacks)
     else:  # 阶段十三-A2：拟合段与早停验证段同权（验证段权重缺省时不传 eval_sample_weight）
         weighted = {"sample_weight": sample_weight, **({"eval_sample_weight": [eval_weight]} if eval_weight is not None else {})}
         model.fit(
-            tab[fit], _clip_target(y, fit, label_clip), eval_set=[(tab[val], _clip_target(y, val, label_clip))], eval_metric="huber",
-            callbacks=[early_stopping(params.early_stopping_rounds, verbose=False), log_evaluation(0)], **weighted,
+            tab[fit], _clip_target(y, fit, label_clip), eval_X=validation[0], eval_y=validation[1], eval_metric="huber", callbacks=callbacks, **weighted,
         )
     best = int(model.best_iteration_ or params.n_estimators)
     prediction = model.predict(tab[test], num_iteration=best).astype(np.float64)

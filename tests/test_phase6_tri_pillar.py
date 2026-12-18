@@ -362,6 +362,7 @@ def world() -> SimpleNamespace:
     )
 
 
+@pytest.mark.slow
 def test_synthetic_world_trades_all_three_legs_and_keeps_every_identity(world):
     ledger, oi_res = world.result.ledger, world.result.oi_result
     assert ledger.height == SMOKE_HOURS - 24 * world.params.carry.smoke_warmup_days == world.oi_inputs.bars.n_hours == world.cta_inputs.bars.n_hours
@@ -406,6 +407,7 @@ def test_synthetic_world_trades_all_three_legs_and_keeps_every_identity(world):
 
 
 @pytest.mark.parametrize("cta_cost, cta_fee_taker", [(FEE, None), (0.0003, FEE)])
+@pytest.mark.slow
 def test_disabling_the_oi_leg_reproduces_the_phase5_dual_pillar_bit_for_bit(world, cta_cost, cta_fee_taker):
     """基准档与 Maker 专项档各一遍：不挂 OI 腿时每个钩子、每条公式都与阶段五 UnifiedAccount 相同。"""
     params = replace(world.params, oi=None)
@@ -430,6 +432,7 @@ def test_disabling_the_oi_leg_reproduces_the_phase5_dual_pillar_bit_for_bit(worl
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (60, 1), (90, 2)])
+@pytest.mark.slow
 def test_zero_lookahead_at_three_cutoffs(world, cutoff_day: int, seed: int):
     cutoff = world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H / 8H 决策点或月初上
     perp, _ = tamper(world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改永续与资金费率
@@ -553,6 +556,7 @@ def redirected(config: str, tmp_path) -> dict:
 
 
 @pytest.mark.parametrize("config, oi_on", [(T1_CONFIG, True), (T2_CONFIG, True), (P1_CONFIG, False)])
+@pytest.mark.slow
 def test_tri_pillar_smoke_writes_outputs_but_never_reports(tmp_path, config: str, oi_on: bool):
     summary = tq.run_phase6_tri_pillar(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=lv.make_quiet_console())
     assert summary["smoke"] and summary["run_id"] == "unit_smoke" and summary["window"]["oi_leg_enabled"] is oi_on
@@ -604,6 +608,7 @@ def test_tri_pillar_smoke_writes_outputs_but_never_reports(tmp_path, config: str
     assert not (tmp_path / "reports").exists()  # 冒烟模式不写 reports/
 
 
+@pytest.mark.slow
 def test_dual_pillar_summary_matches_the_phase5_pipeline_on_identical_inputs(tmp_path):
     """同一份合成行情分别走阶段六编排（不挂 OI 腿）与阶段五编排：基准档、四档压力、Maker 档与账户诊断逐项相同。"""
     cfg = redirected(P1_CONFIG, tmp_path)
@@ -627,6 +632,7 @@ def test_dual_pillar_summary_matches_the_phase5_pipeline_on_identical_inputs(tmp
     assert tri["config_line"] != p5["config_line"] and "OI 反转腿未挂载" in tri["config_line"]
 
 
+@pytest.mark.slow
 def test_tri_pillar_cli_smoke_test(capsys):
     assert tri_cli(["--smoke-test", "--no-save", "--config", T2_CONFIG]) == 0
     out = capsys.readouterr().out
@@ -870,6 +876,7 @@ SCRIPTS: dict[str, set[str]] = {
 
 
 @pytest.mark.parametrize("branch, allowed", sorted(BRANCH_RULES.items()))
+@pytest.mark.slow
 def test_four_branches_only_depend_on_the_shared_base_and_their_own_modules(branch: str, allowed: set[str]):
     files = sorted((REPO_ROOT / "src" / branch).rglob("*.py"))
     assert files
@@ -884,6 +891,7 @@ def test_phase6_entry_scripts_each_touch_only_allowed_branches(script: str, allo
     assert src_roots(imported_modules(REPO_ROOT / "scripts" / script)) <= allowed
 
 
+@pytest.mark.slow
 def test_importing_the_phase6_modules_never_loads_another_strategy_branch():
     code = (
         "import sys, src.oi_rev.pipeline, src.oi_rev.metrics_data; "

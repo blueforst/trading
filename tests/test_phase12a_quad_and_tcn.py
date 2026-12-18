@@ -65,6 +65,7 @@ from test_phase5_portfolio import five_pairs, hand_carry, hand_carry_inputs, han
 from test_phase6_oi import LONG_SIGNAL, tamper_metrics
 from test_phase6_tri_pillar import CTA_WEIGHT, FEE, OI_SYM, SYM, hand_oi, hand_oi_inputs, oi_signal, run_tri
 from test_phase9_indep_ai import FIVE_BRANCH_RULES
+from landed_paths import normalize_text
 
 JOINT_DIR = REPO_ROOT / "configs" / "joint"
 Q0, Q1, Q2 = "p12a_quad_q0_rule_only", "p12a_quad_q1_ai06", "p12a_quad_q2_ai10"
@@ -201,6 +202,7 @@ def test_without_the_ai_leg_every_hour_and_every_record_is_the_tri_account_bit_f
     assert mine_attribution["attribution_error"] < 1e-15 and mine_attribution["ai_pnl"] == 0.0  # 误差本身只差求和顺序的末位
 
 
+@pytest.mark.slow
 def test_q0_zero_regression_check_passes_with_zero_deviation(world, tmp_path: Path):
     levels, maker = qd.replay_tiers(world.inputs, world.params, None, qd.RULE_ONLY)
     zero = qd.zero_regression(world.params, world.inputs, levels, maker, smoke=True, root=tmp_path)
@@ -210,6 +212,7 @@ def test_q0_zero_regression_check_passes_with_zero_deviation(world, tmp_path: Pa
     assert set(levels) == {0.0005, 0.0008, 0.001, 0.0015} and maker is not None and maker.tag == "maker"
 
 
+@pytest.mark.slow
 def test_four_legs_share_one_balance_sheet_and_sum_to_the_account_pnl(world):
     result = world_level(world, world_leg(world)).result
     ledger, leg = result.ledger, result.ai_result
@@ -559,6 +562,7 @@ Z_RULES = {
 
 
 @pytest.mark.parametrize("label", sorted(Z_RULES))
+@pytest.mark.slow
 def test_the_ai_leg_matches_the_standalone_ai_line_trade_by_trade(z_world, label: str):
     rules = bt.TradingRules(**Z_RULES[label])
     reference = bt.run_backtest(z_world.dense, z_world.pools, z_world.preds, rules, AI_COST, start=Z_START, end=Z_END)
@@ -602,6 +606,7 @@ def quad_base(world) -> qd.tq.TriLevel:
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(25, 0), (70, 1)])
+@pytest.mark.slow
 def test_future_perturbation_changes_nothing_up_to_the_cutoff(world, quad_base, cutoff_day: int, seed: int):
     cutoff = world.tri.carry.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H / 8H 决策点或月初上
     perp, _ = tamper(world.markets.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改永续与资金费率
@@ -790,6 +795,7 @@ def test_joint_layer_only_depends_on_the_shared_base_rule_legs_portfolio_and_the
     assert "src.data_ext" in src_roots(imported_modules(adapter))  # 例外不是空设：适配器确实读 data_ext
 
 
+@pytest.mark.slow
 def test_no_branch_shared_base_or_portfolio_file_imports_the_joint_layer():
     files = [REPO_ROOT / "src" / "config.py"]
     for name in (*LOWER, "data", "judge"):
@@ -800,6 +806,7 @@ def test_no_branch_shared_base_or_portfolio_file_imports_the_joint_layer():
         assert not any(token in path.read_text(encoding="utf-8") for token in ("src.joint", "src/joint", "reports/joint")), path
 
 
+@pytest.mark.slow
 def test_five_branch_rules_are_untouched_and_the_entry_scripts_touch_only_their_own_layers():
     assert set(FIVE_BRANCH_RULES) == {"cta", "carry", "meta_ai", "oi_rev", "portfolio", "indep_ai"}
     assert all("src.joint" not in allowed for allowed in FIVE_BRANCH_RULES.values())
@@ -924,6 +931,7 @@ TAGS = ["0.0500%", "0.0800%", "0.1000%", "0.1500%", "maker"]
 WINDOW = {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00"}
 
 
+@pytest.mark.slow
 def test_q0_smoke_writes_outputs_but_never_reports_and_refuses_flat_windows(tmp_path: Path):
     cfg = redirected(JOINT_CONFIGS[Q0], tmp_path)
     window = (dt.datetime(2024, 8, 10, tzinfo=UTC), dt.datetime(2024, 8, 13, tzinfo=UTC))
@@ -961,6 +969,7 @@ def test_q0_smoke_writes_outputs_but_never_reports_and_refuses_flat_windows(tmp_
     assert not (tmp_path / "reports").exists()  # 冒烟模式不写 reports/
 
 
+@pytest.mark.slow
 def test_q1_smoke_trains_in_process_replays_the_flat_window_and_never_reports(tmp_path: Path):
     cfg = redirected(JOINT_CONFIGS[Q1], tmp_path)
     first = ai.SMOKE_OOS_START + dt.timedelta(days=21)
@@ -1016,6 +1025,7 @@ def test_q1_smoke_trains_in_process_replays_the_flat_window_and_never_reports(tm
     assert not (tmp_path / "reports").exists()
 
 
+@pytest.mark.slow
 def test_quad_cli_smoke_test(capsys):
     assert quad_cli(["--config", str(JOINT_CONFIGS[Q0]), "--smoke-test", "--no-save", "--run-id", "unit_cli"]) == 0
     out = capsys.readouterr().out
@@ -1034,6 +1044,7 @@ def land_t3(root: Path, committed: dict[str, Any], hourly: pl.DataFrame | None =
             frame.write_csv(out / name)
 
 
+@pytest.mark.slow
 def test_formal_zero_regression_compares_the_committed_summary_and_the_local_details(world, tmp_path: Path):
     levels, maker = qd.replay_tiers(world.inputs, world.params, None, qd.RULE_ONLY)
     committed = {"stress": [{"tag": "stress", "cost_one_way": level.cost_perp_one_way, **{k: level.metrics.get(k) for k in a0.METRIC_KEYS}} for _, level in sorted(levels.items())]}
@@ -1068,6 +1079,7 @@ def test_formal_zero_regression_compares_the_committed_summary_and_the_local_det
         qd.zero_regression(world.params, world.inputs, levels, maker, smoke=False, root=tmp_path)
 
 
+@pytest.mark.slow
 def test_oi_event_windows_come_from_the_published_audit_or_an_in_process_grouping(world, tmp_path: Path):
     rule_only = world_level(world, None)
     windows, source = qd.oi_top2_windows(REPO_ROOT, smoke=True, rule_only=rule_only)
@@ -1086,6 +1098,7 @@ def test_oi_event_windows_come_from_the_published_audit_or_an_in_process_groupin
         qd.oi_top2_windows(REPO_ROOT, smoke=True, rule_only=None)
 
 
+@pytest.mark.slow
 def test_stress_replays_mask_the_top_oi_events_and_the_ai_flat_window(world):
     params = qd.load_quad_params(read(JOINT_CONFIGS[Q1]), run_id="unit_q1")
     ai_in = qd.AiInputs(dense=world.dense, pools=world.pools, predictions={"g1": world.preds}, groups=[], provenance=None, info={}, params=params.ai)
@@ -1405,6 +1418,7 @@ def snapshot_tree(root: Path) -> dict[str, int]:
     return {path.relative_to(root).as_posix(): path.stat().st_mtime_ns for path in root.rglob("*") if path.is_file()}
 
 
+@pytest.mark.slow
 def test_comparison_builds_every_section_from_the_landed_summaries_and_changes_nothing(landed_tree: Path, tmp_path: Path):
     before = snapshot_tree(landed_tree)
     with pytest.raises(ValueError, match="gate_1 只能是"):
@@ -1514,6 +1528,7 @@ MISMATCHES: dict[str, tuple[str, Any, str]] = {  # 用例 → (入库汇总, 改
 
 
 @pytest.mark.parametrize("label", sorted(MISMATCHES))
+@pytest.mark.slow
 def test_comparison_refuses_landed_products_that_contradict_the_registration(landed_copy: Path, label: str):
     rel, mutate, message = MISMATCHES[label]
     edit_summary(landed_copy, rel, mutate)
@@ -1521,6 +1536,7 @@ def test_comparison_refuses_landed_products_that_contradict_the_registration(lan
         cq.build_p12a_comparison(landed_copy)
 
 
+@pytest.mark.slow
 def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_missing_run(landed_copy: Path):
     path = landed_copy / "outputs" / qd.T3_ASVOL.run_id / "daily_nav.csv"
     frame = pl.read_csv(path)
@@ -1540,6 +1556,7 @@ def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_miss
         cq.build_p12a_comparison(landed_copy)
 
 
+@pytest.mark.slow
 def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: Path, capsys):
     assert compare_cli(["--root", str(landed_copy), "--gate-1", "passed", "--gate-1-note", "fabricated"]) == 0
     out = capsys.readouterr().out
@@ -1558,6 +1575,7 @@ def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: P
     assert "Gate 1（工程与因果硬门槛）：未知（unknown）" not in text  # 入口脚本如实转告 Gate 1，不自己编结论
 
 
+@pytest.mark.slow
 def test_the_r_n2_flat_window_replay_comes_from_the_local_diagnostics_product_only_when_it_matches_the_landed_run(landed_copy: Path):
     rn2 = json.loads((landed_copy / "reports" / AI_REPORT["R_N2"]).read_text(encoding="utf-8"))
     replay = json.loads((landed_copy / "reports" / AI_REPORT["N2_F"]).read_text(encoding="utf-8"))["flat_window_replay"]
@@ -1623,6 +1641,7 @@ def assert_comparison_keys(summary: dict[str, Any]) -> None:
                 assert keys["scenario"] <= set(scenario) and all(keys["scenario-unit"] <= set(item) for item in scenario["units"].values())
 
 
+@pytest.mark.slow
 def test_formal_report_saving_and_the_comparison_loader_read_a_pipeline_summary(tmp_path: Path):
     """``save_report`` 只有正式运行才会走到（与冒烟走的是同一个写盘函数，只是目标换成 ``reports/joint/<run_id>/``）：把一份冒烟专属块换成
     正式形状的管线汇总按正式方式落盘，再让横向对比的读取端读回来——管线写出的汇总就是对比模块读的那一套结构。"""
@@ -1675,6 +1694,7 @@ def p12a_ready() -> bool:
 
 
 @pytest.mark.skipif(not p12a_ready(), reason="阶段十二-A 的对比报告尚未生成，或本地没有横向对比要读的明细")
+@pytest.mark.slow
 def test_committed_phase12a_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in cq.QUAD_RUNS:
         folder = REPO_ROOT / "reports" / "joint" / run_id
@@ -1686,7 +1706,7 @@ def test_committed_phase12a_summaries_and_comparison_regenerate_byte_for_byte():
         assert_tables_well_formed(committed)
         params = qd.load_quad_params(config, run_id=run_id)  # 正式运行带 --run-id：运行名不带时间戳
         assert committed == jr.summary_markdown(summary, params)
-        assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == qd.snapshot(config, params)
+        assert qd.snapshot(config, params) == normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
     for code in P12A_AI_RUNS:
         folder = (REPO_ROOT / "reports" / AI_REPORT[code]).parent
         summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
@@ -1697,7 +1717,7 @@ def test_committed_phase12a_summaries_and_comparison_regenerate_byte_for_byte():
         assert "历史研究对照窗" in "\n".join(committed.splitlines()[:12]) and bool(summary["flat_window_replay"])
         assert_tables_well_formed(committed)
         assert committed == ai_report.summary_markdown(summary)
-        assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+        assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
         assert (REPO_ROOT / "outputs" / run_id / "config_snapshot.yaml").exists()  # 本地明细目录还在（账本与成交不入库）
     assert not (REPO_ROOT / "reports" / "indep_ai" / cp9.P11_RN2_APPENDIX).exists()  # R_N2 的附录重放只留在本地的只读诊断产物里，不入库
     saved = json.loads((REPO_ROOT / cq.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))

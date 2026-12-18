@@ -263,10 +263,18 @@ class _Recorder:
 
 
 def same_eval(left: Any, right: Any) -> bool:
-    """``eval_set`` 的结构化相等（LightGBM 是 ``[(X, y)]``，CatBoost 是 ``(X, y)`` 或带权重的 ``Pool``）。"""
+    """``eval_set`` 的结构化相等（LightGBM 是 ``[(X, y)]``，CatBoost 是 ``(X, y)`` 或带权重的 ``Pool``）。
+    阶段十七-ENG 起 LightGBM 改用等价的 ``eval_X`` / ``eval_y``（弃用 ``eval_set`` 告警的来源），这里统一还原成 ``[(X, y)]``。"""
     if hasattr(left, "get_weight"):
         return same(left.get_features(), right[0]) and same(left.get_label(), right[1])
     return len(left) == len(right) and all(same(np.asarray(a[0]), np.asarray(b[0])) and same(np.asarray(a[1]), np.asarray(b[1])) for a, b in zip(left, right, strict=True))
+
+
+def eval_pair(call: dict[str, Any]) -> list[tuple[Any, Any]]:
+    """从 ``fit`` 收到的关键字里取验证集：LightGBM 的 ``eval_X`` / ``eval_y`` 还原成 ``[(X, y)]``，CatBoost 的 ``eval_set`` 原样。"""
+    if "eval_X" in call or "eval_y" in call:
+        return [(call["eval_X"], call["eval_y"])]
+    return call["eval_set"] if isinstance(call["eval_set"], list) else [call["eval_set"]]
 
 
 def test_the_tier_weights_reach_the_fit_and_the_early_stopping_validation_of_each_tree_model(monkeypatch) -> None:
@@ -290,11 +298,13 @@ def test_the_tier_weights_reach_the_fit_and_the_early_stopping_validation_of_eac
         light = fitter is tr.fit_predict_lgbm
         plain, result = call(fitter, spec)  # 不给权重：阶段九的原调用——fit 收不到任何权重参数
         assert not {"sample_weight", "eval_sample_weight"} & set(plain) and "val_loss_weighted" not in result.info and plain["n_fit"] == 200
-        assert same_eval(plain["eval_set"], [(tab[val], clipped)] if light else (tab[val], clipped)) and not hasattr(plain["eval_set"], "get_weight")
+        assert same_eval(eval_pair(plain), [(tab[val], clipped)]) and (not light or "eval_set" not in plain)
+        if light:  # 阶段十七-ENG：LightGBM 走 eval_X / eval_y（不再触发 eval_set 的弃用告警），CatBoost 仍是 eval_set
+            assert "eval_X" in plain and "eval_y" in plain and "eval_set" not in plain
         weighted, result = call(fitter, spec, sample_weight=tiers[fit], eval_weight=tiers[val])
         assert np.array_equal(weighted["sample_weight"], tiers[fit]) and "val_loss_weighted" in result.info
         if light:
-            assert same_eval(weighted["eval_set"], plain["eval_set"]) and len(weighted["eval_sample_weight"]) == 1 and plain["eval_metric"] == "huber"
+            assert same_eval(eval_pair(weighted), eval_pair(plain)) and len(weighted["eval_sample_weight"]) == 1 and plain["eval_metric"] == "huber"
             assert np.array_equal(weighted["eval_sample_weight"][0], tiers[val]) and weighted["eval_metric"] == "huber"
             assert [type(item) for item in weighted["callbacks"]] == [type(item) for item in plain["callbacks"]]  # 早停的轮数与口径不变
         else:
@@ -306,7 +316,11 @@ def test_the_tier_weights_reach_the_fit_and_the_early_stopping_validation_of_eac
             assert np.allclose(weighted["eval_set"].get_features(), tab[val], rtol=1e-6, atol=1e-6) and weighted["eval_set"].get_features().shape == (60, 7)
             assert weighted["eval_set"].get_features().shape == (60, 7) and np.allclose(weighted["eval_set"].get_label(), clipped, rtol=1e-6, atol=1e-9)
         only_fit, _ = call(fitter, spec, sample_weight=tiers[fit])  # 只给拟合权重：验证段不加权
-        assert np.array_equal(only_fit["sample_weight"], tiers[fit]) and "eval_sample_weight" not in only_fit and not hasattr(only_fit["eval_set"], "get_weight")
+        assert np.array_equal(only_fit["sample_weight"], tiers[fit]) and "eval_sample_weight" not in only_fit
+        if light:
+            assert "eval_X" in only_fit and "eval_y" in only_fit and "eval_set" not in only_fit
+        else:
+            assert not hasattr(only_fit["eval_set"], "get_weight")
 
 
 def test_weighted_fitting_changes_the_fit_is_reproducible_and_reports_the_weighted_validation_loss() -> None:
@@ -388,6 +402,7 @@ def feature_tables() -> dict[tuple[str, ...] | None, ds.SampleTable]:
     }
 
 
+@pytest.mark.slow
 def test_feature_groups_pick_canonical_columns_that_are_bit_identical_to_the_full_twenty(feature_tables) -> None:
     full, pruned = feature_tables[None], feature_tables[tuple(PRUNED)]
     assert full.tab.shape[1] == 48 and pruned.tab.shape[1] == 42 and full.n == pruned.n
@@ -409,6 +424,7 @@ def test_feature_groups_pick_canonical_columns_that_are_bit_identical_to_the_ful
             assert finite.any() and not finite.all() and (np.ptp(column[finite], axis=0) > 0.0).all() and np.isnan(column[~finite]).all()
 
 
+@pytest.mark.slow
 def test_tampering_the_cutoff_and_everything_after_leaves_the_pruned_features_unchanged() -> None:
     """防泄露闸门（AGENTS.md 第 3 节铁律 4）：随机篡改截止时刻及之后的全部价格、成交额与资金费率，截止时刻之前的决策时点上
     42 维特征逐元素完全一致；标签只对整个 24h 窗口都落在截止时刻之前的行要求不变。"""
@@ -581,7 +597,8 @@ def test_the_three_configs_carry_exactly_the_locked_constants_of_the_spec() -> N
         assert snapshot["folds"]["rolling_fit_months"] == ROLLING and snapshot["universe"]["train_tier_weights"] == TIERS
         assert ("extended_feature_groups" in snapshot["window"]) is (params.window.extended_feature_groups is not None)
         assert datetime.fromisoformat(snapshot["data"]["sealed_from"]) == DEV_SEALED_FROM
-        assert Path(snapshot["data"]["panel_dir"]) == (REPO_ROOT / "outputs" / "p13a_dev_panels" / "panel").resolve()
+        assert snapshot["data"]["panel_dir"] == "outputs/p13a_dev_panels/panel"  # 阶段十七-ENG：快照里的仓内路径记成 POSIX 相对路径
+        assert params.panel_dir == (REPO_ROOT / snapshot["data"]["panel_dir"]).resolve()
         assert "滑动训练窗 24 个自然月" in params.config_line() and "训练池分层加权（交易池 1 / 扩展池 0.3，拟合与早停同权）" in params.config_line()
     assert s1.model_kind == tr.LGBM and s1.window.extended_features is False and s1.n_extended == () and s1.feature_importance is False
     assert s1.window.label_mode == "cs_residual" and s1.rules.signal_mode == bt.CS_DEMEAN and (s1.rules.entry_thresh, s1.rules.exit_thresh) == (0.002, 0.0004)
@@ -613,6 +630,7 @@ def smokes() -> dict[str, tuple[dict[str, Any], str]]:
     return {stem: smoke_of(stem) for _, stem in P13A2_RUNS}
 
 
+@pytest.mark.slow
 def test_each_smoke_registers_exactly_its_switches(smokes) -> None:
     for _, stem in P13A2_RUNS:
         summary, snapshot = smokes[stem]
@@ -647,6 +665,7 @@ def test_each_smoke_registers_exactly_its_switches(smokes) -> None:
     assert not (REPO_ROOT / "p13a2_golden_unused").exists()  # save=False：不落任何文件
 
 
+@pytest.mark.slow
 def test_the_smoke_reports_render_exactly_the_registered_blocks(smokes) -> None:
     texts = {stem: rp.summary_markdown(summary) for stem, (summary, _) in smokes.items()}
     s1, s2, s3 = (texts[stem] for _, stem in P13A2_RUNS)
@@ -678,14 +697,15 @@ def test_the_smoke_reports_render_exactly_the_registered_blocks(smokes) -> None:
 # 阶段十三-A2 三份配置的冒烟黄金值（SHA-256）：在正式实验启动之前的代码上抓取。训练路径、汇总结构或快照渲染的任何改动都会在这里露出来。
 GOLDEN_13A2: dict[str, str] = {
     "smoke_p13a2_s1_roll_weight_summary": "e686018ca26c773a2dd46b261db2c6d84e66bc3ae1f1d5b586bef1eb4428782f",
-    "smoke_p13a2_s1_roll_weight_snapshot": "5a008cef3c7e63c3db2c366c2347ada63899671a2deca89f97d9db2cdb6668c3",
+    "smoke_p13a2_s1_roll_weight_snapshot": "f22ed21d7ecf37425f34c7048f15be24acb862c2c3e0a5d6b8e425766732bab3",
     "smoke_p13a2_s2_pruned_zscore_summary": "bbc1ac8dbefa7f638dc30ff22435485394558fb5feb710fd8f44b6f6f539502a",
-    "smoke_p13a2_s2_pruned_zscore_snapshot": "0714633573cc7b09668e6260cb1aa2278a228159cf133ce6bdc5d7565b2076a9",
+    "smoke_p13a2_s2_pruned_zscore_snapshot": "7369bee6ef556a0595e6b130435f63e5ed72658619f86b7562ab462837aaea90",
     "smoke_p13a2_s3_rank_blend_zscore_summary": "5ec86fc4f66e8e79ab26ebfd9b286ca991035315fca997910c9744a5af8cca2b",
-    "smoke_p13a2_s3_rank_blend_zscore_snapshot": "b2745251e647c79dfa7fa9625e98f2c4b071cd12b4885b28175027cc820a7921",
+    "smoke_p13a2_s3_rank_blend_zscore_snapshot": "8752bb0d7c575623bc0b1dbe3b090c6bd948e1b4ba0ca592ee3b70af852cace6",
 }
 
 
+@pytest.mark.slow
 def test_the_three_smokes_are_bit_identical_to_the_captured_golden(smokes) -> None:
     out: dict[str, str] = {}
     for _, stem in P13A2_RUNS:
@@ -714,7 +734,9 @@ def test_committed_phase13a2_summaries_regenerate_byte_for_byte(code: str, run_i
     assert [fold["fit_start"][:10] for fold in summary["folds"]] == list(ROLLING_STARTS)  # 逐折登记的就是 24 个月滑动窗的边界
     assert tables_are_well_formed(committed)
     assert committed == rp.summary_markdown(summary)
-    assert (folder / "config_snapshot.yaml").read_text(encoding="utf-8") == ai.snapshot(config, ai.load_params(config, run_id=run_id))
+    assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == T10.normalize_text((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    if not (REPO_ROOT / "outputs" / run_id).exists():  # 本地明细目录不在（换一台机器 / 干净的 worktree）：只核对入库的三个汇总文件
+        pytest.skip("本地明细目录 outputs/ 不在")
     assert (REPO_ROOT / "outputs" / run_id / "config_snapshot.yaml").exists()  # 本地明细目录还在（预测与账本不入库）
 # ======================================================================================
 # 八、横向对比（规格书第 4 节的七项判定）在伪造的入库树上的手算核对
@@ -921,6 +943,7 @@ def _med(block: dict[str, float]) -> float:
     return float(np.median(list(block.values())))
 
 
+@pytest.mark.slow
 def test_p13a2_comparison_matches_hand_computed_numbers_and_the_registered_verdicts(landed_p13a2) -> None:
     root, made = landed_p13a2
     report = cp.build_p13a2_comparison(root, gate_1="passed", gate_1_note="1234 passed")
@@ -1022,6 +1045,7 @@ def test_p13a2_comparison_matches_hand_computed_numbers_and_the_registered_verdi
     assert unknown["nominated"] == [] and unknown["candidates"]["P13A2_S1"]["n_passed"] == 6 and not unknown["candidates"]["P13A2_S1"]["checks"]["gate_1"]["passed"]
 
 
+@pytest.mark.slow
 def test_p13a2_comparison_refuses_inconsistent_inputs(landed_p13a2) -> None:
     root, _ = landed_p13a2
     counts = {"fit_trade": 100, "fit_extra": 50, "val_trade": 20, "val_extra": 10}
@@ -1091,6 +1115,7 @@ def test_p13a2_comparison_refuses_inconsistent_inputs(landed_p13a2) -> None:
     assert cp.build_p13a2_comparison(root, gate_1="passed")["data"]["promotion"]["nominated"] == ["P13A2_S1"]  # 全部还原之后照常
 
 
+@pytest.mark.slow
 def test_the_p13a2_compare_cli_writes_both_reports_and_prints_the_verdicts(landed_p13a2, capsys) -> None:
     root, _ = landed_p13a2
     assert compare_cli(["--root", str(root), "--gate-1", "passed", "--gate-1-note", "1234 passed"]) == 0
@@ -1104,6 +1129,7 @@ def test_the_p13a2_compare_cli_writes_both_reports_and_prints_the_verdicts(lande
     assert tables_are_well_formed((out / "comparison.md").read_text(encoding="utf-8"))
 
 
+@pytest.mark.slow
 def test_p13a2_local_facts_say_so_when_the_details_are_missing(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     _p13a2_tree(root)
@@ -1124,6 +1150,7 @@ def test_p13a2_local_facts_say_so_when_the_details_are_missing(tmp_path: Path) -
         cp.load_flat_facts(root, model, 0.002, signal_mode="raw")
 
 
+@pytest.mark.slow
 def test_the_p13a2_compare_script_touches_only_the_shared_base_and_indep_ai() -> None:
     assert T13.script_roots("compare_phase13a2.py") <= T13.SHARED | {"src.indep_ai"} and "src.indep_ai" in T13.script_roots("compare_phase13a2.py")
 
@@ -1142,6 +1169,7 @@ def p13a2_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not p13a2_comparison_ready(), reason="阶段十三-A2 的对比报告尚未生成，或本地没有它要读的明细")
+@pytest.mark.slow
 def test_committed_phase13a2_comparison_regenerates_byte_for_byte():
     saved = json.loads((REPO_ROOT / cp.P13A2_OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     report = cp.build_p13a2_comparison(REPO_ROOT, gate_1=saved["gate_1"], gate_1_note=saved["gate_1_note"])  # Gate 1 的状态与备注以入库的为准

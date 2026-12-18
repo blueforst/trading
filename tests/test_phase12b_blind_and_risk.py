@@ -449,6 +449,7 @@ GUARD_DIFF = {
 VARIANTS = "outputs/data_revision_variants"
 
 
+@pytest.mark.slow
 def test_p12b_configs_differ_from_their_bases_only_in_the_registered_keys():
     q1, q2 = read(JOINT_CONFIGS[Q1]), read(JOINT_CONFIGS[Q2])
     vfix, q1g, q2g = (read(P12B[name]) for name in ("p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard"))
@@ -474,6 +475,7 @@ def test_p12b_configs_differ_from_their_bases_only_in_the_registered_keys():
         assert all(day not in text for day in RED_LINE_DAYS), name  # 历史研究对照窗里的事件日期不进配置
 
 
+@pytest.mark.slow
 def test_p12b_switches_parse_into_the_joint_layer_and_the_phase_12a_configs_stay_default():
     for run_id in (Q0, Q1, Q2):
         params = qd.load_quad_params(read(JOINT_CONFIGS[run_id]), run_id=run_id)
@@ -519,6 +521,7 @@ def test_inconsistent_switches_are_rejected():
         qd.load_quad_params({**base, "panel_variant": 1}, run_id="x")
 
 
+@pytest.mark.slow
 def test_five_branches_and_the_portfolio_layer_import_neither_each_other_nor_data_ext_nor_joint():
     assert set(FIVE_BRANCH_RULES) == {"cta", "carry", "meta_ai", "oi_rev", "portfolio", "indep_ai"}
     assert all("src.data_ext" not in allowed and "src.joint" not in allowed for allowed in FIVE_BRANCH_RULES.values())
@@ -556,6 +559,7 @@ def test_window_kind_replaces_the_research_window_note_in_the_report_header():
 
 
 @pytest.mark.parametrize("name, guard, delay", [("p12b_quad_q1_guard", True, 0), ("p12b_quad_q1_lag1h", False, 1)])
+@pytest.mark.slow
 def test_p12b_configs_run_end_to_end_on_synthetic_markets(tmp_path: Path, name: str, guard: bool, delay: int):
     cfg = redirected(P12B[name], tmp_path)
     summary = qd.run_phase12a_quad(cfg, smoke=True, run_id=name, console=ov.make_quiet_console(), stress=False, only_base=bool(delay))
@@ -859,6 +863,7 @@ def blind_smoke(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 SEEDS = (42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026)
 
 
+@pytest.mark.slow
 def test_blind_smoke_chain_locks_then_trains_once_then_replays_each_candidate_once(blind_smoke: dict[str, Any], tmp_path: Path):
     workspace, registry, home, hook, lock = (blind_smoke[key] for key in ("workspace", "registry", "home", "hook", "lock"))
     assert lock["pnl_computed"] is False and lock["smoke"] and lock["digests"] == {}  # 预检不看盈亏；冒烟不记摘要
@@ -884,6 +889,7 @@ def test_blind_smoke_chain_locks_then_trains_once_then_replays_each_candidate_on
         pb.replay(registry, lock, home, "B_Q9", config_hook=hook)
 
 
+@pytest.mark.slow
 def test_blind_smoke_summaries_carry_the_blind_window_header_and_the_prediction_provenance(blind_smoke: dict[str, Any]):
     workspace, registry, home, summaries = (blind_smoke[key] for key in ("workspace", "registry", "home", "summaries"))
     for code, summary in summaries.items():
@@ -922,6 +928,7 @@ def test_blind_smoke_summaries_carry_the_blind_window_header_and_the_prediction_
 
 
 
+@pytest.mark.slow
 def test_comparison_reads_the_blind_tree_and_judges_on_the_scoring_window(blind_smoke: dict[str, Any], tmp_path: Path):
     workspace, registry, home, lock = (blind_smoke[key] for key in ("workspace", "registry", "home", "lock"))
 
@@ -963,6 +970,7 @@ def test_comparison_reads_the_blind_tree_and_judges_on_the_scoring_window(blind_
         build(clone, lock)
 
 
+@pytest.mark.slow
 def test_old_window_sections_read_landed_summaries(tmp_path: Path):
     joint, outputs = tmp_path / "reports" / "joint", tmp_path / "outputs"
     copies = {cc.sens_run_id(code, kind): base for code, base in cc.SENS_BASE.items() for kind in cc.SENS_KINDS}

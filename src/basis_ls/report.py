@@ -16,7 +16,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
-from ..config import UTC
+from ..config import UTC, repo_path_text
 
 Block = tuple[str, str, list[str], list[list[str]]]  # 一张表：(标题, 说明, 表头, 行)
 
@@ -174,7 +174,7 @@ def yamlable(obj: Any) -> Any:
     if isinstance(obj, np.generic):
         return yamlable(obj.item())
     if isinstance(obj, Path):
-        return str(obj)
+        return repo_path_text(obj)  # 阶段十七-ENG：仓内路径记 POSIX 相对路径
     if hasattr(obj, "isoformat"):
         return obj.isoformat()
     if isinstance(obj, float):

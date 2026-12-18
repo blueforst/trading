@@ -136,8 +136,7 @@ def update_ledger(path: Path, records: Sequence[dict[str, Any]]) -> dict[str, An
         prev = digest
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8", newline="\n") as handle:
-        for row in fresh:
-            handle.write(_dump(row) + "\n")
+        handle.writelines(_dump(row) + "\n" for row in fresh)
     return {"n_existing": len(kept), "n_appended": len(fresh), "n_records": len(kept) + len(fresh), "last_hash": prev}
 
 
@@ -288,7 +287,7 @@ def book_ticker_stats(snapshots: Sequence[dict[str, Any]]) -> dict[str, Any]:
         quotes = [tuple(float(row[name]) for name in ("bidPrice", "askPrice", "bidQty", "askQty")) for row in rows]
         spreads = sorted((ask - bid) / (ask + bid) * 2.0e4 for bid, ask, _, _ in quotes)
         depths = sorted(min(bid * bid_qty, ask * ask_qty) for bid, ask, bid_qty, ask_qty in quotes)
-        pick = lambda values: {  # noqa: E731 - 三个分位一次写完
+        pick = lambda values: {
             "median": values[len(values) // 2], "min": values[0], "max": values[-1],
         }
         out[market] = {"n": len(rows), "spread_bps": pick(spreads), "top_depth_usdt": pick(depths)}
@@ -395,8 +394,8 @@ def skew_alerts(check: dict[str, Any] | None, *, max_gap: float = 1e-9) -> list[
         return [f"训练 / 推理特征一致性体检落空：封存前最后 {check['n_days']} 天没有两侧共有的币种窗口，训练与推理特征是否一致没有得到检验"]
     if check["n_eligibility_mismatch"] or check["n_nan_pattern_mismatch"] or check["max_abs_feature_gap"] > max_gap:
         return [
-            f"训练 / 推理特征不一致：{check['n_pairs_common']:,} 个共有币种窗口里入窗资格不一致 {check['n_eligibility_mismatch']} 个、"
-            f"缺失模式不一致 {check['n_nan_pattern_mismatch']} 个，特征最大绝对差 {check['max_abs_feature_gap']:.2e}（容差 {max_gap:.0e}）"
+            (f"训练 / 推理特征不一致：{check['n_pairs_common']:,} 个共有币种窗口里入窗资格不一致 {check['n_eligibility_mismatch']} 个、"
+            f"缺失模式不一致 {check['n_nan_pattern_mismatch']} 个，特征最大绝对差 {check['max_abs_feature_gap']:.2e}（容差 {max_gap:.0e}）")
         ]
     return []
 
@@ -434,13 +433,13 @@ def status_markdown(summary: dict[str, Any]) -> str:
     )
     lines = [
         "# Q1_GUARD 只读前瞻模拟盘 · 状态看板", "",
-        f"- 生成时间：{summary['generated_at']}（UTC）；代码提交：`{summary['git_commit'][:12]}`；"
-        f"运行类型：{'离线冒烟（合成行情）' if summary['smoke'] else '只读重放已入账小时（本地行情缓存，零外网请求）' if replayed else '真实前瞻（Binance 公共只读 REST）'}",
-        f"- 策略与风控常数：`{summary['strategy']['config']}`（配置 SHA-256 `{summary['strategy']['config_sha256'][:16]}…`）；"
+        (f"- 生成时间：{summary['generated_at']}（UTC）；代码提交：`{summary['git_commit'][:12]}`；"
+        f"运行类型：{'离线冒烟（合成行情）' if summary['smoke'] else '只读重放已入账小时（本地行情缓存，零外网请求）' if replayed else '真实前瞻（Binance 公共只读 REST）'}"),
+        (f"- 策略与风控常数：`{summary['strategy']['config']}`（配置 SHA-256 `{summary['strategy']['config_sha256'][:16]}…`）；"
         f"AI 腿权重冻结于 {summary['strategy']['frozen_at']}，训练数据右端 {summary['strategy']['train_end_utc']}，"
-        f"早于实盘前瞻封存起点 {summary['strategy']['sealed_from']}",
-        f"- 逐小时哈希链日志：`{summary['strategy']['ledger']}`，共 {ledger['n_records']:,} 条（本批新增 {ledger['n_appended']:,} 条），"
-        f"链尾哈希 `{ledger['last_hash'][:16]}…`",
+        f"早于实盘前瞻封存起点 {summary['strategy']['sealed_from']}"),
+        (f"- 逐小时哈希链日志：`{summary['strategy']['ledger']}`，共 {ledger['n_records']:,} 条（本批新增 {ledger['n_appended']:,} 条），"
+        f"链尾哈希 `{ledger['last_hash'][:16]}…`"),
         "", "> 本运行器 100% 只读、零私钥、零下单接口；两条账本都是虚拟账本，不构成任何实盘建议。", "",
         "## 1. 区间覆盖与数据完整性", "",
     ]
@@ -452,16 +451,16 @@ def status_markdown(summary: dict[str, Any]) -> str:
             ["初始虚拟权益", f"{scale:,.0f} USDT（每条账本各自独立）"],
             ["AI 腿的集成组", "、".join(summary["units"]) + "（A3 的 3 组 × 3 种子冻结模型，每组一条账本）"],
             ["前瞻同步", sync_text],
-            ["行情缺口", f"{gaps['n_symbols_with_gap']} 个合约的连续缺口超过 {gaps['max_gap_hours']:g} 小时"
-                         f"（全窗最长 {gaps['max_gap_overall']:g} 小时）；{worst}"],
+            ["行情缺口", (f"{gaps['n_symbols_with_gap']} 个合约的连续缺口超过 {gaps['max_gap_hours']:g} 小时"
+                         f"（全窗最长 {gaps['max_gap_overall']:g} 小时）；{worst}")],
             ["训练 / 推理特征一致性", _skew_text(data.get("feature_skew_check"))],
             ["盘口采样", _book_text(book)],
         ],
     )
     lines += [
         "", "## 2. 双影子账本绩效对比", "",
-        "Taker 基准 = 回测口径（决策下一小时开盘价成交，永续单边 0.08% / 现货 0.10%）；分批 Maker 模拟 = 同一套目标仓位序列上的被动挂单优先、"
-        "未穿透转 Taker 补齐。Maker 四列：成交率（按常规单的笔数）、未成交追价成本、Maker 手续费节约、相对 Taker 基准的净效应。", "",
+        ("Taker 基准 = 回测口径（决策下一小时开盘价成交，永续单边 0.08% / 现货 0.10%）；分批 Maker 模拟 = 同一套目标仓位序列上的被动挂单优先、"
+        "未穿透转 Taker 补齐。Maker 四列：成交率（按常规单的笔数）、未成交追价成本、Maker 手续费节约、相对 Taker 基准的净效应。"), "",
         *_account_table(summary),
         "", "## 3. 四腿归因与当前虚拟持仓（Taker 基准账本，USDT）", "",
         *_table(
@@ -472,8 +471,8 @@ def status_markdown(summary: dict[str, Any]) -> str:
     ]
     if summary["positions"]:
         lines += [
-            "", "期末虚拟持仓（数量按初始虚拟权益放大；Carry 的一行是一对配对，数量是现货币数、价格是永续腿；CTA / OI_Rev 的数量是降杠杆之后的剩余数量，"
-            "AI 腿是净数量口径，入场价是该持仓段的平均成本）：", "",
+            "", ("期末虚拟持仓（数量按初始虚拟权益放大；Carry 的一行是一对配对，数量是现货币数、价格是永续腿；CTA / OI_Rev 的数量是降杠杆之后的剩余数量，"
+            "AI 腿是净数量口径，入场价是该持仓段的平均成本）："), "",
             *_table(
                 ["集成组", "腿", "市场", "合约", "方向", "数量", "入场价", "入场时间 (UTC)", "最新价"],
                 [[row["unit"], row["leg"], row["market"], _cell(row["symbol"]), row["side"], _cell(row["qty"] * scale, "sig"),
@@ -505,15 +504,15 @@ def status_markdown(summary: dict[str, Any]) -> str:
     lines += [
         "", "## 6. 口径说明", "",
         "* **账本从零起步**：前瞻起点空仓、初始虚拟权益 10,000 USDT；各腿的波动率定仓在自身日收益历史不足天数之前取缩放系数 1（新账户的自然冷启动）；",
-        "* **同一套目标仓位序列**：Maker 账本重放的是 Taker 基准账本产生的同一批订单（数量相同），只改成交方式；"
-        "两条账本的权益差 = 成交价差效应 + 手续费差（引擎内逐笔对账）；",
-        "* **挂单价**：历史追赶回放取该小时开盘价（= 基准成交价），只要这一小时的价格朝有利方向严格穿过开盘价就算被动成交，所以追赶阶段的 Maker 成交率接近 100%；"
+        ("* **同一套目标仓位序列**：Maker 账本重放的是 Taker 基准账本产生的同一批订单（数量相同），只改成交方式；"
+        "两条账本的权益差 = 成交价差效应 + 手续费差（引擎内逐笔对账）；"),
+        ("* **挂单价**：历史追赶回放取该小时开盘价（= 基准成交价），只要这一小时的价格朝有利方向严格穿过开盘价就算被动成交，所以追赶阶段的 Maker 成交率接近 100%；"
         "实时模式取执行小时内最早的 bookTicker 买一 / 卖一，成交率才有参考意义。K 线 `low < 挂单价`（买）/ `high > 挂单价`（卖）才算被动成交，"
-        "否则按收盘价转 Taker（Taker 费按收盘价名义计，基准账本的同一笔按开盘价名义计）;",
+        "否则按收盘价转 Taker（Taker 费按收盘价名义计，基准账本的同一笔按开盘价名义计）;"),
         "* **紧急单一律 Taker**：全永续腿降杠杆、止损、缺线强平、基差紧急平仓，以及缺线腿按非开盘价的成交；",
         "* **集成组**：AI 腿沿用 A3 的 3 组 × 3 种子冻结模型，每组一条独立账本；跨组中位数只是描述，不代表任何验收结论；",
-        "* **前瞻行情**只来自 Binance 公共 REST；预热行情来自 data_ext 的只读适配器导出，两段在前瞻起点处拼接、互不重叠。"
-        "只回放数据已经到齐的小时（K 线与 5 分钟 metrics 都出了才入账），入账之后那一小时的原始缓存不再改写，重跑只补新小时；",
+        ("* **前瞻行情**只来自 Binance 公共 REST；预热行情来自 data_ext 的只读适配器导出，两段在前瞻起点处拼接、互不重叠。"
+        "只回放数据已经到齐的小时（K 线与 5 分钟 metrics 都出了才入账），入账之后那一小时的原始缓存不再改写，重跑只补新小时；"),
         "",
     ]
     return "\n".join(lines)

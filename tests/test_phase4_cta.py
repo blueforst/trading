@@ -1144,6 +1144,7 @@ def base_world(cta_world) -> tuple[pl.DataFrame, pl.DataFrame, cta.EngineResult]
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(100, 0), (140, 1), (180, 2)])
+@pytest.mark.slow
 def test_pools_signals_trades_stops_and_equity_are_unchanged_by_future_tampering(cta_world, base_world, cutoff_day: int, seed: int):
     panel, start, end = cta_world
     pools, signals, base = base_world
@@ -1192,6 +1193,7 @@ def test_pools_signals_trades_stops_and_equity_are_unchanged_by_future_tampering
     assert tampered.equity[-1] != base.equity[-1] or tampered.trades.height != base.trades.height
 
 
+@pytest.mark.slow
 def test_prefix_invariance_of_the_whole_chain(cta_world, base_world):
     """只给 cutoff 及之前的数据，算出的币池、信号与账本必须与全量计算在 cutoff 之前完全相同。"""
     panel, start, _ = cta_world
@@ -1209,6 +1211,7 @@ def test_prefix_invariance_of_the_whole_chain(cta_world, base_world):
     assert_identical(base.ledger.filter(before), truncated.ledger, [name for name in cta.LEDGER_SCHEMA if name != "timestamp"])
 
 
+@pytest.mark.slow
 def test_accounting_identity_and_stop_monotonicity_on_the_synthetic_world(cta_world):
     """全期净损益 = 已平仓交易的净损益 + 期末持仓的净敞口（账务闭环）；每笔持仓的止损线只朝有利方向移动。"""
     panel, start, end = cta_world
@@ -1231,6 +1234,7 @@ def test_accounting_identity_and_stop_monotonicity_on_the_synthetic_world(cta_wo
     np.testing.assert_allclose(ledger["equity"].to_numpy(), (ledger["cash"] + ledger["unrealized"]).to_numpy(), rtol=0, atol=1e-15)
 
 
+@pytest.mark.slow
 def test_equity_at_entry_is_the_sizing_equity_at_the_decision_point(cta_world):
     """``equity_at_entry`` 是定仓用的决策时点权益（逐笔明细列，不参与任何汇总指标）：
     ``notional == weight * equity_at_entry`` 逐笔成立，且等于决策点前一个小时收盘后的账本权益。"""
@@ -1252,6 +1256,7 @@ def test_equity_at_entry_is_the_sizing_equity_at_the_decision_point(cta_world):
     np.testing.assert_array_equal(rest["equity_at_entry"].to_numpy(), rest["expected"].to_numpy())
 
 
+@pytest.mark.slow
 def test_higher_fee_changes_the_equity_path_not_the_signals(cta_world):
     panel, start, end = cta_world
     cheap, dear = world(panel, start, end, fee=0.0)[2], world(panel, start, end, fee=0.0015)[2]
@@ -1341,6 +1346,7 @@ def test_locked_configs_only_differ_in_the_two_switches():
         assert "api_key" not in lowered and "secret" not in lowered and "token=" not in lowered
 
 
+@pytest.mark.slow
 def test_smoke_run_writes_outputs_but_no_report(cta_world, tmp_path: Path):
     panel, _, _ = cta_world
     cfg = load_config("configs/cta/p4_cta_ls_fguard.yaml")
@@ -1381,6 +1387,7 @@ def test_smoke_run_writes_outputs_but_no_report(cta_world, tmp_path: Path):
     assert pl.read_parquet(out_dir / "signals_4h.parquet").columns == signal_columns()
 
 
+@pytest.mark.slow
 def test_real_run_writes_the_same_summary_into_outputs_and_reports(cta_world, tmp_path: Path):
     panel, _, _ = cta_world
     cfg = load_config("configs/cta/p4_cta_long_only.yaml")
@@ -1395,6 +1402,7 @@ def test_real_run_writes_the_same_summary_into_outputs_and_reports(cta_world, tm
     assert summary["config_line"] == "4H · Top 10 · 纯多头 · 吊灯 3×ATR · 防拥挤关" and summary["legs"]["short"]["n_trades"] == 0
 
 
+@pytest.mark.slow
 def test_smoke_cli_runs_end_to_end_without_saving(capsys):
     assert cta_cli(["--smoke-test", "--no-save", "--config", "configs/cta/p4_cta_long_only.yaml", "--run-id", "cli_smoke"]) == 0
     out = capsys.readouterr().out

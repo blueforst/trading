@@ -397,7 +397,7 @@ def simulate(
 
     moment = start
     while moment <= end:
-        flow = dict(realized=0.0, funding=0.0, fees=0.0, traded=0.0, chase=0.0, n_orders=0, n_maker=0, n_fallback=0)
+        flow = {"realized": 0.0, "funding": 0.0, "fees": 0.0, "traded": 0.0, "chase": 0.0, "n_orders": 0, "n_maker": 0, "n_fallback": 0}
         todays = schedule.get(moment, [])
         if pending is not None and not any(order.kind == DELEVERAGE for order in todays):
             # 账本 B 自己触发的降杠杆（账本 A 在同一小时没有降杠杆时才执行：两边数量相同，A 降过就不再重复减）

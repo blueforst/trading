@@ -58,6 +58,7 @@ from test_phase5_carry import run as carry_run
 from test_phase5_portfolio import five_pairs, hand_carry, hand_carry_inputs, hand_cta, hand_cta_inputs, no_btc, pair
 from test_phase6_oi import LONG_SIGNAL, tamper_metrics
 from test_phase6_tri_pillar import BRANCH_RULES, DETAILS, OI_DETAILS, fake_summary as fake_summary_p6, hand_oi, hand_oi_inputs, oi_signal
+import landed_paths
 
 BTC = "BTC/USDT:USDT"
 SYM, OI_SYM = "S/USDT:USDT", "O/USDT:USDT"
@@ -267,6 +268,7 @@ def run_c3(panel: pl.DataFrame, params, rules=None):
     return inputs, result
 
 
+@pytest.mark.slow
 def test_c3_world_only_opens_shorts_in_the_below_regime_and_the_gate_changes_which_trades_exist(c3_world):
     result, inputs, params = c3_world.result, c3_world.inputs, c3_world.params
     gate = result.short_gate
@@ -287,6 +289,7 @@ def test_c3_world_only_opens_shorts_in_the_below_regime_and_the_gate_changes_whi
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (70, 1), (110, 2)])
+@pytest.mark.slow
 def test_c3_world_zero_lookahead_at_three_cutoffs(c3_world, cutoff_day: int, seed: int):
     cutoff = c3_world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H 决策点或月初上
     panel, future = tamper(c3_world.panel, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改全部行情与资金费率（含 BTC）
@@ -476,6 +479,7 @@ def y2_world() -> SimpleNamespace:
     return SimpleNamespace(perp=perp, spot=spot, params=params, inputs=inputs, result=result, symbol=symbol, start=start, oos_start=params.oos_start)
 
 
+@pytest.mark.slow
 def test_y2_world_prices_the_suspended_perp_leg_off_the_live_spot(y2_world):
     fills, bars = anchored_closes(y2_world.result, y2_world.symbol), y2_world.inputs.bars
     assert fills["leg"].to_list() == ["perp"] and fills["action"].to_list() == ["close"] and fills["reason"].to_list() == [cb.EXIT_STALE]
@@ -501,6 +505,7 @@ def test_y2_world_prices_the_suspended_perp_leg_off_the_live_spot(y2_world):
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(40, 0), (70, 1), (100, 2)])
+@pytest.mark.slow
 def test_y2_world_zero_lookahead_at_three_cutoffs(y2_world, cutoff_day: int, seed: int):
     cutoff = y2_world.oos_start + dt.timedelta(days=cutoff_day, hours=13)  # 不落在 8H 决策点或月初上
     perp, _ = tamper(y2_world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改（停牌的零成交行篡改后仍是零成交）
@@ -779,6 +784,7 @@ def run_tri(perp: pl.DataFrame, spot: pl.DataFrame, metrics: pl.DataFrame, param
     return SimpleNamespace(cta=cta_inputs, carry=carry_inputs, oi=oi_inputs, cost=cost), result
 
 
+@pytest.mark.slow
 def test_tri_world_keeps_every_identity_and_books_each_leg_by_its_own_returns(tri_world):
     result, ledger, params = tri_world.result, tri_world.result.ledger, tri_world.params
     check = tp.account_check(ledger, initial_equity=1.0)
@@ -808,6 +814,7 @@ def test_tri_world_keeps_every_identity_and_books_each_leg_by_its_own_returns(tr
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (60, 1), (90, 2)])
+@pytest.mark.slow
 def test_tri_world_zero_lookahead_at_three_cutoffs(tri_world, cutoff_day: int, seed: int):
     cutoff = tri_world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H / 8H 决策点或月初上
     perp, _ = tamper(tri_world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改永续与资金费率
@@ -990,6 +997,7 @@ def test_by_year_audit_is_an_optional_run_flag():
 # 五、编排与命令行冒烟
 # ======================================================================================
 @pytest.mark.parametrize("config, gated", [(C1_CONFIG, False), (C3_CONFIG, True)])
+@pytest.mark.slow
 def test_cta_smoke_writes_the_gate_section_only_when_the_gate_is_on(tmp_path, config: str, gated: bool):
     summary = cp.run_phase4_cta(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=cp.make_console())
     assert summary["smoke"] and ("short_gate" in summary) == gated
@@ -1007,12 +1015,14 @@ def test_cta_smoke_writes_the_gate_section_only_when_the_gate_is_on(tmp_path, co
         assert "大盘门控做空（EMA120）" in summary["config_line"] and "4H 决策点：总数 / BTC 收在 EMA 下方" in text
 
 
+@pytest.mark.slow
 def test_cta_cli_smoke_test(capsys):
     assert cta_cli(["--smoke-test", "--no-save", "--config", C3_CONFIG]) == 0
     assert "冒烟模式" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("config, audited", [(Y1_CONFIG, False), (Y2_CONFIG, True)])
+@pytest.mark.slow
 def test_carry_smoke_writes_the_by_year_detail_only_when_it_is_asked_for(tmp_path, config: str, audited: bool):
     summary = lv.run_phase5_carry(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=lv.make_quiet_console())
     assert ("yearly_detail" in summary) == audited and summary["trades"]["n_trades"] > 0
@@ -1031,6 +1041,7 @@ def test_carry_smoke_writes_the_by_year_detail_only_when_it_is_asked_for(tmp_pat
         assert all(set(entry) == DETAIL_KEYS for entry in detail)
 
 
+@pytest.mark.slow
 def test_carry_cli_smoke_test(capsys):
     assert carry_cli(["--smoke-test", "--no-save", "--config", Y2_CONFIG]) == 0
     assert "冒烟模式" in capsys.readouterr().out
@@ -1039,6 +1050,7 @@ def test_carry_cli_smoke_test(capsys):
 @pytest.mark.parametrize("config, gate, anchored, long_only", [
     (T2_CONFIG, False, False, False), (T3_CONFIG, False, False, False), (T4_CONFIG, True, True, False), (T5_CONFIG, False, True, True),
 ])
+@pytest.mark.slow
 def test_tri_pillar_smoke_adds_the_phase7_sections_only_in_pillar_mode(tmp_path, config: str, gate: bool, anchored: bool, long_only: bool):
     summary = tq.run_phase6_tri_pillar(redirected(config, tmp_path), smoke=True, run_id="unit_smoke", console=lv.make_quiet_console())
     pillar = config != T2_CONFIG
@@ -1078,6 +1090,7 @@ def test_tri_pillar_smoke_adds_the_phase7_sections_only_in_pillar_mode(tmp_path,
         assert "独立波动率定仓" not in text and "CTA 腿多空分腿与大盘门控" not in text and "阶段七" not in text
 
 
+@pytest.mark.slow
 def test_tri_pillar_cli_smoke_test(capsys):
     for config in (T3_CONFIG, T4_CONFIG, T5_CONFIG):
         assert tri_cli(["--smoke-test", "--no-save", "--config", config]) == 0
@@ -1107,7 +1120,8 @@ def run_parts(run_id: str) -> tuple[str, Path, Any, Any]:
 
 
 def normalized(path: Path) -> bytes:
-    return path.read_bytes().replace(b"\r\n", b"\n")
+    """换行统一为 LF，再把任意检出目录下的仓内绝对路径归一成仓内相对路径（阶段十七-ENG 起新快照直接写相对路径）。"""
+    return landed_paths.normalize_text(path.read_text(encoding="utf-8").replace("\r\n", "\n")).encode("utf-8")
 
 
 def regenerate(run_id: str, tmp_path) -> None:
@@ -1118,6 +1132,7 @@ def regenerate(run_id: str, tmp_path) -> None:
 
 
 @pytest.mark.parametrize("run_id", OLD_RUNS)
+@pytest.mark.slow
 def test_phase5_and_phase6_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
     """阶段五 / 六已入库实验的三个汇总文件，用当前代码 + 已入库的 summary.json 重新生成后逐字节相同：阶段七的三个开关默认关闭，
     没有改动任何旧实验的快照、汇总与报告。"""
@@ -1133,6 +1148,7 @@ def phase7_reports_ready() -> bool:
 
 @pytest.mark.skipif(not phase7_reports_ready(), reason="阶段七的五场实验尚未运行")
 @pytest.mark.parametrize("run_id", PHASE7_RUNS)
+@pytest.mark.slow
 def test_phase7_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
     """阶段七已入库的汇总同样由入库的配置 + 代码 + summary.json 逐字节复现（报告没有被事后改写）。"""
     regenerate(run_id, tmp_path)
@@ -1234,6 +1250,7 @@ def fake_tri_ledger(n_hours: int = 24 * 25) -> pl.DataFrame:
     )
 
 
+@pytest.mark.slow
 def test_comparison_reads_summaries_without_rerunning_and_renders(tmp_path, capsys, monkeypatch):
     paths = write_fake_summaries(tmp_path)
     report = compare_p7.build_comparison(tmp_path, gate_1="passed", gate_1_note="pytest 全绿")
@@ -1306,6 +1323,7 @@ def test_comparison_reads_summaries_without_rerunning_and_renders(tmp_path, caps
     assert "对比报告已写入" in capsys.readouterr().out
 
 
+@pytest.mark.slow
 def test_comparison_supplements_t2_and_y1_from_local_details(tmp_path):
     write_fake_summaries(tmp_path)
     ledger = tmp_path / "t2_ledger.csv"
@@ -1331,6 +1349,7 @@ def test_comparison_supplements_t2_and_y1_from_local_details(tmp_path):
     assert_tables_well_formed(text)
 
 
+@pytest.mark.slow
 def test_comparison_rejects_smoke_missing_or_inconsistent_inputs(tmp_path):
     paths = write_fake_summaries(tmp_path)
     assert len(compare_p7.build_comparison(tmp_path)["runs"]) == 10
@@ -1357,6 +1376,7 @@ def test_comparison_rejects_smoke_missing_or_inconsistent_inputs(tmp_path):
 
 
 @pytest.mark.skipif(not phase7_reports_ready(), reason="阶段七的五场实验尚未运行")
+@pytest.mark.slow
 def test_comparison_reads_the_committed_summaries_of_all_ten_runs(tmp_path, capsys):
     """十场实验已落盘的正式汇总：窗口一致、取数完整、受控差异恰好是规格书列出的键、表格排版无误；命令行只读汇总并写出对比报告。"""
     report = compare_p7.build_comparison(REPO_ROOT, gate_1="passed", gate_1_note="单元测试")
@@ -1385,6 +1405,7 @@ def test_comparison_reads_the_committed_summaries_of_all_ten_runs(tmp_path, caps
 
 
 @pytest.mark.skipif(not T2_LEDGER.exists(), reason="本地没有 T2 的逐小时明细")
+@pytest.mark.slow
 def test_t2_supplement_reproduces_the_oi_leg_history_that_t2_stored():
     """T2† 的依据：由已入库 T2 的本地逐小时账本离线重算的 OI 腿 s_vol 历史，与 T2 当时落盘的 oi_vol_scale_history.csv 逐行一致。"""
     sizing = load(T2_CONFIG).oi.sizing
@@ -1420,6 +1441,7 @@ SCRIPTS: dict[str, set[str]] = {"compare_phase7.py": SHARED | {"src.cta", "src.c
 
 
 @pytest.mark.parametrize("branch, allowed", sorted(BRANCH_RULES.items()))
+@pytest.mark.slow
 def test_four_branches_only_depend_on_the_shared_base_and_their_own_modules(branch: str, allowed: set[str]):
     files = sorted((REPO_ROOT / "src" / branch).rglob("*.py"))
     assert files
@@ -1434,6 +1456,7 @@ def test_phase7_entry_script_touches_only_allowed_branches(script: str, allowed:
     assert src_roots(imported_modules(REPO_ROOT / "scripts" / script)) <= allowed
 
 
+@pytest.mark.slow
 def test_importing_the_touched_modules_never_loads_another_strategy_branch():
     for code, loaded in (
         ("src.cta.signals, src.cta.backtester, src.cta.pipeline", ("src.carry", "src.oi_rev", "src.meta_ai", "src.portfolio")),

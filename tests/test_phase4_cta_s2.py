@@ -172,6 +172,7 @@ GOLDEN: dict[str, str] = {
 }
 
 
+@pytest.mark.slow
 def test_stage1_defaults_are_byte_identical_to_the_baseline():
     """默认参数下原有信号、账本与指标逐字节不变：内容指纹与基线代码算出的完全相同。"""
     assert golden_digests() == GOLDEN
@@ -328,6 +329,7 @@ def test_indicator_windows_count_retained_bars():
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (60, 1), (85, 2)])
+@pytest.mark.slow
 def test_new_indicators_are_unchanged_by_future_tampering(small_panel, cutoff_day: int, seed: int):
     """篡改 cutoff 及之后的全部 1H 行情、成交额与资金费率：cutoff 及之前闭合的柱上，新列逐位不变。"""
     first = small_panel["timestamp"].min()
@@ -390,6 +392,7 @@ def test_vol_scale_matches_the_specified_formula():
     assert cta.vol_scale(alternating(0.02, 45), sizing)[0] == 45  # 完整日数按全部可用日计，不只是回看窗内的
 
 
+@pytest.mark.slow
 def test_vol_history_is_recomputed_from_prior_daily_closes_only(world):
     """逐决策点核对：n_days 与 s_vol 恰好等于“严格早于决策日的每日 23:00 权益”的独立重算。"""
     panel, start, end = world
@@ -430,6 +433,7 @@ def test_vol_history_is_recomputed_from_prior_daily_closes_only(world):
     np.testing.assert_array_equal(plain.equity[: 20 * 24], result.equity[: 20 * 24])
 
 
+@pytest.mark.slow
 def test_vol_scale_only_uses_days_before_the_decision_day(world):
     """只篡改某一天盘中的行情：当天的权益路径变了，但当天的每个决策点的 s_vol 逐位不变（只用之前的完整日）；
     篡改某天 13:00 及之后的行情：此前每个决策点的 s_vol 与账本逐位不变。"""
@@ -607,6 +611,7 @@ def test_rule_params_are_validated():
     assert cta.RuleParams(partial_tp_frac=0.25, move_stop_to_be=False).partial_tp_frac == 0.25
 
 
+@pytest.mark.slow
 def test_candidate_count_reconciles_with_blocks_and_entries(world):
     """合成世界上全开过滤：候选数 = 各道拦截 + 实际成交 + 作废指令。"""
     _, _, result = engine_world(world[0], world[1], world[2], rules=ALL_RULES, sizing=ALL_SIZING, fee=0.001)
@@ -706,6 +711,7 @@ def test_partial_take_profit_is_off_by_default_and_respects_the_fraction():
     assert quarter.trades.row(0, named=True)["price_pnl"] == pytest.approx(FULL_WEIGHT / 100.0 * 0.25 * 6.0, rel=1e-15)  # +1R 平 25%
 
 
+@pytest.mark.slow
 def test_accounting_identity_holds_with_partial_take_profit_on_the_synthetic_world(world):
     panel, start, end = world
     signals = compute_signals(panel, SignalParams())
@@ -722,6 +728,7 @@ def test_accounting_identity_holds_with_partial_take_profit_on_the_synthetic_wor
         assert (diff >= 0).all() if row["side"] == "long" else (diff <= 0).all()  # 推保本也是单调收紧
 
 
+@pytest.mark.slow
 def test_stage2_engine_is_causal_under_future_tampering(world):
     """全部 Stage 2 规则打开：篡改 cutoff 及之后的行情，此前的账本、s_vol、交易、止损线逐位不变。"""
     panel, start, end = world
@@ -893,6 +900,7 @@ def test_locked_stage2_configs_only_differ_in_the_listed_items():
     assert cp.config_line(r2p) == "4H · Top 10 · 多空 · 吊灯 4×ATR · 防拥挤开（×0） · 目标波动 0.18"
 
 
+@pytest.mark.slow
 def test_stage2_summary_section_reports_what_was_enabled(world, tmp_path):
     panel, _, _ = world
     summaries = {}
@@ -939,6 +947,7 @@ def test_stage2_summary_section_reports_what_was_enabled(world, tmp_path):
 
 
 @pytest.mark.parametrize("name", STAGE2_CONFIGS[:3])
+@pytest.mark.slow
 def test_stage2_configs_smoke_end_to_end(world, tmp_path, name: str):
     """R1 / R2 / R3 的冒烟全链路：每一场都产生汇总与 s_vol 历史，汇总的键比 Stage 1 只多一个 ``stage2``。"""
     panel, _, _ = world
@@ -959,6 +968,7 @@ def test_stage2_configs_smoke_end_to_end(world, tmp_path, name: str):
         assert partial is None
 
 
+@pytest.mark.slow
 def test_stage1_config_keeps_the_plain_summary_shape(world, tmp_path):
     """Stage 1 配置（没有任何 Stage 2 规则）：汇总没有 ``stage2`` 键，报告没有 Stage 2 小节，也不写 s_vol 历史。"""
     panel, _, _ = world
@@ -971,6 +981,7 @@ def test_stage1_config_keeps_the_plain_summary_shape(world, tmp_path):
     assert "## Stage 2 规则与诊断" not in markdown and "Stage 2 已启用" not in markdown
 
 
+@pytest.mark.slow
 def test_pipeline_applies_entry_multipliers_and_reports_them(world, tmp_path):
     """编排层：按 (symbol, signal_time, side) 给乘数回放——只开乘数 > 0 且查得到的信号，汇总里报告乘数表的使用情况。"""
     panel, _, _ = world
@@ -999,6 +1010,7 @@ def test_pipeline_applies_entry_multipliers_and_reports_them(world, tmp_path):
     assert {(row["symbol"], row["signal_time"], row["side"]) for row in replayed.iter_rows(named=True)} <= allowed
 
 
+@pytest.mark.slow
 def test_no_reports_writes_outputs_only(tmp_path):
     """``--no-reports``：明细照常写进 outputs/，但不写 reports/（仅用于导出 AI 训练候选池）。"""
     panel = make_synthetic_panel(n_symbols=40, n_hours=24 * 200, seed=7)

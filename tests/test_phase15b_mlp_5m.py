@@ -23,6 +23,7 @@ import math
 import shutil
 import subprocess
 import sys
+import warnings
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +95,7 @@ def _fit(parts, kind: str = mlp.MLP_MULTITASK, seed: int = 11, device: str = "cp
 # ======================================================================================
 # 一、前置改造
 # ======================================================================================
+@pytest.mark.slow
 def test_mlp_input_width_is_read_from_the_data_and_param_counts_match_the_spec():
     import torch
 
@@ -118,8 +120,10 @@ def test_mlp_input_width_is_read_from_the_data_and_param_counts_match_the_spec()
 def test_unestimatable_columns_are_zeroed_for_every_row_and_reported():
     x, main, aux, fit, val, test = _mlp_data(width=34, seed=7)
     x[fit, 30] = np.nan  # 第 30 列在拟合段整列缺失，验证 / 测试段却有值
-    with pytest.warns(RuntimeWarning):
+    with warnings.catch_warnings(record=True) as caught:  # 阶段十七-ENG：整列缺失是已登记情形，不再把 numpy 的 All-NaN 告警抛给上层
+        warnings.simplefilter("always")
         scaler = ds.TableScaler.fit(x, fit, 5.0, zero_unestimatable=True)
+    assert not [item for item in caught if issubclass(item.category, RuntimeWarning)]
     assert scaler.all_nan.tolist() == [False] * 30 + [True] + [False] * 3
     transformed = scaler.transform(x)
     assert np.all(transformed[:, 30] == 0.0) and np.isfinite(transformed).all()
@@ -174,6 +178,7 @@ def p15_world():
     return ai.build_world(params, smoke=True), params
 
 
+@pytest.mark.slow
 def test_aux_labels_are_computed_once_and_match_the_per_seed_recomputation(p15_world):
     world, params = p15_world
     precomputed = ds.forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
@@ -186,6 +191,7 @@ def test_aux_labels_are_computed_once_and_match_the_per_seed_recomputation(p15_w
         assert reused[3] is None and fresh[2]["n_fit"] == reused[2]["n_fit"]
 
 
+@pytest.mark.slow
 def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_path: Path):
     world, smoke = p15_world
     params = dataclasses.replace(smoke, run_id="unit_cache")  # 冒烟的 run_id 以 smoke_ 开头：按约定不写完成标记
@@ -220,6 +226,7 @@ def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_p
     assert not (tmp_path / "off" / ai.FOLD_CACHE_DIR).exists() and np.array_equal(third["pred"], first["pred"])
 
 
+@pytest.mark.slow
 def test_old_configs_keep_their_summary_and_snapshot_shape():
     for stem in ("p14_g2_p", "p14_g2_s"):
         cfg = load_config(AI_DIR / f"{stem}.yaml")
@@ -276,6 +283,7 @@ def test_batch1_configs_register_only_their_differences(stem: str):
 
 
 @pytest.mark.parametrize("stem", list(BATCH1))
+@pytest.mark.slow
 def test_batch1_configs_smoke_with_curves_and_unestimatable_register(stem: str):
     code, width, hidden1, hidden2, n_params = BATCH1[stem]
     cfg = copy.deepcopy(load_config(AI_DIR / f"{stem}.yaml"))
@@ -400,6 +408,7 @@ def test_grid_export_drops_off_grid_slots_dedups_and_never_diffs_across_a_gap():
     assert empty.height == 0 and stats3["n_rows"] == 0 and stats3["n_raw_rows"] == 0
 
 
+@pytest.mark.slow
 def test_grid_export_smoke_and_cli_write_only_under_the_given_output(tmp_path: Path):
     audit = ax.smoke_p15_5m_grid(tmp_path / "grid")
     stats = audit["grid"]
@@ -708,6 +717,7 @@ def test_dual_tcn_minute_branch_is_hard_zero_when_the_window_is_fully_masked():
     assert torch.equal(outputs[0], outputs[1]) and not torch.equal(outputs[0], outputs[2])
 
 
+@pytest.mark.slow
 def test_dual_tcn_trains_deterministically_with_the_g2p_recipe():
     parts = _dual_data()
     out = _dual_fit(parts, curves=True)
@@ -736,6 +746,7 @@ def test_dual_tcn_trains_deterministically_with_the_g2p_recipe():
 
 
 @pytest.mark.skipif(not CUDA_AVAILABLE, reason="需要 CUDA")
+@pytest.mark.slow
 def test_dual_tcn_cuda_path_uses_amp_and_pinned_batches_and_restores_the_process_flags():
     import torch
 
@@ -758,6 +769,7 @@ def test_dual_tcn_cuda_path_uses_amp_and_pinned_batches_and_restores_the_process
     assert np.allclose(again.pred_test, out.pred_test, rtol=1e-3, atol=1e-4)  # 种子固定：bf16 + 非确定性算法下同进程复跑只有浮点末位级差异
 
 
+@pytest.mark.slow
 def test_dual_tcn_skips_the_minute_branch_for_s0_and_all_empty_batches():
     import torch
 
@@ -805,6 +817,7 @@ def test_dual_tcn_skips_the_minute_branch_for_s0_and_all_empty_batches():
     assert np.isfinite(s0_fit.pred_test).all() and np.isfinite(empty_fit.pred_test).all()
 
 
+@pytest.mark.slow
 def test_dual_tcn_fit_curve_is_computed_once_at_the_best_weights(monkeypatch):
     parts, seen = _dual_data(), []
     origin = dual._predict
@@ -881,6 +894,7 @@ def dual_world():
     return ai.build_world(params, smoke=True), params
 
 
+@pytest.mark.slow
 def test_dual_smoke_world_carries_a_synthetic_grid_and_fingerprints_it(dual_world):
     world, params = dual_world
     assert world.grid is not None and world.grid.info["source"] == "synthetic" and world.info["grid_5m"]["source"] == "synthetic"
@@ -891,6 +905,7 @@ def test_dual_smoke_world_carries_a_synthetic_grid_and_fingerprints_it(dual_worl
     assert ai.world_fingerprint(world, params) == before
 
 
+@pytest.mark.slow
 def test_views_differ_only_through_the_minute_branch(dual_world):
     world, smoke = dual_world
     outs = {
@@ -905,6 +920,7 @@ def test_views_differ_only_through_the_minute_branch(dual_world):
 
 
 @pytest.mark.parametrize("stem", list(BATCH2))
+@pytest.mark.slow
 def test_batch2_configs_smoke_end_to_end(stem: str):
     view = BATCH2[stem]
     cfg = copy.deepcopy(load_config(AI_DIR / f"{stem}.yaml"))
@@ -1109,6 +1125,7 @@ def p15_report(landed_p15) -> dict[str, Any]:
     return cp.build_p15_comparison(landed_p15[0], gate_1="passed", gate_1_note="fixture")
 
 
+@pytest.mark.slow
 def test_p15_comparison_reads_the_fabricated_tree_and_judges_by_hand(p15_report, landed_p15) -> None:
     root, tree = landed_p15
     data, text = p15_report["data"], p15_report["markdown"]
@@ -1165,6 +1182,7 @@ def test_p15_comparison_reads_the_fabricated_tree_and_judges_by_hand(p15_report,
     assert "## 2. 第一批" in text and "## 3. 第二批" in text and "## 3b." in text and "## 11c." in text and "## 12. 口径说明" in text
 
 
+@pytest.mark.slow
 def test_p15_contrast_is_the_paired_boot_bit_for_bit_and_the_did_shares_the_blocks(landed_p15) -> None:
     root, tree = landed_p15
     models = {code: cp.load_p15_run(code, run_id, root) for code, run_id in cp.P15_RUNS}
@@ -1249,6 +1267,7 @@ def test_p15_answers_follow_the_registered_rules() -> None:
     assert all(cell.count("|") == 0 for row in cp._p15_summary_section({"answers": answers})[3] for cell in row), "单元格里的竖线会把表行拆坏"
 
 
+@pytest.mark.slow
 def test_p15_comparison_refuses_inconsistent_inputs(landed_p15, tmp_path: Path) -> None:
     root, _ = landed_p15
 
@@ -1301,6 +1320,7 @@ def test_p15_comparison_refuses_inconsistent_inputs(landed_p15, tmp_path: Path) 
         cp.build_p15_comparison(root, gate_1="maybe")
 
 
+@pytest.mark.slow
 def test_compare_phase15b_script_stays_in_indep_ai_and_prints_key_lines(landed_p15, capsys) -> None:
     assert T13.script_roots("compare_phase15b.py") <= T13.SHARED | {"src.indep_ai"} and "src.indep_ai" in T13.script_roots("compare_phase15b.py")
     assert T13.script_roots("report_phase15_5m_coverage.py") <= T13.SHARED | {"src.indep_ai"}
@@ -1337,6 +1357,7 @@ def _p15_copy_without(root: Path, target: Path, codes: tuple[str, ...]) -> Path:
     return shutil.copytree(root, target, ignore=shutil.ignore_patterns(*(run_of[code] for code in codes)))
 
 
+@pytest.mark.slow
 def test_p15_comparison_closes_batch1_while_batch2_is_deferred(landed_p15, tmp_path: Path, capsys) -> None:
     """研发团队 2026-12-17 裁定第二批暂缓：没有入库汇总的第二批不进任何表、不判定，涉及的对照不补算；第一批的对照与判定
     和第二批落全时逐位相同；部分落盘只判已落盘的场次。"""
@@ -1422,5 +1443,8 @@ def test_p15_comparison_closes_batch1_while_batch2_is_deferred(landed_p15, tmp_p
 
 
 @pytest.mark.skipif(not LANDED_P15.exists(), reason="阶段十五-B 的横向对比尚未入库")
+@pytest.mark.slow
 def test_landed_p15_comparison_reproduces_byte_for_byte() -> None:
+    if not (REPO_ROOT / "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv").exists():
+        pytest.skip("需要本地产物（T3_ASVOL 的本地逐日净值不入库）：干净的检出 / worktree 里没有")
     _assert_landed_p15_rebuild_matches(REPO_ROOT)

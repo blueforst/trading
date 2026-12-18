@@ -314,6 +314,7 @@ def test_margin_guard_halves_every_pair_at_the_next_open():
     assert change > 0 and row(result, 21)["spot_weight"] < row(result, 20)["spot_weight"]
 
 
+@pytest.mark.slow
 def test_account_identity_holds_every_hour_and_futures_equity_stays_positive(carry_world):
     ledger = carry_world.result.ledger
     assert ((ledger["equity"] - (ledger["usdt_cash"] + ledger["spot_mv"] + ledger["perp_upnl"])).abs().max()) == 0.0
@@ -447,6 +448,7 @@ def carry_world() -> SimpleNamespace:
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(40, 0), (70, 1), (100, 2)])
+@pytest.mark.slow
 def test_zero_lookahead_at_three_cutoffs(carry_world, cutoff_day: int, seed: int):
     cutoff = carry_world.oos_start + dt.timedelta(days=cutoff_day, hours=13)  # 不落在 8H 决策点或月初上
     perp, perp_future = tamper(carry_world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改
@@ -479,6 +481,7 @@ def test_zero_lookahead_at_three_cutoffs(carry_world, cutoff_day: int, seed: int
 # ======================================================================================
 # 五、指标口径、配置与编排
 # ======================================================================================
+@pytest.mark.slow
 def test_metrics_match_the_branch_one_definitions(carry_world):
     timestamps, equity, btc_ret = carry_world.result.timestamps, carry_world.result.equity, carry_world.inputs.btc_ret
     for hourly in (None, equity):
@@ -534,6 +537,7 @@ def test_params_are_validated():
         lv.load_carry_params({**load_config(CONFIG), "macro": {"file": "x.parquet"}})  # 配置里不允许出现 macro 段
 
 
+@pytest.mark.slow
 def test_pipeline_smoke_writes_outputs_and_maker_tier(tmp_path):
     cfg = load_config(CONFIG)
     cfg["run"] = {**cfg["run"], "output_dir": str(tmp_path / "outputs"), "reports_dir": str(tmp_path / "reports")}
@@ -555,6 +559,7 @@ def test_pipeline_smoke_writes_outputs_and_maker_tier(tmp_path):
     assert_tables_well_formed(text)
 
 
+@pytest.mark.slow
 def test_cli_smoke_test(tmp_path, capsys):
     assert carry_cli(["--smoke-test", "--no-save", "--config", CONFIG]) == 0
     assert "冒烟模式" in capsys.readouterr().out

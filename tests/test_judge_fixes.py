@@ -132,6 +132,7 @@ class TestCapWeightsSeveralContractsHitTheCap:
         w = cap_weights(np.array([100.0, 50.0, 20.0, 8.0, 3.0]), 0.9, CAP)
         assert w.tolist() == [CAP] * 5 and abs(w.sum() - 0.5) <= 1e-15  # 合计 0.5，达不到目标 0.9
 
+    @pytest.mark.slow
     def test_matches_an_independent_reference_on_random_multi_round_cases(self):
         rng = np.random.default_rng(1)
         multi_round, all_capped = 0, 0
@@ -245,5 +246,6 @@ class TestTurnoverIsDeterministic:
         assert got.hex() == expected.hex()  # 逐位相同
 
     @pytest.mark.parametrize("seed", ["0", "1", "2", "4242"])
+    @pytest.mark.slow
     def test_turnover_and_ledger_are_bit_identical_across_hash_seeds(self, seed):
         assert _probe(seed) == _probe("random")

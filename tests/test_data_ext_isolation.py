@@ -63,6 +63,7 @@ def test_entry_scripts_only_reach_data_ext(path: Path):
 DATA_EXT_IMPORTERS: tuple[str, ...] = ("src/joint/data_ext_adapter.py",)  # 唯一的例外：阶段十二-B 的只读适配器（docs/PHASE12B_AMENDMENT_01.md 第 6 节）
 
 
+@pytest.mark.slow
 def test_nothing_else_imports_data_ext():
     offenders = [
         str(path.relative_to(ROOT)).replace("\\", "/") for path in python_files(ROOT / "src") if DATA_EXT not in path.parents

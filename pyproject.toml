@@ -64,6 +64,9 @@ torch = [
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
 addopts = "-ra"
+markers = [
+    "slow: 耗时的端到端全窗回放、历史快照复现或重型训练测试（阶段十七-ENG 固定口径：基线全量 pytest 实测单函数耗时 >= 0.5 秒即打标；日常回归用 -m \"not slow\"，收工 Gate 1 仍跑全量）",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

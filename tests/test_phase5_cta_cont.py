@@ -498,6 +498,7 @@ def cont_world() -> SimpleNamespace:
     return SimpleNamespace(panel=panel, params=params, inputs=inputs, result=result, oos_start=params.oos_start)
 
 
+@pytest.mark.slow
 def test_continuous_world_trades_keeps_the_leverage_cap_and_reconciles_with_its_fills(cont_world):
     result, inputs, params = cont_world.result, cont_world.inputs, cont_world.params
     counts = result.counts
@@ -531,6 +532,7 @@ def test_continuous_world_trades_keeps_the_leverage_cap_and_reconciles_with_its_
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(30, 0), (70, 1), (110, 2)])
+@pytest.mark.slow
 def test_zero_lookahead_at_three_cutoffs(cont_world, cutoff_day: int, seed: int):
     cutoff = cont_world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H 决策点或月初上
     tampered, future = tamper(cont_world.panel, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改全部行情与资金费率
@@ -622,6 +624,7 @@ def test_config_loader_treats_the_continuous_section_as_optional_locked_defaults
     (C1_CONFIG, "discrete", sorted([*cp.REPORT_FILES, *cp.DETAIL_FILES, cp.VOL_HISTORY_FILE])),
     (C2_CONFIG, "continuous", sorted([*cp.REPORT_FILES, *cp.DETAIL_FILES, cp.VOL_HISTORY_FILE, cp.FILLS_FILE])),
 ])
+@pytest.mark.slow
 def test_phase5_smoke_writes_the_audit_the_maker_tier_and_the_fills(tmp_path, config: str, mode: str, files: list[str]):
     cfg = load_config(config)
     cfg["run"] = {**cfg["run"], "output_dir": str(tmp_path / "outputs"), "reports_dir": str(tmp_path / "reports")}
@@ -663,6 +666,7 @@ def test_phase5_smoke_writes_the_audit_the_maker_tier_and_the_fills(tmp_path, co
     assert_tables_well_formed(text)
 
 
+@pytest.mark.slow
 def test_continuous_cli_smoke_test(capsys):
     assert cta_cli(["--smoke-test", "--no-save", "--config", C2_CONFIG, "--run-id", "cli_cont_smoke"]) == 0
     assert "冒烟模式" in capsys.readouterr().out

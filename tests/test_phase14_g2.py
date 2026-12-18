@@ -273,6 +273,7 @@ def _aux_arrays(world: Any, window: int = 24) -> tuple[np.ndarray, np.ndarray, d
     return sym, hour, aux
 
 
+@pytest.mark.slow
 def test_forward_aux_labels_end_within_24h_and_match_manual_formula(p14_world):
     world = p14_world
     sym, hour, aux = _aux_arrays(world, 24)
@@ -316,6 +317,7 @@ def test_forward_aux_labels_end_within_24h_and_match_manual_formula(p14_world):
     assert (ends[np.isfinite(world.table.y)] <= n_hours - 1).all()  # 主标签有效行的窗口终点都在面板内（purge = 24h 边界）
 
 
+@pytest.mark.slow
 def test_forward_aux_labels_tampering_after_cutoff_leaves_earlier_labels_bit_identical(p14_panel):
     panel = p14_panel
     world = T10.build_world(panel)
@@ -335,6 +337,7 @@ def test_forward_aux_labels_tampering_after_cutoff_leaves_earlier_labels_bit_ide
         assert np.array_equal(np.isnan(x), np.isnan(y)) and np.array_equal(x[~np.isnan(x)], y[~np.isnan(y)]), name
 
 
+@pytest.mark.slow
 def test_multitask_loss_masks_only_missing_aux_heads_and_keeps_the_main_sample():
     import torch
     import torch.nn.functional as F
@@ -394,6 +397,7 @@ def _mlp_data(n_fit: int = 400, n_val: int = 150, n_test: int = 120, seed: int =
     return x, main, aux, idx[:n_fit], idx[n_fit:n_fit + n_val], idx[n_fit + n_val:]
 
 
+@pytest.mark.slow
 def test_mlp_param_count_forward_shape_and_same_seed_determinism():
     import torch
     for kind, expected in ((mlp.MLP_SINGLE, 9377), (mlp.MLP_MULTITASK, 9637)):
@@ -425,6 +429,7 @@ def test_mlp_param_count_forward_shape_and_same_seed_determinism():
     assert 0.01 < float(np.std(a.pred_test)) < 2.0
 
 
+@pytest.mark.slow
 def test_mlp_nan_aux_labels_are_masked_without_dropping_the_main_sample():
     # 把一半样本的 4 个辅助标签全设 NaN：训练照常、主任务预测仍有限，验证损失有限
     x, main, aux, fit, val, test = _mlp_data()
@@ -442,6 +447,7 @@ def test_mlp_nan_aux_labels_are_masked_without_dropping_the_main_sample():
     assert np.isfinite(out2.pred_test).all() and math.isfinite(out2.info["val_loss"])
 
 
+@pytest.mark.slow
 def test_mlp_smoke_configs_run_and_register_their_switches():
     for stem, kind, expect_params in (("p14_g2_s", "mlp_single", 9377), ("p14_g2_p", "mlp_multitask", 9637)):
         cfg = copy.deepcopy(load_config(AI_DIR / f"{stem}.yaml"))
@@ -813,6 +819,7 @@ def landed_p14(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str
     return root, _p14_tree(root)
 
 
+@pytest.mark.slow
 def test_p14_comparison_runs_causal_and_verdict_logic_on_the_fabricated_tree(landed_p14) -> None:
     root, made = landed_p14
     report = cp.build_p14_comparison(root, gate_1="passed", gate_1_note="1500 passed")
@@ -867,6 +874,7 @@ def test_p14_comparison_runs_causal_and_verdict_logic_on_the_fabricated_tree(lan
     assert unknown["core_nominated"] == [] and all(not item["checks"]["gate_1"]["passed"] for item in unknown["candidates"].values())
 
 
+@pytest.mark.slow
 def test_p14_comparison_refuses_inconsistent_inputs(landed_p14) -> None:
     root, _ = landed_p14
 
@@ -978,6 +986,7 @@ def test_p14_equal_risk_scaling_is_causal_and_keeps_sharpe_of_the_constant_scale
     assert out["causal"]["base"]["ann_vol"] is not None and out["vol_reduced"] == (out["vol_ratio_median"] <= 0.90)
 
 
+@pytest.mark.slow
 def test_compare_phase14_script_stays_in_indep_ai_and_prints_key_lines(landed_p14, capsys) -> None:
     from scripts.compare_phase14_g2 import main as cli
     root, _ = landed_p14

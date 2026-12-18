@@ -88,9 +88,12 @@ data_ext/              数据扩展底座的落盘目录（全市场原始归档
 
 ```bash
 uv sync --extra ingest --extra macro   # 安装依赖（含 kline_data 下载依赖与 yfinance；只跑回测用 uv sync 即可）
-uv run pytest -q                       # 全量测试（含数据层 / 裁判层防泄露闸门、CTA 与 AI 分支的零前视扰动测试）
+uv run pytest -m "not slow" -q         # 日常快速回归（阶段十七-ENG 起：约 40 ~ 50 秒，排除标了 @pytest.mark.slow 的重型端到端 / 历史复现 / 训练用例）
+uv run pytest -q                       # 收工 Gate 1 全量验收（必须全量：含防泄露闸门、CTA 与 AI 分支的零前视扰动测试与全部已入库复现）
 uv sync --extra indep_ai               # 阶段九：另装 torch（CUDA 轮子）与 catboost（惰性导入）；只跑 B1 / B2 时不需要（不装时全量测试里 B3 与三档 TCN 的冒烟测试会跳过）
 ```
+
+测试分层（阶段十七-ENG 修复 5）：`pyproject.toml` 注册了 `slow` marker，按基线全量 `pytest --durations` 实测给重型用例（单函数合计 ≥ 0.5 秒）打 `@pytest.mark.slow`，没有删减或弱化任何一条测试；收工 Gate 1 仍以全量 `uv run pytest -q` 为准。
 
 ## 数据构建
 

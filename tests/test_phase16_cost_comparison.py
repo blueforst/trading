@@ -119,6 +119,7 @@ def _tables_well_formed(markdown: str) -> None:
 # 一、伪造树上走通对比与判定
 # ======================================================================================
 @needs_details
+@pytest.mark.slow
 def test_cost_report_runs_on_the_fabricated_tree_and_its_tables_are_well_formed(tree: Path) -> None:
     built = cp.build_cost_aware_report(tree, created_at=datetime(2026, 12, 18, tzinfo=UTC), gate_1="passed", gate_1_note="pytest 通过")
     data, markdown = built["data"], built["markdown"]
@@ -171,6 +172,7 @@ def test_cost_report_runs_on_the_fabricated_tree_and_its_tables_are_well_formed(
 
 
 @needs_details
+@pytest.mark.slow
 def test_cost_report_refuses_missing_or_tampered_runs(tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cp, "COST_RUNS", (*cp.COST_RUNS, ("C9", "p16_missing_run")))
     with pytest.raises(FileNotFoundError, match="p16_missing_run"):
@@ -209,6 +211,7 @@ def test_cost_report_refuses_missing_or_tampered_runs(tree: Path, tmp_path: Path
 
 
 @needs_details
+@pytest.mark.slow
 def test_cost_cli_writes_the_report_and_the_rebuild_is_byte_identical(tree: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from scripts import compare_phase16 as cli
 
@@ -316,10 +319,15 @@ def test_registered_pairs_thresholds_and_run_ids() -> None:
     assert cp.COST_CAVEATS[0].startswith("口径说明，请研发团队确认")
 
 
+@pytest.mark.slow
 def test_landed_cost_report_is_reproduced_from_the_landed_runs() -> None:
     path = REPO_ROOT / tv.OUT_DIR / f"{cp.COST_REPORT}.json"
     if not path.exists():
         pytest.skip("第一批四场还没有落地 comparison")
+    if not all((REPO_ROOT / "outputs" / run_id / f"ledger_base_{group}.csv").exists() for _, run_id in cp.COST_RUNS for group in GROUPS) or not (
+        REPO_ROOT / "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv"
+    ).exists():
+        pytest.skip("需要本地产物（第一批四场与两条参照的基准档明细、T3_ASVOL 的本地逐日净值不入库）：干净的检出 / worktree 里没有")
     landed = json.loads(path.read_text(encoding="utf-8"))
     rebuilt = cp.build_cost_aware_report(REPO_ROOT, created_at=datetime.fromisoformat(landed["created_at"]), gate_1=landed["gate_1"], gate_1_note=landed["gate_1_note"])
     assert json.loads(json.dumps(rebuilt["data"], ensure_ascii=False)) == landed

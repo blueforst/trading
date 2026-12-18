@@ -134,6 +134,7 @@ def test_no_other_branch_or_shared_base_file_mentions_basis_ls():
         assert "basis_ls" not in path.read_text(encoding="utf-8"), f"{path} 提到了 CS_BASIS"
 
 
+@pytest.mark.slow
 def test_importing_basis_ls_loads_neither_another_branch_nor_a_heavy_dependency():
     import src.basis_ls
 
@@ -568,6 +569,7 @@ def test_account_pipeline_caps_net_exposure_in_the_ledger():
     assert out.trace["s_vol"].to_list() == [1.0] and out.trace["n_orders"].to_list() == [4]
 
 
+@pytest.mark.slow
 def test_future_tampering_leaves_earlier_ledger_rows_bit_identical():
     start, n_hours = datetime(2024, 1, 1, tzinfo=UTC), 24 * 70
     panel = make_synthetic_panel(n_symbols=30, n_hours=n_hours, start=start, seed=3, missing_frac=0.05)
@@ -609,6 +611,7 @@ def _write_cfg(folder: Path, cfg: dict[str, Any], name: str) -> str:
 
 
 @pytest.mark.parametrize("code", list(CONFIGS))
+@pytest.mark.slow
 def test_smoke_cli_walks_the_whole_pipeline_and_never_writes_reports(tmp_path: Path, code: str):
     cfg = load_config(CONFIG_DIR / CONFIGS[code])
     cfg["run"]["output_dir"], cfg["run"]["reports_dir"] = str(tmp_path / "outputs"), str(tmp_path / "reports")
@@ -692,6 +695,7 @@ def landed_p15a(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[st
     return root, _p15a_tree(root)
 
 
+@pytest.mark.slow
 def test_p15a_comparison_runs_causal_and_gate_logic_on_the_fabricated_tree(landed_p15a) -> None:
     root, made = landed_p15a
     report = cp.build_p15a_comparison(root, gate_1="passed", gate_1_note="1500 passed")
@@ -749,6 +753,7 @@ def test_p15a_comparison_runs_causal_and_gate_logic_on_the_fabricated_tree(lande
     assert "Gate 1 未知" in unknown["markdown"]
 
 
+@pytest.mark.slow
 def test_p15a_comparison_refuses_inconsistent_inputs(landed_p15a) -> None:
     root, _ = landed_p15a
 
@@ -856,4 +861,6 @@ def test_landed_phase15a_comparison_matches_a_fresh_rebuild() -> None:
     landed = REPO_ROOT / cp.OUT_DIR
     if not (landed / "comparison.json").exists():
         pytest.skip("阶段十五-A 的三场正式实验与横向对比落盘后才比对")
+    if not (REPO_ROOT / cp.T3_DAILY_NAV).exists():
+        pytest.skip("需要本地产物（T3_ASVOL 的本地逐日净值不入库）：干净的检出 / worktree 里没有")
     _assert_landed_p15a_rebuild_matches(REPO_ROOT)

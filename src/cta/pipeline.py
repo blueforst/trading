@@ -60,7 +60,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
-from ..config import UTC, get_section, parse_utc, resolve_path
+from ..config import UTC, get_section, parse_utc, resolve_path, repo_path_text
 from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import backtester as bt
@@ -1053,7 +1053,7 @@ def _yamlable(obj: Any) -> Any:
     if isinstance(obj, (frozenset, set)):
         return sorted(obj)
     if isinstance(obj, Path):
-        return str(obj)
+        return repo_path_text(obj)  # 阶段十七-ENG：仓内路径记 POSIX 相对路径
     if isinstance(obj, datetime):
         return obj.isoformat()
     if isinstance(obj, (bool, np.bool_)):

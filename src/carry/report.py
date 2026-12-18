@@ -14,6 +14,7 @@ from typing import Any, Sequence
 import numpy as np
 from rich.console import Console
 from rich.table import Table
+from ..config import repo_path_text
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def yamlable(obj: Any) -> Any:
     if isinstance(obj, np.generic):
         return yamlable(obj.item())
     if isinstance(obj, Path):
-        return str(obj)
+        return repo_path_text(obj)  # 阶段十七-ENG：仓内路径记 POSIX 相对路径
     if hasattr(obj, "isoformat"):
         return obj.isoformat()
     if isinstance(obj, float):

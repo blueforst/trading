@@ -234,6 +234,7 @@ def test_available_ts_is_22_utc_on_every_calendar_day():
         assert frame.select(available_ts_expr(hour).alias("a"))["a"].to_list() == [at(d, hour) for d in days]
 
 
+@pytest.mark.slow
 def test_trading_day_bar_is_invisible_before_22_utc_and_visible_from_22_utc():
     """2024 年逐小时对照独立参照，并逐日照查冬令时 / 夏令时与夏令时切换周：D 日 0:00 ~ 21:59:59.999999 都是前一交易日的值。"""
     days = {name: weekdays(date(2024, 1, 1), date(2024, 11, 29), NYSE_2024) for name in MACRO_NAMES}
@@ -255,6 +256,7 @@ def test_trading_day_bar_is_invisible_before_22_utc_and_visible_from_22_utc():
         assert edge["vix_log_z"].to_list() == [float(previous.toordinal()), float(day.toordinal())]
 
 
+@pytest.mark.slow
 def test_weekend_and_holiday_carry_the_last_closed_session():
     days = {name: weekdays(date(2024, 1, 1), date(2024, 11, 29), NYSE_2024) for name in MACRO_NAMES}
     table = board(days)
@@ -344,6 +346,7 @@ def world() -> tuple[MacroParams, pl.DataFrame, pl.DataFrame]:
     return params, raw, add_macro_states(raw, params)
 
 
+@pytest.mark.slow
 def test_tampering_bars_from_cutoff_leaves_earlier_features_identical(world):
     """篡改 ``available_ts >= cutoff`` 的全部宏观日线：``< cutoff`` 的对齐特征逐元素误差为 0。"""
     params, raw, base = world
@@ -675,6 +678,7 @@ def test_fetch_fails_loudly_when_a_ticker_returns_nothing(fake_yfinance):
         fetch_macro_daily(params)
 
 
+@pytest.mark.slow
 def test_fetch_is_lazy_about_yfinance():
     """yfinance 是可选依赖 dl：不执行拉取就不导入。"""
     import subprocess
@@ -740,6 +744,7 @@ def test_build_macro_script_fetches_with_the_proxy(fake_yfinance, tmp_path):
 
 
 @pytest.mark.skipif(not REAL_FILE.exists(), reason="本地没有宏观日线（先执行 scripts/build_macro.py）")
+@pytest.mark.slow
 def test_real_macro_file_becomes_visible_at_22_utc_only():
     """真实日线（含提前收盘、临时休市等不规则日历）：整段逐小时对照“按 D 22:00 UTC 向后 asof”的参照。"""
     raw = clean_macro_daily(pl.read_parquet(REAL_FILE, columns=list(RAW_DAILY_SCHEMA)))

@@ -511,7 +511,11 @@ def chunk_cost(
 # --------------------------------------------------------------------------------------
 @dataclass
 class PreparedChunk:
-    """一块在训练里反复用到的东西（按折准备一次）：主决策样本的设备下标、去均值分组、回放用的预测数组与辅助头有效下标。"""
+    """一块在训练里反复用到的东西（按折准备一次）：主决策样本的设备下标、去均值分组、回放用的预测数组与辅助头有效下标。
+
+    ``replay`` 为假的纯监督快速路径（λ_f = λ_g = 0）只准备监督项用到的 ``index`` / ``picks`` / ``rows`` / ``n_decisions``，
+    回放专用的 ``decisions`` / ``group`` / ``counts`` / ``hours`` / ``symbols`` / ``sigma`` / ``keys`` 留空（None / 空数组 / 空表）。
+    """
 
     chunk: Chunk
     index: Any  # 这一块全部拟合样本在拟合段里的位置（设备张量）
@@ -524,6 +528,7 @@ class PreparedChunk:
     keys: dict[tuple[int, int], int]
     picks: Any
     rows: int
+    n_decisions: int  # 这一块 UTC 00 主决策样本的个数（登记用；快速路径同样计数）
 
 
 def prepare_chunks(
@@ -532,11 +537,34 @@ def prepare_chunks(
     fit: np.ndarray,
     mask_fit: np.ndarray,
     device: str,
+    *,
+    replay: bool = True,
 ) -> list[PreparedChunk]:
     import torch
 
     out: list[PreparedChunk] = []
+    empty = np.empty(0, dtype=np.int64)
     for chunk in chunks:
+        n_decisions = int(chunk.decisions.size)
+        if not replay:  # 阶段十七-ENG 快速路径：λ_f = λ_g = 0 时时间块回放本来就不执行，回放专用的输入不构造、不搬运
+            padded, counts = _aux_picks(chunk.positions, mask_fit, int(chunk.positions.size))
+            out.append(
+                PreparedChunk(
+                    chunk=chunk,
+                    index=torch.from_numpy(chunk.positions).to(device),
+                    decisions=None,
+                    group=None,
+                    counts=None,
+                    hours=empty,
+                    symbols=empty,
+                    sigma=np.empty(0, dtype=np.float64),
+                    keys={},
+                    picks=(torch.from_numpy(padded).to(device), counts),
+                    rows=int(chunk.positions.size),
+                    n_decisions=n_decisions,
+                )
+            )
+            continue
         rows = fit[chunk.decisions]
         hours, symbols = table.hour_idx[rows], table.symbol_idx[rows]
         keys = {
@@ -564,6 +592,7 @@ def prepare_chunks(
                 keys=keys,
                 picks=(torch.from_numpy(padded).to(device), counts),
                 rows=int(chunk.positions.size),
+                n_decisions=n_decisions,
             )
         )
     return out
@@ -708,6 +737,7 @@ def fit_predict_cost_aware(
         fit,
         mask_fit[:n_fit],
         device,
+        replay=ca.enabled,  # 阶段十七-ENG：λ_f = λ_g = 0 的纯监督快速路径不准备回放专用输入（与完整路径的监督项逐位相同）
     )
     seal = (
         dense.hour_index(world.folds[fold].val_start)
@@ -914,7 +944,7 @@ def fit_predict_cost_aware(
             "surrogate_tau": ca.surrogate_tau,
             "surrogate_tau_deadband": ca.surrogate_tau_deadband,
             "n_chunks": len(chunks),
-            "n_decision_rows": int(sum(item.hours.size for item in chunks)),
+            "n_decision_rows": int(sum(item.n_decisions for item in chunks)),
             "identity_max": identity_max,
             "best": best_cost,
             "last": history[-1].get("cost") if history else None,

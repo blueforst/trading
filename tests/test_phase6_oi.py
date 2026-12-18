@@ -690,6 +690,7 @@ def tamper_metrics(frame: pl.DataFrame, cutoff: dt.datetime, seed: int) -> pl.Da
 
 
 @pytest.mark.parametrize("cutoff_day, seed", [(40, 0), (70, 1), (100, 2)])
+@pytest.mark.slow
 def test_zero_lookahead_at_three_cutoffs(world, cutoff_day: int, seed: int):
     cutoff = world.oos_start + dt.timedelta(days=cutoff_day, hours=7)  # 不落在 4H 决策点或月初上
     perp, _ = tamper(world.perp, cutoff + HOUR, seed, funding=True)  # 从 cutoff 的下一根 K 线起篡改永续与资金费率
@@ -718,6 +719,7 @@ def test_zero_lookahead_at_three_cutoffs(world, cutoff_day: int, seed: int):
     assert_identical(result.trades.filter(done).sort(["symbol", "entry_time"]), world.result.trades.filter(done).sort(["symbol", "entry_time"]))
 
 
+@pytest.mark.slow
 def test_world_books_every_trade_and_obeys_its_own_limits(world):
     result, sizing, rules = world.result, world.params.sizing, world.params.rules
     ledger, trades = result.ledger, result.trades
@@ -824,6 +826,7 @@ def redirected(config: str, tmp_path) -> dict:
     return cfg
 
 
+@pytest.mark.slow
 def test_oi_smoke_writes_outputs_but_never_reports(tmp_path):
     summary = ov.run_phase6_oirev(redirected(O1_CONFIG, tmp_path), smoke=True, run_id="unit_smoke", console=ov.make_quiet_console())
     assert summary["smoke"] and summary["run_id"] == "unit_smoke" and summary["trades"]["n_trades"] > 0
@@ -886,6 +889,7 @@ def test_metrics_health_counts_only_valid_klines_and_the_hours_without_metrics()
     assert "kline_hours" not in without.per_symbol.columns and without.per_symbol["missing_rate"].to_list() == [pytest.approx(1 / 6), pytest.approx(1 / 5)]
 
 
+@pytest.mark.slow
 def test_metrics_build_smoke_writes_only_outputs(tmp_path):
     config_path = tmp_path / "metrics.yaml"
     config_path.write_text(json.dumps(redirected(METRICS_CONFIG, tmp_path)), encoding="utf-8")
@@ -902,6 +906,7 @@ def test_metrics_build_smoke_writes_only_outputs(tmp_path):
     assert_tables_well_formed((tmp_path / "outputs" / "metrics_smoke" / "metrics_health.md").read_text(encoding="utf-8"))
 
 
+@pytest.mark.slow
 def test_oi_cli_smoke_test(capsys):
     assert oirev_cli(["--smoke-test", "--no-save"]) == 0
     out = capsys.readouterr().out
