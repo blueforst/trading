@@ -1,0 +1,78 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十九-R 纯规则新支柱快筛 RULE_EXP：R2 r19_resid_mom（7 ~ 14 日特质残差动量）
+# 任务书：docs/TASK_BRIEF_PHASE19R_RULE_SCREEN.md。全部常数是任务书事前锁定的值，本文件不做任何调参。
+#
+# 每日 UTC 00 闭合柱：用过去 30 天日收益对 BTC 做严格因果滚动 OLS 剥离 Beta（r_resid = r_i − beta_i × r_BTC），计算 7 日与 14 日
+# 波动率调整残差动量等权复合分，截面去均值；上 / 下四分位开仓、过中位数平仓；逆波动定仓（同 R1 约束 + deadband = 0.03）。
+# 面板只读 outputs/p13a_dev_panels/（开发与内部验证池），data.sealed_from 让数据入口断言 max(timestamp) < 2026-06-01；
+# 计分窗 2021-03-01 ~ 2026-05-31（1,918 天）。
+#
+# 口径说明（工程侧确定，请研发团队确认，详见横向对比报告）：
+# * 日收益 = 每个 UTC 自然日最后一根有效 1H close 对前一日；OLS 窗口 [d − 29, d] 至少 20 对（30 × 2/3）有效收益；
+# * 波动率调整残差动量 mom_h = mean_h(r_resid) / std_h(r_resid)（样本标准差；7 日至少 5 个、14 日至少 10 个有效残差）；
+#   复合分 = 0.5 × mom_7 + 0.5 × mom_14，只对同一决策日的币池成员去均值，成员不足 6 个的时点不开新仓；
+# * 上 / 下四分位 = 该决策日有效复合分的线性插值 75% / 25% 分位；已有多仓得分落到下四分位反手做空、跌破 0（中位数）平仓；
+# * 逆波动定仓沿用 CS_BASIS / P13_BASE 的算式，N_eff 取 6.0。
+#
+# 运行（正式实验只跑一次）：
+# uv run python scripts/run_phase19r_rule_screen.py run --config configs/rule_exp/r19_resid_mom.yaml
+# ==============================================================================
+
+run:
+  name: r19_resid_mom
+  output_dir: outputs
+  reports_dir: reports/rule_exp
+
+data:
+  panel_dir: outputs/p13a_dev_panels/panel
+  aux_panel_dir: outputs/p13a_dev_panels/aux_panel
+  start: "2020-01-01"
+  end: "2026-05-31 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"
+
+window:
+  score_start: "2021-03-01 00:00:00"
+  score_end: "2026-05-31 23:00:00"
+
+universe:                        # 月度成熟 Top-20 永续池（与 P13_BASE 的 universe 段逐项相同）
+  min_list_bars: 4320
+  adv_window_bars: 720
+  min_adv_usd: 50000000
+  top_n: 20
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+strategy:
+  kind: resid_mom
+  resid_mom:
+    vol_window_bars: 480         # 20 日已实现日波动（逆波动定仓）
+    beta_window_days: 30         # 对 BTC 的因果滚动 OLS 窗口
+    beta_min_obs: 20             # 窗口内至少 20 对有效日收益（30 × 2/3）
+    horizons_days: [7, 14]       # 7 日与 14 日残差动量
+    horizon_weights: [0.5, 0.5]  # 等权复合
+    min_members: 6               # 当日有效复合分不足 6 个成员的时点不开新仓
+    entry_quantile: 0.25         # 上 / 下四分位开仓
+
+trading:                         # 任务书第 1 节 R2（同 R1 约束）
+  target_vol_ann: 0.15
+  n_eff: 6.0
+  sigma_min: 0.01
+  sigma_max: 0.30
+  max_single_weight: 0.15
+  net_exposure_cap: 0.20
+  max_gross_leverage: 1.00
+  rebalance_deadband: 0.03
+
+ledger:
+  stale_hours: 24
+  initial_equity: 1.0
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:
+    one_way: 0.0003
+    taker_one_way: 0.0008
