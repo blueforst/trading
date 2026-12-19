@@ -98,13 +98,16 @@ def surrogate_slope(
     rules: bt.TradingRules,
     tau: float,
     tau_deadband: float,
+    *,
+    short_slope_fixed: bool = False,
 ) -> float:
     """事前登记的光滑代理在当前分数 ``score``（去均值后）处的导数 ``dT/ds``（权重单位 / 分数单位）。
 
     * 空仓：``T(s) = w_base · [σ((s − a)/τ) − σ((−s − a)/τ)]``（做多 / 做空两道开仓门之差）；
     * 持多（``state_weight > 0``）：``p_exit = σ((x − s)/τ)``、``p_rev = σ((−s − a)/τ)``、``p_hold = 1 − p_exit − p_rev``，
       ``T = p_hold · T_h − w_base · p_rev``，``T_h = w + (w_base − w) · σ((|w_base − w| − d)/τ_d)`` 不依赖分数；
-    * 持空：持多的镜像。
+    * 持空：持多的镜像。``short_slope_fixed=False``（默认，历史复现）沿用阶段十六的取负写法；``True``（阶段十九 P0 修正，
+      显式开启）在镜像分数 ``−score`` 处直接取多头斜率：``T(−w, −s) = −T(w, s)`` ⇒ ``T′(−w, −s) = T′(w, s)``。
     ``a`` = 开仓 / 反手门槛，``x`` = 持仓维持门槛，``d`` = 同向调仓死区。"""
     a, x, d = rules.entry_thresh, rules.exit_thresh, rules.rebalance_deadband
     if state_weight == 0.0:
@@ -120,6 +123,8 @@ def surrogate_slope(
         )
         return (p_exit + p_rev) / tau * resize + (w_base / tau) * p_rev
     p_exit, p_rev = _sigmoid_prime((score + x) / tau), _sigmoid_prime((score - a) / tau)
+    if short_slope_fixed:  # 阶段十九 P0：持空直接取镜像多头斜率（多头分支在 −score 处：x−(−s)、−(−s)−a），不再整体乘负号
+        return (p_exit + p_rev) / tau * resize + (w_base / tau) * p_rev
     return -(p_exit + p_rev) / tau * resize - (w_base / tau) * p_rev
 
 
@@ -234,6 +239,7 @@ def chunk_cost(
     entry_equity: float,
     entry_unrealized: float,
     carried: Mapping[int, float],
+    short_slope_fixed: bool = False,
 ) -> ChunkCost:
     """一块的交易项（模块文档「交易项」与「反传」两段）。
 
@@ -397,6 +403,7 @@ def chunk_cost(
             rules,
             params.surrogate_tau,
             params.surrogate_tau_deadband,
+            short_slope_fixed=short_slope_fixed,
         )
         raw_weight, target = (
             float(columns["raw_weight"][row]),
@@ -651,6 +658,7 @@ def fit_predict_cost_aware(
             "order_risk_review / decision_stride_days 只能配纯监督路径（λ_f = λ_g = 0）"
         )
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关，逐块按时间顺序，与阶段十六逐位相同）
+    slope_fixed = bool(getattr(params, "cost_slope_fix", False))  # 阶段十九 P0：持空代理梯度符号修正（默认关闭 = 阶段十六原行为）
     shuffle = schedule is not None and schedule.shuffle_chunks
     if shuffle and ca.enabled:
         raise ValueError("cost_aware.shuffle_chunks 只配纯监督路径（λ_f = λ_g = 0）：交易项的可导账本按时间接力，块序不能乱")
@@ -848,6 +856,7 @@ def fit_predict_cost_aware(
                     entry_equity=entry_equity,
                     entry_unrealized=entry_unrealized,
                     carried=carried,
+                    short_slope_fixed=slope_fixed,
                 )
                 loss = loss + ca.lambda_fee * terms.f - ca.lambda_gross * terms.g
                 state = result.state
@@ -949,6 +958,7 @@ def fit_predict_cost_aware(
         "feature_names": names,
         "resident_mb": (x_fit.nbytes + y_fit_main.nbytes + y_fit_aux.nbytes) / 2**20,
         "cost_aware": {
+            **({"short_slope_fixed": True} if slope_fixed else {}),
             "lambda_fee": ca.lambda_fee,
             "lambda_gross": ca.lambda_gross,
             "chunk_days": ca.chunk_days,
