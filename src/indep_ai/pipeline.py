@@ -128,6 +128,7 @@ STAGE_P15 = "阶段十五-B 多任务 MLP 扩容与 5 分钟时序验证"  # run
 STAGE_P16 = "阶段十六 换手归因与交易成本感知训练"  # run.name 以 p16_ 开头的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P17 = "阶段十七-ENG 缩放后死区修复的零重训验证"  # run.name 以 p17_ 开头的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P18 = "阶段十八 执行敞口核查与低换手模型研究"  # run.name 以 p18_ 开头、或打开订单复核 / 主动调仓日历的运行（只改报告抬头的标注；不改任何数值）
+STAGE_P19 = "阶段十九 交易奖励函数与持仓决策（24H 双路径增量价值）"  # run.name 以 p19_ 开头、或打开保守订单复核的运行（只改报告抬头的标注）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -221,6 +222,7 @@ class AiParams:
     cost_aware: ca.CostAwareParams | None = None  # 阶段十六：交易成本感知训练的常数（model.params.cost_aware；None = 关闭 = 阶段十五及以前的原路径）
     reuse_manifest: dict[str, Any] | None = None  # 阶段十四-G2：复用已有预测源目录与文件 SHA-256 指纹（配置里显式声明，启动前校验）
     train_schedule: ts.TrainSchedule | None = None  # 阶段十八 P1：训练安排的三个开关（None = 全关 = 阶段十七及以前的原路径）
+    short_slope_fixed: bool = False  # 阶段十九 P0：持空代理梯度符号修正（model.params.short_slope_fixed；缺省 false = 阶段十六原行为，只配 cost_aware）
 
     @property
     def phase15(self) -> bool:
@@ -343,13 +345,16 @@ class AiParams:
             switches.append(f"缩放后死区（同向调仓的死区比较在账户级缩放之后，差不超过 {rules.rebalance_deadband:g} 不发指令）")
         if rules.order_risk_review:  # 阶段十八 P0 订单复核（默认关闭：关闭时这一行不存在）
             switches.append("订单复核（账户级约束之后检查最后一版有效订单：先压缩加重违规的新增，再让可成交仓位做必要减仓；冻结仓位不动）")
+        if rules.order_review_conservative:  # 阶段十九 P0 保守订单复核（默认关闭：关闭时这一行不存在）
+            switches.append("保守订单复核（不读当小时有效性；未确认订单不释放额度，按最坏上/下侧与总名义最坏情形检查）")
         if rules.decision_stride_days > 1:  # 阶段十八 主动调仓日历（默认关闭：关闭时这一行不存在）
             switches.append(
                 f"主动调仓日历（每 {rules.decision_stride_days} 个自然日只有相位 {rules.decision_day_phase} 读预测、走状态机，锚点 "
                 f"{bt.REBALANCE_ANCHOR.isoformat()} UTC；其余日子只做风险控制）"
             )
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
-            switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}）")
+            switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}"
+                            + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "）")
         if self.window.label_mode == LABEL_RANK_GAUSS:
             label = "标签 cs_rank_gauss（单时间戳横截面排序高斯化，折内缩放）；"
         else:
@@ -404,7 +409,8 @@ class AiParams:
                 f"{heads} 个线性头），AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
                 + (
                     f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
-                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}），"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
                     if self.cost_aware is not None else f"batch={p.batch_size}，"
                 )
                 + f"≤{p.max_epochs} 轮早停耐心 {p.patience}，SmoothL1 beta={p.smooth_l1_beta:g}" + (f"，辅助头权重 {p.aux_weight:g}" if name == mlp.MLP_MULTITASK else "")
@@ -607,9 +613,16 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     if schedule is not None:  # 三个键不进 MlpParams / CostAwareParams：它们的锁定常数与已入库汇总的 model 段不变
         model = {**model, "params": ts.strip(raw_params)}
     cost_aware = None
+    short_slope_fixed = raw_params.get("short_slope_fixed", False)  # 阶段十九 P0：持空代理梯度符号修正（缺省 false；只在显式写出时从 params 剥离）
+    if "short_slope_fixed" in raw_params:
+        if not isinstance(short_slope_fixed, bool):
+            raise ValueError(f"model.params.short_slope_fixed 只能是 true / false，得到 {short_slope_fixed!r}")
+        model = {**model, "params": {key: value for key, value in model["params"].items() if key != "short_slope_fixed"}}
     if "cost_aware" in model["params"]:  # 阶段十六：交易成本感知训练的常数块（只配 mlp_multitask）
         model = {**model, "params": {key: value for key, value in model["params"].items() if key != "cost_aware"}}
         cost_aware = _cost_aware(ts.strip(raw_params)["cost_aware"])
+    if short_slope_fixed and cost_aware is None:
+        raise ValueError("model.params.short_slope_fixed 只配 model.params.cost_aware 存在的训练（阶段十六的交易成本感知训练）")
     trading = _section(cfg, "trading", set(bt.TradingRules.__dataclass_fields__))
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
     diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS, *PHASE15_DIAGNOSTIC_KEYS})
@@ -679,7 +692,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         aux_panel_dir=aux_dir, feature_importance=bool(diagnostics.get("feature_importance", False)),
         reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
         training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
-        grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule,
+        grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule, short_slope_fixed=short_slope_fixed,
     )
 
 
@@ -1124,6 +1137,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         rules.pop("deadband_post_scale")
     if not params.rules.order_risk_review:  # 阶段十八 P0 的新键同理
         rules.pop("order_risk_review")
+    if not params.rules.order_review_conservative:  # 阶段十九 P0 的保守订单复核：关闭时不计入，指纹逐位不变
+        rules.pop("order_review_conservative", None)
     if params.rules.decision_stride_days == 1:  # 主动调仓日历关闭时两个键都不计入
         rules.pop("decision_stride_days")
         rules.pop("decision_day_phase")
@@ -1131,7 +1146,9 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     h.update(json.dumps(rp.yamlable({
         "window": dataclasses.asdict(params.window), "universe": dataclasses.asdict(params.universe), "folds": dataclasses.asdict(params.folds),
         "rules": rules, "seeds": list(params.seeds), "model_kind": params.model_kind,
-        "model_params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule)}, "run_name": params.run_name, "flags": list(flags),
+        "model_params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
+                         **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {})},
+        "run_name": params.run_name, "flags": list(flags),
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
         "cost_aware": None if params.cost_aware is None else {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)},
     }), sort_keys=True, ensure_ascii=False).encode())
@@ -1660,7 +1677,8 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排打开时 model 段才多出它的键（全关时逐字节不变）
     info: dict[str, Any] = {
         "kind": params.model_kind, "label": params.model_label, "epoch_label": EPOCH_LABELS[params.model_kind],
-        "detail": params.model_detail(), "params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule)},
+        "detail": params.model_detail(), "params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
+                                                    **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {})},
         "n_features": len(TABLE_FEATURES) + len(params.n_extended),
         **({} if params.cost_aware is None else {"cost_aware": {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)}}),  # 阶段十六：关闭时没有这个键
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
@@ -1986,6 +2004,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE18_TRADING_KEYS:  # 阶段十八的新键同理（订单复核 / 主动调仓日历）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE19_TRADING_KEYS:  # 阶段十九 P0 的新键同理（保守订单复核）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:
         if key not in declared["window"]:
             sections["window"].pop(key, None)
@@ -2059,6 +2080,7 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         "universe": universe, "window": window,
         "folds": fold_section(cfg, params.folds), "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params),
                                                              **ts.declared(getattr(params, "train_schedule", None)),
+                                                             **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
                                                              **({} if params.cost_aware is None else {"cost_aware": {
                                                                  **dataclasses.asdict(params.cost_aware),
                                                                  **ts.declared_cost_aware(getattr(params, "train_schedule", None)),
@@ -2160,7 +2182,8 @@ def _reuse_signature(params: AiParams) -> dict[str, Any]:
             "end": params.data_end, "btc_symbol": params.btc_symbol,
         },
         "universe": universe, "folds": dataclasses.asdict(params.folds), "window": dataclasses.asdict(params.window),
-        "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params), **ts.declared(getattr(params, "train_schedule", None))},
+        "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params), **ts.declared(getattr(params, "train_schedule", None)),
+                  **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {})},
         "seeds": list(params.seeds),
     }
 
@@ -2590,6 +2613,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P17
     if params.run_name.startswith("p18_") or params.rules.phase18:  # 阶段十八：抬头标阶段十八（只改标注，不改任何数值）
         summary["stage"] = STAGE_P18
+    if params.run_name.startswith("p19_") or params.rules.phase19:  # 阶段十九：抬头标阶段十九（只改标注，不改任何数值）
+        summary["stage"] = STAGE_P19
     summary["elapsed_sec"] = time.perf_counter() - started
     markdown = rp.summary_markdown(summary)
     for table in rp.rich_tables(rp.summary_sections(summary)):
@@ -2613,7 +2638,7 @@ __all__ = [
     "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
-    "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2",
+    "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",

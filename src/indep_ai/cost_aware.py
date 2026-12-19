@@ -99,15 +99,17 @@ def surrogate_slope(
     tau: float,
     tau_deadband: float,
     *,
-    short_slope_fixed: bool = False,
+    short_slope_fixed: bool = True,
 ) -> float:
     """事前登记的光滑代理在当前分数 ``score``（去均值后）处的导数 ``dT/ds``（权重单位 / 分数单位）。
 
     * 空仓：``T(s) = w_base · [σ((s − a)/τ) − σ((−s − a)/τ)]``（做多 / 做空两道开仓门之差）；
     * 持多（``state_weight > 0``）：``p_exit = σ((x − s)/τ)``、``p_rev = σ((−s − a)/τ)``、``p_hold = 1 − p_exit − p_rev``，
       ``T = p_hold · T_h − w_base · p_rev``，``T_h = w + (w_base − w) · σ((|w_base − w| − d)/τ_d)`` 不依赖分数；
-    * 持空：持多的镜像。``short_slope_fixed=False``（默认，历史复现）沿用阶段十六的取负写法；``True``（阶段十九 P0 修正，
-      显式开启）在镜像分数 ``−score`` 处直接取多头斜率：``T(−w, −s) = −T(w, s)`` ⇒ ``T′(−w, −s) = T′(w, s)``。
+    * 持空：持多的镜像。``short_slope_fixed=True``（缺省，阶段十九 P0 修正：``phase16_surrogate_gradient_check.py`` 与镜像恒等式
+      ``T(−w, −s) = −T(w, s) ⇒ T′(−w, −s) = T′(w, s)`` 都以它为参照）在镜像分数 ``−score`` 处直接取多头斜率；
+      ``short_slope_fixed=False``（显式，历史复现）沿用阶段十六的整体取负写法，与提交 ``21df74b`` 的 ``surrogate_slope`` 逐位相同
+      （训练侧缺省 ``AiParams.short_slope_fixed=False``，由 :func:`fit_predict_cost_aware` 显式传入 False 以保持旧路径逐字节复现）。
     ``a`` = 开仓 / 反手门槛，``x`` = 持仓维持门槛，``d`` = 同向调仓死区。"""
     a, x, d = rules.entry_thresh, rules.exit_thresh, rules.rebalance_deadband
     if state_weight == 0.0:
@@ -283,6 +285,16 @@ def chunk_cost(
                 "slope_abs_sum": 0.0,
                 "identity_g": 0.0,
                 "identity_f": 0.0,
+                **(
+                    {
+                        "direction_counts": {
+                            "fills": {"long": 0, "short": 0, "flat": 0},
+                            "decisions": {"long": 0, "short": 0, "flat": 0},
+                        }
+                    }
+                    if short_slope_fixed
+                    else {}
+                ),
             },
         )
     rows_of = {j: row for row, j in enumerate(involved)}
@@ -378,6 +390,7 @@ def chunk_cost(
         )
     }
     chosen, score_row, slope, s0, final, scale = [], [], [], [], [], []
+    fill_directions = {"long": 0, "short": 0, "flat": 0}  # 阶段十九 P0 只读诊断（仅当 short_slope_fixed 时写入 exact）
     for k in range(n):
         if not at_open[k] or kinds[k] in (bt.EXIT_POOL, bt.STALE_CLOSE):
             continue
@@ -419,6 +432,7 @@ def chunk_cost(
         ):
             value = 0.0  # 状态机没有要求调仓（账户级缩放或盯市漂移出了死区）：目标权重不依赖分数
         chosen.append(k)
+        fill_directions["long" if target > 0.0 else "short" if target < 0.0 else "flat"] += 1
         score_row.append(keys[key])
         slope.append(value)
         s0.append(float(columns["score"][row]))
@@ -511,6 +525,13 @@ def chunk_cost(
         raise RuntimeError(
             f"可导账本在当前分数处与精确回放对不上（G 差 {exact['identity_g']:.3e}，F 差 {exact['identity_f']:.3e}）"
         )
+    if short_slope_fixed:  # 阶段十九 P0 只读诊断：多空方向分布（只在开关打开时进入登记，缺省字典逐键不变）
+        decisions_directions = {"long": 0, "short": 0, "flat": 0}
+        for row in range(len(columns["state_weight"])):
+            if columns["has_score"][row] and columns["raw_kind"][row] in DECISION_KINDS:
+                weight = float(columns["final_weight"][row])
+                decisions_directions["long" if weight > 0.0 else "short" if weight < 0.0 else "flat"] += 1
+        exact["direction_counts"] = {"fills": fill_directions, "decisions": decisions_directions}
     return ChunkCost(g=g, f=f, exact=exact)
 
 
@@ -621,6 +642,29 @@ def _state_equity(
     return float(state.cash + unrealized), float(unrealized), carried
 
 
+def _aggregate_grad_terms(history: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """阶段十九 P0 只读梯度诊断的逐折汇总：全轮中位数、末轮读数、裁剪前后计数与多空方向分布。"""
+    rows = [entry["grad_terms"] for entry in history if entry.get("grad_terms") is not None]
+    if not rows:
+        return None
+
+    def med(key: str) -> float | None:
+        values = [float(row[key]) for row in rows if row.get(key) is not None]
+        return float(np.median(values)) if values else None
+
+    last = rows[-1]
+    return {
+        "epochs": len(rows),
+        "median": {key: med(key) for key in ("norm_pred", "norm_fee", "norm_gross", "clip_rate", "cos_pred_fee", "cos_pred_gross", "cos_fee_gross")},
+        "last": {key: last[key] for key in ("norm_pred", "norm_fee", "norm_gross", "clip_rate", "cos_pred_fee", "cos_pred_gross", "cos_fee_gross")},
+        "n_steps": int(sum(row["n_steps"] for row in rows)), "n_clipped": int(sum(row["n_clipped"] for row in rows)),
+        "directions": {
+            key: {side: int(sum(row["directions"][key][side] for row in rows)) for side in ("long", "short", "flat")}
+            for key in ("fills", "decisions")
+        },
+    }
+
+
 def fit_predict_cost_aware(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False
 ) -> FoldFit:
@@ -658,7 +702,7 @@ def fit_predict_cost_aware(
             "order_risk_review / decision_stride_days 只能配纯监督路径（λ_f = λ_g = 0）"
         )
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关，逐块按时间顺序，与阶段十六逐位相同）
-    slope_fixed = bool(getattr(params, "cost_slope_fix", False))  # 阶段十九 P0：持空代理梯度符号修正（默认关闭 = 阶段十六原行为）
+    slope_fixed = bool(getattr(params, "short_slope_fixed", False))  # 阶段十九 P0：持空代理梯度符号修正（默认关闭 = 阶段十六原行为）
     shuffle = schedule is not None and schedule.shuffle_chunks
     if shuffle and ca.enabled:
         raise ValueError("cost_aware.shuffle_chunks 只配纯监督路径（λ_f = λ_g = 0）：交易项的可导账本按时间接力，块序不能乱")
@@ -813,11 +857,20 @@ def fit_predict_cost_aware(
             "days": 0.0,
             "rows": 0.0,
         }
+        if slope_fixed:  # 阶段十九 P0 只读梯度诊断（开关关闭时不出现；旧路径的 history 与登记逐字节不变）
+            sums["grad"] = {
+                "pred_sq": 0.0, "fee_sq": 0.0, "gross_sq": 0.0,  # 每块每轮梯度范数平方之和
+                "dot_pf": 0.0, "dot_pg": 0.0, "dot_fg": 0.0,  # 两两点积之和
+                "n_steps": 0, "n_clipped": 0,
+                "fill_long": 0, "fill_short": 0, "fill_flat": 0,
+                "decision_long": 0, "decision_short": 0, "decision_flat": 0,
+            }
         for item in chunks if order_rng is None else [chunks[k] for k in ts.chunk_order(order_rng, len(chunks), shuffle=True)]:  # 阶段十八 P1：可打乱块序
             model.train()
             index = item.index
             out = model(x_fit[index])
-            loss = loss_of(out, index, item.picks)
+            pred_loss = loss = loss_of(out, index, item.picks)
+            fee_term = gross_term = None
             sums["lpred"] += float(loss.detach()) * item.rows
             sums["rows"] += item.rows
             if ca.enabled:
@@ -858,6 +911,8 @@ def fit_predict_cost_aware(
                     carried=carried,
                     short_slope_fixed=slope_fixed,
                 )
+                fee_term = ca.lambda_fee * terms.f
+                gross_term = -ca.lambda_gross * terms.g
                 loss = loss + ca.lambda_fee * terms.f - ca.lambda_gross * terms.g
                 state = result.state
                 exact = terms.exact
@@ -870,9 +925,34 @@ def fit_predict_cost_aware(
                 identity_max = max(
                     identity_max, exact["identity_g"], exact["identity_f"]
                 )
+                if slope_fixed:
+                    counts_dirs = exact["direction_counts"]
+                    for side in ("long", "short", "flat"):
+                        sums["grad"][f"fill_{side}"] += int(counts_dirs["fills"][side])
+                        sums["grad"][f"decision_{side}"] += int(counts_dirs["decisions"][side])
             optimizer.zero_grad(set_to_none=True)
+            if slope_fixed:  # 阶段十九 P0 只读梯度诊断：裁剪前，三项对共享层最后一层（trunk.fc2 的权重与偏置）的梯度
+                shared = list(model.trunk.fc2.parameters())
+
+                def _flat(loss_term, _shared=shared, _device=device):
+                    if loss_term is None:
+                        return torch.zeros(sum(p.numel() for p in _shared), dtype=torch.float64, device=_device)
+                    grads = torch.autograd.grad(loss_term, _shared, retain_graph=True, allow_unused=True)
+                    parts = [torch.zeros_like(p).reshape(-1) if g is None else g.detach().reshape(-1) for g, p in zip(grads, _shared, strict=True)]
+                    return torch.cat(parts).double()
+
+                z, v_fee, v_gross = _flat(pred_loss), _flat(fee_term), _flat(gross_term)
+                sums["grad"]["pred_sq"] += float(z.pow(2).sum())
+                sums["grad"]["fee_sq"] += float(v_fee.pow(2).sum())
+                sums["grad"]["gross_sq"] += float(v_gross.pow(2).sum())
+                sums["grad"]["dot_pf"] += float((z * v_fee).sum())
+                sums["grad"]["dot_pg"] += float((z * v_gross).sum())
+                sums["grad"]["dot_fg"] += float((v_fee * v_gross).sum())
+                sums["grad"]["n_steps"] += 1
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), spec.grad_clip)
+            pre_clip = torch.nn.utils.clip_grad_norm_(model.parameters(), spec.grad_clip)
+            if slope_fixed and float(pre_clip) > spec.grad_clip:
+                sums["grad"]["n_clipped"] += 1
             optimizer.step()
         val_out = _predict(model, x_val, device)
         val_loss = huber_loss(val_out[:, 0], y_val_main.numpy(), spec.smooth_l1_beta)
@@ -881,6 +961,28 @@ def fit_predict_cost_aware(
             "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
             "val_loss": val_loss,
         }
+        if slope_fixed:  # 阶段十九 P0 只读梯度诊断（开关关闭时不出现）
+            g = sums["grad"]
+            n = max(int(g["n_steps"]), 1)
+            np_s, nf_s, ng_s = g["pred_sq"] / n, g["fee_sq"] / n, g["gross_sq"] / n
+
+            def _cos(dot: float, a: float, b: float) -> float | None:
+                if a <= 0.0 or b <= 0.0:
+                    return None
+                return float(max(-1.0, min(1.0, dot / math.sqrt(a * b))))
+
+            entry["grad_terms"] = {
+                "n_steps": int(g["n_steps"]), "n_clipped": int(g["n_clipped"]),
+                "clip_rate": float(g["n_clipped"]) / n,
+                "norm_pred": math.sqrt(np_s), "norm_fee": math.sqrt(nf_s), "norm_gross": math.sqrt(ng_s),
+                "cos_pred_fee": _cos(g["dot_pf"] / n, np_s, nf_s),
+                "cos_pred_gross": _cos(g["dot_pg"] / n, np_s, ng_s),
+                "cos_fee_gross": _cos(g["dot_fg"] / n, nf_s, ng_s),
+                "directions": {
+                    "fills": {k: int(g[f"fill_{k}"]) for k in ("long", "short", "flat")},
+                    "decisions": {k: int(g[f"decision_{k}"]) for k in ("long", "short", "flat")},
+                },
+            }
         if ca.enabled:
             entry["cost"] = {
                 "g": sums["g"] / sums["days"],
@@ -970,6 +1072,7 @@ def fit_predict_cost_aware(
             "identity_max": identity_max,
             "best": best_cost,
             "last": history[-1].get("cost") if history else None,
+            **({"grad_terms": _aggregate_grad_terms(history)} if slope_fixed else {}),
         },
     }
     if curves:
