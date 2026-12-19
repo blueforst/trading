@@ -115,7 +115,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -1069,6 +1069,7 @@ def _phase10_decision(
     dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False, *, aux: AuxPanel | None = None,
     crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
+    reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (),
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1146,6 +1147,29 @@ def _phase10_decision(
     for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
         if j not in initial:
             initial[j], kinds[j] = weight, KEPT
+    if reward_probe is not None:  # 阶段十九 第 3 节：24H 双路径增量价值的只读探针（不改任何交易；缺省 None 时这一段不存在）
+        valid_scores = {int(j): (float(score), float(sigma)) for j, (score, sigma) in (scores or {}).items()}
+        cand_rows: list[dict[str, Any]] = []
+        for j in sorted(initial):
+            if kinds.get(j) in (OPEN, REVERSE) and initial[j] != 0.0:  # 资金费过滤与崩盘防线之后、组合约束之前的可选新腿
+                pos = positions.get(j)
+                held_weight = float(pos.qty * pos.last_price / equity_dec) if (pos is not None and pos.qty != 0.0 and equity_dec > 0.0) else 0.0
+                score, sigma, base_w = (raw[j][0], raw[j][1], raw[j][2]) if j in raw else (None, None, None)
+                rank = None if score is None else 1 + sum(1 for value, _ in valid_scores.values() if value > float(score))
+                cand_rows.append({
+                    "symbol_idx": int(j), "symbol": dense.symbols[j], "kind": str(kinds[j]),
+                    "target_weight": float(initial[j]), "held_weight": held_weight,
+                    "score": None if score is None else float(score), "sigma_day": None if sigma is None else float(sigma),
+                    "w_base": None if base_w is None else float(base_w), "score_rank": rank, "n_scores": len(valid_scores),
+                })
+        reward_probe.append({"hour_idx": int(i), "equity_dec": float(equity_dec), "scores": valid_scores, "candidates": cand_rows})
+    if reward_reject:  # 阶段十九 第 3 节路径 B：在组合约束之前拒绝一笔可选新腿（空仓 → 保持空仓并撤旧开仓单；反手 → 降级只平旧仓）
+        for j in sorted(initial):
+            if j in reward_reject and kinds.get(j) in (OPEN, REVERSE) and initial[j] != 0.0:
+                pos = positions.get(j)
+                held_qty = pos.qty if pos is not None else 0.0
+                initial[j] = 0.0
+                kinds[j] = STAY if held_qty == 0.0 else EXIT
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
     final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages)
     plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i])) if rules.order_risk_review or exposure is not None else None
@@ -1261,6 +1285,7 @@ def run_backtest(
     calibration_betas: Mapping[tuple[int, int], float] | None = None,
     folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
     init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
+    reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1376,6 +1401,7 @@ def run_backtest(
                     positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
                     filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour), decision_trace=decision_trace,
                     signal=signal_day(now, rules), exposure=exposure, review_scenarios=scenario_stats,
+                    reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()),
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1

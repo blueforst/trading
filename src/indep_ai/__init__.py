@@ -35,6 +35,7 @@ docs/PHASE10_AI_R15_SPEC.md）。
   先压缩会加重违规的新增，再让可成交仓位做必要减仓（``risk_reduce``），冻结仓位不动；只有纯函数；
 * :mod:`src.indep_ai.exposure_audit`：阶段十八 P0 的执行敞口历史审计与订单复核新基线的三路径对照（只读：四组固定预测在旧死区 / 缩放后死区 /
   缩放后死区 + 订单复核三条路径上带敞口追踪重放，逐条先对账再统计；合成世界可注入）。
+* :mod:`src.indep_ai.decision_reward`：阶段十九 第 3 节的 24H 双路径增量价值奖励引擎（同一账户接受 / 拒绝一笔可选新腿的两条 24H 路径）；
 * :mod:`src.indep_ai.train_schedule`：阶段十八 P1 的训练安排（三个开关默认关闭：主标签跨度 ``model.params.label_horizon_hours``、小批量的样本次序
   ``model.params.sample_order``、时间块的块序 ``model.params.cost_aware.shuffle_chunks``）；解析进 :class:`TrainSchedule`，不进 ``MlpParams`` /
   ``CostAwareParams`` 的锁定常数；只有纯函数。
@@ -42,5 +43,5 @@ docs/PHASE10_AI_R15_SPEC.md）。
   原 G2 六项核心门槛的两套参照、防空仓清单与同风险对照、条件触发的 D 批）；只读入库汇总与本地明细，不重跑、不调参。
 """
 
-__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p9", "cost_aware", "dataset", "eval_common", "exposure_audit", "grid_5m",
+__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p9", "cost_aware", "dataset", "decision_reward", "eval_common", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "report", "train_schedule", "turnover", "universe"]
