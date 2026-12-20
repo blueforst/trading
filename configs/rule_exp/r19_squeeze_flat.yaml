@@ -1,0 +1,78 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十九-R 纯规则新支柱快筛 RULE_EXP：R3-Flat r19_squeeze_flat（低波蓄势突破，无滚仓对照）
+# 任务书：docs/TASK_BRIEF_PHASE19R_RULE_SCREEN.md。全部常数是任务书事前锁定的值，本文件不做任何调参。
+#
+# 4H 闭合柱：atr_20 / close 处于过去 180 根 4H 柱（30 天）最低 25% 分位（低波压缩）且 oi_chg_24h > 0，触发 20 柱唐奇安通道突破
+# 即建底仓；单笔初始止损风险锁死为权益的 1.0%（初始止损 2.0 × ATR_20，单币上限 20%，总杠杆上限 1.50×），之后用
+# 2.5 × ATR_20 移动止损离场（不加仓）。成熟 Top-10 币池。计分窗 2021-03-01 ~ 2026-05-31（1,918 天）。
+#
+# 口径说明（工程侧确定，请研发团队确认，详见横向对比报告）：
+# * 4H 柱按 UTC 对齐，四根 1H 都有效才算有效柱；ATR_20 = 最近 20 柱真实波幅的均值（至少 16 柱有效）；
+# * 低波压缩 = 当期 atr_pct 不高于 [b − 179, b] 内有效值的线性插值 25% 分位（至少 120 柱有效；用秩计数实现，逐点等价）；
+# * 唐奇安通道 = 前 20 柱（不含当期，至少 16 柱有效）的最高价 / 最低价，收盘价突破才触发；向上做多、向下做空；
+# * 底仓权重 = min(0.20, 1.0% / (2.0 × ATR_20 / 决策时收盘价))，成交后止损 = 成交价 ∓ 2.0 × 入场 ATR；
+# * 移动止损 = 入场以来已闭合 4H 柱的最高价（空：最低价）− 2.5 × 当前 ATR_20，只朝有利方向移动；
+# * 止损在每小时用该小时 high / low 触碰检查（跳空穿越按开盘价成交），整笔持仓一次离场，计该档的 Taker 费。
+#
+# 运行（正式实验只跑一次）：
+# uv run python scripts/run_phase19r_rule_screen.py run --config configs/rule_exp/r19_squeeze_flat.yaml
+# ==============================================================================
+
+run:
+  name: r19_squeeze_flat
+  output_dir: outputs
+  reports_dir: reports/rule_exp
+
+data:
+  panel_dir: outputs/p13a_dev_panels/panel
+  aux_panel_dir: outputs/p13a_dev_panels/aux_panel
+  start: "2020-01-01"
+  end: "2026-05-31 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"
+
+window:
+  score_start: "2021-03-01 00:00:00"
+  score_end: "2026-05-31 23:00:00"
+
+universe:                        # 月度成熟 Top-10 永续池（其余门槛与 P13_BASE 相同）
+  min_list_bars: 4320
+  adv_window_bars: 720
+  min_adv_usd: 50000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+strategy:
+  kind: squeeze
+  squeeze:
+    vol_window_bars: 480         # 20 日已实现日波动（只作诊断列）
+    atr_bars: 20                 # ATR_20
+    atr_min_valid_bars: 16       # 20 × 2/3
+    compression_window_bars: 180 # 低波压缩的分位窗口（30 天）
+    compression_min_valid_bars: 120
+    compression_quantile: 0.25   # 最低 25% 分位
+    channel_bars: 20             # 唐奇安通道
+    channel_min_valid_bars: 16
+    oi_lookback_hours: 24
+
+trading:                         # 任务书第 1 节 R3-Flat
+  risk_per_trade: 0.01           # 单笔初始止损风险 = 权益的 1.0%
+  stop_atr: 2.0                  # 初始止损 2.0 × ATR_20
+  trail_atr: 2.5                 # 移动止损 2.5 × ATR_20
+  max_single_weight: 0.20        # 单币上限 20%
+  max_gross_leverage: 1.50       # 总杠杆上限 1.50×
+  pyramiding: false              # 不加仓
+
+ledger:
+  stale_hours: 24
+  initial_equity: 1.0
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:
+    one_way: 0.0003
+    taker_one_way: 0.0008        # 缺线强平与止损离场 0.08%

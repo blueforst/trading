@@ -1,0 +1,80 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段十九-R 纯规则新支柱快筛 RULE_EXP：R3-Pyr r19_squeeze_pyr（低波蓄势突破 + 保本倒金字塔滚仓）
+# 任务书：docs/TASK_BRIEF_PHASE19R_RULE_SCREEN.md。全部常数是任务书事前锁定的值，本文件不做任何调参。
+#
+# 进场与底仓同 R3-Flat（r19_squeeze_flat.yaml），增加保本倒金字塔滚仓：
+#   ① 浮盈 >= +2.0 × ATR_20 时，先将止损上移至开仓成本价（保本），再加仓 +0.5× 底仓；
+#   ② 浮盈 >= +4.0 × ATR_20 时，先将止损上移锁定 +1.5 × ATR_20 利润，再加仓 +0.25× 底仓；
+# 单币总上限 35%，总杠杆上限 1.50×，其余移动止损与 R3-Flat 相同。与 r19_squeeze_flat 只差 trading 段的滚仓四键。
+#
+# 口径说明（工程侧确定，请研发团队确认，详见横向对比报告）：
+# * 浮盈 = 4H 收盘对底仓成交价的价格变动，以入场时的 ATR_20 为固定单位 N（与底仓止损同一把尺子）；
+#   锁定利润同样以 N 计，移动止损用当前 ATR_20；
+# * 每一级只触发一次：先上移止损（只朝有利方向），再按该级比例 × 底仓数量下单加仓，受单币总上限 35% 与
+#   总杠杆上限 1.50× 约束（后者只等比压缩当次的新开与加仓，不强制减已有持仓）；
+# * 加仓成交在触发后的下一小时开盘价（缺线顺延，到下一个 4H 决策时点仍缺线则作废）。
+#
+# 运行（正式实验只跑一次）：
+# uv run python scripts/run_phase19r_rule_screen.py run --config configs/rule_exp/r19_squeeze_pyr.yaml
+# ==============================================================================
+
+run:
+  name: r19_squeeze_pyr
+  output_dir: outputs
+  reports_dir: reports/rule_exp
+
+data:
+  panel_dir: outputs/p13a_dev_panels/panel
+  aux_panel_dir: outputs/p13a_dev_panels/aux_panel
+  start: "2020-01-01"
+  end: "2026-05-31 23:00:00"
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"
+
+window:
+  score_start: "2021-03-01 00:00:00"
+  score_end: "2026-05-31 23:00:00"
+
+universe:                        # 月度成熟 Top-10 永续池
+  min_list_bars: 4320
+  adv_window_bars: 720
+  min_adv_usd: 50000000
+  top_n: 10
+  missing_window_bars: 168
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+strategy:
+  kind: squeeze
+  squeeze:
+    vol_window_bars: 480
+    atr_bars: 20
+    atr_min_valid_bars: 16
+    compression_window_bars: 180
+    compression_min_valid_bars: 120
+    compression_quantile: 0.25
+    channel_bars: 20
+    channel_min_valid_bars: 16
+    oi_lookback_hours: 24
+
+trading:                         # 任务书第 1 节 R3-Pyr
+  risk_per_trade: 0.01
+  stop_atr: 2.0
+  trail_atr: 2.5
+  max_single_weight: 0.35        # 单币总上限 35%
+  max_gross_leverage: 1.50
+  pyramiding: true
+  add_steps: [[2.0, 0.5], [4.0, 0.25]]  # (浮盈门槛 × 入场 ATR, 加仓比例 × 底仓)，依次触发
+  lock_atr: 1.5                  # 第二级先锁定 +1.5 × 入场 ATR 的利润（第一级保本）
+
+ledger:
+  stale_hours: 24
+  initial_equity: 1.0
+  periods_per_year: 365
+
+cost:
+  fee_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:
+    one_way: 0.0003
+    taker_one_way: 0.0008
