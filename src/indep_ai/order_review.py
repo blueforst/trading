@@ -88,7 +88,7 @@ def effective_before_review(
 def review_orders(
     plan: Mapping[int, tuple[str, float]], *, retained: Mapping[int, float], pending: Mapping[int, tuple[str, float]],
     frozen: Collection[int], net_cap: float | None, gross_cap: float, exit_kinds: tuple[str, ...], exit_label: str,
-    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL,
+    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL, conservative: bool = False,
 ) -> tuple[dict[int, ReviewItem], dict[str, Any]]:
     """对一个决策点的最后一版订单做复核，返回 ``({合约: 复核结论}, 诊断)``。
 
@@ -103,6 +103,11 @@ def review_orders(
 
     诊断里有复核前后的 ``(总名义, 净敞口)``、冻结仓位自己的合计、各类计数与无解原因；没有冻结仓位却仍超限说明算法有错，直接报错。
     """
+    if conservative:  # 阶段十九 P0：保守订单复核（不读当小时有效性；最坏上 / 下侧与总名义最坏情形）
+        return _review_orders_conservative(
+            plan, retained=retained, pending=pending, net_cap=net_cap, gross_cap=gross_cap, exit_kinds=exit_kinds,
+            exit_label=exit_label, risk_reduce=risk_reduce, tol=tol,
+        )
     every = sorted(set(retained) | set(plan) | set(pending))
     frozen = set(frozen)
     kind_of: dict[int, str] = {}
@@ -225,7 +230,460 @@ def review_orders(
     }
 
 
+# ======================================================================================
+# 阶段十九 P0：保守订单复核（trading.order_review_conservative，默认关闭）
+# ======================================================================================
+ORDER_REVIEW_CONSERVATIVE_RULE = (
+    "保守订单复核（trading.order_review_conservative）：冻结判定不读当小时 dense.valid，委托只由决策时点已知状态与盘前信息生成；"
+    "未确认订单不释放额度——净敞口最坏上侧 N⁺ = Σr + Σ_{d>0} d、最坏下侧 N⁻ = Σr + Σ_{d<0} d（d = t − r），总名义最坏 "
+    "G = Σ|r| + Σ max(0, |t| − |r|) 按新增腿 m（反手拆成旧仓退出 p + 新方向建仓 m）计；超限时只压缩会加重违规的新增腿："
+    "净敞口只压重侧、总名义按全部新增腿等比压（同向加仓只压增量、反手拆成旧仓退出 + 新方向建仓），退池 / 平仓 / 同向减仓 / 反手旧仓退出受保护；"
+    "压缩新增到 0 仍超限时对可减仓合约（非受保护平仓、非反手）按权重等比做必要减仓（risk_reduce，费用单独标记），"
+    "仍无可行解记 infeasible 并禁止加重违规的新增"
+)
+SCENARIO_KEYS: tuple[str, ...] = ("long_only", "short_only", "all_filled", "pending_restore")
+
+
+@dataclass
+class _ConservativeOrder:
+    """保守复核里一个合约的订单：``retained`` 保留权重 r、``target`` 原目标 t、``kind`` 指令动作（无指令为 None）、
+    ``base`` / ``add`` 是压缩参数化 ``t(λ) = base + λ·add``（受保护动作 add = 0）、``lam`` 压缩系数。"""
+
+    retained: float
+    kind: str | None
+    target: float
+    base: float
+    add: float
+    lam: float = 1.0
+    exit_order: bool = False
+    reverse_order: bool = False
+    add_order: bool = False
+    carry: bool = False
+
+    @property
+    def is_add(self) -> bool:
+        return self.add_order
+
+    @property
+    def is_reverse(self) -> bool:
+        return self.reverse_order
+
+    def weight(self) -> float:
+        value = self.base + self.lam * self.add
+        return 0.0 if abs(value) < DUST else value
+
+    def addition(self) -> float:
+        """新增腿幅度 m（未压缩时）：同向加仓为 |t| − |r|，空仓开仓与反手新腿为 |t|，受保护动作为 0。"""
+        return self.lam * abs(self.add) if self.add_order else 0.0
+
+
+def _worst_case(states: Mapping[int, _ConservativeOrder], *, shifts: Mapping[int, tuple[float, float]] | None = None) -> tuple[float, float, float]:
+    """保守最坏情形 ``(N⁺, N⁻, G)``（docs/PHASE19_REGISTER.md 2.2）。
+
+    ``shifts``（必要减仓求根用）给出若干合约的 ``(r, t)`` 替换（保留权重与有效目标同时缩放）；其余合约取 ``item.retained`` 与
+    ``item.weight()``。N⁺ / N⁻ 是任意订单子集独立成交的最坏净额，G 是「新增腿全成交、减仓腿都不成交」的总名义最坏。
+    """
+    r_sum = up = down = 0.0
+    baseline = additions = 0.0
+    for j, item in states.items():
+        if shifts is not None and j in shifts:
+            retained, target = shifts[j]
+        else:
+            retained, target = item.retained, item.weight()
+        r_sum += retained
+        baseline += abs(retained)
+        delta = target - retained
+        if delta > 0.0:
+            up += delta
+        elif delta < 0.0:
+            down += delta
+        additions += max(0.0, abs(target) - abs(retained))
+    return r_sum + up, r_sum + down, baseline + additions
+
+
+def _over(net_plus: float, net_minus: float, gross: float, net_cap: float | None, gross_cap: float, tol: float = REVIEW_TOL) -> tuple[float, float, float]:
+    """``(净敞口超限幅度, 总名义超限幅度, 两者较大)``（不超限记 0）。"""
+    if net_cap is None:
+        net_over = 0.0
+    else:
+        net_over = max(abs(net_plus), abs(net_minus)) - net_cap
+        if net_over <= tol:
+            net_over = 0.0
+    gross_over = gross - gross_cap
+    if gross_over <= tol:
+        gross_over = 0.0
+    return net_over, gross_over, max(net_over, gross_over)
+
+
+def _review_orders_conservative(
+    plan: Mapping[int, tuple[str, float]], *, retained: Mapping[int, float], pending: Mapping[int, tuple[str, float]],
+    net_cap: float | None, gross_cap: float, exit_kinds: tuple[str, ...], exit_label: str,
+    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL,
+) -> tuple[dict[int, ReviewItem], dict[str, Any]]:
+    every = sorted(set(retained) | set(plan) | set(pending))
+    states: dict[int, _ConservativeOrder] = {}
+    for j in every:
+        held = float(retained.get(j, 0.0))
+        if j in plan:
+            kind, target = plan[j]
+            carry = False
+        elif j in pending:
+            kind, target = pending[j]
+            carry = True
+        else:
+            states[j] = _ConservativeOrder(retained=held, kind=None, target=held, base=held, add=0.0)
+            continue
+        target = float(target)
+        state = _ConservativeOrder(retained=held, kind=kind, target=target, base=target, add=0.0, carry=carry)
+        if kind in exit_kinds:  # 受保护平仓 / 退池 / 不反手平仓：目标 0，不压缩
+            state.exit_order, state.base = True, 0.0
+        elif kind == "reverse" or (held != 0.0 and held * target < 0.0):  # 反手：旧仓退出 + 新方向建仓（新腿可压）
+            state.reverse_order, state.base, state.add = True, 0.0, target
+            state.add_order = abs(target) > DUST
+        elif abs(held) == 0.0:  # 空仓开仓：全部是新增腿
+            state.base, state.add = 0.0, target
+            state.add_order = abs(target) > DUST
+        elif abs(target) > abs(held):  # 同向加仓：保留部分受保护，只压增量
+            state.base, state.add = held, target - held
+            state.add_order = True
+        else:  # 同向减仓 / 维持：受保护
+            state.base = target
+        states[j] = state
+
+    def worst(shifts: Mapping[int, tuple[float, float]] | None = None) -> tuple[float, float, float]:
+        return _worst_case(states, shifts=shifts)
+
+    def over(n_plus: float, n_minus: float, gross: float) -> tuple[float, float, float]:
+        if net_cap is None:
+            net_over = 0.0
+        else:
+            net_over = max(abs(n_plus), abs(n_minus)) - net_cap
+        return net_over, max(0.0, gross - gross_cap), max(0.0, net_over)
+
+    def compress_side(sign: float, excess: float) -> None:
+        """压该侧的新增腿（``add·sign > 0``）：按总新增幅度等比缩，令最坏净额减少 ``excess``（压到 0 为止）。"""
+        pool = [leg for leg in states.values() if leg.add_order and leg.add * sign > 0.0 and leg.lam > 0.0]
+        room = math.fsum(abs(leg.add) * leg.lam for leg in pool)
+        if room <= 0.0 or excess <= 0.0:
+            return
+        factor = max(0.0, 1.0 - excess / room)
+        for leg in pool:
+            leg.lam *= factor
+        # 浮点边界：严格压到上限以内（不留 cap + tol 的余量，场景复核读取的是严格上限）
+        for _ in range(20):
+            p_, m_, g_ = worst()
+            value = p_ if sign > 0.0 else m_
+            cap = net_cap
+            over_ = abs(value) - cap if cap is not None else 0.0
+            if over_ <= 0.0:
+                break
+            left = math.fsum(abs(leg.add) * leg.lam for leg in pool)
+            if left <= 0.0:
+                break
+            scale = max(0.0, 1.0 - over_ / left)
+            for leg in pool:
+                leg.lam *= scale
+
+    def compress_gross() -> None:
+        """把全部新增腿按同一系数压到 ``G ≤ gross_cap``（G 随系数单调不增，二分）；全压到 0 仍超限则置 0。"""
+        if gross_cap is None:
+            return
+        low, high = 0.0, 1.0
+        current = {j: leg.lam for j, leg in states.items() if leg.add_order}
+        if not current:
+            return
+
+        def set_scale(scale: float) -> None:
+            for j, leg in states.items():
+                if j in current:
+                    leg.lam = current[j] * scale
+
+        set_scale(0.0)
+        if worst()[2] > gross_cap:
+            return  # 全部新增压到 0 仍超限：保持压到 0
+        set_scale(1.0)
+        if worst()[2] <= gross_cap:
+            return
+        for _ in range(200):
+            mid = (low + high) / 2.0
+            set_scale(mid)
+            if worst()[2] <= gross_cap:
+                low = mid
+            else:
+                high = mid
+        set_scale(low)
+        # 浮点尾差：若仍微幅超过，往下压到严格不超
+        for _ in range(10):
+            if worst()[2] <= gross_cap:
+                break
+            low = max(0.0, low - 1e-15)
+            set_scale(low)
+
+    # 1) 净敞口：反复只压当前更重（绝对值更大且超限）一侧的新增腿；2) 总名义：等比压全部新增腿
+    for _ in range(4):
+        n_plus, n_minus, gross = worst()
+        net_over, _, _ = over(n_plus, n_minus, gross)
+        if net_over <= tol:
+            break
+        if abs(n_plus) >= abs(n_minus):
+            compress_side(+1.0, abs(n_plus) - net_cap if net_cap is not None else 0.0)
+        else:
+            compress_side(-1.0, abs(n_minus) - net_cap if net_cap is not None else 0.0)
+    n_plus, n_minus, gross = worst()
+    if gross > gross_cap + tol:
+        compress_gross()
+    # 压缩总名义之后净敞口可能又回到超限：再压一次更重侧的新增（压到 0 为止）
+    for _ in range(4):
+        n_plus, n_minus, gross = worst()
+        net_over, _, _ = over(n_plus, n_minus, gross)
+        if net_over <= tol:
+            break
+        if abs(n_plus) >= abs(n_minus):
+            compress_side(+1.0, abs(n_plus) - net_cap if net_cap is not None else 0.0)
+        else:
+            compress_side(-1.0, abs(n_minus) - net_cap if net_cap is not None else 0.0)
+
+    # 3) 压缩加重违规的新增到 0 仍超限 → 对可减仓合约（有保留仓位、非受保护平仓、非反手）按权重等比必要减仓
+    n_plus, n_minus, gross = worst()
+    net_over, gross_over, max_over = over(n_plus, n_minus, gross)
+    forced_scale: float | None = None
+    infeasible = False
+    if max_over > tol:
+        # 禁止加重违规的新增：最大侧超限则该侧新增清零；总名义超限则全部新增清零
+        if net_over > tol:
+            if abs(n_plus) >= abs(n_minus):
+                for leg in states.values():
+                    if leg.add_order and leg.add > 0.0:
+                        leg.lam = 0.0
+            else:
+                for leg in states.values():
+                    if leg.add_order and leg.add < 0.0:
+                        leg.lam = 0.0
+        if gross > gross_cap + tol:
+            for leg in states.values():
+                if leg.add_order:
+                    leg.lam = 0.0
+        n_plus, n_minus, gross = worst()
+        net_over, gross_over, max_over = over(n_plus, n_minus, gross)
+        if max_over > tol:
+            candidates = [j for j, leg in states.items() if abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order]
+
+            def scaled(s: float) -> dict[int, tuple[float, float]]:
+                return {j: (s * states[j].retained, s * states[j].weight()) for j in candidates}
+
+            def feasible(s: float) -> bool:
+                p_, m_, g_ = worst(scaled(s))
+                net_ok = net_cap is None or max(abs(p_), abs(m_)) <= net_cap
+                return net_ok and g_ <= gross_cap
+
+            # 可减仓合约按同一系数 s ∈ [0, 1] 等比缩：N⁺(s)、N⁻(s)、G(s) 都是 s 的仿射函数（受保护平仓 / 反手旧仓退出不缩），
+            # 所以可行域是若干线性不等式交出的闭区间；取区间内最大的 s（减得最少），不是从 0 往上找（s=0 是「可减仓全减光」，
+            # 此时保留下来的只有受保护动作，可能反过来让另一侧超限——可行解在区间内部）。
+            p0, m0, g0 = worst(scaled(0.0))
+            p1, m1, g1 = worst(scaled(1.0))
+            low, high, ok = 0.0, 1.0, True
+
+            def add_upper(a: float, b: float, bound: float) -> None:
+                nonlocal low, high, ok
+                c = bound - b  # a·s + b ≤ bound
+                if abs(a) <= 1e-15:
+                    if c < -tol:
+                        ok = False
+                    return
+                if a > 0.0:
+                    high = min(high, c / a)
+                else:
+                    low = max(low, c / a)
+
+            constraints: list[tuple[float, float, float]] = [(g1 - g0, g0, gross_cap)]
+            if net_cap is not None:
+                constraints += [
+                    (p1 - p0, p0, net_cap), (-(p1 - p0), -p0, net_cap),
+                    (m1 - m0, m0, net_cap), (-(m1 - m0), -m0, net_cap),
+                ]
+            for a, b, bound in constraints:
+                add_upper(a, b, bound)
+            # 区间端点求解析解时也用严格上限；浮点尾差交给下面的可行点回退
+            low, high = max(low, 0.0), min(high, 1.0)
+            if candidates and ok and low <= high + tol:
+                chosen = high
+                if not feasible(chosen):  # 浮点尾差：在可行区间内往下微调
+                    lo_f, hi_f = low, high
+                    chosen = low if feasible(low) else None
+                    if chosen is None:
+                        for _ in range(200):
+                            mid = (lo_f + hi_f) / 2.0
+                            if feasible(mid):
+                                chosen, lo_f = mid, mid
+                            else:
+                                hi_f = mid
+                    else:
+                        lo_f = low
+                        for _ in range(200):
+                            mid = (lo_f + hi_f) / 2.0
+                            if feasible(mid):
+                                chosen, lo_f = mid, mid
+                            else:
+                                hi_f = mid
+                if chosen is not None and chosen < 1.0 - tol:
+                    forced_scale = max(0.0, chosen)
+                elif chosen is None:
+                    infeasible = True
+            else:
+                infeasible = True
+
+    # 4) 逐合约结论
+    shifts: dict[int, tuple[float, float]] | None = None
+    if forced_scale is not None and forced_scale < 1.0:
+        shifts = {}
+    items: dict[int, ReviewItem] = {}
+    counts = dict.fromkeys(REVIEW_COUNT_KEYS, 0)
+    for j in every:
+        leg = states[j]
+        effective = leg.weight()
+        if shifts is not None and abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order:
+            shifts[j] = (forced_scale * leg.retained, forced_scale * effective)
+            reduced_target = forced_scale * effective
+            if abs(reduced_target - effective) > tol:
+                counts["n_review_forced"] += 1
+                counts["n_risk_reduce"] += 1
+                items[j] = ReviewItem(risk_reduce, reduced_target, reduced_target, FORCED, carried=False, cancel=False)
+                continue
+        if leg.kind is None:
+            items[j] = ReviewItem(None, effective, effective, None)
+            continue
+        if leg.exit_order or not leg.is_add:
+            items[j] = ReviewItem(leg.kind, effective, effective, None, carried=leg.carry)
+            continue
+        changed = abs(effective - leg.target) > tol
+        if leg.is_reverse:
+            if abs(effective) <= DUST:
+                counts["n_review_cut"] += 1
+                items[j] = ReviewItem(exit_label, 0.0, 0.0, CUT, carried=False, cancel=leg.carry)
+            else:
+                if changed:
+                    counts["n_review_compressed"] += 1
+                items[j] = ReviewItem(leg.kind, effective, effective, COMPRESSED if changed else None, carried=leg.carry and not changed)
+            continue
+        # 同向加仓 / 空仓开仓：压到基线（= 保留仓位；空仓时 0）即 cut / 撤销
+        if abs(effective - leg.base) <= DUST:
+            counts["n_review_cut"] += 1
+            if abs(leg.base) <= DUST:
+                items[j] = ReviewItem(None, 0.0, 0.0, CUT, carried=False, cancel=leg.carry)
+            else:
+                items[j] = ReviewItem(leg.kind, effective, effective, CUT, carried=False, cancel=False)
+        elif changed:
+            counts["n_review_compressed"] += 1
+            items[j] = ReviewItem(leg.kind, effective, effective, COMPRESSED, carried=False)
+        else:
+            items[j] = ReviewItem(leg.kind, effective, effective, None, carried=leg.carry)
+
+    pre = effective_before_review(plan, pending, retained, (), exit_kinds)
+    before_gross, before_net = exposure_of(pre)
+    after_weights = {j: items[j].effective for j in every}
+    after_gross, after_net = exposure_of(after_weights)
+    final_plus, final_minus, final_gross = worst(shifts)
+    final_net_over, final_gross_over, final_max = over(final_plus, final_minus, final_gross)
+    reasons: list[str] = []
+    if final_max > tol:
+        if final_net_over > tol:
+            reasons.append("net")
+        if final_gross_over > tol:
+            reasons.append("gross")
+        if not reasons:
+            reasons.append("net")
+    if infeasible and not reasons:
+        reasons.append("net")
+    counts["n_review_frozen"] = int(bool(reasons))
+    return items, {
+        "net_cap": net_cap, "gross_cap": gross_cap, "tol": tol, "conservative": True,
+        "before": {"net": before_net, "gross": before_gross}, "after": {"net": after_net, "gross": after_gross},
+        "worst": {"net_plus": final_plus, "net_minus": final_minus, "gross": final_gross},
+        "frozen": {"net": 0.0, "gross": 0.0, "n": 0},
+        "infeasible": bool(reasons), "reasons": reasons, "note": FROZEN if reasons else None, **counts,
+    }
+
+
+def review_orders_scenarios(
+    items: Mapping[int, ReviewItem], retained: Mapping[int, float], *, net_cap: float | None, gross_cap: float,
+    tol: float = REVIEW_TOL, pending: Collection[int] = (),
+) -> dict[str, dict[str, float | int]]:
+    """四个保守核算场景（docs/PHASE19_REGISTER.md 2.2）：用逐合约的复核结论 ``items`` 与保留权重 ``retained`` 重建各场景的有效权重，
+    返回 ``{场景: {n_breach, net, gross, net_over, gross_over}}``。
+
+    * ``long_only``：只有做多腿（有效目标权重 > 0）的订单确认成交，其余（空腿 / 平仓）未成交按保留仓位计；
+    * ``short_only``：只有做空腿（有效目标权重 < 0）的订单确认成交，其余未成交按保留仓位计；
+    * ``all_filled``：全部有效指令成交；
+    * ``pending_restore``：顺延未成交的旧单（``pending``）在恢复交易后按目标成交，其余新指令未成交按保留仓位计。
+    """
+    pending_set = set(pending)
+    every = sorted(set(retained) | set(items))
+    targets = {j: (items[j].effective if j in items else retained.get(j, 0.0)) for j in every}
+
+    def metrics(weights: Mapping[int, float]) -> dict[str, float | int]:
+        gross, net = exposure_of(weights)
+        net_over = max(0.0, abs(net) - net_cap) if net_cap is not None else 0.0
+        gross_over = max(0.0, gross - gross_cap)
+        return {"n_breach": int(net_over > tol or gross_over > tol), "net": net, "gross": gross, "net_over": net_over, "gross_over": gross_over}
+
+    long_only = {j: (targets[j] if j in items and targets[j] > 0.0 else retained.get(j, 0.0)) for j in every}
+    short_only = {j: (targets[j] if j in items and targets[j] < 0.0 else retained.get(j, 0.0)) for j in every}
+    all_filled = dict(targets)
+    pending_restore = {j: (targets[j] if j in pending_set else retained.get(j, 0.0)) for j in every}
+    return {
+        "long_only": metrics(long_only), "short_only": metrics(short_only),
+        "all_filled": metrics(all_filled), "pending_restore": metrics(pending_restore),
+    }
+
+
+def scenario_audit(
+    contracts: Collection[Mapping[str, Any]], *, net_cap: float | None, gross_cap: float, tol: float = REVIEW_TOL,
+) -> dict[str, dict[str, float | int]]:
+    """按 ``exposure.contracts`` 的逐合约明细重算四个保守场景（docs/PHASE19_REGISTER.md 2.2）：每个决策小时重建有效权重，返回
+    ``{场景: {n_decisions, n_breach, max_net_over, max_gross_over, max_abs_net, max_gross}}``。
+
+    明细至少要有 ``hour_idx, retained_w, pending_w, order_w, eff_w``。场景与 :func:`review_orders_scenarios` 同一口径：
+    ``long_only`` 只把有效目标 > 0 的腿按 eff；``short_only`` 只把有效目标 < 0 的腿按 eff；``all_filled`` 全部按 eff；
+    ``pending_restore`` 只把顺延旧单（``pending_w is not None`` 且 ``order_w is not None``）按 order_w，其余按 retained。
+    """
+    hours: dict[Any, list[Mapping[str, Any]]] = {}
+    for row in contracts:
+        hours.setdefault(row["hour_idx"], []).append(row)
+    out: dict[str, dict[str, float | int]] = {
+        name: {"n_decisions": len(hours), "n_breach": 0, "max_net_over": 0.0, "max_gross_over": 0.0, "max_abs_net": 0.0, "max_gross": 0.0}
+        for name in SCENARIO_KEYS
+    }
+    for rows in hours.values():
+        for name in SCENARIO_KEYS:
+            weights: list[float] = []
+            for row in rows:
+                retained = float(row["retained_w"])
+                eff = float(row["eff_w"])
+                has_order = row.get("order_w") is not None
+                if name == "long_only":
+                    value = eff if has_order and eff > 0.0 else retained
+                elif name == "short_only":
+                    value = eff if has_order and eff < 0.0 else retained
+                elif name == "all_filled":
+                    value = eff
+                else:
+                    value = float(row["order_w"]) if row.get("pending_w") is not None and has_order else retained
+                weights.append(value)
+            net = math.fsum(weights)
+            gross = math.fsum(abs(value) for value in weights)
+            net_over = max(0.0, abs(net) - net_cap) if net_cap is not None else 0.0
+            gross_over = max(0.0, gross - gross_cap)
+            part = out[name]
+            part["n_breach"] = int(part["n_breach"]) + int(net_over > tol or gross_over > tol)
+            part["max_net_over"] = max(float(part["max_net_over"]), net_over)
+            part["max_gross_over"] = max(float(part["max_gross_over"]), gross_over)
+            part["max_abs_net"] = max(float(part["max_abs_net"]), abs(net))
+            part["max_gross"] = max(float(part["max_gross"]), gross)
+    return out
+
+
 __all__ = [
-    "COMPRESSED", "CUT", "FORCED", "FROZEN", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "DUST", "ReviewItem",
-    "effective_before_review", "exposure_of", "review_orders",
+    "COMPRESSED", "CUT", "FORCED", "FROZEN", "ORDER_REVIEW_CONSERVATIVE_RULE", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL",
+    "RISK_REDUCE", "SCENARIO_KEYS", "DUST", "ReviewItem", "effective_before_review", "exposure_of", "review_orders",
+    "review_orders_scenarios", "scenario_audit",
 ]

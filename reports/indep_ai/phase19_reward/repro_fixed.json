@@ -1,0 +1,256 @@
+{
+  "created_at": "2026-12-19T17:25:26+00:00",
+  "stage": "阶段十九 P0 · 交易奖励函数与持仓决策（修正后复现记录）",
+  "worktree_branch": "feat/p19-ai-reward",
+  "checks": {
+    "gradient": {
+      "script": "phase16_surrogate_gradient_check.py",
+      "exit_code": 0,
+      "raw_output": "原持仓 +0%  导数不符 0/18  分数为零、基础权重 10% 时 实现 +3.324028  数值微分 +3.324028\n原持仓 +10%  导数不符 0/18  分数为零、基础权重 10% 时 实现 +52.477012  数值微分 +52.477012\n原持仓 -10%  导数不符 0/18  分数为零、基础权重 10% 时 实现 +52.477012  数值微分 +52.477012\n共 0/54 项导数不符，多空镜像不符 0/18\n镜像 T(-w, -s) = -T(w, s) 意味着两侧对分数的导数同号且相等。",
+      "positions": [
+        {
+          "position": "+0%",
+          "n_mismatch": 0,
+          "n_cases": 18,
+          "slope_impl": 3.324028,
+          "slope_fd": 3.324028
+        },
+        {
+          "position": "+10%",
+          "n_mismatch": 0,
+          "n_cases": 18,
+          "slope_impl": 52.477012,
+          "slope_fd": 52.477012
+        },
+        {
+          "position": "-10%",
+          "n_mismatch": 0,
+          "n_cases": 18,
+          "slope_impl": 52.477012,
+          "slope_fd": 52.477012
+        }
+      ],
+      "n_mismatch": 0,
+      "n_cases": 54,
+      "mirror_mismatch": 0,
+      "mirror_cases": 18,
+      "passed": true
+    },
+    "order_review": {
+      "script": "phase18_order_review_repro.py --check（配置 p18_or_c0_seq.yaml 原样 = 旧开关关闭）",
+      "old_exit_code": 1,
+      "old_raw_output": "hedge   A有效=1  计划 A/B/C=-10.00%/+15.00%/+15.00%  复核净额=+20.00%  已成交净额=+20.00%\nhedge   A有效=0  计划 A/B/C=-10.00%/+15.00%/+15.00%  复核净额=+20.00%  已成交净额=+30.00%\nexit    A有效=1  计划 A/B/C=+0.00%/+10.00%/+10.00%  复核净额=+20.00%  已成交净额=+20.00%\nexit    A有效=0  计划 A/B/C=+0.00%/+4.00%/+4.00%  复核净额=+20.00%  已成交净额=+20.00%\n成交净额超限=True，A 的有效性影响 B/C 的订单=True\n上述为边界条件，不代表历史发生次数、真实成交或收益影响。",
+      "scenarios": [
+        {
+          "mode": "hedge",
+          "valid_a": true,
+          "orders_pct": [
+            -10.0,
+            15.0,
+            15.0
+          ],
+          "reviewed_net_pct": 20.0,
+          "filled_net_pct": 20.0
+        },
+        {
+          "mode": "hedge",
+          "valid_a": false,
+          "orders_pct": [
+            -10.0,
+            15.0,
+            15.0
+          ],
+          "reviewed_net_pct": 20.0,
+          "filled_net_pct": 30.0
+        },
+        {
+          "mode": "exit",
+          "valid_a": true,
+          "orders_pct": [
+            0.0,
+            10.0,
+            10.0
+          ],
+          "reviewed_net_pct": 20.0,
+          "filled_net_pct": 20.0
+        },
+        {
+          "mode": "exit",
+          "valid_a": false,
+          "orders_pct": [
+            0.0,
+            4.0,
+            4.0
+          ],
+          "reviewed_net_pct": 20.0,
+          "filled_net_pct": 20.0
+        }
+      ],
+      "filled_over_limit": true,
+      "validity_changes_orders": true,
+      "new_switch_scenarios": [
+        {
+          "mode": "hedge",
+          "valid_a": true,
+          "orders_pct": [
+            -10.0,
+            10.0,
+            10.0
+          ],
+          "reviewed_net_pct": 10.0,
+          "filled_net_pct": 10.0
+        },
+        {
+          "mode": "hedge",
+          "valid_a": false,
+          "orders_pct": [
+            -10.0,
+            10.0,
+            10.0
+          ],
+          "reviewed_net_pct": 10.0,
+          "filled_net_pct": 20.0
+        },
+        {
+          "mode": "exit",
+          "valid_a": true,
+          "orders_pct": [
+            0.0,
+            4.0,
+            4.0
+          ],
+          "reviewed_net_pct": 8.0,
+          "filled_net_pct": 8.0
+        },
+        {
+          "mode": "exit",
+          "valid_a": false,
+          "orders_pct": [
+            0.0,
+            4.0,
+            4.0
+          ],
+          "reviewed_net_pct": 8.0,
+          "filled_net_pct": 20.0
+        }
+      ],
+      "new_switch_raw_output": "hedge   A有效=1  计划 A/B/C=-10.00%/+10.00%/+10.00%  复核净额=+10.00%  已成交净额=+10.00%\nhedge   A有效=0  计划 A/B/C=-10.00%/+10.00%/+10.00%  复核净额=+10.00%  已成交净额=+20.00%\nexit    A有效=1  计划 A/B/C=+0.00%/+4.00%/+4.00%  复核净额=+8.00%  已成交净额=+8.00%\nexit    A有效=0  计划 A/B/C=+0.00%/+4.00%/+4.00%  复核净额=+8.00%  已成交净额=+20.00%",
+      "new_switch_exit_code": 0,
+      "new_filled_over_limit": false,
+      "new_validity_changes_orders": false,
+      "new_passed": true
+    }
+  },
+  "scenario_checks": [
+    {
+      "name": "同向新增压缩（多仓 11.5% + 开多 10%）",
+      "weight": 0.08499999999999999,
+      "net_plus": 0.2,
+      "net_minus": 0.115,
+      "gross": 0.2,
+      "infeasible": false,
+      "scenarios": {
+        "long_only": 0,
+        "short_only": 0,
+        "all_filled": 0,
+        "pending_restore": 0
+      }
+    },
+    {
+      "name": "同向新增压缩（空仓 11.5% + 开空 10%）",
+      "weight": -0.08499999999999999,
+      "net_plus": -0.115,
+      "net_minus": -0.2,
+      "gross": 0.2,
+      "infeasible": false,
+      "scenarios": {
+        "long_only": 0,
+        "short_only": 0,
+        "all_filled": 0,
+        "pending_restore": 0
+      }
+    },
+    {
+      "name": "反手拆分（持空 −10% → +15%，另有开多 10%）",
+      "reverse_label": "reverse",
+      "reverse_weight": 0.11999999999999998,
+      "open_weight": 0.08,
+      "net_plus": 0.19999999999999998,
+      "net_minus": -0.1,
+      "gross": 0.19999999999999998,
+      "infeasible": false
+    },
+    {
+      "name": "反手新腿压到 0 → 降级为 exit",
+      "reverse_label": "exit",
+      "reverse_weight": 0.0,
+      "open_label": null,
+      "labels": [
+        "exit",
+        null,
+        "risk_reduce",
+        "risk_reduce"
+      ],
+      "infeasible": false
+    },
+    {
+      "name": "受保护动作与必要减仓",
+      "labels": [
+        "exit_pool",
+        "exit",
+        "resize",
+        "open"
+      ],
+      "weights": [
+        0.0,
+        0.0,
+        0.04,
+        0.02
+      ],
+      "infeasible": false
+    },
+    {
+      "name": "顺延旧单与新开仓同压",
+      "weights": [
+        0.04250000000000001,
+        0.04250000000000001
+      ],
+      "net_plus": 0.2,
+      "gross": 0.2,
+      "infeasible": false
+    }
+  ],
+  "scenario_audit": {
+    "long_only": {
+      "n_decisions": 2,
+      "n_breach": 0,
+      "max_net_over": 0.0,
+      "max_gross_over": 0.0
+    },
+    "short_only": {
+      "n_decisions": 2,
+      "n_breach": 1,
+      "max_net_over": 0.04999999999999999,
+      "max_gross_over": 0.0
+    },
+    "all_filled": {
+      "n_decisions": 2,
+      "n_breach": 0,
+      "max_net_over": 0.0,
+      "max_gross_over": 0.0
+    },
+    "pending_restore": {
+      "n_decisions": 2,
+      "n_breach": 0,
+      "max_net_over": 0.0,
+      "max_gross_over": 0.0
+    }
+  },
+  "verdict": {
+    "gradient_passed": true,
+    "order_review_new_switch_passed": true,
+    "both_passed": true
+  },
+  "scope_note": "两份合成检查只验证实现边界（空头代理导数符号、对冲缺线订单的保守复核）；不代表历史发生次数、真实成交或收益影响。",
+  "window_note": "合成输入，不读行情；封存盲测集与实盘前瞻封存区一个字节都没有读。"
+}

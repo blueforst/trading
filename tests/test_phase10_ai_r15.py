@@ -73,7 +73,7 @@ LOCKED_TRADING: dict[str, Any] = {
 }
 P10_SWITCH_KEYS = {"run.name", "window.label_mode", *(f"trading.{key}" for key in LOCKED_TRADING)}
 SHARED = {"src", "src.config", "src.data", "src.judge"}
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p9.py", "cost_aware.py", "dataset.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
 START, N_HOURS = ai.SMOKE_PANEL["start"], ai.SMOKE_PANEL["n_hours"]
 FIT_START, OOS_START, OOS_END = ai.SMOKE_FIT_START, ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
 CUTOFFS = (dt.datetime(2024, 7, 5, 12, tzinfo=UTC), dt.datetime(2024, 8, 1, 4, tzinfo=UTC), dt.datetime(2024, 9, 12, 20, tzinfo=UTC))
