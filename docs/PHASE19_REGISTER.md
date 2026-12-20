@@ -174,3 +174,38 @@
 ## 追加记录
 
 （开工后在此追加，不改写上面的登记项。）
+
+### 2026-12-19 ~ 20 · 执行记录与结果（开工后追加；上面的登记项没有改写）
+
+**一、执行顺序与落盘**（按登记第 1 节：P0 工程（零训练）→ P0 放行 → 第 3 节验收例 → P1-A / P1-B / P2；每一步只跑一次、零调参，看到结果后没有改阈值、换种子或追加实验；本轮在独立 worktree `E:\E_workspace\trading-p19-ai`、分支 `feat/p19-ai-reward` 上完成，主仓库保持 `main @ 21df74b`）：
+
+1. **P0**（提交 `78b1222`）：`cost_aware.py` 新增默认关闭的 `model.params.short_slope_fixed` 与梯度诊断 `grad_terms`；`order_review.py` 新增 `review_orders_scenarios`，`backtester.py` 接入默认关闭的 `trading.order_review_conservative`；两份交接脚本修正后的输出 `repro_fixed.{md,json}`（梯度导数不符 18/54 → 0/54，保守复核四例全部合规）；15 场历史审计 `review_audit.{md,json}`（`scripts/audit_phase19_review.py`）；`tests/test_phase19_p0.py`。
+2. **第 3 节**（提交 `035ec89`）：`src/indep_ai/decision_reward.py` + 回测器只读钩子，`tests/test_phase19_reward.py`，验收 `reward_acceptance.{md,json}`（三条手算验收例 + 真实数据只读核对 19 行）。
+3. **P1-A**：三份配置 `p19_a1_c1_fix` / `p19_a2_c2_gross_fix` / `p19_a3_c2_fix`，各 21 折 × 9 种子（`run.fold_cache: true`，RTX 3060 顺序执行约 147 / 141 / 141 分钟），入库 `reports/indep_ai/p19_a*/`。
+4. **P1-B**：`src/indep_ai/cs_loss.py` + `pipeline.py` / `cost_aware.py` 的默认关闭开关 `model.params.cs_loss`，三份配置 `p19_b1_vol` / `p19_b2_ic` / `p19_b3_both`，各 21 折 × 9 种子（约 30 / 41 / 40 分钟），入库 `reports/indep_ai/p19_b*/`；并行选轮对照预测 `predictions_alt_<组>.parquet` 只留在 `outputs/`。
+5. **P0 回测器重放**：`scripts/replay_phase19_p0.py` 把 11 场冻结预测（P1-A 修正版与旧版、`C0-seq`、P1-B 三格、`p18_or_g2_0`）与 3 份并行选轮预测在缩放后死区 + 订单复核 + 保守订单复核上做 5 档成本 + 6 相位重放（约 898 秒）→ `p0_replay.json`。
+6. **P2**：`src/indep_ai/reject_model.py` + `scripts/run_phase19_p2.py` → `reports/indep_ai/p19_p2/p2_reject_model.{md,json}`（CPU，3 组 × 17 折 = 51 次岭回归拟合）。
+7. **横向对比**：`src/indep_ai/compare_p19.py` + `scripts/compare_phase19.py` → `comparison.{md,json}`，随收工提交入库；`PROGRESS.md`、`AGENTS.md` 与 `configs/indep_ai/README.md` 同步。
+
+**二、登记条件核对**：
+
+- P0 放行条件（第 2 节）全部满足：两项合成检查退出码 0（`repro_fixed.verdict.both_passed = True`）；新旧 `surrogate_slope` 对照、`chunk_cost` 梯度检验、保守复核四场景 / 反手拆分 / 时点不变测试通过（`tests/test_phase19_p0.py`）；历史审计 45 条账本账务恒等式全过（最大 2.9e-14 ≤ 1e-9）、旧路径与入库汇总逐项对账 24 项全部通过；默认关闭回归全绿（Gate 1：全量 1,704 passed，另 1 项是 linked worktree 的既有环境失败）。
+- 停止条件（第 5 节）均未触发：P1-A / P1-B 的训练按 (种子, 折) 落盘完成标记并带输入指纹（指纹在成本感知训练打开时并入 `cost_aware.py` / `backtester.py` 源码，截面损失打开时并入 `cs_loss.py`），可断点续跑；全部重放账务恒等式误差 ≤ 2.9e-14；配置与底稿的差异经 `compare_p19.check_runs` 逐键核对（P1-A 只差 `run.name` 与 `model.params.short_slope_fixed`，P1-B 只差 `run.name`、`model.params.cs_loss.*` 与 `trading.order_review_conservative`）；P2 的标签来自同一账户快照的两条路径（逐笔分解残差 ≤ 4.4e-12 bp），跨折只用标签终点严格早于当前测试折的样本，没有用测试结果选参数（λ = 1 不扫参）。盲测集与实盘前瞻封存区零读取，现役账户未变更。
+- 统计口径（第 5 节）：循环区块配对 Bootstrap 10 天区块 × 10,000 次 × 种子 20261215 × 90% 区间；「稳定改善 / 稳定退步 / 证据不足」按登记判定；候选复核沿用 G2 六项核心门槛，正式参照 `p13a_base` 与新基线 `p18_or_g2_0`（P0 重放）并列。
+
+**三、结果速览**（基准档 0.08%、跨集成组中位；完整表见 `comparison.md`）：
+
+- ① 梯度修复改变了多少：`C2-fix − C2-old` +1.418 [+0.762, +1.883]，稳定改善；`C2g-fix − C2g-old` +1.283 [+0.740, +1.937]，稳定改善；`C1-fix − C1-old` +0.255 [-0.225, +0.541]，证据不足（区间跨 0）。主比较 `C2-fix − C2g-fix`（隔离费用项）+0.126 [-0.426, +0.481]，证据不足（区间跨 0）。
+- ② 截面损失能否改善扣费后表现：主比较 `B3 − B0` +0.313 [-0.219, +0.673]（`B3` 1.421 对 `C0-seq` 1.108），证据不足（区间跨 0）；`B1 − B0` +0.002 [-0.421, +0.259]、`B2 − B0` +0.013 [-0.484, +0.450]。
+- ③ 拒单的盈利是否超过错失的机会：③ 模型对 ① 原策略全期净夏普差 -0.200 [-0.380, +0.054]、累计净收益差 -0.3026 [-0.6838, +0.0593]——证据不足（区间跨 0）；被拒候选的真实增量合计为正（中位 619 bp）——保留更简单方案。
+- ④ 下一轮保留哪条路线：六个候选（`C1-fix` / `C2g-fix` / `C2-fix` / `B1` / `B2` / `B3`）在两套参照下都没有通过 G2 六项核心门槛（对正式参照 0 个、对新基线 0 个），不提名；保留现役路线 `C0-seq`；两个 P0 新开关默认仍关闭。
+
+**四、执行中的偏差与口径说明（请研发团队确认）**：
+
+1. P2 报告首次渲染时，配对 Bootstrap 误用了阶段九的旧缺省（1,000 次、种子 42），入库前已按登记第 5 节的常数（10 天循环区块 × 10,000 次 × 种子 20261215 × 90%）重放并重渲染；入库的是重渲染后的版本，首次渲染的文件没有保留、无法逐键对照。
+2. 横向对比报告在收尾通读时做了一轮只改呈现的修订（判定文字不再套嵌套括号、审计动作计数改成文字、补 P0 放行条件逐项核对、补保守复核对两条参照账户的逐组影响、写明 P2 表里的方括号是跨组范围而非 Bootstrap 区间）；修订前后 `comparison.json` 的全部数值块逐键相同。
+3. 保守订单复核的历史影响方向因账户而异：对正式参照 `G2-0` 是改善（跨组中位净夏普 0.997 → 1.162），对现役路线 `C0-seq` 是变差（1.227 → 1.108）；本阶段全部对照因此都建立在「`C0-seq` 在 P0 回测器上 1.108」这个比阶段十八基线（1.227）更低的参照上。是否启用该开关、以及启用后是否在新执行规则下重训，由研发团队裁定。
+4. P1-A 修正版照登记 4.1 逐键复制 `p16_*`，训练走阶段十六旧执行规则（可导账本里没有订单复核），只在评估时换到 P0 回测器；训练与评估的执行规则不一致是登记的既定安排，不是遗漏。
+5. P1-B 的第四格 B0 是 `p16_c0_seq` 的冻结预测在 P0 回测器上的重放（1.108），不是阶段十八入库的 `p18_or_c0_seq`（1.227，没有保守订单复核）。
+6. 本轮在 linked worktree 上完成：`tests/test_phase13b_paper_runner.py::test_git_commit_is_read_from_dot_git_without_spawning_a_process` 在挂着分支的 linked worktree 下都会失败（冻结模块 `src/paper/model_freeze.py:git_commit` 不跟随 `commondir`；同一代码在主仓库检出下通过），与阶段十九无关，本轮不改冻结代码。
+7. 与阶段十九无关的文档 `docs/PHASE15B_G2_TCN_72H_SPEC.md`（Phase 15-B 第二路线的设计稿）原本是主仓库检出里的未跟踪文件：迁移 worktree 时被误删、从工具快照按原字节（6,503 字节）恢复后，被未跟踪文件的 stash 迁移带进本分支并随首个提交 `6578d64` 入库；收工提交把它从分支上移除（历史里仍可回看），并放回主仓库检出原位（仍是未跟踪文件，与迁移前一致）。

@@ -437,8 +437,8 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
     configs = sorted(AI_DIR.glob("*.yaml"))
     assert configs
     with_block = [path.name for path in configs if "cost_aware" in (_yaml_of(path.stem).get("model") or {}).get("params") or {}]
-    assert with_block and all(name.startswith(("p16_c", "p17_db_", "p18_")) for name in with_block)  # 只有阶段十六的四份配置与阶段十七 / 十八在其上加开关的验证配置声明这个块
-    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_", "p18_")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
+    assert with_block and all(name.startswith(("p16_c", "p17_db_", "p18_", "p19_a", "p19_b")) for name in with_block)  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版
+    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_", "p18_", "p19_a", "p19_b")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
     assert not offenders  # 其余（含已入库的 M0 / G2-0 / M2 / A1）解析后都是关闭
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
@@ -453,7 +453,23 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
         "p18_or_c0_seq.yaml",
     ]  # 降频的五场与条件触发的 D 批两场是零重训的预测复用回放：声明这个块只为通过复用校验
     assert [name for name in with_block if name.startswith("p18_")] == p18
+    # 阶段十九 P1-A：三份修正版只在阶段十六对应配置上加 model.params.short_slope_fixed: true，其余逐键相同
+    p19a = ["p19_a1_c1_fix.yaml", "p19_a2_c2_gross_fix.yaml", "p19_a3_c2_fix.yaml"]
+    assert [name for name in with_block if name.startswith("p19_a")] == p19a
+    for name, src in zip(p19a, ("p16_c1_fee", "p16_c2_gross", "p16_c2_net"), strict=True):
+        got, base = ai.load_params(_yaml_of(name[:-5])), ai.load_params(_yaml_of(src))
+        assert got.short_slope_fixed is True and base.short_slope_fixed is False
+        assert got.cost_aware == base.cost_aware and got.model_params == base.model_params and got.rules == base.rules
+        assert got.run_name == name[:-5] and got.fold_cache is True
     base_block = _yaml_of("p16_c0_seq")["model"]["params"]["cost_aware"]
+    # 阶段十九 P1-B：三份截面损失配置（在 p18_or_c0_seq 上只加 cs_loss；cost_aware 块沿用 λ = 0 的纯监督声明，只为通过复用校验）
+    p19b = ["p19_b1_vol.yaml", "p19_b2_ic.yaml", "p19_b3_both.yaml"]
+    assert [name for name in with_block if name.startswith("p19_b")] == p19b
+    for name in p19b:
+        params = ai.load_params(_yaml_of(name[:-5]))
+        assert (_yaml_of(name[:-5])["model"]["params"]["cost_aware"], params.rules.deadband_post_scale, params.rules.order_risk_review,
+                params.rules.order_review_conservative, params.fold_cache, params.cs_loss is not None) == (base_block, True, True, True, True, True), name
+        assert params.cost_aware == ai.load_params(_yaml_of("p16_c0_seq")).cost_aware and params.cost_aware.enabled is False, name
     for name in p18:
         params = ai.load_params(_yaml_of(name[:-5]))
         assert (_yaml_of(name[:-5])["model"]["params"]["cost_aware"], params.rules.deadband_post_scale, params.rules.order_risk_review, params.fold_cache) == (

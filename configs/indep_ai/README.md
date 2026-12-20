@@ -41,6 +41,23 @@
 | `p18_h24` / `p18_h48` / `p18_h72` | C 批：`C0-seq` 骨架，主标签跨度 H 小时（`model.params.label_horizon_hours`），三组统一 `folds.purge_hours: 76`。`H24`：净夏普 1.140、近 10 折 0.884、年化单边换手 101.6×；`H48`：净夏普 0.728、近 10 折 0.974、年化单边换手 57.2×；`H72`：净夏普 0.756、近 10 折 1.017、年化单边换手 44.7×。主比较 `H72 − H24` 全期净夏普差 -0.384，90% 区间 [-0.800, +0.080]，含 0——证据不足（区间跨 0）；探索性 `H48 − H24` -0.412，90% 区间 [-0.676, +0.122]，含 0；只差隔离带的 `H24 − C0-seq` -0.087，90% 区间 [-0.299, +0.138]，含 0 |
 | `p18_fr_h24_3d` / `p18_fr_h72_3d` | D 批（条件触发）：冻结 `p18_h24` / `p18_h72` 的预测做每 3 日主动调仓（零重训，`--reuse-preds outputs/p18_h24` / `outputs/p18_h72`）。登记规定只在 `H72 − H24` 是稳定改善时才做；本轮不是，**未运行** |
 
+## 本轮验证（阶段十九：交易奖励函数与持仓决策；各只跑一次）
+
+P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.deadband_post_scale: true` 与 `trading.order_risk_review: true`（阶段十八新基线），
+另打开 `trading.order_review_conservative: true`；P1-A 三份修正版（`p19_a*`）照登记逐键复制 `p16_*`（旧执行规则训练、不带订单复核开关），只加
+`model.params.short_slope_fixed: true`；两批的冻结预测都在 P0 回测器（缩放后死区 + 订单复核 + 保守订单复核）上重放后再比较。
+`trading.order_review_conservative` 与 `model.params.short_slope_fixed` 默认仍关闭。结论见 `reports/indep_ai/phase19_reward/comparison.{md,json}` 与
+`docs/PHASE19_REGISTER.md` 文末的追加记录：**六个候选都不提名**（两套参照下都没有候选通过 G2 六项核心门槛），现役路线保留 `C0-seq`；P2 拒单模型按判定「保留更简单方案」。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p19_a1_c1_fix` / `p19_a2_c2_gross_fix` / `p19_a3_c2_fix` | P1-A 历史复验：逐键复制 `p16_c1_fee` / `p16_c2_gross` / `p16_c2_net`，只加 `model.params.short_slope_fixed: true`（持空代理梯度符号修正）；训练仍走阶段十六旧执行规则，冻结预测与旧版一起送入 P0 回测器重放后比较 |
+| `p19_b1_vol` / `p19_b2_ic` / `p19_b3_both` | P1-B 截面损失 2×2 的三格新训练（第四格 B0 = `C0-seq` 即 `p16_c0_seq`）：在 `p18_or_c0_seq` 上只加 `model.params.cs_loss`（`vol_weight_mode` inv_sigma / none、`lambda_ic` 0.0 / 0.10）与 `trading.order_review_conservative: true`；C0-seq 纯监督骨架，另存并行选轮对照预测（`predictions_alt_*.parquet`） |
+
+零重训 / 零训练入口：`scripts/replay_phase19_p0.py`（P1-A / P1-B 冻结预测在 P0 回测器上的 5 档成本 + 6 相位重放 → `reports/indep_ai/phase19_reward/p0_replay.json`）、
+`scripts/run_phase19_p2.py`（冻结 `p18_or_c0_seq` 预测上的 24H 增量价值拒单模型 → `reports/indep_ai/p19_p2/p2_reject_model.{md,json}`）与
+`scripts/compare_phase19.py`（横向对比 → `reports/indep_ai/phase19_reward/comparison.{md,json}`）。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

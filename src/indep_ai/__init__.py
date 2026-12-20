@@ -43,5 +43,5 @@ docs/PHASE10_AI_R15_SPEC.md）。
   原 G2 六项核心门槛的两套参照、防空仓清单与同风险对照、条件触发的 D 批）；只读入库汇总与本地明细，不重跑、不调参。
 """
 
-__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p9", "cost_aware", "dataset", "decision_reward", "eval_common", "exposure_audit", "grid_5m",
-           "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "report", "train_schedule", "turnover", "universe"]
+__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "eval_common", "exposure_audit", "grid_5m",
+           "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]

@@ -33,6 +33,7 @@ import numpy as np
 import polars as pl
 
 from . import backtester as bt
+from . import cs_loss as csl
 from . import train_schedule as ts
 from .dataset import FoldFit, forward_aux_labels, split_indices
 from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
@@ -80,6 +81,13 @@ class CostAwareParams:
     @property
     def enabled(self) -> bool:
         return bool(self.lambda_fee or self.lambda_gross)
+
+
+@dataclass(frozen=True)
+class _CsFoldFit(FoldFit):
+    """阶段十九 P1-B：带并行选轮对照测试预测的 FoldFit（只在 cs_loss 开启时返回；结构仍是 FrozenInstanceError 的冻结 dataclass）。"""
+
+    pred_test_alt: np.ndarray | None = None
 
 
 def _sigmoid(z: float) -> float:
@@ -666,10 +674,14 @@ def _aggregate_grad_terms(history: list[dict[str, Any]]) -> dict[str, Any] | Non
 
 
 def fit_predict_cost_aware(
-    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False
+    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None
 ) -> FoldFit:
     """在一折上按时间块训练 ``M0`` 骨架的多任务 MLP 并预测测试段（模块文档；数据准备、初始化、优化器、早停与
-    :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。"""
+    :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。
+
+    阶段十九 P1-B（``cs_loss`` 给出且 ``enabled`` 时）：只替换拟合段的主任务损失（V：波动率倒数截面加权；I：另加
+    ``lambda_ic × 截面 Pearson IC`` 损失），早停首选仍盯原验证主头 Huber；另逐轮存验证预测，在已训轮次里按「对应主头损失 +
+    ``0.10 × 验证 IC``」并行选轮，两种方式不按测试结果拼接。``cs_loss`` 为 None / 关闭时与阶段十六逐位相同。"""
     import torch
     import torch.nn.functional as F
 
@@ -706,6 +718,9 @@ def fit_predict_cost_aware(
     shuffle = schedule is not None and schedule.shuffle_chunks
     if shuffle and ca.enabled:
         raise ValueError("cost_aware.shuffle_chunks 只配纯监督路径（λ_f = λ_g = 0）：交易项的可导账本按时间接力，块序不能乱")
+    cs = cs_loss if (cs_loss is not None and cs_loss.enabled) else None  # 阶段十九 P1-B：横截面损失（None / 关闭 = 阶段十六原路径）
+    if cs is not None and ca.enabled:
+        raise ValueError("model.params.cs_loss 只配 cost_aware 的纯监督路径（λ_f = λ_g = 0）：交易项的可导账本不接受截面损失")
     started = time.perf_counter()
     table = world.table
     fit, val, test = split_indices(table, world.codes, fold)
@@ -821,6 +836,28 @@ def fit_predict_cost_aware(
     history: list[dict[str, Any]] = []
     best_loss, best_epoch, best_state, stale, best_cost = float("inf"), 0, None, 0, None
     identity_max = 0.0
+    cs_weighted = cs is not None and cs.vol_weight_mode == csl.VOL_INV_SIGMA
+    cs_ic = cs is not None and cs.lambda_ic > 0.0
+    cs_fit_inputs: list[dict[str, Any]] = []
+    cs_val_weights_np: np.ndarray | None = None
+    cs_val_prep: dict[str, Any] | None = None
+    alt_best_criterion, alt_best_epoch, alt_best_state = float("inf"), 0, None
+    if cs is not None:  # 每块与验证段的截面静态量：只用折内拟合段 / 验证段自己的输入，不读测试段
+        for item in chunks:
+            rows_c = fit[item.chunk.positions]
+            hours_c, sigma_c, raw_c = table.hour_idx[rows_c], table.sigma_day[rows_c], main_raw[rows_c]
+            prep_c = csl.prepare_sections(hours_c, raw_c, sigma_c)
+            cs_fit_inputs.append({
+                "weights": torch.from_numpy(csl.section_weights(sigma_c, hours_c).astype(np.float32)).to(device) if cs_weighted else None,
+                "ic": csl.sections_to_torch(prep_c, device) if cs_ic else None,
+                "n_sections": int(prep_c["n_sections"]), "n_valid_sections": int(prep_c["n_valid_sections"]),
+                "n_degenerate": int(prep_c["n_degenerate"]),
+            })
+        val_rows_c = np.asarray(val)
+        cs_val_prep = csl.prepare_sections(table.hour_idx[val_rows_c], main_raw[val_rows_c], table.sigma_day[val_rows_c])
+        cs_val_weights_np = (
+            csl.section_weights(table.sigma_day[val_rows_c], table.hour_idx[val_rows_c]) if cs_weighted else None
+        )
 
     def loss_of(
         out: "torch.Tensor", index: "torch.Tensor", picks: tuple
@@ -839,6 +876,29 @@ def fit_predict_cost_aware(
                     yb_aux[padded[0, h, :count], h],
                     beta=spec.smooth_l1_beta,
                 )
+        return total
+
+    def cs_loss_of(out: "torch.Tensor", chunk_i: int, index: "torch.Tensor") -> "torch.Tensor":
+        """阶段十九 P1-B：一块的监督项（P；V 时主头权重 u 截面归一后加权 SmoothL1；I 时另加 lambda_ic × 截面 Pearson IC 损失）。"""
+        extra = cs_fit_inputs[chunk_i]
+        if extra["weights"] is not None:
+            element = F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta, reduction="none")
+            total = (element * extra["weights"]).mean()
+        else:
+            total = F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta)
+        padded, counts = chunks[chunk_i].picks
+        yb_aux, used = None, False
+        for h in range(n_aux):
+            count = int(counts[0, h])
+            if count:
+                if not used:
+                    yb_aux, used = y_fit_aux[index], True
+                total = total + spec.aux_weight * F.smooth_l1_loss(
+                    out[padded[0, h, :count], h + 1], yb_aux[padded[0, h, :count], h], beta=spec.smooth_l1_beta,
+                )
+        if extra["ic"] is not None:
+            pred_ret = out[:, 0].double() * std_main + mu_main
+            total = total + cs.lambda_ic * csl.torch_ic_loss(pred_ret, extra["ic"])
         return total
 
     order_rng = np.random.default_rng(seed) if shuffle else None  # 打乱块序用独立的生成器：不动 torch / numpy 的全局随机数流（关闭时逐位不变）
@@ -865,11 +925,14 @@ def fit_predict_cost_aware(
                 "fill_long": 0, "fill_short": 0, "fill_flat": 0,
                 "decision_long": 0, "decision_short": 0, "decision_flat": 0,
             }
-        for item in chunks if order_rng is None else [chunks[k] for k in ts.chunk_order(order_rng, len(chunks), shuffle=True)]:  # 阶段十八 P1：可打乱块序
+        for chunk_i, item in enumerate(chunks if order_rng is None else [chunks[k] for k in ts.chunk_order(order_rng, len(chunks), shuffle=True)]):  # 阶段十八 P1：可打乱块序
             model.train()
             index = item.index
             out = model(x_fit[index])
-            pred_loss = loss = loss_of(out, index, item.picks)
+            if cs is None:
+                pred_loss = loss = loss_of(out, index, item.picks)
+            else:
+                pred_loss = loss = cs_loss_of(out, chunk_i, index)
             fee_term = gross_term = None
             sums["lpred"] += float(loss.detach()) * item.rows
             sums["rows"] += item.rows
@@ -961,6 +1024,19 @@ def fit_predict_cost_aware(
             "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
             "val_loss": val_loss,
         }
+        if cs is not None:  # 阶段十九 P1-B：早停对照（只凭验证段选轮；不改上面的主选轮）
+            ones = np.ones(int(y_val_main.numel()), dtype=np.float64)
+            val_main_w = csl.numpy_weighted_smooth_l1(
+                val_out[:, 0], y_val_main.numpy(), cs_val_weights_np if cs_val_weights_np is not None else ones, spec.smooth_l1_beta,
+            )
+            val_ic_info = csl.numpy_ic_loss(val_out[:, 0] * std_main + mu_main, cs_val_prep)
+            val_ic = val_ic_info["loss"]
+            alt_criterion = val_main_w + csl.VAL_SELECT_IC_COEF * (0.0 if val_ic is None else val_ic)
+            improved = alt_criterion < alt_best_criterion
+            if improved:
+                alt_best_criterion, alt_best_epoch = alt_criterion, epoch
+                alt_best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+            entry["cs"] = {"val_main": val_main_w, "val_ic": val_ic, "alt": alt_criterion, "alt_best": bool(improved)}
         if slope_fixed:  # 阶段十九 P0 只读梯度诊断（开关关闭时不出现）
             g = sums["grad"]
             n = max(int(g["n_steps"]), 1)
@@ -1034,6 +1110,29 @@ def fit_predict_cost_aware(
         }
     model.load_state_dict(best_state)
     pred_test = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+    cs_alt_pred: np.ndarray | None = None
+    cs_info: dict[str, Any] | None = None
+    if cs is not None:  # 阶段十九 P1-B：并行选轮对照的测试预测（主选轮权重先还原，再还原对照权重；两种方式不拼接）
+        if alt_best_state is not None:
+            model.load_state_dict(alt_best_state)
+            cs_alt_pred = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+        else:
+            cs_alt_pred = pred_test.copy()
+        sel = [e for e in history if "cs" in e]
+        at_best = sel[best_epoch - 1] if sel and 1 <= best_epoch <= len(sel) else None
+        cs_info = {
+            "vol_weight_mode": cs.vol_weight_mode, "lambda_ic": cs.lambda_ic,
+            "n_fit_sections": int(sum(e["n_sections"] for e in cs_fit_inputs)),
+            "n_fit_valid_sections": int(sum(e["n_valid_sections"] for e in cs_fit_inputs)),
+            "n_fit_degenerate_sections": int(sum(e["n_degenerate"] for e in cs_fit_inputs)),
+            "n_val_sections": int(cs_val_prep["n_sections"]),
+            "n_val_valid_sections": int(cs_val_prep["n_valid_sections"]),
+            "n_val_degenerate_sections": int(cs_val_prep["n_degenerate"]),
+            "val_loss_weighted": None if at_best is None else at_best["cs"]["val_main"],
+            "val_ic_loss": None if at_best is None else at_best["cs"]["val_ic"],
+            "alt_best_epoch": alt_best_epoch,
+            "alt_best_criterion": None if alt_best_criterion == float("inf") else alt_best_criterion,
+        }
     info: dict[str, Any] = {
         **device_info(device),
         "model": params.model_kind,
@@ -1059,6 +1158,7 @@ def fit_predict_cost_aware(
         else [names[column] for column in all_nan],
         "feature_names": names,
         "resident_mb": (x_fit.nbytes + y_fit_main.nbytes + y_fit_aux.nbytes) / 2**20,
+        **({"cs_loss": cs_info} if cs_info is not None else {}),
         "cost_aware": {
             **({"short_slope_fixed": True} if slope_fixed else {}),
             "lambda_fee": ca.lambda_fee,
@@ -1081,6 +1181,8 @@ def fit_predict_cost_aware(
             if not history or not 1 <= best_epoch <= len(history)
             else {"epoch": best_epoch, **history[best_epoch - 1]}
         )
+    if cs is not None:  # 阶段十九 P1-B：并行选轮对照的测试预测（子类字段；不改 dataset.py 的冻结 FoldFit）
+        return _CsFoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None, pred_test_alt=cs_alt_pred.astype(np.float64))
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
 
 
