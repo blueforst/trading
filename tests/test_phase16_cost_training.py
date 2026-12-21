@@ -431,7 +431,7 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）
 
 
 @pytest.mark.slow
@@ -448,6 +448,10 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
     assert [name for name in with_block if name.startswith("p20_")] == [  # 阶段二十：登记第 3 节的 11 份都带 C2-fix 骨架的成本感知块（Stage 1 与交叉重放只复用预测，不训练）
         "p20_e0_base.yaml", "p20_e1_db06.yaml", "p20_e2_db08.yaml", "p20_e3_db10.yaml", "p20_e4_weak10.yaml",
         "p20_t1_c2_f03.yaml", "p20_t1_db06.yaml", "p20_t2_c2_f06.yaml", "p20_t2_db06.yaml", "p20_t3_c2_f10.yaml", "p20_t3_db06.yaml",
+    ]
+    assert [name for name in with_block if name.startswith("p21_")] == [  # 阶段二十一：登记第 5 节的 8 份都带骨架的成本感知块（Stage 1 四场训练；Stage 2 只复用预测、不训练）
+        "p21_g03_f02.yaml", "p21_g03_f02_db06.yaml", "p21_g03_f03.yaml", "p21_g03_f03_db06.yaml",
+        "p21_g05_f03.yaml", "p21_g05_f03_db06.yaml", "p21_g05_f05.yaml", "p21_g05_f05_db06.yaml",
     ]
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)

@@ -425,6 +425,12 @@ def build_p21_report(
 FAILED_LABELS, _pct, _failed, _gap, _have = c20.FAILED_LABELS, c20._pct, c20._failed, c20._gap, c20._have
 
 
+def _gap_text(key: str, check: Mapping[str, Any]) -> str:
+    """一项未过门槛还差多少：换手是倍数（1 位小数带 ×），其余沿用阶段二十的 3 位小数；非数值项记 -。"""
+    text = _gap(key, check)
+    return f"{float(text):.1f}×" if key == "turnover" and text != "-" else text
+
+
 def p21_answers(data: Mapping[str, Any]) -> dict[str, str]:
     """首页四问（纯函数；数字全部来自 ``data``）。"""
     boot, kpi, promo, table, gate7 = data["bootstrap"], data["kpi"], data["promotion"], data["gradient_table"], data["gate7"]
@@ -545,7 +551,7 @@ def p21_answers(data: Mapping[str, Any]) -> dict[str, str]:
         for cand, entry in promo["candidates"].items():
             failed = entry[base]["failed"]
             if len(failed) == 1 and failed[0] != "gate_1":
-                out.append(f"{cand}（差{FAILED_LABELS[failed[0]]} {_gap(failed[0], entry[base]['checks'][failed[0]])}）")
+                out.append(f"{cand}（差{FAILED_LABELS[failed[0]]} {_gap_text(failed[0], entry[base]['checks'][failed[0]])}）")
         return out
 
     near_registered, near_new = near("vs_registered"), near("vs_new_baseline")

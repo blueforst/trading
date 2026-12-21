@@ -525,7 +525,7 @@ def test_report_on_the_fabricated_tree_answers_the_four_questions(landed_p21: tu
     assert "进入复核名单的候选（G5F5、G5F3-db06、G5F5-db06、G3F2-db06）只进入复核" in review and "Stage 1 四场训练用 --workers 3" in review
     assert "梯度平衡假说的两项目标诊断：比值落在平衡区的训练：有 G5F3、G5F5、G3F2、G3F3；8 个候选里种子组极差低于正式参照 G2-0 的：有 " in review
     listed = review.split("对正式参照只差一项的候选：")[1].split("；")[0].split("、")
-    assert listed == ["G5F3（差换手 5.000）"]
+    assert listed == ["G5F3（差换手 5.0×）"]  # 换手差距按倍数（1 位小数带 ×），其余差距 3 位小数
     new_listed = review.split("对新基线只差一项的候选：")[1].split("；")[0].split("、")
     assert [item.split("（差")[0] for item in new_listed] == ["G5F3", "G5F3-db06", "G5F5-db06"]
     for item, code in zip(new_listed[1:], ("G5F3-db06", "G5F5-db06"), strict=True):  # 差距 = 新基线净夏普 + 0.15 − 候选净夏普
