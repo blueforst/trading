@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""DSR（Deflated Sharpe Ratio，Bailey & López de Prado 2014）历史体检入口：Phase 9 ~ 20 入库运行的只读统计审计。
+"""DSR（Deflated Sharpe Ratio，Bailey & López de Prado 2014）历史体检入口：Phase 9 ~ 21 入库运行的只读统计审计。
 
 只读已落盘的产物：``reports/indep_ai/<run_id>/config_snapshot.yaml``（先认定 21 折开发窗）与认定后的 ``summary.json``（基准成本档 0.08% 的
 逐集成组日收益）；配置快照不是 21 折开发窗的汇总（Phase 9 ~ 12 的 12 折旧汇总、Phase 12-B 盲测汇总）一个字节都不打开，封存盲测集
@@ -37,7 +37,7 @@ def write_pair(root: Path, data: dict, markdown: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="DSR（Deflated Sharpe Ratio）历史体检：Phase 9 ~ 20 入库运行的只读统计审计")
+    parser = argparse.ArgumentParser(description="DSR（Deflated Sharpe Ratio）历史体检：Phase 9 ~ 21 入库运行的只读统计审计")
     parser.add_argument("--root", default=str(REPO_ROOT), help="仓库根目录（测试时指向临时目录）")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):

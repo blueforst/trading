@@ -55,14 +55,17 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import math
-import hashlib
+import multiprocessing
 import os
 import re
+import sys
 import time
 import zipfile
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -73,7 +76,15 @@ import polars as pl
 import yaml
 from rich.console import Console
 
-from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, parse_utc, repo_path_text, resolve_path
+from ..config import (
+    DEV_SEALED_FROM,
+    REPO_ROOT,
+    UTC,
+    assert_sealed,
+    parse_utc,
+    repo_path_text,
+    resolve_path,
+)
 from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
@@ -84,16 +95,57 @@ from . import grid_5m as g5
 from . import models_mlp as mlp
 from . import models_tcn_dual as dual
 from . import models_tree as tr
-from . import train_schedule as ts
 from . import report as rp
+from . import train_schedule as ts
 from .dataset import (
-    AUX_GROUP_NAMES, AUX_GROUPS, AUX_GROUP_LABELS, LABEL_ABSOLUTE, LABEL_RANK_GAUSS, LABEL_RESIDUAL, N_CHANNELS, SPLIT_TEST, TABLE_FEATURES, SampleTable, TrainPools,
-    WindowParams, FoldParams, build_aux, build_folds, build_samples, extended_names, feature_names, fold_row, rank_gauss_scale,
-    read_aux_panel, residual_labels, sample_inventory, split_codes, split_indices, seq_statistics, standardize_seq, synthetic_aux,
+    AUX_GROUP_LABELS,
+    AUX_GROUP_NAMES,
+    AUX_GROUPS,
+    LABEL_ABSOLUTE,
+    LABEL_RANK_GAUSS,
+    LABEL_RESIDUAL,
+    N_CHANNELS,
+    SPLIT_TEST,
+    TABLE_FEATURES,
+    FoldParams,
+    SampleTable,
+    TrainPools,
+    WindowParams,
+    build_aux,
+    build_folds,
+    build_samples,
+    extended_names,
+    feature_names,
+    fold_row,
     forward_aux_labels,
+    rank_gauss_scale,
+    read_aux_panel,
+    residual_labels,
+    sample_inventory,
+    seq_statistics,
+    split_codes,
+    split_indices,
+    standardize_seq,
+    synthetic_aux,
 )
-from .models_tcn import TCN, TcnParams, param_count, peak_rss_mb, save_tcn, train_tcn_fold
-from .universe import DENSE_COLUMNS, HOUR, DensePanel, TierWeights, UniverseParams, UniverseResult, build_dense, monthly_pools
+from .models_tcn import (
+    TCN,
+    TcnParams,
+    param_count,
+    peak_rss_mb,
+    save_tcn,
+    train_tcn_fold,
+)
+from .universe import (
+    DENSE_COLUMNS,
+    HOUR,
+    DensePanel,
+    TierWeights,
+    UniverseParams,
+    UniverseResult,
+    build_dense,
+    monthly_pools,
+)
 
 TCN_DUAL = dual.TCN_DUAL  # 阶段十五-B 第二批的双分支因果 TCN（model.kind: tcn_dual）
 
@@ -131,6 +183,7 @@ STAGE_P17 = "阶段十七-ENG 缩放后死区修复的零重训验证"  # run.na
 STAGE_P18 = "阶段十八 执行敞口核查与低换手模型研究"  # run.name 以 p18_ 开头、或打开订单复核 / 主动调仓日历的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P19 = "阶段十九 交易奖励函数与持仓决策（24H 双路径增量价值）"  # run.name 以 p19_ 开头、或打开保守订单复核的运行（只改报告抬头的标注）
 STAGE_P20 = "阶段二十 C2-fix 降换手与压极差专项攻关"  # run.name 以 p20_ 开头、或打开弱信号滤网的运行（只改报告抬头的标注；不改任何数值）
+STAGE_P21 = "阶段二十一 梯度平衡治本（降 lambda_gross 压极差）与多进程训练提速"  # run.name 以 p21_ 开头的运行（只改报告抬头的标注；不改任何数值）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -2578,10 +2631,105 @@ def load_reused_members(
     }
 
 
+# --------------------------------------------------------------------------------------
+# 阶段二十一 P0：--workers 多进程种子并行（docs/PHASE21_REGISTER.md 第 4 节；训练数学与随机数序列不变）
+# --------------------------------------------------------------------------------------
+class _WorkerConsole(Console):
+    """子进程的输出对象：与 :func:`src.indep_ai.report.make_console` 同样的设置（输出被重定向时按 220 列排版），标准输出改成行缓冲，
+    每行带 ``worker<序号>:`` 前缀——几个子进程的逐折进度交错落到同一个日志时仍能分辨。"""
+
+    def __init__(self, index: int) -> None:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace", line_buffering=True)
+        super().__init__()
+        if not self.is_terminal:
+            self.width = 220
+        self._index = index
+
+    def print(self, *objects: Any, **kwargs: Any) -> None:
+        super().print(f"worker{self._index}:", *objects, sep="", **kwargs)
+
+
+def seed_slices(seeds: Sequence[int], workers: int) -> tuple[tuple[int, ...], ...]:
+    """把 ``run.seeds`` 按原顺序切成连续的若干段（每段交给一个子进程）：段数 = ``min(workers, 种子数)``，各段长度相差不超过 1、
+    长的在前（9 个种子、3 个进程 = 每段 3 个，恰好对应 3 个集成组）。"""
+    count = max(1, min(int(workers), len(seeds)))
+    size, extra = divmod(len(seeds), count)
+    out, start = [], 0
+    for index in range(count):
+        stop = start + size + (1 if index < extra else 0)
+        out.append(tuple(seeds[start:stop]))
+        start = stop
+    return tuple(out)
+
+
+def _seed_worker(job: dict[str, Any]) -> dict[Any, dict[str, Any]]:
+    """子进程入口：按主进程同样的方式解析配置、只读重建 ``world``，再对分到的种子调用与单进程循环**同一个**函数，返回 ``{种子: 结果}``
+    （``kind == "blend"`` 时键是 ``(子模型, 种子)``）。种子、确定性算法与 cuBLAS 工作区都在逐折训练函数内部按 (种子, 折) 设置，主进程没有
+    需要在子进程复现的全局状态；``run.fold_cache`` 开启时完成标记写进同一个 ``fold_cache`` 目录，各子进程的 (种子, 折) 互不重叠。"""
+    cfg, run_id, smoke = job["cfg"], job["run_id"], bool(job["smoke"])
+    params = load_params(cfg, run_id=run_id)
+    if smoke:  # 与主进程同一步：合成面板的短日历（运行名 smoke_<模型> 由主进程传来，原样沿用）
+        params = smoke_params(params)
+    params = dataclasses.replace(params, run_id=run_id)
+    out_dir = None if not job["save"] else params.output_dir / params.run_id
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    con = _WorkerConsole(int(job["index"]))
+    read_only, flat_windows = bool(job["read_only"]), tuple(job["flat_windows"])
+    con.print(f"      读取面板并构造样本（worker {job['index']}：种子 {list(job['seeds'])}）...")
+    world = with_label_horizon(build_world(params, smoke=smoke), params)
+    out: dict[Any, dict[str, Any]] = {}
+    if job["kind"] == "blend":
+        for kind in BLEND_MEMBERS:
+            sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
+            for seed in job["seeds"]:
+                out[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
+        return out
+    aux_labels = None
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
+        aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
+    for seed in job["seeds"]:
+        if job["kind"] == "single":
+            out[seed] = run_seed(
+                world, params, seed, con=con, out_dir=out_dir, telemetry=read_only, read_only=read_only, flat_windows=flat_windows,
+                importance=params.feature_importance, aux_labels=aux_labels,
+            )
+        else:
+            out[seed] = seed_predictions(
+                world, params, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, aux_labels=aux_labels
+            )
+    return out
+
+
+def parallel_seeds(
+    cfg: dict[str, Any], params: AiParams, *, smoke: bool, workers: int, kind: str, save: bool = True, read_only: bool = False,
+    flat_windows: Sequence[tuple[datetime, datetime]] = (),
+) -> dict[Any, dict[str, Any]]:
+    """阶段二十一 P0：把 ``run.seeds`` 按 :func:`seed_slices` 切段，交给 ``ProcessPoolExecutor``（显式 ``spawn``，Windows 兼容）并行训练，
+    结果按原始种子顺序合并。``kind``：``"ensemble"`` = 集成成员的样本外预测、``"single"`` = 单模型路径的整场（训练 + 重放）、
+    ``"blend"`` = 双树集成的逐种子子模型。任一子进程抛错时异常在主进程重新抛出；已写出的按折完成标记保留，原命令重跑即续跑。"""
+    if kind not in ("ensemble", "single", "blend"):
+        raise ValueError(f"kind 只能是 ensemble / single / blend，得到 {kind!r}")
+    parts = seed_slices(params.seeds, workers)
+    jobs = [
+        {"cfg": cfg, "run_id": params.run_id, "smoke": smoke, "seeds": part, "kind": kind, "save": save, "read_only": read_only,
+         "flat_windows": tuple(flat_windows), "index": index}
+        for index, part in enumerate(parts, 1)
+    ]
+    merged: dict[Any, dict[str, Any]] = {}
+    with ProcessPoolExecutor(max_workers=len(jobs), mp_context=multiprocessing.get_context("spawn")) as pool:
+        for part in pool.map(_seed_worker, jobs):
+            merged.update(part)
+    if kind == "blend":
+        return {(member, seed): merged[(member, seed)] for member in BLEND_MEMBERS for seed in params.seeds}
+    return {seed: merged[seed] for seed in params.seeds}
+
+
 def run_indep_ai(
     cfg: dict[str, Any], *, smoke: bool = False, save: bool = True, run_id: str | None = None, console: Console | None = None,
     write_report: bool = True, reuse_preds: str | Path | Sequence[str | Path] | None = None, read_only: bool = False,
-    flat_windows: Sequence[tuple[datetime, datetime]] = (),
+    flat_windows: Sequence[tuple[datetime, datetime]] = (), workers: int = 1,
 ) -> dict[str, Any]:
     """跑一场 AI 模型实验（固定种子各 12 折；配置了 ``run.ensemble_groups`` 时另按组做原始预测等权集成，每个集成组一条账本）。
     冒烟只写 ``outputs/``；正式运行另把汇总写进 ``reports/indep_ai/<run_id>/``。
@@ -2590,8 +2738,15 @@ def run_indep_ai(
     预测文件完整），通过后复用那里的样本外预测、跳过训练；多个源目录的种子取并集后必须恰好覆盖 ``run.seeds``。任何一项不符
     立即报错拒绝。``read_only`` 为真时另算只读诊断（持仓段按历史资金费负担分桶的归因、TCN 逐折训练损失），不改任何交易；
     ``flat_windows`` 给出时另做窗口内强制空仓的完整重放（只读附录，汇总里单列，正式账本与计分不变）。
+
+    ``workers > 1``（阶段二十一 P0，命令行 ``--workers``）且有训练时（``--reuse-preds`` 复用预测、或只有 1 个种子时不生效）：把 ``run.seeds``
+    按原顺序切成连续的若干段交给子进程并行（:func:`parallel_seeds`，口径见 docs/PHASE21_REGISTER.md 第 4 节），每段在子进程里只读重建
+    ``world`` 后调用与单进程循环同一个函数，结果按原始种子顺序合并，再走原有的集成与回放；``workers == 1``（默认）走完全不变的单进程循环。
+    不新增配置键，训练数学与随机数序列不变。
     """
     started = time.perf_counter()
+    if int(workers) < 1:
+        raise ValueError(f"workers 必须 >= 1，得到 {workers!r}")
     formal = load_params(cfg)
     if (phase := PHASE_RUN_ID.match(formal.run_name)) and int(phase.group(1)) >= 13 and formal.sealed_from != DEV_SEALED_FROM:
         raise ValueError(
@@ -2654,22 +2809,42 @@ def run_indep_ai(
     aux_labels = None
     if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL) and not reused_groups and not reused:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
+    parallel = int(workers) > 1 and not sources and len(params.seeds) > 1  # 阶段二十一 P0：多进程种子并行只在有训练时生效（--reuse-preds 没有训练）
+    if int(workers) > 1 and not parallel:
+        con.print(f"      --workers {workers} 不生效（复用预测或只有 1 个种子，没有可并行的训练），按单进程顺序执行")
+    if parallel:
+        parts = seed_slices(params.seeds, workers)
+        con.print(
+            f"      --workers {workers}：按种子切成 {len(parts)} 段 {[list(part) for part in parts]}，每段一个子进程"
+            "（只读重建样本后训练；结果按原始种子顺序合并）"
+        )
     runs: dict[str, Any] = {}
     if params.ensemble_groups is None:
-        runs = {
-            str(seed): run_seed(
-                world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only, read_only=read_only,
-                flat_windows=flat_windows, importance=params.feature_importance, aux_labels=aux_labels,
-            )
-            for seed in params.seeds
-        }
+        runs = (
+            {
+                str(seed): run for seed, run in parallel_seeds(
+                    cfg, params, smoke=smoke, workers=workers, kind="single", save=save, read_only=read_only, flat_windows=flat_windows,
+                ).items()
+            }
+            if parallel
+            else {
+                str(seed): run_seed(
+                    world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only, read_only=read_only,
+                    flat_windows=flat_windows, importance=params.feature_importance, aux_labels=aux_labels,
+                )
+                for seed in params.seeds
+            }
+        )
     elif params.model_kind == tr.BLEND:  # 阶段十三-A：两个子模型各按种子取齐样本外预测，逐组各自等权平均、去均值后 50% + 50% 合成
-        members: dict[tuple[str, int], dict[str, Any]] = {}
-        for kind in BLEND_MEMBERS:
-            sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
-            con.print(f"      {MODEL_LABELS[kind]}：{len(params.seeds)} 个种子 × {len(world.folds)} 折 ...")
-            for seed in params.seeds:
-                members[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
+        members: dict[tuple[str, int], dict[str, Any]] = (
+            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="blend", save=save, read_only=read_only) if parallel else {}
+        )
+        if not parallel:
+            for kind in BLEND_MEMBERS:
+                sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
+                con.print(f"      {MODEL_LABELS[kind]}：{len(params.seeds)} 个种子 × {len(world.folds)} 折 ...")
+                for seed in params.seeds:
+                    members[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
             averaged = {kind: ensemble_predictions(world.table, [members[(kind, seed)] for seed in group], seeds=group) for kind in BLEND_MEMBERS}
             blend = blend_predictions(world.table, averaged[tr.LGBM], averaged[tr.CATBOOST])
@@ -2698,11 +2873,15 @@ def run_indep_ai(
             ]
             con.print(f"      集成组 {rep}：复用组级等权平均预测（{ensemble['rows'].size:,} 行）→ 一条账本")
     else:  # 阶段十一：先取齐每个成员种子的样本外预测，再逐组做原始预测等权平均（主键校验不过就报错，不会带着错位的预测往下走）
-        members = {
-            seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
-                                   importance=params.feature_importance, aux_labels=aux_labels)
-            for seed in params.seeds
-        }
+        members = (
+            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="ensemble", save=save, read_only=read_only)
+            if parallel
+            else {
+                seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
+                                       importance=params.feature_importance, aux_labels=aux_labels)
+                for seed in params.seeds
+            }
+        )
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
             ensemble = ensemble_predictions(world.table, [members[seed] for seed in group], seeds=group)
             runs[rep] = evaluate_predictions(world, params, ensemble, read_only=read_only, flat_windows=flat_windows)
@@ -2749,6 +2928,10 @@ def run_indep_ai(
         summary["stage"] = STAGE_P19
     if params.run_name.startswith("p20_") or params.rules.phase20:  # 阶段二十：抬头标阶段二十（只改标注，不改任何数值）
         summary["stage"] = STAGE_P20
+    if params.run_name.startswith("p21_"):  # 阶段二十一：抬头标阶段二十一（只改标注，不改任何数值）
+        summary["stage"] = STAGE_P21
+    if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
+        summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
     markdown = rp.summary_markdown(summary)
     for table in rp.rich_tables(rp.summary_sections(summary)):
@@ -2773,13 +2956,15 @@ __all__ = [
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
+    "STAGE_P21",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
     "is_phase13", "is_phase13a2",
     "REUSE_MANIFEST_KEYS", "STAGE_P14", "calibrate_fold_betas",
     "load_params", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
-    "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions",
+    "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions", "seed_slices",
+    "parallel_seeds",
     "sha256_file", "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights", "verify_reuse_manifest",
     "window_info", "write_summary_files",
 ]

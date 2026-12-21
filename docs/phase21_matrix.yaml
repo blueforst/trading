@@ -1,0 +1,123 @@
+# Phase 21 Pre-Registered Experiment Matrix (Locked Before Training)
+phase: phase21_grad_balance
+branch: feat/p21-grad-balance
+register_doc: docs/PHASE21_REGISTER.md
+window:
+  n_folds: 21
+  fit_start: "2020-07-01"
+  oos_start: "2021-03-01"
+  oos_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+
+base_template: configs/indep_ai/p20_t2_c2_f06.yaml
+
+unified_p0_switches:
+  model.params.short_slope_fixed: true
+  trading.deadband_post_scale: true
+  trading.order_risk_review: true
+  trading.order_review_conservative: true
+  trading.weak_entry_filter_quantile: 0.0
+
+anchors:
+  registered_ref: p13a_base
+  p0_baseline_ref: p18_or_g2_0
+  phase20_refs:
+    - {code: T2, run_id: p20_t2_c2_f06}
+    - {code: T2-db06, run_id: p20_t2_db06}
+    - {code: T3, run_id: p20_t3_c2_f10}
+
+stage1_train:
+  - code: G5F3
+    run_id: p21_g05_f03
+    lambda_gross: 0.05
+    lambda_fee: 0.30
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+  - code: G5F5
+    run_id: p21_g05_f05
+    lambda_gross: 0.05
+    lambda_fee: 0.50
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+  - code: G3F2
+    run_id: p21_g03_f02
+    lambda_gross: 0.03
+    lambda_fee: 0.20
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+  - code: G3F3
+    run_id: p21_g03_f03
+    lambda_gross: 0.03
+    lambda_fee: 0.30
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+
+stage2_db06_replay:
+  - code: G5F3-db06
+    run_id: p21_g05_f03_db06
+    reuse_preds: outputs/p21_g05_f03
+    entry_thresh: 0.0030
+    exit_thresh: 0.0006
+    rebalance_deadband: 0.06
+  - code: G5F5-db06
+    run_id: p21_g05_f05_db06
+    reuse_preds: outputs/p21_g05_f05
+    entry_thresh: 0.0030
+    exit_thresh: 0.0006
+    rebalance_deadband: 0.06
+  - code: G3F2-db06
+    run_id: p21_g03_f02_db06
+    reuse_preds: outputs/p21_g03_f02
+    entry_thresh: 0.0030
+    exit_thresh: 0.0006
+    rebalance_deadband: 0.06
+  - code: G3F3-db06
+    run_id: p21_g03_f03_db06
+    reuse_preds: outputs/p21_g03_f03
+    entry_thresh: 0.0030
+    exit_thresh: 0.0006
+    rebalance_deadband: 0.06
+
+paired_bootstrap:
+  block_days: 10
+  n_resamples: 10000
+  seed: 20261215
+  ci_level: 0.90
+  contrasts:
+    # Stage 1 vs Phase 20 T2 / T3
+    - [p21_g05_f03, p20_t2_c2_f06]
+    - [p21_g05_f05, p20_t3_c2_f10]
+    - [p21_g03_f02, p20_t2_c2_f06]
+    - [p21_g03_f03, p20_t3_c2_f10]
+    # Stage 2 vs Phase 20 T2-db06
+    - [p21_g05_f03_db06, p20_t2_db06]
+    - [p21_g05_f05_db06, p20_t2_db06]
+    - [p21_g03_f02_db06, p20_t2_db06]
+    - [p21_g03_f03_db06, p20_t2_db06]
+    # Stage 2 vs Stage 1 (db06 effect)
+    - [p21_g05_f03_db06, p21_g05_f03]
+    - [p21_g05_f05_db06, p21_g05_f05]
+    - [p21_g03_f02_db06, p21_g03_f02]
+    - [p21_g03_f03_db06, p21_g03_f03]
+    # All 4 db06 candidates vs P0-replayed G2-0-new
+    - [p21_g05_f03_db06, p18_or_g2_0]
+    - [p21_g05_f05_db06, p18_or_g2_0]
+    - [p21_g03_f02_db06, p18_or_g2_0]
+    - [p21_g03_f03_db06, p18_or_g2_0]
+
+gates:
+  g2_core:
+    sharpe_gain_min: 0.15
+    recent_10fold_sharpe_min: 0.80
+    seed_spread_strictly_lt_ref: true
+    turnover_one_way_init_eq_max: 90.0
+    corr_abs_t3_asvol_max: 0.20
+    gate1_required: true
+  diagnostic_gate_7_dsr:
+    dsr_neff_median_min: 0.95
+    report_dsr_nraw: true
+    report_all_groups_pass_count: true
