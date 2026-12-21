@@ -110,11 +110,20 @@ sqrt(24), 0.01, 0.30)``：
   把其余全部相位各重放一遍（``day_phase_sensitivity``）。
 * ``run_backtest(..., exposure_trace=...)`` 是只读的敞口追踪（:class:`ExposureTrace`）：每个决策点的约束后目标、有效订单组合、真实成交后
   组合与小时末盯市组合，外加逐合约明细与逐小时盯市敞口；不改任何交易，缺省不记录。
+
+阶段二十：弱信号滤网（``trading.weak_entry_filter_quantile``，默认关闭；docs/PHASE20_REGISTER.md 第 2.3 节）
+----------------------------------------------------------------------------------------------------------
+分位为 ``0.0``（默认）时本模块与阶段十九逐位一致，也不多出任何键。开启后（只配阶段十映射 + ``decision_hours: 24``），在每个有可选新腿候选
+（状态机在资金费过滤与崩盘防线之后给出 ``open`` / ``reverse`` 的合约）的决策日：取 ``|score|`` 最小的候选，若它不高于**过去
+``weak_entry_filter_lookback_days`` 个已完成决策日**里同 ``kind`` 候选 ``|score|`` 的 ``quantile`` 分位，就拒绝这一笔——空仓新开保持空仓
+（``stay``）、反手降级为只平旧仓（``exit``）。历史在本条回放内按决策日积累、当日决策做完之后才追加（严格因果），不足回看天数不拒；
+口径与 Phase 19 P2 的纯规则对照 ②（:func:`src.indep_ai.reject_model.rule_should_reject`）逐条一致（:func:`weak_entry_reject`）。
 """
 from __future__ import annotations
 
 import dataclasses
 import math
+from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -171,6 +180,14 @@ QTY_TOLERANCE = 1e-12  # position_episodes：成交后数量的绝对值不超�
 PHASE18_TRADING_KEYS: tuple[str, ...] = ("order_risk_review", "decision_stride_days", "decision_day_phase")
 # ---- 阶段十九 P0：保守订单复核（默认关闭；字段排在 order_risk_review 之前，旧键相对位置不变）----
 PHASE19_TRADING_KEYS: tuple[str, ...] = ("order_review_conservative",)
+# ---- 阶段二十：弱信号滤网（默认关闭；字段排在 decision_hours 之后、order_review_conservative 之前，旧键相对位置不变）----
+PHASE20_TRADING_KEYS: tuple[str, ...] = ("weak_entry_filter_quantile", "weak_entry_filter_lookback_days")
+WEAK_STAY, WEAK_EXIT = "weak_stay", "weak_exit"  # 弱信号滤网把空仓新开 / 反手降级（逐笔事件与决策追踪的 filter_action）
+WEAK_ENTRY_FILTER_RULE = (
+    "有可选新腿候选的决策日，取 |score| 最小的候选；若它的 |score| 不高于过去 weak_entry_filter_lookback_days 个已完成决策日里同 kind 候选"
+    " |score| 的 weak_entry_filter_quantile 分位，拒绝这一笔（空仓新开保持空仓并撤销未成交的开仓指令，反手降级为只平旧仓）；"
+    "历史不足回看天数不拒，每个决策日至多拒绝一笔"
+)
 CONSERVATIVE_SCENARIOS: tuple[str, ...] = ("long_only", "short_only", "all_filled", "pending_restore")
 REBALANCE_ANCHOR = date(2021, 3, 1)  # 主动调仓日历的锚点（UTC）：相位按「(日期 − 锚点) % stride」计，跨折连续，不依赖回放起点
 PHASE_SENSITIVITY_KEYS: tuple[str, ...] = (  # replay().day_phase_sensitivity 里每个相位保留的字段（基准档）
@@ -274,6 +291,9 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     decision_hours: int = 4
+    # ---- 阶段二十：弱信号滤网（默认关闭 = 阶段十九及以前的原行为；排在 order_review_conservative 之前，旧键相对位置不变）----
+    weak_entry_filter_quantile: float = 0.0
+    weak_entry_filter_lookback_days: int = 60
     # ---- 阶段十九 P0：保守订单复核（默认关闭 = 阶段十八原行为；字段排在 order_risk_review 之前，旧键相对位置不变）----
     order_review_conservative: bool = False
     # ---- 阶段十八 P0：订单复核与主动调仓日历（默认关闭 = 阶段十七及以前的原行为；排在 deadband_post_scale 之前，旧键的相对位置不变）----
@@ -334,6 +354,14 @@ class TradingRules:
             raise ValueError("order_risk_review（阶段十八 P0 订单复核）只与阶段十交易映射同时使用（复核的是账户级约束之后的最后一版订单）")
         if self.order_review_conservative and not (self.order_risk_review and self.phase10):
             raise ValueError("order_review_conservative（阶段十九 P0 保守订单复核）要求 trading.order_risk_review: true 且 phase10")
+        if not 0.0 <= self.weak_entry_filter_quantile < 1.0:
+            raise ValueError("weak_entry_filter_quantile 必须落在 [0, 1) 内（0 = 关闭）")
+        if isinstance(self.weak_entry_filter_lookback_days, bool) or self.weak_entry_filter_lookback_days < 1:
+            raise ValueError("weak_entry_filter_lookback_days 必须 >= 1")
+        if self.weak_entry_filter_quantile > 0.0 and not self.phase10:
+            raise ValueError("weak_entry_filter_quantile > 0（阶段二十弱信号滤网）只与阶段十交易映射同时使用")
+        if self.weak_entry_filter_quantile > 0.0 and self.decision_hours != 24:
+            raise ValueError("weak_entry_filter_quantile > 0（阶段二十弱信号滤网）只配 decision_hours = 24（每日一个决策日）")
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"signal_mode 只能是 {SIGNAL_MODES} 之一，得到 {self.signal_mode!r}")
         if self.weight_state_mode not in WEIGHT_STATE_MODES:
@@ -389,6 +417,11 @@ class TradingRules:
     def phase19(self) -> bool:
         """阶段十九 P0 的开关开启（保守订单复核）。"""
         return self.order_review_conservative
+
+    @property
+    def phase20(self) -> bool:
+        """阶段二十的弱信号滤网开启（``weak_entry_filter_quantile > 0``）。"""
+        return self.weak_entry_filter_quantile > 0.0
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -750,6 +783,41 @@ def crash_guard_decisions(
     return out, events
 
 
+# --------------------------------------------------------------------------------------
+# 阶段二十：弱信号滤网（纯函数；docs/PHASE20_REGISTER.md 第 2.3 节）
+# --------------------------------------------------------------------------------------
+def weak_entry_reject(
+    candidates: Sequence[tuple[int, str, str, float]], history: Sequence[Sequence[tuple[str, float]]], *, history_days: int, quantile: float,
+) -> tuple[int | None, float | None, int]:
+    """弱信号滤网的裁决（纯函数）：``candidates`` 是这个决策日的可选新腿候选 ``[(合约下标, 合约名, kind, score), ...]``，``history`` 是过去
+    已完成决策日的列表（旧 → 新，每项是该日 ``[(kind, |score|), ...]``，没有候选的日子是空列表）。
+
+    与 Phase 19 P2 纯规则对照 ②（:func:`src.indep_ai.reject_model.rule_should_reject`）逐条一致：没有候选或历史不足 ``history_days`` 日不拒；
+    最弱候选 = ``|score|`` 最小（同分按合约名字典序、再按合约下标）；取历史里与它同 ``kind`` 的候选 ``|score|`` 合并样本的 ``quantile`` 分位
+    （线性插值）为阈值，最弱候选的 ``|score|`` 不高于阈值即拒绝。返回 ``(被拒合约下标或 None, 阈值或 None, 同类历史候选数)``。"""
+    if not candidates or len(history) < history_days:
+        return None, None, 0
+    j, _, kind, score = min(candidates, key=lambda item: (abs(item[3]), item[1], item[0]))
+    pooled = [abs(value) for day in history for (candidate_kind, value) in day if candidate_kind == kind]
+    if not pooled:
+        return None, None, 0
+    threshold = float(np.quantile(np.asarray(pooled, dtype=np.float64), quantile))
+    return (j, threshold, len(pooled)) if abs(score) <= threshold else (None, threshold, len(pooled))
+
+
+class _WeakFilter:
+    """弱信号滤网在一条回放里的状态（只在开关开启时构造）：过去若干已完成决策日的候选历史、逐笔事件与计数。历史只属于这一次
+    :func:`run_backtest` 调用（分块续跑会重置，所以滤网不配成本感知训练的交易项）；``day`` 暂存当前决策日的候选，决策做完之后才进历史。"""
+
+    __slots__ = ("history", "events", "counts", "day")
+
+    def __init__(self, rules: TradingRules) -> None:
+        self.history: deque[list[tuple[str, float]]] = deque(maxlen=rules.weak_entry_filter_lookback_days)
+        self.events: list[tuple] = []
+        self.day: list[tuple[str, float]] = []
+        self.counts: dict[str, int] = {"n_candidate_days": 0, "n_history_short_days": 0, "n_weak_stay": 0, "n_weak_exit": 0}
+
+
 @dataclass(frozen=True)
 class Predictions:
     """一份样本外预测表：``(hour_idx, symbol_idx) -> (y_hat, sigma_day)``。"""
@@ -832,6 +900,19 @@ CRASH_SCHEMA: dict[str, pl.DataType] = {  # 阶段十三-A 崩盘防线开启时
 CRASH_COUNT_KEYS: tuple[str, ...] = (
     "n_block_open", "n_degrade_reverse", "n_cancel_pending", "n_hit_drop", "n_hit_drawdown", "n_hit_depeg", "affected_notional"
 )
+WEAK_FILTER_SCHEMA: dict[str, pl.DataType] = {  # 阶段二十弱信号滤网开启时，每一条被拒绝的可选新腿一行
+    "hour_idx": pl.Int64,  # 决策时点（小时下标）
+    "symbol": pl.String,
+    "action": pl.String,  # weak_stay（空仓新开被拒绝，保持空仓）/ weak_exit（反手降级为只平旧仓）
+    "kind": pl.String,  # 被拒候选的 kind：open / reverse
+    "direction": pl.Int8,  # 被拒绝的新方向：+1 做多 / −1 做空
+    "weight": pl.Float64,  # 状态机给出的目标权重绝对值（账户级约束之前）
+    "notional": pl.Float64,  # 受影响名义 = |目标权重| × 决策时点权益（初始净值单位）
+    "score": pl.Float64,  # 被拒候选送入状态机的分数（带符号）
+    "threshold": pl.Float64,  # 过去若干已完成决策日里同 kind 候选 |score| 的分位阈值
+    "n_pooled": pl.UInt32,  # 同类历史候选数
+    "n_history_days": pl.UInt32,  # 判断时已有的已完成决策日数
+}
 DECISION_TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十六只读决策追踪：每个决策点、每个进入最终目标的合约一行（run_backtest(decision_trace=...) 给出时才记录）
     "hour_idx": pl.Int64,  # 决策时点（小时下标）
     "symbol": pl.String,
@@ -845,7 +926,7 @@ DECISION_TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十六只读决策追
     "prev_target": pl.Float64,  # 上一次决策留下的目标权重
     "raw_kind": pl.String,  # 状态机的原始动作 open / reverse / exit / exit_flip / resize / hold / stay；没有预测为 null
     "raw_weight": pl.Float64,  # 状态机的目标权重（过滤与账户级约束之前）
-    "filter_action": pl.String,  # 之后的改写：block_open / degrade_reverse / pending_exit / pending_stay / crash_exit / crash_stay；没有为 null
+    "filter_action": pl.String,  # 之后的改写：block_open / degrade_reverse / pending_exit / pending_stay / crash_exit / crash_stay / weak_stay / weak_exit；没有为 null
     "final_kind": pl.String,  # 过滤后的动作（kept = 本期没有预测的持仓；exit_pool = 退池）
     "final_weight": pl.Float64,  # 账户级约束之后的目标权重
     "order": pl.String,  # 最终发出的指令 open / reverse / exit / exit_pool / exit_flip / resize；没有指令为 null
@@ -927,6 +1008,7 @@ class BacktestResult:
     exposure: ExposureTrace | None = None  # 阶段十八 P0：调用方给出 exposure_trace 时才有，否则 None
     review: dict[str, Any] | None = None  # 阶段十八 P0：订单复核打开时的账本级汇总（有效订单组合的超限次数 / 最大值、复核计数、必要减仓的费用），否则 None
     calendar: dict[str, Any] | None = None  # 阶段十八：主动调仓日历（decision_stride_days > 1）的登记，否则 None
+    weak_filter: dict[str, Any] | None = None  # 阶段二十：弱信号滤网开启时 {quantile, lookback_days, rule, events, counts}，否则 None
 
 
 @dataclass(frozen=True)
@@ -1069,7 +1151,7 @@ def _phase10_decision(
     dense: DensePanel, filter_rows: list[tuple], filter_fallback: list[int], flat: bool = False, *, aux: AuxPanel | None = None,
     crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
-    reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (),
+    reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1091,8 +1173,14 @@ def _phase10_decision(
     ``exit``，必要的风险减仓记 ``risk_reduce``，没被改写的顺延旧单原样留着；开关关闭时这一段不存在。``signal`` 为假（主动调仓日历的
     跳过日，``trading.decision_stride_days > 1``）时这一刻不读预测：只有退池与账户级约束，持仓全部按账面权重进流水线。
     ``exposure`` 给出时另记只读的敞口追踪（:class:`ExposureTrace`），不改任何数值。
+
+    阶段二十（``weak`` 给出时，即 ``rules.phase20``；缺省 None = 这一段不存在）：资金费过滤与崩盘防线之后、组合约束之前过弱信号滤网
+    （:func:`weak_entry_reject`）——被拒的空仓新开改记 ``stay``（目标 0，未成交的开仓指令随之撤销）、反手降级为只平旧仓的 ``exit``；
+    这个决策日的候选（拒绝之前的全部候选）在裁决之后才追加进历史。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
+    if weak is not None:
+        weak.day = []
     if flat or not signal:
         if not signal:
             counts["n_skipped_decisions"] = counts.get("n_skipped_decisions", 0) + 1  # 主动调仓日历的跳过日（只在 decision_stride_days > 1 时出现这个计数键）
@@ -1144,6 +1232,30 @@ def _phase10_decision(
             for j, kind in changed.items():  # 拦截：保持空仓（stay）；降级：只平旧仓（exit）
                 filter_action[j] = CRASH_EXIT if kind == EXIT else CRASH_STAY
                 initial[j], kinds[j] = 0.0, kind
+        if weak is not None:  # 阶段二十：弱信号滤网（开关关闭时 weak 为 None，这一段不存在）
+            weak.day = [
+                (j, dense.symbols[j], kinds[j], raw[j][0])
+                for j in sorted(kinds) if kinds[j] in (OPEN, REVERSE) and j in raw and math.isfinite(raw[j][0])
+            ]
+            if weak.day:
+                weak.counts["n_candidate_days"] += 1
+                reject, threshold, pooled = weak_entry_reject(
+                    weak.day, weak.history, history_days=rules.weak_entry_filter_lookback_days, quantile=rules.weak_entry_filter_quantile
+                )
+                if reject is None and len(weak.history) < rules.weak_entry_filter_lookback_days:
+                    weak.counts["n_history_short_days"] += 1
+                if reject is not None:
+                    action = WEAK_STAY if kinds[reject] == OPEN else WEAK_EXIT
+                    weak.events.append(
+                        (i, dense.symbols[reject], action, kinds[reject], 1 if initial[reject] > 0.0 else -1, abs(initial[reject]),
+                         abs(initial[reject]) * equity_dec, raw[reject][0], threshold, pooled, len(weak.history))
+                    )
+                    filter_action[reject] = action
+                    initial[reject], kinds[reject] = 0.0, STAY if action == WEAK_STAY else EXIT
+                    weak.counts["n_weak_stay" if action == WEAK_STAY else "n_weak_exit"] += 1
+    if weak is not None:  # 当日决策做完之后才把这一天的候选（拒绝之前的全部候选）追加进历史：只用严格早于本决策日的信息
+        weak.history.append([(kind, abs(score)) for _, _, kind, score in weak.day])
+        weak.day = []
     for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
         if j not in initial:
             initial[j], kinds[j] = weight, KEPT
@@ -1350,6 +1462,7 @@ def run_backtest(
     filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
+    weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
     if rules.deadband_post_scale:  # 阶段十七-ENG：被抑制的状态机调仓次数（开关关闭时没有这个键，counts 与阶段十六逐字节相同）
         counts["n_suppressed_resize"] = 0
     cash = rules.initial_equity if init_state is None else init_state.cash
@@ -1401,7 +1514,7 @@ def run_backtest(
                     positions, pending, current, lookup, i, now, equity_dec, rules, day_equity, targets, counts, dense, filter_rows,
                     filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour), decision_trace=decision_trace,
                     signal=signal_day(now, rules), exposure=exposure, review_scenarios=scenario_stats,
-                    reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()),
+                    reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()), weak=weak,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1596,6 +1709,17 @@ def run_backtest(
                if rules.order_review_conservative and exposure.decisions else {}),
         }
     calendar = None
+    weak_filter = None
+    if weak is not None:  # 阶段二十：弱信号滤网的登记（开关关闭时没有这个键）
+        events = pl.DataFrame(weak.events, schema=WEAK_FILTER_SCHEMA, orient="row")
+        weak_filter = {
+            "quantile": rules.weak_entry_filter_quantile, "lookback_days": rules.weak_entry_filter_lookback_days, "rule": WEAK_ENTRY_FILTER_RULE,
+            "events": events,
+            "counts": {
+                **weak.counts, "n_rejected": events.height,
+                "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
+            },
+        }
     if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的登记（开关关闭时没有这个键）
         calendar = {
             "stride_days": rules.decision_stride_days, "day_phase": rules.decision_day_phase, "anchor": REBALANCE_ANCHOR.isoformat(),
@@ -1614,7 +1738,7 @@ def run_backtest(
             "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
         },
         state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity)),
-        exposure=exposure, review=review, calendar=calendar,
+        exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter,
     )
 
 
@@ -1622,20 +1746,27 @@ def fill_quantities(fills: pl.DataFrame, *, initial: Mapping[str, float] | None 
     """逐合约还原一份成交明细（:data:`FILL_SCHEMA`，逐行按时间先后）里每一笔成交前后的持仓数量 ``(before, after)``，口径与
     :func:`_apply_fill` 一致：数量直接取成交后的目标数量、不累加增量——全平（``kind`` 属于平仓类、目标名义为 0）之后精确归零，不留
     浮点残渣（按增量累加会在平仓后留下 1e-17 量级的残渣，把下一笔开仓误判成反手）；其余成交 ``after = before + qty_delta``。
-    开仓类成交要求 ``before`` 恰为 0、平仓类成交要求 ``qty_delta = −before``（相对容差 1e-12），对不上即报错。阶段十六的换手归因用，只读。
-    ``initial``（阶段十六的分块回放）给出这份明细起点时各合约已有的数量，缺省 None = 全部从空仓起。"""
+    开仓类成交要求 ``before`` 恰为 0、平仓类成交要求 ``qty_delta = −before``，对不上即报错。阶段十六的换手归因用，只读。
+    ``initial``（阶段十六的分块回放）给出这份明细起点时各合约已有的数量，缺省 None = 全部从空仓起。
+
+    对账容差（阶段二十）：按增量累加的浮点误差尺度是这条明细里该合约**累计成交数量之和**（带入数量 + Σ |qty_delta|），不是当前持仓的
+    大小——保守订单复核会把反手的新腿压到接近 0，一笔大反手之后只剩很小的仓位，累加大数量时留下的 1e-15 量级绝对误差相对这个小仓位
+    会超过 1e-12；回测器自己的持仓是逐笔直接赋成目标数量、没有这项累加误差。容差 = 1e-12 × 累计尺度（n 笔成交的累加误差上界是
+    n × 2.2e-16 × 累计尺度，几千笔之内都在容差里）；真正的数量不符（漏一笔、错一个数量级）仍会报错。"""
     if fills.height == 0:
         return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
     before, after = np.zeros(fills.height), np.zeros(fills.height)
     deltas = fills["qty_delta"].to_numpy().astype(float)
     held: dict[str, float] = dict(initial or {})
+    scale: dict[str, float] = {symbol: abs(qty) for symbol, qty in held.items()}  # 阶段二十：每个合约累计成交数量之和（对账容差的尺度）
     for k, (symbol, kind, delta) in enumerate(zip(fills["symbol"].to_list(), fills["kind"].to_list(), deltas, strict=True)):
         prior = held.get(symbol, 0.0)
         after[k] = 0.0 if kind in EXIT_KINDS else prior + delta
         before[k] = prior
         if kind == OPEN and prior != 0.0:
             raise ValueError(f"成交明细第 {k} 行（{symbol} {kind}）从空仓建仓却读到已有持仓：before={prior!r} delta={delta!r}")
-        if abs(after[k] - prior - delta) > 1e-12 * max(abs(prior), abs(delta)):
+        scale[symbol] = scale.get(symbol, 0.0) + abs(delta)
+        if abs(after[k] - prior - delta) > 1e-12 * scale[symbol]:
             raise ValueError(f"成交明细第 {k} 行（{symbol} {kind}）与持仓数量对不上：before={prior!r} delta={delta!r} after={after[k]!r}")
         held[symbol] = after[k]
     return before, after
@@ -1882,6 +2013,10 @@ def evaluate(
         out["order_review"] = dict(result.review)
     if result.calendar is not None:  # 阶段十八：主动调仓日历的登记（decision_stride_days > 1）
         out["rebalance_calendar"] = dict(result.calendar)
+    if result.weak_filter is not None:  # 阶段二十：弱信号滤网的触发计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
+        out["weak_entry_filter"] = {
+            "quantile": result.weak_filter["quantile"], "lookback_days": result.weak_filter["lookback_days"], **result.weak_filter["counts"],
+        }
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -1918,6 +2053,8 @@ def replay(
                 out["funding_filter_events"] = result.funding_filter["events"]
             if result.crash_guard is not None:  # 阶段十三-A：基准档的逐笔防线事件（崩盘切片的拦截次数统计用）
                 out["crash_guard_events"] = result.crash_guard["events"]
+            if result.weak_filter is not None:  # 阶段二十：基准档的逐笔弱信号滤网事件（只读对账用，开关关闭时没有这个键）
+                out["weak_entry_filter_events"] = result.weak_filter["events"]
     base = levels[base_tag]
     for hour in phases:
         result = run_backtest(
@@ -2168,6 +2305,7 @@ __all__ = [
     "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
     "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
     "PHASE18_TRADING_KEYS", "PHASE19_TRADING_KEYS", "ORDER_REVIEW_CONSERVATIVE_RULE", "CONSERVATIVE_SCENARIOS", "REBALANCE_ANCHOR", "PHASE_SENSITIVITY_KEYS", "EXPOSURE_DECISION_SCHEMA", "EXPOSURE_CONTRACT_SCHEMA",
+    "PHASE20_TRADING_KEYS", "WEAK_STAY", "WEAK_EXIT", "WEAK_ENTRY_FILTER_RULE", "WEAK_FILTER_SCHEMA",
     "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
     "CUT", "FORCED", "FROZEN", "review_orders", "SCENARIO_KEYS",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",
@@ -2175,5 +2313,5 @@ __all__ = [
     "funding_bucket_attribution", "funding_burden", "funding_filter_decisions", "gross_and_net", "inside_windows", "leverage_scale",
     "map_targets",
     "BacktestState", "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
-    "yearly_multiples", "zscore_scores",
+    "yearly_multiples", "zscore_scores", "weak_entry_reject",
 ]

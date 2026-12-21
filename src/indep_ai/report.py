@@ -312,7 +312,35 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     sections.extend(_phase15_sections(summary))
     sections.extend(_phase16_sections(summary))
     sections.extend(_phase18_sections(summary))
+    sections.extend(_phase20_sections(summary))
     return tuple(sections)
+
+
+def _phase20_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段二十的小节（汇总里没有对应键时不出）：弱信号滤网在基准成本档的触发统计（只描述，不参与任何裁决）。"""
+    block = summary.get("weak_entry_filter")
+    if not block:
+        return []
+    base = summary["cost"]["base_tag"]
+    unit, count = _units(summary)
+    blocks = [(summary["runs"][str(that)]["levels"].get(base) or {}).get("weak_entry_filter") or {} for that in summary["seeds"]]
+
+    def row(label: str, key: str, render) -> tuple[str, str]:
+        return (label, _spread([item.get(key) for item in blocks], render))
+
+    return [Section(
+        f"弱信号滤网触发统计（阶段二十；基准成本档；每格：{count} {unit}中位数 [min, max]）",
+        ("项目", "取值"), (
+            row("有可选新腿候选的决策日数", "n_candidate_days", lambda v: fmt(v, 0)),
+            row("其中历史不足回看天数、按登记不拒的决策日数", "n_history_short_days", lambda v: fmt(v, 0)),
+            row("空仓新开被拒绝的次数", "n_weak_stay", lambda v: fmt(v, 0)),
+            row("反手降级为只平旧仓的次数", "n_weak_exit", lambda v: fmt(v, 0)),
+            row("受影响名义（初始净值单位）", "affected_notional", lambda v: fmt(v, 4)),
+        ),
+        note=block["rule"] + f"。分位 {block['quantile']:g}、回看 {block['lookback_days']} 个已完成决策日；历史在本条回放内积累、当日决策做完之后才追加，"
+        "五档成本与六个相位各自独立积累。被拒的空仓新开连同它待成交的开仓指令一并撤销；逐笔事件（时点、合约、动作、方向、分数、阈值）"
+        "随明细落盘（`weak_entry_filter_events_<重复单元>.csv`）。",
+    )]
 
 
 def _phase18_sections(summary: dict[str, Any]) -> list[Section]:
@@ -889,6 +917,11 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
         extra.append(
             f"- 订单复核：{block['rule']}（`trading.order_risk_review: true`；净敞口上限 {block['net_exposure_cap']}、总名义上限 "
             f"{block['max_gross_leverage']}、容差 {block['tol']:g}，全部成本档相同）"
+        )
+    if block := summary.get("weak_entry_filter"):  # 阶段二十：弱信号滤网的登记（开关关闭时没有这个键）
+        extra.append(
+            f"- 弱信号滤网：{block['rule']}（`trading.weak_entry_filter_quantile: {block['quantile']:g}`、回看 {block['lookback_days']} 个已完成决策日；"
+            "全部成本档相同；只作开仓风控，不改训练标签）"
         )
     if block := summary.get("rebalance_calendar"):  # 阶段十八：主动调仓日历（decision_stride_days > 1）
         extra.append(

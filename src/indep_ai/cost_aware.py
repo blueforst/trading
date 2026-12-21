@@ -17,6 +17,11 @@
 * 一块一次优化器步：``loss = Lpred(块) + λ_f·f − λ_g·g``，梯度裁剪后 AdamW 一步；早停仍只看验证段主任务 Huber 损失（与 C0 相同）。
 
 ``torch`` 只在训练函数里惰性导入。全部常数来自 ``model.params.cost_aware``（缺省 None = 关闭，走阶段十五及以前的原代码路径）。
+
+阶段二十（docs/PHASE20_REGISTER.md 第 2.2 节）：订单复核（``trading.order_risk_review`` / ``trading.order_review_conservative``）打开时交易项
+同样可用——训练内每个时间块的精确回放用完整规则（含复核的压缩 / 撤销 / 必要减仓），账务恒等式照旧逐块断言；可导成交的数量锚定在复核后的
+**最终指令权重**上，线性斜率乘「最终指令权重 / 状态机原始目标权重」这个常系数（把复核的压缩系数一并包括进来）；被撤销的新腿、压到 0 的
+反手新腿、订单复核追加的 ``risk_reduce`` 必要减仓与其它强制动作只记账、不回传。``decision_stride_days > 1`` 与弱信号滤网仍只配纯监督路径。
 """
 
 from __future__ import annotations
@@ -395,6 +400,7 @@ def chunk_cost(
             "raw_kind",
             "filter_action",
             "has_score",
+            "order",
         )
     }
     chosen, score_row, slope, s0, final, scale = [], [], [], [], [], []
@@ -416,6 +422,8 @@ def chunk_cost(
             or not math.isfinite(columns["w_base"][row])
         ):
             continue
+        if columns["order"][row] == bt.RISK_REDUCE:
+            continue  # 阶段二十：订单复核追加的必要减仓是风控动作，数量按常量、不回传（订单复核关闭时不会出现这个指令动作）
         base, state = float(columns["w_base"][row]), float(columns["state_weight"][row])
         value = surrogate_slope(
             state,
@@ -707,11 +715,15 @@ def fit_predict_cost_aware(
         raise ValueError(
             "交易成本感知训练只在 D0 规则上定义（无 D1 校准、无崩盘防线、不反手关闭、每日 UTC 00 决策、cs_demean）"
         )
-    if ca.enabled and (rules.order_risk_review or rules.decision_stride_days > 1):
-        # 阶段十八 P0：可导账本的交易项没有定义订单复核 / 主动调仓日历下的成交；纯监督快速路径（λ_f = λ_g = 0）不回放，不受影响
+    if ca.enabled and rules.decision_stride_days > 1:  # 阶段十八 P0：可导账本的交易项没有定义主动调仓日历下的成交；纯监督快速路径（λ_f = λ_g = 0）不回放，不受影响
         raise ValueError(
-            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义订单复核 / 主动调仓日历下的可导账本："
-            "order_risk_review / decision_stride_days 只能配纯监督路径（λ_f = λ_g = 0）"
+            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义主动调仓日历下的可导账本："
+            "decision_stride_days 只能配纯监督路径（λ_f = λ_g = 0）"
+        )
+    if ca.enabled and rules.phase20:  # 阶段二十：时间块的分块续跑会重置弱信号滤网的历史，交易项的可导账本没有定义它；纯监督快速路径不回放，不受影响
+        raise ValueError(
+            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义弱信号滤网下的可导账本（时间块的分块续跑会重置滤网历史）："
+            "trading.weak_entry_filter_quantile 只能配纯监督路径（λ_f = λ_g = 0）或零训练回放"
         )
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关，逐块按时间顺序，与阶段十六逐位相同）
     slope_fixed = bool(getattr(params, "short_slope_fixed", False))  # 阶段十九 P0：持空代理梯度符号修正（默认关闭 = 阶段十六原行为）
@@ -1172,6 +1184,9 @@ def fit_predict_cost_aware(
             "identity_max": identity_max,
             "best": best_cost,
             "last": history[-1].get("cost") if history else None,
+            **({"execution": {"deadband_post_scale": rules.deadband_post_scale, "order_risk_review": rules.order_risk_review,
+                              "order_review_conservative": rules.order_review_conservative}}
+               if ca.enabled and (rules.deadband_post_scale or rules.order_risk_review) else {}),  # 阶段二十：训练内回放用到的 P0 执行开关（交易项关闭或全关时不出现，旧登记逐字节不变）
             **({"grad_terms": _aggregate_grad_terms(history)} if slope_fixed else {}),
         },
     }

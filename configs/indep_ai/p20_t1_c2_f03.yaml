@@ -1,0 +1,134 @@
+# ==========================================================================
+# 阶段二十 · Stage 2 · 训练侧 lambda_fee 放大（P20-T，训练） · p20_t1_c2_f03
+# 登记：docs/PHASE20_REGISTER.md 第 3 节（事前锁定，严禁见结果后修改常数）；骨架 = p19_a3_c2_fix.yaml + 统一 P0 执行基线四个开关。
+# 目的：固定 lambda_gross = 0.1，lambda_fee = 0.3；训练内回放与评估同一套统一 P0 执行基线（entry = 0.0020 / exit = 0.0004 / db = 0.03）。
+# 运行（正式实验只跑一次；21 折 × 9 种子在 RTX 3060 上顺序训练，按折完成标记可续跑）：
+# uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p20_t1_c2_f03.yaml
+# ==========================================================================
+# ==============================================================================
+# crypto_xs_quant — 阶段十六 Step 2 交易成本感知训练第一批 · p16_c2_net（C2）：净盈亏项：Lpred − 0.1·mean(g − f)
+# 规格书：docs/PHASE16_COST_AWARE_SPEC.md 第 3 节；任务书 Step 2。M0 骨架（28 → 96 → 64，5 个头，9,637 参数）+ D0 规则，
+# 拟合段按 20 个自然日切成时间块、按时间顺序逐块训练：保留全部 4H 五头监督样本（Lpred，一块作一个整批），交易项只用块内
+# 每个 UTC 00 主决策做精确回放（账户状态跨块连续，梯度在块边界截断），梯度经决策驱动成交的数量回传（门槛用事前登记的光滑代理
+# 在当前分数处线性化；退池 / 缺线强平 / 资金费拦截照常入账但截断决策梯度）。g = G/0.01、f = F/0.01、z = g − f（块内逐日平均）。
+# 四场共用同一套切块、初始化、优化器与早停，只差 λ_f / λ_g 两个系数（λ_f = 0 的 C2 与 C2-gross 逐位相同）。
+# 运行（正式实验只跑一次；21 折 × 9 种子在 RTX 3060 上顺序训练，按折完成标记可续跑）：
+# uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p16_c2_net.yaml
+# ==============================================================================
+run:
+  name: p20_t1_c2_f03
+  seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]  # 3 组 × 3 个不重叠的种子（规格书 3：四组实验共用同一套 3×3 种子集成）
+  ensemble_groups:              # 3 组互不重叠的 3 种子原始预测等权平均，每组唯一一条账本
+    - [42, 1042, 2042]          # Group 1
+    - [1024, 2024, 3024]        # Group 2
+    - [2026, 3026, 4026]        # Group 3
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  fold_cache: true             # 阶段十五-B：按 (种子, 折) 落盘完成标记与输入指纹（指纹含 cost_aware.py 与 backtester.py 的源码），中断后原样续跑
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: outputs/p13a_dev_panels/panel  # 阶段十三-A 开发验证面板（与 data/panel 同构，由 data_ext 只读导出）
+  start: "2020-01-01"            # 面板读取起点：给 180 天上市门槛与 30 天 ADV 预热留足空间，不计入绩效
+  end: "2026-05-31 23:00:00"     # 开发与内部验证池的右端（含）
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"  # 阶段十三新增：封存盲测集的起点；数据入口断言面板 max(timestamp) 早于它
+
+universe:                        # 月度成熟 Top-20 交易池（每月初只用月初之前的历史，规格书 2.2 / 3）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 21 折严格 Purged 滚动切分（规格书 2.1）：每折 3 个自然月，精确铺满 2021-03 ~ 2026-05
+  fit_start: "2020-07-01"        # 拟合段起点固定（2020-01 ~ 2020-06 只作币池与指标预热）
+  oos_start: "2021-03-01"
+  oos_end: "2026-05-31 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 21
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带（与 Phase 9–12 相同）
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点的样本时钟
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+  label_mode: cs_residual        # 训练目标：单时间戳横截面去均值的残差标签（在当期训练池内去均值）
+
+model:                           # G2-P 多任务共享 MLP（规格书 4.1：同一共享主干 + 5 个线性头，主任务权重 1.0 + 4 个辅助任务各 0.25，约 9.6k 参数）
+  kind: mlp_multitask
+  params:
+    hidden1: 96
+    hidden2: 64
+    dropout: 0.20
+    lr: 0.001
+    weight_decay: 0.001
+    batch_size: 256
+    max_epochs: 30
+    patience: 6
+    grad_clip: 1.0
+    smooth_l1_beta: 1.0
+    aux_weight: 0.25
+    device: auto
+    short_slope_fixed: true   # 阶段十九 P0：持空代理梯度符号修正（只改符号；其余逐键与 p16 原版相同）
+    cost_aware:                  # 阶段十六：交易成本感知训练的事前锁定常数（缺省没有这一块 = 关闭）
+      chunk_days: 20
+      lambda_fee: 0.3            # λ_f：费用项系数（阶段二十 Stage 2 登记档，登记第 3.2 节）
+      lambda_gross: 0.1          # λ_g：税前盈亏项系数
+      return_scale: 0.01          # g / f 的分母（日度损益率换算成 1% 为单位）
+      surrogate_tau: 0.0004          # 开仓 / 反手 / 持仓维持门槛 sigmoid 门的温度（分数单位）
+      surrogate_tau_deadband: 0.0075   # 同向调仓死区 sigmoid 门的温度（权重单位）
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 0.0020           # 阶段二十执行档（登记第 3 节）：开仓 / 反手门槛
+  exit_thresh: 0.0004            # 阶段二十执行档（登记第 3 节）：持仓维持门槛
+  rebalance_deadband: 0.03       # 阶段二十执行档（登记第 3 节）：调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+  signal_mode: cs_demean         # 阶段十：同一决策时点内对币池有效预测去均值后再进状态机
+  weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重
+  net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧
+  portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+  funding_filter_24h_cap: 0.0008  # 阶段十一新增：开仓决策时点之前 24h 的方向资金费负担 >= 0.08%（8 bps）时空仓新开被拦截、
+                                 # 反手降级为只平旧仓；阈值在全部 5 档成本上不变（规格书 2.3 锁定）
+  # ---- 阶段二十：统一 P0 执行基线（登记第 2.1 节；全部新实验显式同时开启，代码默认值仍是 false）----
+  deadband_post_scale: true        # 缩放后死区（阶段十七-ENG）
+  order_risk_review: true          # 订单复核（阶段十八 P0）
+  order_review_conservative: true  # 保守订单复核（阶段十九 P0）
+  weak_entry_filter_quantile: 0.0  # 阶段二十：弱信号滤网关闭（登记矩阵显式写 0.0）
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
