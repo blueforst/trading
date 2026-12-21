@@ -134,6 +134,12 @@ from .eval_common import (  # noqa: F401
     g2_core_checks,
     G2_PROMOTION,
     G2_CHECK_LABELS,
+    probabilistic_sharpe_ratio,
+    expected_max_sharpe,
+    effective_num_trials,
+    deflated_sharpe_ratio,
+    sharpe_moments,
+    summarize_dev_trial_pool,
 )
 
 RULE_OUT_DIR = "reports/portfolio/phase9_rule_2x2"

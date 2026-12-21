@@ -7,7 +7,10 @@
   种子 20261215、90% 区间）及共同日期对齐 :func:`align_series`；
 * **G2 六项核心门槛的纯函数判定**：:func:`g2_core_checks`（阶段十四规格书 5.2 的六项，阶段十五 / 十六 / 十七沿用）；
 * **统计与跨组汇总**：日收益 / 月收益 / 回撤段、种子组统计、切片统计与跨组中位数；
-* **Markdown 表格格式化**：带符号、占位、区间与中位数的单元格渲染。
+* **Markdown 表格格式化**：带符号、占位、区间与中位数的单元格渲染；
+* **DSR 评估（re-export）**：:mod:`src.indep_ai.dsr` 里与阶段无关的评估函数（:func:`probabilistic_sharpe_ratio`、:func:`expected_max_sharpe`、
+  :func:`effective_num_trials`、:func:`deflated_sharpe_ratio`、:func:`sharpe_moments`、:func:`summarize_dev_trial_pool`）原样转出，
+  ``compare_p9`` 同步 re-export；扫描与报告逻辑只住在 ``dsr`` 模块里。
 
 分支隔离：本模块与 :mod:`src.indep_ai.compare_p9` 受同一条双向 AST 隔离约束——字符串常量里不得出现其他分支、组合层与
 ``outputs/`` 的路径记号（读纯规则实验本地逐日净值的例外只留在 ``compare_p9``）；本模块不导入 ``compare_p9``。
@@ -27,6 +30,14 @@ import polars as pl
 
 from ..config import UTC
 from . import backtester as bt
+from .dsr import (  # noqa: F401  DSR 评估：与阶段无关的评估函数原样 re-export（dsr 不反向导入本模块）
+    deflated_sharpe_ratio,
+    effective_num_trials,
+    expected_max_sharpe,
+    probabilistic_sharpe_ratio,
+    sharpe_moments,
+    summarize_dev_trial_pool,
+)
 from .report import fmt, jsonable, span
 
 
@@ -657,6 +668,9 @@ __all__ = [
     "align_series",
     "block_bootstrap",
     "correlation_matrix",
+    "deflated_sharpe_ratio",
+    "effective_num_trials",
+    "expected_max_sharpe",
     "flat_stretch",
     "g2_core_checks",
     "load_ai_run",
@@ -665,6 +679,9 @@ __all__ = [
     "paired_block_bootstrap",
     "peak_gpu_mb",
     "phase_summary",
+    "probabilistic_sharpe_ratio",
+    "sharpe_moments",
+    "summarize_dev_trial_pool",
     "training_seconds",
     "write_report",
 ]

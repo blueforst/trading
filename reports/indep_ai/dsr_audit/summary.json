@@ -1,0 +1,4046 @@
+{
+  "created_at": "2026-12-21T05:11:22.874239+00:00",
+  "stage": "DSR 历史体检 · Phase 9 ~ 20（Deflated Sharpe Ratio，Bailey & López de Prado 2014）",
+  "window_kind": "历史研究对照窗（21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 第 6 节属于开发与内部验证池）",
+  "threshold": 0.95,
+  "sealed": true,
+  "sealed_from": "2026-06-01",
+  "definitions": [
+    {
+      "name": "夏普口径",
+      "text": "非年化日频 ŜR = mean(r_d) / std(r_d, ddof=1)，T 为日收益样本数；年化净夏普 = ŜR × √365，只用于展示"
+    },
+    {
+      "name": "PSR",
+      "text": "PSR[SR*] = Φ((ŜR − SR*)·√(T−1) / √(1 − γ3·ŜR + (γ4−1)/4·ŜR²))；γ3 是偏度、γ4 是 Pearson 峰度（正态为 3），都取矩估计"
+    },
+    {
+      "name": "E[max]",
+      "text": "E[max] ≈ √V·((1−γ)·Φ⁻¹(1 − 1/N) + γ·Φ⁻¹(1 − 1/(N·e)))；γ = 0.5772156649…，V = sr_var_daily，N 取 n_raw 或 n_eff"
+    },
+    {
+      "name": "N_eff",
+      "text": "N_eff = (Σλ)² / Σλ²，λ 是各试验日收益相关矩阵的特征值；全部完全相关 → 1，全部正交 → N"
+    },
+    {
+      "name": "DSR",
+      "text": "DSR(N) = 以 SR₀ = E[max](N, V) 为基准的 PSR；N = 1 时与 PSR 逐位相同"
+    },
+    {
+      "name": "试验单元",
+      "text": "一场入库运行 × 一个集成组，即入库账本级日收益序列；只纳入 21 折开发窗基准成本档 0.0800% 的入库日收益"
+    },
+    {
+      "name": "中位集成组",
+      "text": "一场运行的入库账本单元里净夏普居中的那一个（即入库汇总登记的 median_seed）；总表一行取它的整条序列，SR / 偏度 / 峰度 / PSR / DSR 同源"
+    },
+    {
+      "name": "通过线",
+      "text": "中位集成组的 DSR(N_eff) ≥ 0.95；只描述，不构成提名或晋级判定"
+    }
+  ],
+  "pool": {
+    "window": {
+      "n_folds": 21,
+      "oos_start": "2021-03-01",
+      "oos_end": "2026-05-31",
+      "first_date": "2021-03-01",
+      "last_date": "2026-05-31",
+      "n_days": 1918
+    },
+    "base_tag": "0.0800%",
+    "sealed": true,
+    "sealed_from": "2026-06-01",
+    "trial_unit": "一场入库运行 × 一个集成组，即入库账本级日收益序列",
+    "n_runs": 62,
+    "n_raw": 186,
+    "n_eff": 2.801135777900066,
+    "sr_var_daily": 0.0003165751244497708,
+    "sr_var_ddof": 1,
+    "sr_std_daily": 0.017792558119893012,
+    "sr_std_annual": 0.3399263455870497,
+    "sr_daily": {
+      "mean": 0.050039467254285624,
+      "median": 0.05214098026566318,
+      "min": -0.029323958643197263,
+      "max": 0.09709266500486191
+    },
+    "expected_max_sr": {
+      "n_raw": {
+        "daily": 0.04878213484343802,
+        "annual": 0.9319813775808129
+      },
+      "n_eff": {
+        "daily": 0.014260672079295753,
+        "annual": 0.27244975752589684
+      }
+    },
+    "eigen": {
+      "top": [
+        110.21082902706145,
+        8.945443744484777,
+        6.834132347643728,
+        4.105416173276792,
+        3.387073746699707,
+        2.857206673536475,
+        2.4495359882553123,
+        1.9693302917834203
+      ],
+      "top_share": 0.5925313388551691,
+      "n_above_one": 17
+    },
+    "correlation": {
+      "mean": 0.5799504883330244,
+      "median": 0.5843082045850283,
+      "min": 0.13625091131406059,
+      "max": 0.9988335053828803,
+      "mean_within_run": 0.800908286588925,
+      "mean_between_run": 0.5775356490078235
+    },
+    "by_phase": [
+      {
+        "phase": "阶段十三-A2",
+        "n_runs": 3,
+        "n_trials": 9
+      },
+      {
+        "phase": "阶段十三-A",
+        "n_runs": 4,
+        "n_trials": 12
+      },
+      {
+        "phase": "阶段十四-G2",
+        "n_runs": 7,
+        "n_trials": 21
+      },
+      {
+        "phase": "阶段十五-B",
+        "n_runs": 4,
+        "n_trials": 12
+      },
+      {
+        "phase": "阶段十六",
+        "n_runs": 8,
+        "n_trials": 24
+      },
+      {
+        "phase": "阶段十七",
+        "n_runs": 4,
+        "n_trials": 12
+      },
+      {
+        "phase": "阶段十八",
+        "n_runs": 15,
+        "n_trials": 45
+      },
+      {
+        "phase": "阶段十九",
+        "n_runs": 6,
+        "n_trials": 18
+      },
+      {
+        "phase": "阶段二十",
+        "n_runs": 11,
+        "n_trials": 33
+      }
+    ],
+    "runs": [
+      {
+        "run_id": "p13a2_s1_roll_weight",
+        "phase": "阶段十三-A2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8444162537462853,
+          "g2": 0.9038089119791357,
+          "g3": 1.0414421473046456
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.9038089119791357
+      },
+      {
+        "run_id": "p13a2_s2_pruned_zscore",
+        "phase": "阶段十三-A2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8446823073954375,
+          "g2": 0.8783057646203323,
+          "g3": 0.6943418163776502
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.8446823073954375
+      },
+      {
+        "run_id": "p13a2_s3_rank_blend_zscore",
+        "phase": "阶段十三-A2",
+        "model_kind": "lgbm_catboost_blend",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7256149058555277,
+          "g2": 0.7121213596200411,
+          "g3": 0.9044763836809272
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.7256149058555277
+      },
+      {
+        "run_id": "p13a_base",
+        "phase": "阶段十三-A",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9631959907509645,
+          "g2": 1.1099325972537537,
+          "g3": 0.8353374390971368
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9631959907509645
+      },
+      {
+        "run_id": "p13a_f1_pool_guard",
+        "phase": "阶段十三-A",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.0802242186424258,
+          "g2": 1.1096571845160816,
+          "g3": 1.1877154834860244
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.1096571845160816
+      },
+      {
+        "run_id": "p13a_f2_rich_features",
+        "phase": "阶段十三-A",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9554752092032007,
+          "g2": 0.7533981606019952,
+          "g3": 0.8012559933914805
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.8012559933914805
+      },
+      {
+        "run_id": "p13a_f3_rank_blend",
+        "phase": "阶段十三-A",
+        "model_kind": "lgbm_catboost_blend",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7735473005053751,
+          "g2": 0.7837590910258649,
+          "g3": 0.8762364138352228
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.7837590910258649
+      },
+      {
+        "run_id": "p14_f1_top20_guard",
+        "phase": "阶段十四-G2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9726856547356256,
+          "g2": 1.1337283037803125,
+          "g3": 0.8349740152505062
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9726856547356256
+      },
+      {
+        "run_id": "p14_f1_top50_noguard",
+        "phase": "阶段十四-G2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.1191544215872333,
+          "g2": 1.1409879569183863,
+          "g3": 1.2124833902107375
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.1409879569183863
+      },
+      {
+        "run_id": "p14_g2_d",
+        "phase": "阶段十四-G2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8977952598748346,
+          "g2": 0.7572571988760445,
+          "g3": 0.3387027583203106
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.7572571988760445
+      },
+      {
+        "run_id": "p14_g2_d_f1",
+        "phase": "阶段十四-G2",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7922375474810073,
+          "g2": 0.5422696353565276,
+          "g3": 0.5254415699831416
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.5422696353565276
+      },
+      {
+        "run_id": "p14_g2_p",
+        "phase": "阶段十四-G2",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9192816491588466,
+          "g2": 1.1403159321712106,
+          "g3": 1.0399528540056404
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0399528540056404
+      },
+      {
+        "run_id": "p14_g2_pd",
+        "phase": "阶段十四-G2",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.10172235343298133,
+          "g2": 0.20227958167406984,
+          "g3": 0.001644361996111426
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.10172235343298133
+      },
+      {
+        "run_id": "p14_g2_s",
+        "phase": "阶段十四-G2",
+        "model_kind": "mlp_single",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8530109432919668,
+          "g2": 0.9667225300428677,
+          "g3": 1.0399644574459035
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.9667225300428677
+      },
+      {
+        "run_id": "p15_a0_mlp_96_micro",
+        "phase": "阶段十五-B",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8555396993771593,
+          "g2": 0.6198233212631848,
+          "g3": 0.8883378493654276
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.8555396993771593
+      },
+      {
+        "run_id": "p15_a1_mlp_192_micro",
+        "phase": "阶段十五-B",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7685456447050318,
+          "g2": 0.8806254346722727,
+          "g3": 0.8815182627510241
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.8806254346722727
+      },
+      {
+        "run_id": "p15_m1_mlp_192",
+        "phase": "阶段十五-B",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9964616645451632,
+          "g2": 1.023666214893353,
+          "g3": 0.8555623460863148
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9964616645451632
+      },
+      {
+        "run_id": "p15_m2_mlp_384",
+        "phase": "阶段十五-B",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.221535117052659,
+          "g2": 1.2587449057233835,
+          "g3": 1.0671810208086814
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.221535117052659
+      },
+      {
+        "run_id": "p16_c0_seq",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.13661159722922,
+          "g2": 1.281018949998324,
+          "g3": 1.0090971386486263
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.13661159722922
+      },
+      {
+        "run_id": "p16_c1_fee",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9111053440620991,
+          "g2": 1.0219641024632986,
+          "g3": 0.6693453324359215
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9111053440620991
+      },
+      {
+        "run_id": "p16_c2_gross",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.03585516849446772,
+          "g2": -0.11348671635522077,
+          "g3": -0.4930777237724303
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": -0.11348671635522077
+      },
+      {
+        "run_id": "p16_c2_net",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": -0.5602334432496862,
+          "g2": -0.026936114764774744,
+          "g3": 0.017979109700393583
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": -0.026936114764774744
+      },
+      {
+        "run_id": "p16_nr_a1",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7457420325247803,
+          "g2": 0.8361566664550447,
+          "g3": 0.8951478621195135
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 0.8361566664550447
+      },
+      {
+        "run_id": "p16_nr_g2_0",
+        "phase": "阶段十六",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8985758715446461,
+          "g2": 1.1542161042168755,
+          "g3": 0.9465961095315755
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.9465961095315755
+      },
+      {
+        "run_id": "p16_nr_m0",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9347653672206683,
+          "g2": 1.057962237967648,
+          "g3": 1.0568487377294435
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0568487377294435
+      },
+      {
+        "run_id": "p16_nr_m2",
+        "phase": "阶段十六",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.100311169050073,
+          "g2": 1.2219656454730692,
+          "g3": 1.0505325889353958
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.100311169050073
+      },
+      {
+        "run_id": "p17_db_c0_seq",
+        "phase": "阶段十七",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.2091753552933922,
+          "g2": 1.2253472222120305,
+          "g3": 1.0051036775391822
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.2091753552933922
+      },
+      {
+        "run_id": "p17_db_g2_0",
+        "phase": "阶段十七",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9731016746475425,
+          "g2": 1.2174973029615568,
+          "g3": 0.9731249379052583
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.9731249379052583
+      },
+      {
+        "run_id": "p17_db_m0",
+        "phase": "阶段十七",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9019610214367045,
+          "g2": 1.031665087405804,
+          "g3": 1.0007264042765898
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0007264042765898
+      },
+      {
+        "run_id": "p17_db_m2",
+        "phase": "阶段十七",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.1264655103585386,
+          "g2": 1.258352557962218,
+          "g3": 1.1159020009505627
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.1264655103585386
+      },
+      {
+        "run_id": "p18_bshuffle",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.04853904211888,
+          "g2": 1.298838417407442,
+          "g3": 1.0931500617420442
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0931500617420442
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8920069981880144,
+          "g2": 0.9980129812654399,
+          "g3": 0.5955281070935223
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.8920069981880144
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d_ph1",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7168126117847194,
+          "g2": 1.1981926276922283,
+          "g3": 0.8632654485853524
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.8632654485853524
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.4388988103706001,
+          "g2": 0.6694901701272192,
+          "g3": 0.6065971881275928
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.6065971881275928
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph1",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7745009431658751,
+          "g2": 0.8404594070369323,
+          "g3": 0.4873791807746085
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.7745009431658751
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph2",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8465636421648203,
+          "g2": 1.2124915617682726,
+          "g3": 0.7326987913359131
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.8465636421648203
+      },
+      {
+        "run_id": "p18_h24",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.1399340812710712,
+          "g2": 1.199833241878839,
+          "g3": 0.9114160521507071
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.1399340812710712
+      },
+      {
+        "run_id": "p18_h48",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.7276520514836968,
+          "g2": 1.3257796502004906,
+          "g3": 0.6554147935353585
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.7276520514836968
+      },
+      {
+        "run_id": "p18_h72",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.3847869894488321,
+          "g2": 0.9886602794406294,
+          "g3": 0.7563147468497317
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.7563147468497317
+      },
+      {
+        "run_id": "p18_m2_seq",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8332536955274626,
+          "g2": 0.8133293965292479,
+          "g3": 1.061287505111464
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.8332536955274626
+      },
+      {
+        "run_id": "p18_or_c0_seq",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.226980842124681,
+          "g2": 1.291008720030508,
+          "g3": 0.9308252939389607
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.226980842124681
+      },
+      {
+        "run_id": "p18_or_g2_0",
+        "phase": "阶段十八",
+        "model_kind": "lgbm",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9968641324695587,
+          "g2": 1.2158277734777536,
+          "g3": 0.9243515730151298
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9968641324695587
+      },
+      {
+        "run_id": "p18_or_m0",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9786783993244987,
+          "g2": 1.1858437466488216,
+          "g3": 1.099919637335826
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.099919637335826
+      },
+      {
+        "run_id": "p18_or_m2",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.2452565697113744,
+          "g2": 1.232660303455726,
+          "g3": 1.046725627987675
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.232660303455726
+      },
+      {
+        "run_id": "p18_t256",
+        "phase": "阶段十八",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.6408830102408085,
+          "g2": 1.0676566442142208,
+          "g3": 0.8550004989580227
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.8550004989580227
+      },
+      {
+        "run_id": "p19_a1_c1_fix",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9959260351042452,
+          "g2": 1.1052727414061436,
+          "g3": 0.8232412116098894
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.9959260351042452
+      },
+      {
+        "run_id": "p19_a2_c2_gross_fix",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.938703798057125,
+          "g2": 0.7320124417806078,
+          "g3": 1.3064288609929813
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 0.938703798057125
+      },
+      {
+        "run_id": "p19_a3_c2_fix",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9664268347258058,
+          "g2": 1.1302275014802283,
+          "g3": 1.451155608989157
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.1302275014802283
+      },
+      {
+        "run_id": "p19_b1_vol",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.1360415990669006,
+          "g2": 1.11063539275279,
+          "g3": 0.8230504952671742
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.11063539275279
+      },
+      {
+        "run_id": "p19_b2_ic",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.2362905525718848,
+          "g2": 0.9037570123130223,
+          "g3": 1.1216460413336415
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.1216460413336415
+      },
+      {
+        "run_id": "p19_b3_both",
+        "phase": "阶段十九",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.4377697360750128,
+          "g2": 1.138386225571056,
+          "g3": 1.421037020226728
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.421037020226728
+      },
+      {
+        "run_id": "p20_e0_base",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.1463204263717297,
+          "g2": 1.5780563783319397,
+          "g3": 1.6153299133306849
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.5780563783319397
+      },
+      {
+        "run_id": "p20_e1_db06",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.8548775467292403,
+          "g2": 1.8549527603627571,
+          "g3": 1.2873615394817088
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.2873615394817088
+      },
+      {
+        "run_id": "p20_e2_db08",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.0888544535765154,
+          "g2": 1.1554830122149173,
+          "g3": 1.0446451881904686
+        },
+        "median_unit": "g1",
+        "landed_median_sharpe": 1.0888544535765154
+      },
+      {
+        "run_id": "p20_e3_db10",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.6258939820120304,
+          "g2": 0.9953946920572576,
+          "g3": 0.814048352762419
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 0.814048352762419
+      },
+      {
+        "run_id": "p20_e4_weak10",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.0614999496585917,
+          "g2": 1.6304368538634666,
+          "g3": 1.2156218123712925
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.2156218123712925
+      },
+      {
+        "run_id": "p20_t1_c2_f03",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9838735566174068,
+          "g2": 1.4902737340032932,
+          "g3": 1.160002111658751
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.160002111658751
+      },
+      {
+        "run_id": "p20_t1_db06",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9922989538455294,
+          "g2": 1.135920678288698,
+          "g3": 1.0665259304114696
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0665259304114696
+      },
+      {
+        "run_id": "p20_t2_c2_f06",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.221546052401433,
+          "g2": 1.4111345252242125,
+          "g3": 1.7780110584199191
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.4111345252242125
+      },
+      {
+        "run_id": "p20_t2_db06",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 0.9963780234354759,
+          "g2": 1.223774766743867,
+          "g3": 1.3988819192924393
+        },
+        "median_unit": "g2",
+        "landed_median_sharpe": 1.223774766743867
+      },
+      {
+        "run_id": "p20_t3_c2_f10",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.0000139882737609,
+          "g2": 1.3152646892374902,
+          "g3": 1.1389852316821594
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.1389852316821594
+      },
+      {
+        "run_id": "p20_t3_db06",
+        "phase": "阶段二十",
+        "model_kind": "mlp_multitask",
+        "units": [
+          "g1",
+          "g2",
+          "g3"
+        ],
+        "n_days": 1918,
+        "sharpe_annual": {
+          "g1": 1.2455694621939208,
+          "g2": 0.9093313408394594,
+          "g3": 1.0967704777913283
+        },
+        "median_unit": "g3",
+        "landed_median_sharpe": 1.0967704777913283
+      }
+    ],
+    "included": [
+      {
+        "run_id": "p13a2_s1_roll_weight",
+        "phase": "阶段十三-A2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04419876678348139,
+        "sr_annual": 0.8444162537462853,
+        "landed_sharpe": 0.8444162537462853,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s1_roll_weight",
+        "phase": "阶段十三-A2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04730752059801124,
+        "sr_annual": 0.9038089119791357,
+        "landed_sharpe": 0.9038089119791357,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s1_roll_weight",
+        "phase": "阶段十三-A2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05451157338929728,
+        "sr_annual": 1.0414421473046456,
+        "landed_sharpe": 1.0414421473046456,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s2_pruned_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04421269266794726,
+        "sr_annual": 0.8446823073954375,
+        "landed_sharpe": 0.8446823073954375,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s2_pruned_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04597262485511713,
+        "sr_annual": 0.8783057646203323,
+        "landed_sharpe": 0.8783057646203323,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s2_pruned_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.03634351171468036,
+        "sr_annual": 0.6943418163776502,
+        "landed_sharpe": 0.6943418163776502,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s3_rank_blend_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.037980420031282894,
+        "sr_annual": 0.7256149058555277,
+        "landed_sharpe": 0.7256149058555277,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s3_rank_blend_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.037274135541259815,
+        "sr_annual": 0.7121213596200411,
+        "landed_sharpe": 0.7121213596200411,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a2_s3_rank_blend_zscore",
+        "phase": "阶段十三-A2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04734245766364821,
+        "sr_annual": 0.9044763836809272,
+        "landed_sharpe": 0.9044763836809272,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_base",
+        "phase": "阶段十三-A",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.050415982370203706,
+        "sr_annual": 0.9631959907509645,
+        "landed_sharpe": 0.9631959907509645,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_base",
+        "phase": "阶段十三-A",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.058096527386530365,
+        "sr_annual": 1.1099325972537537,
+        "landed_sharpe": 1.1099325972537537,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_base",
+        "phase": "阶段十三-A",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04372355990586871,
+        "sr_annual": 0.8353374390971368,
+        "landed_sharpe": 0.8353374390971368,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f1_pool_guard",
+        "phase": "阶段十三-A",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.056541519779876724,
+        "sr_annual": 1.0802242186424258,
+        "landed_sharpe": 1.0802242186424258,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f1_pool_guard",
+        "phase": "阶段十三-A",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.058082111624982,
+        "sr_annual": 1.1096571845160816,
+        "landed_sharpe": 1.1096571845160816,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f1_pool_guard",
+        "phase": "阶段十三-A",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.062167869728738716,
+        "sr_annual": 1.1877154834860244,
+        "landed_sharpe": 1.1877154834860244,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f2_rich_features",
+        "phase": "阶段十三-A",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05001185819388444,
+        "sr_annual": 0.9554752092032007,
+        "landed_sharpe": 0.9554752092032007,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f2_rich_features",
+        "phase": "阶段十三-A",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.03943466204945481,
+        "sr_annual": 0.7533981606019952,
+        "landed_sharpe": 0.7533981606019952,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f2_rich_features",
+        "phase": "阶段十三-A",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04193965550598871,
+        "sr_annual": 0.8012559933914805,
+        "landed_sharpe": 0.8012559933914805,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f3_rank_blend",
+        "phase": "阶段十三-A",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.040489316233959426,
+        "sr_annual": 0.7735473005053751,
+        "landed_sharpe": 0.7735473005053751,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f3_rank_blend",
+        "phase": "阶段十三-A",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04102382577904986,
+        "sr_annual": 0.7837590910258649,
+        "landed_sharpe": 0.7837590910258649,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p13a_f3_rank_blend",
+        "phase": "阶段十三-A",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.045864310084601415,
+        "sr_annual": 0.8762364138352228,
+        "landed_sharpe": 0.8762364138352228,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top20_guard",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05091269408489515,
+        "sr_annual": 0.9726856547356256,
+        "landed_sharpe": 0.9726856547356256,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top20_guard",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05934205159162406,
+        "sr_annual": 1.1337283037803125,
+        "landed_sharpe": 1.1337283037803125,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top20_guard",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04370453743233209,
+        "sr_annual": 0.8349740152505062,
+        "landed_sharpe": 0.8349740152505062,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top50_noguard",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05857921973313714,
+        "sr_annual": 1.1191544215872333,
+        "landed_sharpe": 1.1191544215872333,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top50_noguard",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05972203920384155,
+        "sr_annual": 1.1409879569183863,
+        "landed_sharpe": 1.1409879569183863,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_f1_top50_noguard",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.0634642812179585,
+        "sr_annual": 1.2124833902107375,
+        "landed_sharpe": 1.2124833902107375,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.046992751660658624,
+        "sr_annual": 0.8977952598748346,
+        "landed_sharpe": 0.8977952598748346,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.03963665334453768,
+        "sr_annual": 0.7572571988760445,
+        "landed_sharpe": 0.7572571988760445,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.017728512635214213,
+        "sr_annual": 0.3387027583203106,
+        "landed_sharpe": 0.3387027583203106,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d_f1",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.041467608472575954,
+        "sr_annual": 0.7922375474810073,
+        "landed_sharpe": 0.7922375474810073,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d_f1",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.02838368996398785,
+        "sr_annual": 0.5422696353565276,
+        "landed_sharpe": 0.5422696353565276,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_d_f1",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.027502868765253628,
+        "sr_annual": 0.5254415699831416,
+        "landed_sharpe": 0.5254415699831416,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_p",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04811740067679241,
+        "sr_annual": 0.9192816491588466,
+        "landed_sharpe": 0.9192816491588466,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_p",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05968686382091711,
+        "sr_annual": 1.1403159321712106,
+        "landed_sharpe": 1.1403159321712106,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_p",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05443362021525202,
+        "sr_annual": 1.0399528540056404,
+        "landed_sharpe": 1.0399528540056404,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_pd",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.005324391324899918,
+        "sr_annual": 0.10172235343298133,
+        "landed_sharpe": 0.10172235343298133,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_pd",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.010587797209974915,
+        "sr_annual": 0.20227958167406984,
+        "landed_sharpe": 0.20227958167406984,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_pd",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 8.606984061629164e-05,
+        "sr_annual": 0.001644361996111426,
+        "landed_sharpe": 0.001644361996111426,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_s",
+        "phase": "阶段十四-G2",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04464863339502596,
+        "sr_annual": 0.8530109432919668,
+        "landed_sharpe": 0.8530109432919668,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_s",
+        "phase": "阶段十四-G2",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05060056987313735,
+        "sr_annual": 0.9667225300428677,
+        "landed_sharpe": 0.9667225300428677,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p14_g2_s",
+        "phase": "阶段十四-G2",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05443422756707382,
+        "sr_annual": 1.0399644574459035,
+        "landed_sharpe": 1.0399644574459035,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a0_mlp_96_micro",
+        "phase": "阶段十五-B",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.0447809945379645,
+        "sr_annual": 0.8555396993771593,
+        "landed_sharpe": 0.8555396993771593,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a0_mlp_96_micro",
+        "phase": "阶段十五-B",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.03244303541284704,
+        "sr_annual": 0.6198233212631848,
+        "landed_sharpe": 0.6198233212631848,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a0_mlp_96_micro",
+        "phase": "阶段十五-B",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04649772817002065,
+        "sr_annual": 0.8883378493654276,
+        "landed_sharpe": 0.8883378493654276,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a1_mlp_192_micro",
+        "phase": "阶段十五-B",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04022751760411325,
+        "sr_annual": 0.7685456447050318,
+        "landed_sharpe": 0.7685456447050318,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a1_mlp_192_micro",
+        "phase": "阶段十五-B",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.0460940419348873,
+        "sr_annual": 0.8806254346722727,
+        "landed_sharpe": 0.8806254346722727,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_a1_mlp_192_micro",
+        "phase": "阶段十五-B",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04614077469240517,
+        "sr_annual": 0.8815182627510241,
+        "landed_sharpe": 0.8815182627510241,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m1_mlp_192",
+        "phase": "阶段十五-B",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.0521571873167003,
+        "sr_annual": 0.9964616645451632,
+        "landed_sharpe": 0.9964616645451632,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m1_mlp_192",
+        "phase": "阶段十五-B",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.053581138562255555,
+        "sr_annual": 1.023666214893353,
+        "landed_sharpe": 1.023666214893353,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m1_mlp_192",
+        "phase": "阶段十五-B",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04478217992089849,
+        "sr_annual": 0.8555623460863148,
+        "landed_sharpe": 0.8555623460863148,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m2_mlp_384",
+        "phase": "阶段十五-B",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06393807025493986,
+        "sr_annual": 1.221535117052659,
+        "landed_sharpe": 1.221535117052659,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m2_mlp_384",
+        "phase": "阶段十五-B",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06588571960941822,
+        "sr_annual": 1.2587449057233835,
+        "landed_sharpe": 1.2587449057233835,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p15_m2_mlp_384",
+        "phase": "阶段十五-B",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.055858807602550846,
+        "sr_annual": 1.0671810208086814,
+        "landed_sharpe": 1.0671810208086814,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c0_seq",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.059492970068324644,
+        "sr_annual": 1.13661159722922,
+        "landed_sharpe": 1.13661159722922,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c0_seq",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06705159637205196,
+        "sr_annual": 1.281018949998324,
+        "landed_sharpe": 1.281018949998324,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c0_seq",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05281855825860247,
+        "sr_annual": 1.0090971386486263,
+        "landed_sharpe": 1.0090971386486263,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c1_fee",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04768943330818902,
+        "sr_annual": 0.9111053440620991,
+        "landed_sharpe": 0.9111053440620991,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c1_fee",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05349204592577268,
+        "sr_annual": 1.0219641024632986,
+        "landed_sharpe": 1.0219641024632986,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c1_fee",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.03503513594710607,
+        "sr_annual": 0.6693453324359215,
+        "landed_sharpe": 0.6693453324359215,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_gross",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.0018767452938507339,
+        "sr_annual": 0.03585516849446772,
+        "landed_sharpe": 0.03585516849446772,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_gross",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": -0.005940166223653262,
+        "sr_annual": -0.11348671635522077,
+        "landed_sharpe": -0.11348671635522077,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_gross",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": -0.025808867631881935,
+        "sr_annual": -0.4930777237724303,
+        "landed_sharpe": -0.4930777237724303,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_net",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": -0.029323958643197263,
+        "sr_annual": -0.5602334432496862,
+        "landed_sharpe": -0.5602334432496862,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_net",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": -0.001409900684951857,
+        "sr_annual": -0.026936114764774744,
+        "landed_sharpe": -0.026936114764774744,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_c2_net",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.0009410696124059773,
+        "sr_annual": 0.017979109700393583,
+        "landed_sharpe": 0.017979109700393583,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_a1",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.03903392199045193,
+        "sr_annual": 0.7457420325247803,
+        "landed_sharpe": 0.7457420325247803,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_a1",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04376644022558565,
+        "sr_annual": 0.8361566664550447,
+        "landed_sharpe": 0.8361566664550447,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_a1",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04685418052888395,
+        "sr_annual": 0.8951478621195135,
+        "landed_sharpe": 0.8951478621195135,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_g2_0",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04703361074288187,
+        "sr_annual": 0.8985758715446461,
+        "landed_sharpe": 0.8985758715446461,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_g2_0",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06041443207859919,
+        "sr_annual": 1.1542161042168755,
+        "landed_sharpe": 1.1542161042168755,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_g2_0",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04954710487596528,
+        "sr_annual": 0.9465961095315755,
+        "landed_sharpe": 0.9465961095315755,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m0",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04892785552121238,
+        "sr_annual": 0.9347653672206683,
+        "landed_sharpe": 0.9347653672206683,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m0",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05537627445493475,
+        "sr_annual": 1.057962237967648,
+        "landed_sharpe": 1.057962237967648,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m0",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05531799118868613,
+        "sr_annual": 1.0568487377294435,
+        "landed_sharpe": 1.0568487377294435,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m2",
+        "phase": "阶段十六",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.057592918817401306,
+        "sr_annual": 1.100311169050073,
+        "landed_sharpe": 1.100311169050073,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m2",
+        "phase": "阶段十六",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06396060514239964,
+        "sr_annual": 1.2219656454730692,
+        "landed_sharpe": 1.2219656454730692,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p16_nr_m2",
+        "phase": "阶段十六",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05498738885094174,
+        "sr_annual": 1.0505325889353958,
+        "landed_sharpe": 1.0505325889353958,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_c0_seq",
+        "phase": "阶段十七",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06329113075670827,
+        "sr_annual": 1.2091753552933922,
+        "landed_sharpe": 1.2091753552933922,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_c0_seq",
+        "phase": "阶段十七",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06413760495852433,
+        "sr_annual": 1.2253472222120305,
+        "landed_sharpe": 1.2253472222120305,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_c0_seq",
+        "phase": "阶段十七",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05260953095074081,
+        "sr_annual": 1.0051036775391822,
+        "landed_sharpe": 1.0051036775391822,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_g2_0",
+        "phase": "阶段十七",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05093446956231226,
+        "sr_annual": 0.9731016746475425,
+        "landed_sharpe": 0.9731016746475425,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_g2_0",
+        "phase": "阶段十七",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06372672140591439,
+        "sr_annual": 1.2174973029615568,
+        "landed_sharpe": 1.2174973029615568,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_g2_0",
+        "phase": "阶段十七",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.050935687216872846,
+        "sr_annual": 0.9731249379052583,
+        "landed_sharpe": 0.9731249379052583,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m0",
+        "phase": "阶段十七",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.047210797586387576,
+        "sr_annual": 0.9019610214367045,
+        "landed_sharpe": 0.9019610214367045,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m0",
+        "phase": "阶段十七",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05399981868493216,
+        "sr_annual": 1.031665087405804,
+        "landed_sharpe": 1.031665087405804,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m0",
+        "phase": "阶段十七",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05238041399660527,
+        "sr_annual": 1.0007264042765898,
+        "landed_sharpe": 1.0007264042765898,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m2",
+        "phase": "阶段十七",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05896189960944533,
+        "sr_annual": 1.1264655103585386,
+        "landed_sharpe": 1.1264655103585386,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m2",
+        "phase": "阶段十七",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06586518318900134,
+        "sr_annual": 1.258352557962218,
+        "landed_sharpe": 1.258352557962218,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p17_db_m2",
+        "phase": "阶段十七",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05840898025638119,
+        "sr_annual": 1.1159020009505627,
+        "landed_sharpe": 1.1159020009505627,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_bshuffle",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05488304184148496,
+        "sr_annual": 1.04853904211888,
+        "landed_sharpe": 1.04853904211888,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_bshuffle",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06798430992502687,
+        "sr_annual": 1.298838417407442,
+        "landed_sharpe": 1.298838417407442,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_bshuffle",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.057218089329675516,
+        "sr_annual": 1.0931500617420442,
+        "landed_sharpe": 1.0931500617420442,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04668978019694922,
+        "sr_annual": 0.8920069981880144,
+        "landed_sharpe": 0.8920069981880144,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05223838694499101,
+        "sr_annual": 0.9980129812654399,
+        "landed_sharpe": 0.9980129812654399,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.031171365782761636,
+        "sr_annual": 0.5955281070935223,
+        "landed_sharpe": 0.5955281070935223,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d_ph1",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.03751968690224939,
+        "sr_annual": 0.7168126117847194,
+        "landed_sharpe": 0.7168126117847194,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d_ph1",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06271626852053418,
+        "sr_annual": 1.1981926276922283,
+        "landed_sharpe": 1.1981926276922283,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_2d_ph1",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04518537873351456,
+        "sr_annual": 0.8632654485853524,
+        "landed_sharpe": 0.8632654485853524,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.022973013694435787,
+        "sr_annual": 0.4388988103706001,
+        "landed_sharpe": 0.4388988103706001,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.035042717098357865,
+        "sr_annual": 0.6694901701272192,
+        "landed_sharpe": 0.6694901701272192,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.031750747964193846,
+        "sr_annual": 0.6065971881275928,
+        "landed_sharpe": 0.6065971881275928,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph1",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04053923217217026,
+        "sr_annual": 0.7745009431658751,
+        "landed_sharpe": 0.7745009431658751,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph1",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04399165596091162,
+        "sr_annual": 0.8404594070369323,
+        "landed_sharpe": 0.8404594070369323,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph1",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.025510592258985047,
+        "sr_annual": 0.4873791807746085,
+        "landed_sharpe": 0.4873791807746085,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph2",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04431116623041683,
+        "sr_annual": 0.8465636421648203,
+        "landed_sharpe": 0.8465636421648203,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph2",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06346470893682836,
+        "sr_annual": 1.2124915617682726,
+        "landed_sharpe": 1.2124915617682726,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_fr_c0_seq_3d_ph2",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.03835120754381521,
+        "sr_annual": 0.7326987913359131,
+        "landed_sharpe": 0.7326987913359131,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h24",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05966687683131756,
+        "sr_annual": 1.1399340812710712,
+        "landed_sharpe": 1.1399340812710712,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h24",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06280214219183547,
+        "sr_annual": 1.199833241878839,
+        "landed_sharpe": 1.199833241878839,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h24",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04770569651284099,
+        "sr_annual": 0.9114160521507071,
+        "landed_sharpe": 0.9114160521507071,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h48",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.03808704910684128,
+        "sr_annual": 0.7276520514836968,
+        "landed_sharpe": 0.7276520514836968,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h48",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06939447849982222,
+        "sr_annual": 1.3257796502004906,
+        "landed_sharpe": 1.3257796502004906,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h48",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.03430597821559324,
+        "sr_annual": 0.6554147935353585,
+        "landed_sharpe": 0.6554147935353585,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h72",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.02014067153789869,
+        "sr_annual": 0.3847869894488321,
+        "landed_sharpe": 0.3847869894488321,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h72",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.051748844157395106,
+        "sr_annual": 0.9886602794406294,
+        "landed_sharpe": 0.9886602794406294,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_h72",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.039587323150891106,
+        "sr_annual": 0.7563147468497317,
+        "landed_sharpe": 0.7563147468497317,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_m2_seq",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04361449178257761,
+        "sr_annual": 0.8332536955274626,
+        "landed_sharpe": 0.8332536955274626,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_m2_seq",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04257160630892703,
+        "sr_annual": 0.8133293965292479,
+        "landed_sharpe": 0.8133293965292479,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_m2_seq",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.0555503268921424,
+        "sr_annual": 1.061287505111464,
+        "landed_sharpe": 1.061287505111464,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_c0_seq",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06422311253279443,
+        "sr_annual": 1.226980842124681,
+        "landed_sharpe": 1.226980842124681,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_c0_seq",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06757448483365396,
+        "sr_annual": 1.291008720030508,
+        "landed_sharpe": 1.291008720030508,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_c0_seq",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04872162265997195,
+        "sr_annual": 0.9308252939389607,
+        "landed_sharpe": 0.9308252939389607,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_g2_0",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05217825345067069,
+        "sr_annual": 0.9968641324695587,
+        "landed_sharpe": 0.9968641324695587,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_g2_0",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06363933423878516,
+        "sr_annual": 1.2158277734777536,
+        "landed_sharpe": 1.2158277734777536,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_g2_0",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04838277262000136,
+        "sr_annual": 0.9243515730151298,
+        "landed_sharpe": 0.9243515730151298,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m0",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05122636867287407,
+        "sr_annual": 0.9786783993244987,
+        "landed_sharpe": 0.9786783993244987,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m0",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06206989854500019,
+        "sr_annual": 1.1858437466488216,
+        "landed_sharpe": 1.1858437466488216,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m0",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05757242511083233,
+        "sr_annual": 1.099919637335826,
+        "landed_sharpe": 1.099919637335826,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m2",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06517970783495615,
+        "sr_annual": 1.2452565697113744,
+        "landed_sharpe": 1.2452565697113744,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m2",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06452038912560393,
+        "sr_annual": 1.232660303455726,
+        "landed_sharpe": 1.232660303455726,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_or_m2",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.054788123407701374,
+        "sr_annual": 1.046725627987675,
+        "landed_sharpe": 1.046725627987675,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_t256",
+        "phase": "阶段十八",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.033545349914166814,
+        "sr_annual": 0.6408830102408085,
+        "landed_sharpe": 0.6408830102408085,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_t256",
+        "phase": "阶段十八",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05588370286941117,
+        "sr_annual": 1.0676566442142208,
+        "landed_sharpe": 1.0676566442142208,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p18_t256",
+        "phase": "阶段十八",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04475277149811982,
+        "sr_annual": 0.8550004989580227,
+        "landed_sharpe": 0.8550004989580227,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a1_c1_fix",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05212915119039829,
+        "sr_annual": 0.9959260351042452,
+        "landed_sharpe": 0.9959260351042452,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a1_c1_fix",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.057852619383884266,
+        "sr_annual": 1.1052727414061436,
+        "landed_sharpe": 1.1052727414061436,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a1_c1_fix",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04309041442187685,
+        "sr_annual": 0.8232412116098894,
+        "landed_sharpe": 0.8232412116098894,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a2_c2_gross_fix",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04913400241293922,
+        "sr_annual": 0.938703798057125,
+        "landed_sharpe": 0.938703798057125,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a2_c2_gross_fix",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.03831528236616462,
+        "sr_annual": 0.7320124417806078,
+        "landed_sharpe": 0.7320124417806078,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a2_c2_gross_fix",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.06838161190060113,
+        "sr_annual": 1.3064288609929813,
+        "landed_sharpe": 1.3064288609929813,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a3_c2_fix",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.050585092472862546,
+        "sr_annual": 0.9664268347258058,
+        "landed_sharpe": 0.9664268347258058,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a3_c2_fix",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.059158811224411766,
+        "sr_annual": 1.1302275014802283,
+        "landed_sharpe": 1.1302275014802283,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_a3_c2_fix",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.0759569561145895,
+        "sr_annual": 1.451155608989157,
+        "landed_sharpe": 1.451155608989157,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b1_vol",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.0594631350009256,
+        "sr_annual": 1.1360415990669006,
+        "landed_sharpe": 1.1360415990669006,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b1_vol",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.0581333133842188,
+        "sr_annual": 1.11063539275279,
+        "landed_sharpe": 1.11063539275279,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b1_vol",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.04308043187225625,
+        "sr_annual": 0.8230504952671742,
+        "landed_sharpe": 0.8230504952671742,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b2_ic",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06471040504883988,
+        "sr_annual": 1.2362905525718848,
+        "landed_sharpe": 1.2362905525718848,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b2_ic",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04730480404532942,
+        "sr_annual": 0.9037570123130223,
+        "landed_sharpe": 0.9037570123130223,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b2_ic",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05870963707126397,
+        "sr_annual": 1.1216460413336415,
+        "landed_sharpe": 1.1216460413336415,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b3_both",
+        "phase": "阶段十九",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.07525630750378795,
+        "sr_annual": 1.4377697360750128,
+        "landed_sharpe": 1.4377697360750128,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b3_both",
+        "phase": "阶段十九",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.059585858361107004,
+        "sr_annual": 1.138386225571056,
+        "landed_sharpe": 1.138386225571056,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p19_b3_both",
+        "phase": "阶段十九",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.07438047712729828,
+        "sr_annual": 1.421037020226728,
+        "landed_sharpe": 1.421037020226728,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e0_base",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06000115341167771,
+        "sr_annual": 1.1463204263717297,
+        "landed_sharpe": 1.1463204263717297,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e0_base",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.08259924596150102,
+        "sr_annual": 1.5780563783319397,
+        "landed_sharpe": 1.5780563783319397,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e0_base",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.0845502319512857,
+        "sr_annual": 1.6153299133306849,
+        "landed_sharpe": 1.6153299133306849,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e1_db06",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.04474633588433177,
+        "sr_annual": 0.8548775467292403,
+        "landed_sharpe": 0.8548775467292403,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e1_db06",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.09709266500486191,
+        "sr_annual": 1.8549527603627571,
+        "landed_sharpe": 1.8549527603627571,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e1_db06",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.06738358267872924,
+        "sr_annual": 1.2873615394817088,
+        "landed_sharpe": 1.2873615394817088,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e2_db08",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05699324692208435,
+        "sr_annual": 1.0888544535765154,
+        "landed_sharpe": 1.0888544535765154,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e2_db08",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06048074507398878,
+        "sr_annual": 1.1554830122149173,
+        "landed_sharpe": 1.1554830122149173,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e2_db08",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05467922821176471,
+        "sr_annual": 1.0446451881904686,
+        "landed_sharpe": 1.0446451881904686,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e3_db10",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.03276078831903456,
+        "sr_annual": 0.6258939820120304,
+        "landed_sharpe": 0.6258939820120304,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e3_db10",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.05210133942420876,
+        "sr_annual": 0.9953946920572576,
+        "landed_sharpe": 0.9953946920572576,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e3_db10",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.042609238198100745,
+        "sr_annual": 0.814048352762419,
+        "landed_sharpe": 0.814048352762419,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e4_weak10",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05556144674796145,
+        "sr_annual": 1.0614999496585917,
+        "landed_sharpe": 1.0614999496585917,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e4_weak10",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.08534096535848627,
+        "sr_annual": 1.6304368538634666,
+        "landed_sharpe": 1.6304368538634666,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_e4_weak10",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.06362855374176067,
+        "sr_annual": 1.2156218123712925,
+        "landed_sharpe": 1.2156218123712925,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_c2_f03",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.051498295633746784,
+        "sr_annual": 0.9838735566174068,
+        "landed_sharpe": 0.9838735566174068,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_c2_f03",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.07800449235851685,
+        "sr_annual": 1.4902737340032932,
+        "landed_sharpe": 1.4902737340032932,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_c2_f03",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.06071728554973545,
+        "sr_annual": 1.160002111658751,
+        "landed_sharpe": 1.160002111658751,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_db06",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05193930108039924,
+        "sr_annual": 0.9922989538455294,
+        "landed_sharpe": 0.9922989538455294,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_db06",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.059456805718120655,
+        "sr_annual": 1.135920678288698,
+        "landed_sharpe": 1.135920678288698,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t1_db06",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.055824518604014876,
+        "sr_annual": 1.0665259304114696,
+        "landed_sharpe": 1.0665259304114696,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_c2_f06",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.06393864263725488,
+        "sr_annual": 1.221546052401433,
+        "landed_sharpe": 1.221546052401433,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_c2_f06",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.07386215684953362,
+        "sr_annual": 1.4111345252242125,
+        "landed_sharpe": 1.4111345252242125,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_c2_f06",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.09306535226069318,
+        "sr_annual": 1.7780110584199191,
+        "landed_sharpe": 1.7780110584199191,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_db06",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05215280934092807,
+        "sr_annual": 0.9963780234354759,
+        "landed_sharpe": 0.9963780234354759,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_db06",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06405529887759986,
+        "sr_annual": 1.223774766743867,
+        "landed_sharpe": 1.223774766743867,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t2_db06",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.07322082614365753,
+        "sr_annual": 1.3988819192924393,
+        "landed_sharpe": 1.3988819192924393,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_c2_f10",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.05234312443873359,
+        "sr_annual": 1.0000139882737609,
+        "landed_sharpe": 1.0000139882737609,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_c2_f10",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.06884410028850856,
+        "sr_annual": 1.3152646892374902,
+        "landed_sharpe": 1.3152646892374902,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_c2_f10",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05961721177393993,
+        "sr_annual": 1.1389852316821594,
+        "landed_sharpe": 1.1389852316821594,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_db06",
+        "phase": "阶段二十",
+        "unit": "g1",
+        "n_days": 1918,
+        "sr_daily": 0.0651960853760125,
+        "sr_annual": 1.2455694621939208,
+        "landed_sharpe": 1.2455694621939208,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_db06",
+        "phase": "阶段二十",
+        "unit": "g2",
+        "n_days": 1918,
+        "sr_daily": 0.04759657773564085,
+        "sr_annual": 0.9093313408394594,
+        "landed_sharpe": 0.9093313408394594,
+        "sharpe_gap": 0.0
+      },
+      {
+        "run_id": "p20_t3_db06",
+        "phase": "阶段二十",
+        "unit": "g3",
+        "n_days": 1918,
+        "sr_daily": 0.05740759056666799,
+        "sr_annual": 1.0967704777913283,
+        "landed_sharpe": 1.0967704777913283,
+        "sharpe_gap": 0.0
+      }
+    ],
+    "skipped": [
+      {
+        "run_id": "p10_ai_m_b1_ridge",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_m_b2_lgbm",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_m_b3_catboost",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_m_n2_tcn100k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_r_b2_lgbm",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_r_b3_catboost",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p10_ai_r_n2_tcn100k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_a0_rb2_ctrl",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_a1_rb2_ens",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_a2_rb2_fund",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_a3_rb2_ens_fund",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_r_n3_tcn300k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p11_ai_rb2_seeds_ext",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p12a_ai_n2_fund",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p12a_ai_n2_zscore_fund",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p12b_blind_b_a3",
+        "reason": "非 21 折开发窗（快照：8 折，样本外 2021-02-01 ~ 2022-11-30，数据右端 2022-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "8",
+          "oos_start": "2021-02-01",
+          "oos_end": "2022-11-30",
+          "data_end": "2022-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p12b_blind_b_a3_seeds",
+        "reason": "非 21 折开发窗（快照：8 折，样本外 2021-02-01 ~ 2022-11-30，数据右端 2022-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "8",
+          "oos_start": "2021-02-01",
+          "oos_end": "2022-11-30",
+          "data_end": "2022-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p19_p2",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "p9_ai_b1_ridge",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p9_ai_b2_lgbm",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p9_ai_b3_catboost",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p9_ai_n1_tcn30k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p9_ai_n2_tcn100k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "p9_ai_n3_tcn300k",
+        "reason": "非 21 折开发窗（快照：12 折，样本外 2023-12-01 ~ 2026-11-30，数据右端 2026-11-30）；summary.json 未打开",
+        "snapshot": {
+          "n_folds": "12",
+          "oos_start": "2023-12-01",
+          "oos_end": "2026-11-30",
+          "data_end": "2026-11-30",
+          "sealed_from": ""
+        }
+      },
+      {
+        "run_id": "phase10_ai_r15",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase11_dual_audit",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase13a2_precision_upgrade",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase13a_ai_upgrade",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase14_g2_diag",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase14_g2_eval",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase15b_mlp_5m",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase16_cost_aware",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase17_eng_fix",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase18",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase19_reward",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase20_c2_turnover",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase9_ai_round1",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase9_sample_inventory",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      }
+    ]
+  },
+  "strategies": [
+    {
+      "code": "G2-0-new",
+      "run_id": "p18_or_g2_0",
+      "phase": "阶段十八",
+      "model_kind": "lgbm",
+      "unit": "g1",
+      "n_obs": 1918,
+      "sr": 0.05217825345067069,
+      "sr_annual": 0.9968641324695587,
+      "skew": -0.12106064342565576,
+      "kurt": 10.517652016687533,
+      "psr": 0.9883984274309939,
+      "dsr_neff": 0.9504923907521501,
+      "dsr_nraw": 0.5587307265187369,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 2,
+      "units_passed": [
+        "g1",
+        "g2"
+      ],
+      "dsr_neff_min": 0.9289369232122624,
+      "dsr_neff_max": 0.9839376593619887,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05217825345067069,
+          "sr_annual": 0.9968641324695587,
+          "skew": -0.12106064342565576,
+          "kurt": 10.517652016687533,
+          "psr": 0.9883984274309939,
+          "dsr_neff": 0.9504923907521501,
+          "dsr_nraw": 0.5587307265187369,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.06363933423878516,
+          "sr_annual": 1.2158277734777536,
+          "skew": -0.16214115720328265,
+          "kurt": 8.510491891046804,
+          "psr": 0.9971250896259096,
+          "dsr_neff": 0.9839376593619887,
+          "dsr_nraw": 0.7404550220016995,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.04838277262000136,
+          "sr_annual": 0.9243515730151298,
+          "skew": -0.6305696018271012,
+          "kurt": 10.096029425509759,
+          "psr": 0.9813016996101876,
+          "dsr_neff": 0.9289369232122624,
+          "dsr_nraw": 0.49314634725943735,
+          "passed": false
+        }
+      }
+    },
+    {
+      "code": "C0-seq",
+      "run_id": "p16_c0_seq",
+      "phase": "阶段十六",
+      "model_kind": "mlp_multitask",
+      "unit": "g1",
+      "n_obs": 1918,
+      "sr": 0.059492970068324644,
+      "sr_annual": 1.13661159722922,
+      "skew": 1.5106203897772386,
+      "kurt": 31.887026706572602,
+      "psr": 0.9964305967564215,
+      "dsr_neff": 0.9795935030446782,
+      "dsr_nraw": 0.6859308178438777,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9560728199171014,
+      "dsr_neff_max": 0.9899858582995864,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.059492970068324644,
+          "sr_annual": 1.13661159722922,
+          "skew": 1.5106203897772386,
+          "kurt": 31.887026706572602,
+          "psr": 0.9964305967564215,
+          "dsr_neff": 0.9795935030446782,
+          "dsr_nraw": 0.6859308178438777,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.06705159637205196,
+          "sr_annual": 1.281018949998324,
+          "skew": 0.39194607230357914,
+          "kurt": 13.366235632759418,
+          "psr": 0.9984320990372546,
+          "dsr_neff": 0.9899858582995864,
+          "dsr_nraw": 0.7895614160685889,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.05281855825860247,
+          "sr_annual": 1.0090971386486263,
+          "skew": 0.6723546714050458,
+          "kurt": 20.79790552694984,
+          "psr": 0.990308905954429,
+          "dsr_neff": 0.9560728199171014,
+          "dsr_nraw": 0.5709050054037307,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "C1-fix",
+      "run_id": "p19_a1_c1_fix",
+      "phase": "阶段十九",
+      "model_kind": "mlp_multitask",
+      "unit": "g1",
+      "n_obs": 1918,
+      "sr": 0.05212915119039829,
+      "sr_annual": 0.9959260351042452,
+      "skew": 1.3686800685389762,
+      "kurt": 29.801401230382236,
+      "psr": 0.9904581396669656,
+      "dsr_neff": 0.9556866333136409,
+      "dsr_nraw": 0.5598119433440635,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 2,
+      "units_passed": [
+        "g1",
+        "g2"
+      ],
+      "dsr_neff_min": 0.897636103376097,
+      "dsr_neff_max": 0.9717725505496709,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05212915119039829,
+          "sr_annual": 0.9959260351042452,
+          "skew": 1.3686800685389762,
+          "kurt": 29.801401230382236,
+          "psr": 0.9904581396669656,
+          "dsr_neff": 0.9556866333136409,
+          "dsr_nraw": 0.5598119433440635,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.057852619383884266,
+          "sr_annual": 1.1052727414061436,
+          "skew": 0.12778244394599622,
+          "kurt": 11.217654930254856,
+          "psr": 0.9943216888933504,
+          "dsr_neff": 0.9717725505496709,
+          "dsr_nraw": 0.6542825574602593,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.04309041442187685,
+          "sr_annual": 0.8232412116098894,
+          "skew": 0.45130548472939735,
+          "kurt": 22.802091898810268,
+          "psr": 0.9709876739026351,
+          "dsr_neff": 0.897636103376097,
+          "dsr_nraw": 0.4011490416879009,
+          "passed": false
+        }
+      }
+    },
+    {
+      "code": "C2-fix",
+      "run_id": "p19_a3_c2_fix",
+      "phase": "阶段十九",
+      "model_kind": "mlp_multitask",
+      "unit": "g2",
+      "n_obs": 1918,
+      "sr": 0.059158811224411766,
+      "sr_annual": 1.1302275014802283,
+      "skew": 0.6835365275368147,
+      "kurt": 12.457747766082521,
+      "psr": 0.9957369290977214,
+      "dsr_neff": 0.9770543745632776,
+      "dsr_nraw": 0.6777434890420811,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 2,
+      "units_passed": [
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9439069745092384,
+      "dsr_neff_max": 0.997090729247992,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.050585092472862546,
+          "sr_annual": 0.9664268347258058,
+          "skew": 0.02634948623389185,
+          "kurt": 6.960858023278284,
+          "psr": 0.986518523592278,
+          "dsr_neff": 0.9439069745092384,
+          "dsr_nraw": 0.531420924574573,
+          "passed": false
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.059158811224411766,
+          "sr_annual": 1.1302275014802283,
+          "skew": 0.6835365275368147,
+          "kurt": 12.457747766082521,
+          "psr": 0.9957369290977214,
+          "dsr_neff": 0.9770543745632776,
+          "dsr_nraw": 0.6777434890420811,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.0759569561145895,
+          "sr_annual": 1.451155608989157,
+          "skew": 0.7163680438143143,
+          "kurt": 10.58224202632681,
+          "psr": 0.9996572210443,
+          "dsr_neff": 0.997090729247992,
+          "dsr_nraw": 0.8877635030749186,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "B3",
+      "run_id": "p19_b3_both",
+      "phase": "阶段十九",
+      "model_kind": "mlp_multitask",
+      "unit": "g3",
+      "n_obs": 1918,
+      "sr": 0.07438047712729828,
+      "sr_annual": 1.421037020226728,
+      "skew": 0.7576458817736779,
+      "kurt": 13.271026199762979,
+      "psr": 0.999554288950806,
+      "dsr_neff": 0.9963808114475001,
+      "dsr_nraw": 0.8735906632630757,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9765695428690411,
+      "dsr_neff_max": 0.996428070306278,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.07525630750378795,
+          "sr_annual": 1.4377697360750128,
+          "skew": 0.3351607388397049,
+          "kurt": 8.634583918346742,
+          "psr": 0.9995482891624612,
+          "dsr_neff": 0.996428070306278,
+          "dsr_nraw": 0.8785115603164716,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.059585858361107004,
+          "sr_annual": 1.138386225571056,
+          "skew": 0.1630383218562706,
+          "kurt": 8.481626985508369,
+          "psr": 0.9955111212482426,
+          "dsr_neff": 0.9765695428690411,
+          "dsr_nraw": 0.6821623899663307,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.07438047712729828,
+          "sr_annual": 1.421037020226728,
+          "skew": 0.7576458817736779,
+          "kurt": 13.271026199762979,
+          "psr": 0.999554288950806,
+          "dsr_neff": 0.9963808114475001,
+          "dsr_nraw": 0.8735906632630757,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "E2",
+      "run_id": "p20_e2_db08",
+      "phase": "阶段二十",
+      "model_kind": "mlp_multitask",
+      "unit": "g1",
+      "n_obs": 1918,
+      "sr": 0.05699324692208435,
+      "sr_annual": 1.0888544535765154,
+      "skew": -0.1449392706117209,
+      "kurt": 8.606701883360458,
+      "psr": 0.993385537745757,
+      "dsr_neff": 0.9683886728754649,
+      "dsr_nraw": 0.6394332194027686,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9595059194473946,
+      "dsr_neff_max": 0.9782543530272108,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05699324692208435,
+          "sr_annual": 1.0888544535765154,
+          "skew": -0.1449392706117209,
+          "kurt": 8.606701883360458,
+          "psr": 0.993385537745757,
+          "dsr_neff": 0.9683886728754649,
+          "dsr_nraw": 0.6394332194027686,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.06048074507398878,
+          "sr_annual": 1.1554830122149173,
+          "skew": 0.025195680790918096,
+          "kurt": 7.783607920376245,
+          "psr": 0.9958777335751559,
+          "dsr_neff": 0.9782543530272108,
+          "dsr_nraw": 0.6953288512246887,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.05467922821176471,
+          "sr_annual": 1.0446451881904686,
+          "skew": -0.4207310194003681,
+          "kurt": 8.34481915762871,
+          "psr": 0.9908786245717183,
+          "dsr_neff": 0.9595059194473946,
+          "dsr_nraw": 0.6004816007112271,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "T2",
+      "run_id": "p20_t2_c2_f06",
+      "phase": "阶段二十",
+      "model_kind": "mlp_multitask",
+      "unit": "g2",
+      "n_obs": 1918,
+      "sr": 0.07386215684953362,
+      "sr_annual": 1.4111345252242125,
+      "skew": 0.031165360969318448,
+      "kurt": 6.517981821213839,
+      "psr": 0.9993713101784847,
+      "dsr_neff": 0.9953763747794371,
+      "dsr_nraw": 0.8632932726962184,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9856538638359966,
+      "dsr_neff_max": 0.9997325569718756,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.06393864263725488,
+          "sr_annual": 1.221546052401433,
+          "skew": 0.4073161409984583,
+          "kurt": 15.234132670516404,
+          "psr": 0.9975663838100854,
+          "dsr_neff": 0.9856538638359966,
+          "dsr_nraw": 0.747758673649514,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.07386215684953362,
+          "sr_annual": 1.4111345252242125,
+          "skew": 0.031165360969318448,
+          "kurt": 6.517981821213839,
+          "psr": 0.9993713101784847,
+          "dsr_neff": 0.9953763747794371,
+          "dsr_nraw": 0.8632932726962184,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.09306535226069318,
+          "sr_annual": 1.7780110584199191,
+          "skew": 0.306487316760207,
+          "kurt": 10.897927511842244,
+          "psr": 0.9999783621898755,
+          "dsr_neff": 0.9997325569718756,
+          "dsr_nraw": 0.97415991659597,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "T2-db06",
+      "run_id": "p20_t2_db06",
+      "phase": "阶段二十",
+      "model_kind": "mlp_multitask",
+      "unit": "g2",
+      "n_obs": 1918,
+      "sr": 0.06405529887759986,
+      "sr_annual": 1.223774766743867,
+      "skew": 0.13506571355009547,
+      "kurt": 9.918442590382814,
+      "psr": 0.9974753590651171,
+      "dsr_neff": 0.9853581001444414,
+      "dsr_nraw": 0.7481079116044835,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9505570670528329,
+      "dsr_neff_max": 0.9951037102574563,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05215280934092807,
+          "sr_annual": 0.9963780234354759,
+          "skew": -0.07862978174959372,
+          "kurt": 10.647748928851025,
+          "psr": 0.9884374079976908,
+          "dsr_neff": 0.9505570670528329,
+          "dsr_nraw": 0.5583549317361072,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.06405529887759986,
+          "sr_annual": 1.223774766743867,
+          "skew": 0.13506571355009547,
+          "kurt": 9.918442590382814,
+          "psr": 0.9974753590651171,
+          "dsr_neff": 0.9853581001444414,
+          "dsr_nraw": 0.7481079116044835,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.07322082614365753,
+          "sr_annual": 1.3988819192924393,
+          "skew": 0.25497900096875564,
+          "kurt": 14.014883022584725,
+          "psr": 0.9993313084013307,
+          "dsr_neff": 0.9951037102574563,
+          "dsr_nraw": 0.8578409012426054,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "T3",
+      "run_id": "p20_t3_c2_f10",
+      "phase": "阶段二十",
+      "model_kind": "mlp_multitask",
+      "unit": "g3",
+      "n_obs": 1918,
+      "sr": 0.05961721177393993,
+      "sr_annual": 1.1389852316821594,
+      "skew": 0.8704963517927161,
+      "kurt": 22.871351047441244,
+      "psr": 0.9960190577045059,
+      "dsr_neff": 0.9782517502848342,
+      "dsr_nraw": 0.6852003967169137,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9543131314905486,
+      "dsr_neff_max": 0.9921804934285359,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05234312443873359,
+          "sr_annual": 1.0000139882737609,
+          "skew": 0.6820887046708831,
+          "kurt": 17.352985867634175,
+          "psr": 0.9898395924394412,
+          "dsr_neff": 0.9543131314905486,
+          "dsr_nraw": 0.5627159248587523,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.06884410028850856,
+          "sr_annual": 1.3152646892374902,
+          "skew": 0.570942259756007,
+          "kurt": 15.16479594955396,
+          "psr": 0.998851091076385,
+          "dsr_neff": 0.9921804934285359,
+          "dsr_nraw": 0.8128496117838662,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.05961721177393993,
+          "sr_annual": 1.1389852316821594,
+          "skew": 0.8704963517927161,
+          "kurt": 22.871351047441244,
+          "psr": 0.9960190577045059,
+          "dsr_neff": 0.9782517502848342,
+          "dsr_nraw": 0.6852003967169137,
+          "passed": true
+        }
+      }
+    },
+    {
+      "code": "T1-db06",
+      "run_id": "p20_t1_db06",
+      "phase": "阶段二十",
+      "model_kind": "mlp_multitask",
+      "unit": "g3",
+      "n_obs": 1918,
+      "sr": 0.055824518604014876,
+      "sr_annual": 1.0665259304114696,
+      "skew": -0.12764862198794408,
+      "kurt": 6.996575824566485,
+      "psr": 0.9924485954162292,
+      "dsr_neff": 0.9647878768105135,
+      "dsr_nraw": 0.6204023545155749,
+      "passed": true,
+      "n_units": 3,
+      "n_passed": 3,
+      "units_passed": [
+        "g1",
+        "g2",
+        "g3"
+      ],
+      "dsr_neff_min": 0.9503504141100835,
+      "dsr_neff_max": 0.9760686389417728,
+      "groups": {
+        "g1": {
+          "n_obs": 1918,
+          "sr": 0.05193930108039924,
+          "sr_annual": 0.9922989538455294,
+          "skew": 0.09098024784447349,
+          "kurt": 10.60524201145262,
+          "psr": 0.9884596837485903,
+          "dsr_neff": 0.9503504141100835,
+          "dsr_nraw": 0.554923655026536,
+          "passed": true
+        },
+        "g2": {
+          "n_obs": 1918,
+          "sr": 0.059456805718120655,
+          "sr_annual": 1.135920678288698,
+          "skew": 0.15244120471922348,
+          "kurt": 11.555639547719451,
+          "psr": 0.9953778582328288,
+          "dsr_neff": 0.9760686389417728,
+          "dsr_nraw": 0.6798620651089197,
+          "passed": true
+        },
+        "g3": {
+          "n_obs": 1918,
+          "sr": 0.055824518604014876,
+          "sr_annual": 1.0665259304114696,
+          "skew": -0.12764862198794408,
+          "kurt": 6.996575824566485,
+          "psr": 0.9924485954162292,
+          "dsr_neff": 0.9647878768105135,
+          "dsr_nraw": 0.6204023545155749,
+          "passed": true
+        }
+      }
+    }
+  ],
+  "n_strategies": 10,
+  "n_passed": 10,
+  "n_passed_nraw": 0,
+  "n_all_groups_passed": 7
+}
