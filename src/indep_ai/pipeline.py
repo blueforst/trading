@@ -280,6 +280,14 @@ class AiParams:
     train_schedule: ts.TrainSchedule | None = None  # 阶段十八 P1：训练安排的三个开关（None = 全关 = 阶段十七及以前的原路径）
     short_slope_fixed: bool = False  # 阶段十九 P0：持空代理梯度符号修正（model.params.short_slope_fixed；缺省 false = 阶段十六原行为，只配 cost_aware）
     cs_loss: csl.CsLossParams | None = None  # 阶段十九 P1-B：横截面损失开关（model.params.cs_loss；None = 关闭 = 阶段十六原路径）
+    trade_phases: ca.TradePhases | None = None  # 阶段二十二 P1：训练交易项的相位与并行选轮开关（model.params.trade_phases / select_by_trade；None = 关闭 = 单时点原路径）
+
+    @property
+    def parallel_selection(self) -> bool:
+        """训练函数会返回并行选轮对照的测试预测（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade）。"""
+        return getattr(self, "cs_loss", None) is not None or (
+            getattr(self, "trade_phases", None) is not None and self.trade_phases.select_by_trade
+        )
 
     @property
     def phase15(self) -> bool:
@@ -425,6 +433,8 @@ class AiParams:
                             + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "）")
         if getattr(self, "cs_loss", None) is not None:  # 阶段十九 P1-B 横截面损失（默认关闭：关闭时这一行不存在）
             switches.append(self.cs_loss_text())
+        if self.trade_phases_text():  # 阶段二十二 P1 六时点交易项 / 并行选轮（默认关闭：关闭时这一行不存在）
+            switches.append(self.trade_phases_text())
         if self.window.label_mode == LABEL_RANK_GAUSS:
             label = "标签 cs_rank_gauss（单时间戳横截面排序高斯化，折内缩放）；"
         else:
@@ -478,6 +488,19 @@ class AiParams:
             parts.append(f"截面 Pearson IC 损失 λ_ic = {cs.lambda_ic:g}（有效截面 ≥ {csl.IC_MIN_MEMBERS} 成员）")
         return "横截面损失（" + "，".join(parts) + "）"
 
+    def trade_phases_text(self) -> str:
+        """阶段二十二 P1 训练交易项的相位开关与并行选轮的文字描述（关闭时返回空串）。"""
+        tp = getattr(self, "trade_phases", None)
+        if tp is None or not tp.enabled:
+            return ""
+        parts = []
+        if tp.hours != (0,):
+            label = "六时点等权" if len(tp.hours) == 6 else f"{len(tp.hours)} 时点等权"
+            parts.append(f"训练交易项{label}（UTC {' / '.join(f'{hour:02d}' for hour in tp.hours)}，各相位独立的日频训练账本）")
+        if tp.select_by_trade:
+            parts.append("并行选轮检查点（验证主任务 Huber + 同尺度交易项实际回放最小的已访问轮次，平局取最早）")
+        return "；".join(parts)
+
     def model_detail(self) -> str:
         name = self.model_kind
         if name == TCN:
@@ -497,6 +520,7 @@ class AiParams:
                 )
                 + f"≤{p.max_epochs} 轮早停耐心 {p.patience}，SmoothL1 beta={p.smooth_l1_beta:g}" + (f"，辅助头权重 {p.aux_weight:g}" if name == mlp.MLP_MULTITASK else "")
                 + (f"；{self.cs_loss_text()}" if getattr(self, "cs_loss", None) is not None else "")
+                + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
             )
         if name == TCN_DUAL:  # 阶段十五-B 第二批
             p: dual.DualParams = self.model_params
@@ -683,6 +707,18 @@ def _cost_aware(value: Any) -> ca.CostAwareParams:
     return ca.CostAwareParams(**value)
 
 
+TRADE_SELECTION_RULE = (
+    "并行选轮检查点：在同一条训练轨迹已访问的轮次里取「验证主任务 Huber + 同尺度交易项实际回放」最小的轮次（平局取最早）；"
+    "验证窗从空仓起、只用已有的验证窗、eval 模式、不带梯度；主检查点仍按验证主任务 Huber 早停，两种方式不按测试结果拼接，只描述"
+)
+
+
+def _trade_phases_declared(params: AiParams) -> dict[str, Any]:
+    """阶段二十二 P1：训练交易项的相位与并行选轮开关只在声明时进入 model 段（指纹 / 快照 / 复用核对）；关闭时没有这个键。"""
+    tp = getattr(params, "trade_phases", None)
+    return {} if tp is None or not tp.enabled else {"trade_phases": tp.declared()}
+
+
 def _cs_loss(value: Any) -> csl.CsLossParams | None:
     """``model.params.cs_loss``（阶段十九 P1-B）：键只能是 :class:`src.indep_ai.cs_loss.CsLossParams` 的字段；缺省 / null / 全关即 None。"""
     if value is None:
@@ -723,6 +759,11 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         model = {**model, "params": {key: value for key, value in model["params"].items() if key != "cs_loss"}}
     if short_slope_fixed and cost_aware is None:
         raise ValueError("model.params.short_slope_fixed 只配 model.params.cost_aware 存在的训练（阶段十六的交易成本感知训练）")
+    trade_phases = ca.parse_trade_phases(raw_params)  # 阶段二十二 P1：两个键都没有时 None（单时点原路径）
+    if trade_phases is not None:
+        model = {**model, "params": {key: value for key, value in model["params"].items() if key not in ("trade_phases", "select_by_trade")}}
+        if trade_phases.enabled and (cost_aware is None or not cost_aware.enabled):
+            raise ValueError("model.params.trade_phases / select_by_trade 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0）")
     trading = _section(cfg, "trading", set(bt.TradingRules.__dataclass_fields__))
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
     diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS, *PHASE15_DIAGNOSTIC_KEYS})
@@ -804,6 +845,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
         training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
         grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule, short_slope_fixed=short_slope_fixed, cs_loss=cs_loss,
+        trade_phases=trade_phases,
     )
 
 
@@ -1058,6 +1100,7 @@ def fit_fold(
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
         result = ca.fit_predict_cost_aware(
             world, params, fold, seed, curves=getattr(params, "training_curves", False), cs_loss=getattr(params, "cs_loss", None),
+            trade_phases=getattr(params, "trade_phases", None),
         )
     elif params.model_kind in MLP_KINDS:
         aux_targets = None
@@ -1116,10 +1159,10 @@ def fit_fold(
         row["n_params"], row["n_features"] = int(info["n_params"]), int(info["n_features"])
     if cost_aware is not None:  # 阶段十六：交易成本感知训练的逐折登记（只描述）
         row["cost_aware"] = info["cost_aware"]
-    if "cs_loss" in info:  # 阶段十九 P1-B：横截面损失的逐折登记（只描述）；并行选轮对照的测试预测另传（不进 row）
+    if "cs_loss" in info:  # 阶段十九 P1-B：横截面损失的逐折登记（只描述）
         row["cs_loss"] = info["cs_loss"]
-        if getattr(result, "pred_test_alt", None) is not None:
-            row["_cs_loss_alt_pred"] = result.pred_test_alt
+    if getattr(result, "pred_test_alt", None) is not None:  # 并行选轮对照的测试预测另传（不进 row 登记）：阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade
+        row["_cs_loss_alt_pred"] = result.pred_test_alt
     if schedule is not None:  # 阶段十八 P1：训练安排的逐折登记（只描述）——每轮更新步数（时间块路径 = 块数；小批量路径 = ⌈样本数 / 批大小⌉）与 H 标签的覆盖
         row["train_schedule"] = {
             "sample_order": schedule.sample_order, "label_horizon_hours": schedule.label_horizon_hours, "shuffle_chunks": schedule.shuffle_chunks,
@@ -1271,7 +1314,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         "rules": rules, "seeds": list(params.seeds), "model_kind": params.model_kind,
         "model_params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
                          **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
-                         **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {})},
+                         **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
+                         **_trade_phases_declared(params)},
         "run_name": params.run_name, "flags": list(flags),
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
         "cost_aware": None if params.cost_aware is None else {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)},
@@ -1372,17 +1416,17 @@ def seed_predictions(
         alt_pred = None
         if hit is not None:
             rows, pred, row, model = *hit, None
-            if cache is not None and getattr(params, "cs_loss", None) is not None:
+            if cache is not None and params.parallel_selection:
                 alt_pred = cache.load_alt(seed, k)
         else:
             rows, pred, row, model = fit_fold(
                 world, params, k, seed, telemetry=telemetry, importance=importance, aux_labels=aux_labels
             )
-            alt_pred = row.pop("_cs_loss_alt_pred", None)  # 阶段十九 P1-B：并行选轮对照的测试预测（不进 row 登记）
+            alt_pred = row.pop("_cs_loss_alt_pred", None)  # 并行选轮对照的测试预测（不进 row 登记）
             if cache is not None:
                 cache.store(seed, k, rows, pred, row, pred_alt=alt_pred)
-        if getattr(params, "cs_loss", None) is not None and alt_pred is None:
-            raise RuntimeError(f"cs_loss 开启但折 {k} 没有并行选轮对照预测（旧折缓存或训练函数未返回）")
+        if params.parallel_selection and alt_pred is None:
+            raise RuntimeError(f"并行选轮开启但折 {k} 没有对照预测（旧折缓存或训练函数未返回）")
         rows_all.append(rows)
         pred_all.append(pred)
         alt_all.append(alt_pred)
@@ -1399,7 +1443,7 @@ def seed_predictions(
     rows, pred, fold_ids = np.concatenate(rows_all), np.concatenate(pred_all), np.concatenate(fold_ids)
     pred_alt = None if not alt_all or all(item is None for item in alt_all) else np.concatenate(alt_all)
     out = {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": None}
-    if pred_alt is not None:  # 阶段十九 P1-B：横截面损失开启时才带并行选轮对照预测
+    if pred_alt is not None:  # 并行选轮开启（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade）时才带对照预测
         out["pred_alt"] = pred_alt
     return out
 
@@ -1838,10 +1882,12 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     info: dict[str, Any] = {
         "kind": params.model_kind, "label": params.model_label, "epoch_label": EPOCH_LABELS[params.model_kind],
         "detail": params.model_detail(), "params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
-                                                    **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {})},
+                                                    **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
+                                                    **_trade_phases_declared(params)},
         "n_features": len(TABLE_FEATURES) + len(params.n_extended),
         **({} if params.cost_aware is None else {"cost_aware": {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)}}),  # 阶段十六：关闭时没有这个键
         **({} if getattr(params, "cs_loss", None) is None else {"cs_loss": dataclasses.asdict(params.cs_loss)}),  # 阶段十九 P1-B：关闭时没有这个键
+        **_trade_phases_declared(params),  # 阶段二十二 P1：关闭时没有这个键
         "n_params": None, "device": None, "torch_version": None, "cuda_version": None, "device_name": None,
     }
     if params.model_kind == TCN or params.model_kind in PARAM_KINDS:
@@ -2130,18 +2176,22 @@ def build_summary(
                 key: int(sum(item.get(key, 0) for item in skipped)) for key in ("fit", "fit_total")
             } if any(skipped) else None,
         }
-    if any(runs[str(unit)].get("cs_loss_alt") is not None for unit in units):  # 阶段十九 P1-B：并行选轮对照的完整重放（只描述）
-        summary["cs_loss"] = {
-            "rule": csl.RULE_TEXT, "params": None if getattr(params, "cs_loss", None) is None else dataclasses.asdict(params.cs_loss),
-            "alt": {
-                str(unit): {
-                    "levels": runs[str(unit)]["cs_loss_alt"]["levels"],
-                    "phases": runs[str(unit)]["cs_loss_alt"]["phases"],
-                    "diagnostics": runs[str(unit)]["cs_loss_alt"]["diagnostics"],
-                }
-                for unit in units
-            },
+    if any(runs[str(unit)].get("cs_loss_alt") is not None for unit in units):  # 并行选轮对照的完整重放（只描述）：阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade
+        alt_blocks = {
+            str(unit): {
+                "levels": runs[str(unit)]["cs_loss_alt"]["levels"],
+                "phases": runs[str(unit)]["cs_loss_alt"]["phases"],
+                "diagnostics": runs[str(unit)]["cs_loss_alt"]["diagnostics"],
+            }
+            for unit in units
         }
+        if getattr(params, "cs_loss", None) is not None:
+            summary["cs_loss"] = {
+                "rule": csl.RULE_TEXT, "params": None if getattr(params, "cs_loss", None) is None else dataclasses.asdict(params.cs_loss),
+                "alt": alt_blocks,
+            }
+        else:  # 阶段二十二 P1：按交易项并行选轮的对照（汇总键另起，阶段十九的登记逐字节不变）
+            summary["trade_selection"] = {"rule": TRADE_SELECTION_RULE, "params": params.trade_phases.declared(), "alt": alt_blocks}
     if read_only:
         summary["read_only_diagnostics"] = True
     if reused is not None:
@@ -2269,7 +2319,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
                                                                  **dataclasses.asdict(params.cost_aware),
                                                                  **ts.declared_cost_aware(getattr(params, "train_schedule", None)),
                                                              }}),
-                                                             **({} if getattr(params, "cs_loss", None) is None else {"cs_loss": dataclasses.asdict(params.cs_loss)})},
+                                                             **({} if getattr(params, "cs_loss", None) is None else {"cs_loss": dataclasses.asdict(params.cs_loss)}),
+                                                             **_trade_phases_declared(params)},
         "trading": trading, "cost": dataclasses.asdict(params.cost),
         "diagnostics": diagnostics,
     }
@@ -2379,7 +2430,8 @@ def _reuse_signature(params: AiParams) -> dict[str, Any]:
         "universe": universe, "folds": dataclasses.asdict(params.folds), "window": dataclasses.asdict(params.window),
         "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params), **ts.declared(getattr(params, "train_schedule", None)),
                   **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
-                  **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {})},
+                  **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
+                  **_trade_phases_declared(params)},
         "seeds": list(params.seeds),
     }
 
@@ -2524,7 +2576,7 @@ def verify_reuse_manifest(params: AiParams, root: Path) -> dict[str, Any]:
 
 
 def load_reused_groups(
-    world: World, params: AiParams, source: Path, *, smoke: bool
+    world: World, params: AiParams, source: Path, *, smoke: bool, alt: bool = False
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """第二道闸（阶段十四-G2，组级预测复用）：一次运行的样本外预测已经按集成组落盘（``predictions_g1.parquet`` …），
     复用时直接取各组的**原始等权平均预测**，跳过逐种子训练与 ``ensemble_predictions`` 聚合。
@@ -2534,6 +2586,8 @@ def load_reused_groups(
     完整——行数等于当前样本外币种窗口数，决策时点、合约顺序、折号、真实标签与当前样本表逐一相同，预测与波动全部有限；源汇总里
     每组带完整的集成员折训练诊断。任何一项不符立即报错拒绝。返回 ``({组代号: {rows, pred, fold_ids, training, member_folds, source}},
     登记信息)``，结构与 :func:`seed_predictions` + :func:`ensemble_predictions` 的产物同构。
+
+    ``alt`` 为真（阶段二十二 P1 的 ``--reuse-alt``）时读并行选轮检查点的 ``predictions_alt_<组>.parquet``（其余校验相同），登记信息另带 ``alt``。
     """
     path = source / "summary.json"
     if not path.exists():
@@ -2562,8 +2616,9 @@ def load_reused_groups(
         {"timestamp": pl.Series(stamps, dtype=pl.Datetime("ms", "UTC")), "symbol": names, "fold": fold_ids, "_order": np.arange(rows.size, dtype=np.int64)}
     )
     out: dict[str, dict[str, Any]] = {}
+    prefix = "predictions_alt_" if alt else "predictions_"
     for rep in params.repetitions:
-        path = source / f"predictions_{rep}.parquet"
+        path = source / f"{prefix}{rep}.parquet"
         if not path.exists():
             raise ValueError(f"--reuse-preds 拒绝：{source.as_posix()} 里缺少 {path.name}")
         try:
@@ -2612,6 +2667,9 @@ def load_reused_groups(
         "n_predictions_per_seed": int(rows.size), "n_predictions_per_group": int(rows.size),
         "config_sections": list(REUSE_SECTIONS), "granularity": "ensemble_group",
     }
+    if alt:
+        info["alt"] = True
+        info["dir"] = reuse_source_text(source) + "（predictions_alt_<组>.parquet，并行选轮检查点）"
     return out, info
 
 
@@ -2744,7 +2802,7 @@ def parallel_seeds(
 def run_indep_ai(
     cfg: dict[str, Any], *, smoke: bool = False, save: bool = True, run_id: str | None = None, console: Console | None = None,
     write_report: bool = True, reuse_preds: str | Path | Sequence[str | Path] | None = None, read_only: bool = False,
-    flat_windows: Sequence[tuple[datetime, datetime]] = (), workers: int = 1,
+    flat_windows: Sequence[tuple[datetime, datetime]] = (), workers: int = 1, reuse_alt: bool = False,
 ) -> dict[str, Any]:
     """跑一场 AI 模型实验（固定种子各 12 折；配置了 ``run.ensemble_groups`` 时另按组做原始预测等权集成，每个集成组一条账本）。
     冒烟只写 ``outputs/``；正式运行另把汇总写进 ``reports/indep_ai/<run_id>/``。
@@ -2753,6 +2811,8 @@ def run_indep_ai(
     预测文件完整），通过后复用那里的样本外预测、跳过训练；多个源目录的种子取并集后必须恰好覆盖 ``run.seeds``。任何一项不符
     立即报错拒绝。``read_only`` 为真时另算只读诊断（持仓段按历史资金费负担分桶的归因、TCN 逐折训练损失），不改任何交易；
     ``flat_windows`` 给出时另做窗口内强制空仓的完整重放（只读附录，汇总里单列，正式账本与计分不变）。
+    ``reuse_alt``（阶段二十二 P1 的 ``--reuse-alt``，命令行开关、不新增 YAML 键）为真时组级复用改读源目录的并行选轮检查点
+    ``predictions_alt_<组>.parquet``（只支持单源组级复用；其余校验相同），汇总登记 ``reused_alt``。
 
     ``workers > 1``（阶段二十一 P0，命令行 ``--workers``）且有训练时（``--reuse-preds`` 复用预测、或只有 1 个种子时不生效）：把 ``run.seeds``
     按原顺序切成连续的若干段交给子进程并行（:func:`parallel_seeds`，口径见 docs/PHASE21_REGISTER.md 第 4 节），每段在子进程里只读重建
@@ -2798,9 +2858,12 @@ def run_indep_ai(
         if formal.ensemble_groups is not None and len(sources) == 1:
             source = sources[0]
             source_ensemble = json.loads((source / "summary.json").read_text(encoding="utf-8")).get("ensemble")
-            if source_ensemble and all((source / f"predictions_{rep}.parquet").exists() for rep in formal.repetitions):
+            prefix = "predictions_alt_" if reuse_alt else "predictions_"
+            if reuse_alt and not (source_ensemble and all((source / f"{prefix}{rep}.parquet").exists() for rep in formal.repetitions)):
+                raise ValueError(f"--reuse-alt 拒绝：{source.as_posix()} 里没有完整的 {prefix}<组>.parquet（源运行必须开了并行选轮并落盘组级预测）")
+            if source_ensemble and all((source / f"{prefix}{rep}.parquet").exists() for rep in formal.repetitions):
                 # 阶段十四-G2：组级预测复用（源运行只落盘了每组的等权平均预测，没有逐种子文件）——六段配置已逐键一致
-                reused_groups, provenance = load_reused_groups(world, params, source, smoke=smoke)
+                reused_groups, provenance = load_reused_groups(world, params, source, smoke=smoke, alt=reuse_alt)
             else:
                 reused, provenance = load_reused_members(
                     world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=False))], smoke=smoke
@@ -2914,6 +2977,8 @@ def run_indep_ai(
             con.print(f"      集成组 {rep}：种子 {list(group)} 的原始预测等权平均（{ensemble['rows'].size:,} 行，主键逐条一致）→ 一条账本")
     con.print("[3/4] 汇总（中位重复单元 + 区间）...")
     summary = build_summary(params, world, inventory, runs, smoke=smoke, reused=provenance, read_only=read_only)
+    if reuse_alt:
+        summary["reused_alt"] = True
     if is_phase13(params):  # 阶段十三-A 的运行（含开关全关的对照组 P13_BASE）在抬头标阶段十三-A；十三-A2 的手术另标
         summary["stage"] = STAGE_P13A2 if is_phase13a2(params) else STAGE_P13
     elif summary.get("stage") != STAGE_P11 and (  # 阶段十一的运行（开关登记为关的对照臂 A0、只换种子 / 通道数的配对场）在报告抬头同样标阶段十一，不冒充阶段十的运行

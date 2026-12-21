@@ -11,8 +11,8 @@
   （:func:`surrogate_slope`：开仓 / 反手门槛与持仓维持门槛的 sigmoid 门、同向调仓死区的 sigmoid 门）在当前分数处线性化
   ``t(s) = t0 + c · (s − s0)``，所以当前分数处的可导账本与精确回放逐笔相同；退池、缺线强平等强制动作照常入账但截断决策梯度；
   每块结束后账户状态原样（不带梯度）交给下一块，每轮从同一初始状态起，验证 / 测试段从不接触训练末状态；
-* **损失**：``g = G/0.01``、``f = F/0.01``、``z = g − f``（块内逐日平均）；``C0-seq = Lpred``、``C1 = Lpred + λ_f·f``、
-  ``C2-gross = Lpred − λ_g·g``、``C2 = Lpred − λ_f·f − λ_g·(g − f)``——四场共用同一套切块、初始化、优化器与早停，只差两个系数；
+* **损失**：``g = G/0.01``、``f = F/0.01``（块内逐日平均）；``C0-seq = Lpred``、``C1 = Lpred + λ_f·f``、
+  ``C2-gross = Lpred − λ_g·g``、``C2 = Lpred + λ_f·f − λ_g·g``——四场共用同一套切块、初始化、优化器与早停，只差两个系数；
   ``λ_f = 0`` 的 ``C2`` 与 ``C2-gross`` 在同一批数据、同一随机数下损失与梯度逐位相同；
 * 一块一次优化器步：``loss = Lpred(块) + λ_f·f − λ_g·g``，梯度裁剪后 AdamW 一步；早停仍只看验证段主任务 Huber 损失（与 C0 相同）。
 
@@ -22,6 +22,15 @@
 同样可用——训练内每个时间块的精确回放用完整规则（含复核的压缩 / 撤销 / 必要减仓），账务恒等式照旧逐块断言；可导成交的数量锚定在复核后的
 **最终指令权重**上，线性斜率乘「最终指令权重 / 状态机原始目标权重」这个常系数（把复核的压缩系数一并包括进来）；被撤销的新腿、压到 0 的
 反手新腿、订单复核追加的 ``risk_reduce`` 必要减仓与其它强制动作只记账、不回传。``decision_stride_days > 1`` 与弱信号滤网仍只配纯监督路径。
+
+阶段二十二 P1（docs/PHASE22_REGISTER.md 第 5 节）：``model.params.trade_phases``（缺省 None = 上面的单时点路径）把训练交易项改成
+**六时点等权**——拟合段的 4H 决策样本按 UTC 小时分给各相位，每个相位维护自己的日频训练账本（自己的前序持仓、以该相位的决策小时为日界、
+``1/E`` 的 ``E`` 取该相位决策小时之前那一刻的权益；相位 0 与单时点路径逐位相同），时间块与块边界的切法不变，最后一块的右端取全部相位里
+最后一个主决策之后的第 23 小时；交易项 = ``Lpred + mean_h(λ_f·f_h − λ_g·g_h)``，一块仍只更新一次模型（梯度不放大六倍）。
+``model.params.select_by_trade``（只配 ``trade_phases``）在同一条训练轨迹上并行保留另一份检查点：在已访问的轮次里取
+「验证主任务 Huber + 同尺度六时点实际交易项」最小的轮次（平局取最早），验证段从空仓起、只用已有的验证窗、在 eval 模式下逐相位回放，
+不改训练的随机数、模型模式与梯度；主检查点（Huber 选轮）与并行检查点的测试预测都返回（:class:`_CsFoldFit`）。
+``trade_phases = [0]`` 的退化路径与单时点路径逐位相同。
 """
 
 from __future__ import annotations
@@ -31,7 +40,7 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
@@ -89,8 +98,50 @@ class CostAwareParams:
 
 
 @dataclass(frozen=True)
+class TradePhases:
+    """阶段二十二 P1：训练交易项的决策相位（``model.params.trade_phases``）与并行选轮开关（``model.params.select_by_trade``）。
+
+    ``hours`` 是互不相同的 UTC 小时（升序）；``(0,)`` 且不并行选轮 = 关闭（单时点路径，逐位不变）。"""
+
+    hours: tuple[int, ...] = (0,)
+    select_by_trade: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.hours:
+            raise ValueError("model.params.trade_phases 不能为空")
+        if tuple(sorted(set(self.hours))) != tuple(self.hours) or any(
+            isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour < 24 for hour in self.hours
+        ):
+            raise ValueError(f"model.params.trade_phases 必须是 0 ~ 23 互不相同的整数（升序），得到 {self.hours!r}")
+        if not isinstance(self.select_by_trade, bool):
+            raise ValueError(f"model.params.select_by_trade 只能是 true / false，得到 {self.select_by_trade!r}")
+
+    @property
+    def enabled(self) -> bool:
+        return self.hours != (0,) or self.select_by_trade
+
+    def declared(self) -> dict[str, Any]:
+        """进入 model 段（指纹 / 快照 / 复用核对）的声明；只在开关打开时出现。"""
+        return {"hours": [int(hour) for hour in self.hours], **({"select_by_trade": True} if self.select_by_trade else {})}
+
+
+def parse_trade_phases(raw_params: Mapping[str, Any]) -> TradePhases | None:
+    """``model.params.trade_phases`` / ``model.params.select_by_trade``：两个键都没有时返回 None（单时点路径）。
+
+    ``trade_phases`` 必须是列表；``select_by_trade`` 只在显式声明 ``trade_phases`` 时才有意义。"""
+    if "trade_phases" not in raw_params and "select_by_trade" not in raw_params:
+        return None
+    hours = raw_params.get("trade_phases")
+    if hours is None:
+        raise ValueError("model.params.select_by_trade 只配显式声明的 model.params.trade_phases")
+    if not isinstance(hours, (list, tuple)):
+        raise ValueError(f"model.params.trade_phases 必须是 UTC 小时的列表，得到 {hours!r}")
+    return TradePhases(tuple(hours), raw_params.get("select_by_trade", False))
+
+
+@dataclass(frozen=True)
 class _CsFoldFit(FoldFit):
-    """阶段十九 P1-B：带并行选轮对照测试预测的 FoldFit（只在 cs_loss 开启时返回；结构仍是 FrozenInstanceError 的冻结 dataclass）。"""
+    """带并行选轮对照测试预测的 FoldFit（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade；结构仍是 FrozenInstanceError 的冻结 dataclass）。"""
 
     pred_test_alt: np.ndarray | None = None
 
@@ -153,16 +204,21 @@ class Chunk:
     decisions: np.ndarray  # 其中 UTC 00 主决策的样本位置 [k]（升序）
     start: int
     end: int
+    phase_decisions: tuple[np.ndarray, ...] = ()  # 阶段二十二 P1：各相位（按传入顺序）主决策的样本位置；单时点时是 (decisions,)
 
 
 def build_chunks(
-    hour_idx: np.ndarray, panel_start_day: int, chunk_days: int
+    hour_idx: np.ndarray, panel_start_day: int, chunk_days: int, *, phases: Sequence[int] = (0,)
 ) -> list[Chunk]:
     """把拟合段样本（给出它们的小时下标）按决策日期切成时间块：桶 = (自 1970-01-01 的天数) // chunk_days。
     第一块从拟合段第一个样本的时点起，最后一块到最后一个主决策之后的第 23 小时止，中间按桶的首日 0 点切分，逐块首尾相接、
-    小时不重不漏；没有任何 UTC 00 主决策的桶并入前一块（只贡献监督样本）。"""
+    小时不重不漏；没有任何 UTC 00 主决策的桶并入前一块（只贡献监督样本）。
+
+    ``phases``（阶段二十二 P1）：主决策所在的 UTC 小时；最后一个主决策取全部相位里最晚的那个，各相位的决策样本另存
+    ``phase_decisions``。缺省 ``(0,)`` 与阶段十六逐位相同。"""
     if hour_idx.size == 0:
         return []
+    clock = hour_idx % 24
     day = panel_start_day + hour_idx // 24
     bucket = day // chunk_days
     order = np.argsort(hour_idx, kind="stable")
@@ -172,13 +228,14 @@ def build_chunks(
         24 * (int(bucket[part[0]]) * chunk_days - panel_start_day) for part in parts
     ]
     starts[0] = int(hour_idx[order[0]])
-    decision_hours = hour_idx[hour_idx % 24 == 0]
+    decision_hours = hour_idx[np.isin(clock, phases)]
     last_decision = (
         int(decision_hours.max()) if decision_hours.size else int(hour_idx.max())
     )
     out: list[Chunk] = []
     for number, part in enumerate(parts):
-        decisions = part[(hour_idx[part] % 24) == 0]
+        per_phase = tuple(np.sort(part[clock[part] == hour]) for hour in phases)
+        decisions = per_phase[0] if phases == (0,) else part[np.isin(clock[part], phases)]
         if decisions.size:
             end = (
                 starts[number + 1] - 1
@@ -191,6 +248,7 @@ def build_chunks(
                     decisions=np.sort(decisions),
                     start=starts[number],
                     end=end,
+                    phase_decisions=per_phase,
                 )
             )
         elif out:
@@ -199,6 +257,9 @@ def build_chunks(
                 decisions=out[-1].decisions,
                 start=out[-1].start,
                 end=out[-1].end,
+                phase_decisions=tuple(
+                    np.sort(np.concatenate([kept, extra])) for kept, extra in zip(out[-1].phase_decisions, per_phase, strict=True)
+                ),
             )
     return out
 
@@ -255,6 +316,8 @@ def chunk_cost(
     entry_unrealized: float,
     carried: Mapping[int, float],
     short_slope_fixed: bool = False,
+    phase: int = 0,
+    coverage_days: bool = False,
 ) -> ChunkCost:
     """一块的交易项（模块文档「交易项」与「反传」两段）。
 
@@ -262,7 +325,11 @@ def chunk_cost(
     ``keys`` 是 ``{(小时下标, 合约下标): 行号}``（这一块主决策样本的顺序），``scores`` 是这些样本去均值后的分数（torch，可导）；
     ``carried`` 是块起点时各合约的持仓数量（常量）。每笔成交后的数量在 ``[成交小时, 同一合约下一笔成交小时)`` 上不变，这一段的
     逐日 ``1/E`` 归一价格损益与资金费是它的系数；手续费 = 费率 × 成交价 × |数量变化|，符号取精确回放的方向。当前分数处的可导账本
-    与精确回放逐笔相同（``identity_*``）。全部成交用一次向量化表达式合成，反传只是一次很小的图。"""
+    与精确回放逐笔相同（``identity_*``）。全部成交用一次向量化表达式合成，反传只是一次很小的图。
+
+    ``phase``（阶段二十二 P1）：主决策所在的 UTC 小时——日界 ``(小时 − phase) // 24``，``E`` 取该相位决策小时之前那一刻的权益；
+    缺省 0 与阶段十六逐位相同。``coverage_days`` 为真时天数一律按覆盖的小时数折算（验证窗的右端不对齐任何相位的日界，
+    六个相位要同一把尺）；缺省假时相位 0 数日界（阶段十六口径）、其余相位按覆盖小时折算。"""
     import torch
 
     h0, h1 = dense.hour_index(result.start), dense.hour_index(result.end)
@@ -292,7 +359,7 @@ def chunk_cost(
             exact={
                 "g": 0.0,
                 "f": 0.0,
-                "n_days": int(np.unique(np.arange(h0, h1 + 1) // 24).size),
+                "n_days": (h1 - h0 + 1) / 24.0 if coverage_days or phase != 0 else int(np.unique(np.arange(h0, h1 + 1) // 24).size),
                 "n_fills": 0,
                 "n_decision_fills": 0,
                 "slope_abs_sum": 0.0,
@@ -330,13 +397,14 @@ def chunk_cost(
     rates = dense.funding_rate[grid, cols]
     fund = np.where(np.isfinite(rates), -closing * np.nan_to_num(rates), 0.0)
     hours = np.arange(h0, h1 + 1)
-    day = hours // 24
+    day = (hours - phase) // 24
     equity = ledger["equity"].to_numpy()
+    day_start = 24 * day + phase - 1
     day_equity = np.where(
-        24 * day - 1 >= h0, equity[np.maximum(24 * day - 1 - h0, 0)], entry_equity
-    )  # 当日 0 点决策前的权益
+        day_start >= h0, equity[np.maximum(day_start - h0, 0)], entry_equity
+    )  # 该相位当日决策前的权益（0 点决策 = 前一日 23 点末）
     weight = 1.0 / day_equity
-    n_days = int(np.unique(day).size)
+    n_days = (h1 - h0 + 1) / 24.0 if coverage_days or phase != 0 else int(np.unique(day).size)  # 阶段二十二 P1：块边界与日界不重合的相位按覆盖小时折算天数（六路等权）
     # 前缀和：C[:, i] = Σ_{h < i} weight_h × move_h（i = 0..n_w，前导 0）
     cum_open, cum_close, cum_fund = (
         np.concatenate(
@@ -554,6 +622,20 @@ def chunk_cost(
 # --------------------------------------------------------------------------------------
 # 分块训练：一块一次优化器步
 # --------------------------------------------------------------------------------------
+@dataclass(frozen=True, eq=False)
+class PhaseInput:
+    """阶段二十二 P1：一个相位的主决策样本在训练里反复用到的东西（含义与 :class:`PreparedChunk` 的同名字段相同，``hour`` 是相位的 UTC 小时）。"""
+
+    hour: int
+    decisions: Any
+    group: Any
+    counts: Any
+    hours: np.ndarray
+    symbols: np.ndarray
+    sigma: np.ndarray
+    keys: dict[tuple[int, int], int]
+
+
 @dataclass
 class PreparedChunk:
     """一块在训练里反复用到的东西（按折准备一次）：主决策样本的设备下标、去均值分组、回放用的预测数组与辅助头有效下标。
@@ -574,6 +656,7 @@ class PreparedChunk:
     picks: Any
     rows: int
     n_decisions: int  # 这一块 UTC 00 主决策样本的个数（登记用；快速路径同样计数）
+    phase_inputs: tuple[PhaseInput, ...] = ()  # 阶段二十二 P1：各相位的主决策输入（回放路径上至少有相位 0 一个；快速路径留空）
 
 
 def prepare_chunks(
@@ -584,7 +667,10 @@ def prepare_chunks(
     device: str,
     *,
     replay: bool = True,
+    phases: Sequence[int] = (0,),
 ) -> list[PreparedChunk]:
+    """逐块准备训练输入。``phases``（阶段二十二 P1）给出主决策所在的 UTC 小时：回放路径上每个相位各备一份 :class:`PhaseInput`
+    （相位 0 的一份同时留在原字段上）；缺省 ``(0,)`` 与阶段十六逐位相同。"""
     import torch
 
     out: list[PreparedChunk] = []
@@ -610,15 +696,14 @@ def prepare_chunks(
                 )
             )
             continue
-        rows = fit[chunk.decisions]
-        hours, symbols = table.hour_idx[rows], table.symbol_idx[rows]
-        keys = {
-            (int(hour), int(symbol)): k
-            for k, (hour, symbol) in enumerate(zip(hours, symbols, strict=True))
-        }
-        if len(keys) != hours.size:
-            raise ValueError("同一决策时点上出现了重复的 (合约) 样本")
-        unique, group = np.unique(hours, return_inverse=True)
+        inputs = tuple(
+            _phase_input(
+                chunk.phase_decisions[k] if chunk.phase_decisions else (chunk.decisions if hour == 0 else np.empty(0, dtype=np.int64)),
+                table, fit, device, hour,
+            )
+            for k, hour in enumerate(phases)
+        )
+        first = inputs[0]  # 相位 0 的输入同时留在原字段上（单时点路径与阶段十六逐位相同）
         padded, counts = _aux_picks(
             chunk.positions, mask_fit, int(chunk.positions.size)
         )
@@ -626,21 +711,49 @@ def prepare_chunks(
             PreparedChunk(
                 chunk=chunk,
                 index=torch.from_numpy(chunk.positions).to(device),
-                decisions=torch.from_numpy(chunk.decisions).to(device),
-                group=torch.from_numpy(np.asarray(group, dtype=np.int64)).to(device),
-                counts=torch.from_numpy(
-                    np.bincount(group, minlength=unique.size).astype(np.float64)
-                ).to(device),
-                hours=hours.astype(np.int64),
-                symbols=symbols.astype(np.int64),
-                sigma=table.sigma_day[rows].astype(np.float64),
-                keys=keys,
+                decisions=first.decisions,
+                group=first.group,
+                counts=first.counts,
+                hours=first.hours,
+                symbols=first.symbols,
+                sigma=first.sigma,
+                keys=first.keys,
                 picks=(torch.from_numpy(padded).to(device), counts),
                 rows=int(chunk.positions.size),
                 n_decisions=n_decisions,
+                phase_inputs=inputs,
             )
         )
     return out
+
+
+def _phase_input(
+    positions: np.ndarray, table: Any, fit: np.ndarray, device: str, hour: int
+) -> PhaseInput:
+    """一个相位的主决策样本：去均值分组、回放用的预测数组与 ``(小时, 合约) → 行号``（同一时点同一合约只允许一行）。"""
+    import torch
+
+    rows = fit[positions]
+    hours, symbols = table.hour_idx[rows], table.symbol_idx[rows]
+    keys = {
+        (int(h), int(symbol)): k
+        for k, (h, symbol) in enumerate(zip(hours, symbols, strict=True))
+    }
+    if len(keys) != hours.size:
+        raise ValueError("同一决策时点上出现了重复的 (合约) 样本")
+    unique, group = np.unique(hours, return_inverse=True)
+    return PhaseInput(
+        hour=hour,
+        decisions=torch.from_numpy(positions).to(device),
+        group=torch.from_numpy(np.asarray(group, dtype=np.int64)).to(device),
+        counts=torch.from_numpy(
+            np.bincount(group, minlength=unique.size).astype(np.float64)
+        ).to(device),
+        hours=hours.astype(np.int64),
+        symbols=symbols.astype(np.int64),
+        sigma=table.sigma_day[rows].astype(np.float64),
+        keys=keys,
+    )
 
 
 def _state_equity(
@@ -656,6 +769,74 @@ def _state_equity(
         if pos.qty != 0.0
     )
     return float(state.cash + unrealized), float(unrealized), carried
+
+
+def _sum(parts: list[Any]) -> Any:
+    """依次相加（单个元素原样返回，单时点路径逐位不变）。"""
+    total = parts[0]
+    for part in parts[1:]:
+        total = total + part
+    return total
+
+
+def _merge_phase_sums(total: dict[str, dict[str, Any]] | None, part: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """阶段二十二 P1 只读登记：把这一块的各相位读数累加到本轮的合计上。"""
+    out = {hour: dict(values) for hour, values in (total or {}).items()}
+    for hour, values in part.items():
+        kept = out.setdefault(hour, {})
+        for key, value in values.items():
+            kept[key] = kept.get(key, 0) + value
+    return out
+
+
+def _validation_inputs(
+    world: Any, table: Any, val: np.ndarray, device: str, trade: TradePhases | None, fold: int
+) -> tuple[tuple[PhaseInput, ...], tuple[int, int]]:
+    """阶段二十二 P1：``select_by_trade`` 的验证窗相位输入——验证段样本按 UTC 小时分给各相位，回放窗口是这一折已有的验证窗
+    ``[val_start, val_end]``（含两端，返回它的小时下标）；其余情形返回空。"""
+    if trade is None or not trade.select_by_trade:
+        return (), (0, 0)
+    window = world.folds[fold]
+    start, end = world.dense.hour_index(window.val_start), world.dense.hour_index(window.val_end)
+    clock, inputs = table.hour_idx[val] % 24, []
+    for hour in trade.hours:
+        positions = np.flatnonzero(clock == hour)  # 验证段内的位置（与 x_val 同一下标）
+        hours = table.hour_idx[val[positions]]
+        if positions.size and not (start <= int(hours.min()) and int(hours.max()) <= end):
+            raise ValueError(f"第 {fold} 折的验证段决策样本落在验证窗 [val_start, val_end] 之外")
+        inputs.append(_phase_input(positions, table, val, device, hour))
+    return tuple(inputs), (start, end)
+
+
+def _validation_trade_terms(
+    rules: bt.TradingRules, ca: CostAwareParams, model: Any, x_val: Any, std_main: float, mu_main: float, device: str,
+    dense: DensePanel, pools: dict[datetime, list[str]], cost: Any, val_inputs: tuple[PhaseInput, ...], val_window: tuple[int, int]
+) -> tuple[list[float], list[float], list[int]]:
+    """阶段二十二 P1：验证窗上逐相位的实际交易项（只读、不带梯度）——从空仓起、只用验证窗、eval 模式，日界与缩放与训练项同一函数
+    （:func:`chunk_cost`）；返回各相位的 ``f``、``g`` 与成交笔数。"""
+    import torch
+
+    start, end = val_window
+    fees, gross, fills = [], [], []
+    with torch.no_grad():
+        for inp in val_inputs:
+            raw = _predict(model, x_val[inp.decisions], device)[:, 0] * std_main + mu_main
+            group, counts = inp.group.cpu().numpy(), inp.counts.cpu().numpy()
+            means = np.bincount(group, weights=raw, minlength=counts.size) / counts
+            trace: list[tuple] = []
+            result = bt.run_backtest(
+                dense, pools, bt.Predictions(inp.hours, inp.symbols, raw, inp.sigma), rules, cost,
+                start=dense.time_of(start), end=dense.time_of(end), decision_trace=trace,
+                phase_hours=None if inp.hour == 0 else (inp.hour,),
+            )
+            terms = chunk_cost(
+                dense, result, result.decision_trace, inp.keys, torch.tensor(raw - means[group], dtype=torch.float64), rules, ca,
+                entry_equity=float(rules.initial_equity), entry_unrealized=0.0, carried={}, phase=inp.hour, coverage_days=True,
+            )
+            fees.append(float(terms.exact["f"]))
+            gross.append(float(terms.exact["g"]))
+            fills.append(int(terms.exact["n_fills"]))
+    return fees, gross, fills
 
 
 def _aggregate_grad_terms(history: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -682,14 +863,19 @@ def _aggregate_grad_terms(history: list[dict[str, Any]]) -> dict[str, Any] | Non
 
 
 def fit_predict_cost_aware(
-    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None
+    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None,
+    trade_phases: TradePhases | None = None,
 ) -> FoldFit:
     """在一折上按时间块训练 ``M0`` 骨架的多任务 MLP 并预测测试段（模块文档；数据准备、初始化、优化器、早停与
     :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。
 
     阶段十九 P1-B（``cs_loss`` 给出且 ``enabled`` 时）：只替换拟合段的主任务损失（V：波动率倒数截面加权；I：另加
     ``lambda_ic × 截面 Pearson IC`` 损失），早停首选仍盯原验证主头 Huber；另逐轮存验证预测，在已训轮次里按「对应主头损失 +
-    ``0.10 × 验证 IC``」并行选轮，两种方式不按测试结果拼接。``cs_loss`` 为 None / 关闭时与阶段十六逐位相同。"""
+    ``0.10 × 验证 IC``」并行选轮，两种方式不按测试结果拼接。``cs_loss`` 为 None / 关闭时与阶段十六逐位相同。
+
+    阶段二十二 P1（``trade_phases``）：训练交易项改成各相位独立账本的等权平均（模块文档）；``select_by_trade`` 时每轮另在验证窗上
+    逐相位做一次实际回放（eval 模式、不带梯度、从空仓起），取「验证主任务 Huber + 同尺度交易项」最小的已访问轮次为并行检查点。
+    ``trade_phases`` 为 None / 全关时与阶段十九逐位相同。"""
     import torch
     import torch.nn.functional as F
 
@@ -733,6 +919,9 @@ def fit_predict_cost_aware(
     cs = cs_loss if (cs_loss is not None and cs_loss.enabled) else None  # 阶段十九 P1-B：横截面损失（None / 关闭 = 阶段十六原路径）
     if cs is not None and ca.enabled:
         raise ValueError("model.params.cs_loss 只配 cost_aware 的纯监督路径（λ_f = λ_g = 0）：交易项的可导账本不接受截面损失")
+    trade = trade_phases if (trade_phases is not None and trade_phases.enabled) else None  # 阶段二十二 P1：None / 全关 = 阶段十六原路径
+    if trade is not None and not ca.enabled:
+        raise ValueError("model.params.trade_phases / select_by_trade 只配交易项打开的 cost_aware 训练（λ_f / λ_g > 0）")
     started = time.perf_counter()
     table = world.table
     fit, val, test = split_indices(table, world.codes, fold)
@@ -821,13 +1010,15 @@ def fit_predict_cost_aware(
         dict(world.universe.pools),
         params.cost.levels[params.cost.base_tag],
     )
+    chunk_phases = (0,) if trade is None else trade.hours
     chunks = prepare_chunks(
-        build_chunks(table.hour_idx[fit], panel_start_day(dense), ca.chunk_days),
+        build_chunks(table.hour_idx[fit], panel_start_day(dense), ca.chunk_days, phases=chunk_phases),
         table,
         fit,
         mask_fit[:n_fit],
         device,
         replay=ca.enabled,  # 阶段十七-ENG：λ_f = λ_g = 0 的纯监督快速路径不准备回放专用输入（与完整路径的监督项逐位相同）
+        phases=chunk_phases,
     )
     seal = (
         dense.hour_index(world.folds[fold].val_start)
@@ -913,12 +1104,11 @@ def fit_predict_cost_aware(
             total = total + cs.lambda_ic * csl.torch_ic_loss(pred_ret, extra["ic"])
         return total
 
+    val_inputs, val_window = _validation_inputs(world, table, val, device, trade, fold)  # 阶段二十二 P1：select_by_trade 的验证窗相位输入（其余为空）
     order_rng = np.random.default_rng(seed) if shuffle else None  # 打乱块序用独立的生成器：不动 torch / numpy 的全局随机数流（关闭时逐位不变）
     for epoch in range(1, spec.max_epochs + 1):
         clock = time.perf_counter()
-        state: bt.BacktestState | None = (
-            None  # 每轮从同一初始状态起；训练末状态从不交给验证 / 测试
-        )
+        states: dict[int, bt.BacktestState | None] = {}  # 每轮从同一初始状态起（各相位各一份账户状态）；训练末状态从不交给验证 / 测试
         sums = {
             "lpred": 0.0,
             "g": 0.0,
@@ -950,61 +1140,71 @@ def fit_predict_cost_aware(
             sums["rows"] += item.rows
             if ca.enabled:
                 model.eval()  # 交易项的预测不经过 Dropout：不消耗随机数，四场的随机数流逐位相同
-                raw = model(x_fit[item.decisions])[:, 0].double() * std_main + mu_main
-                means = (
-                    torch.zeros(
-                        int(item.counts.numel()), dtype=torch.float64, device=device
-                    ).index_add_(0, item.group, raw)
-                    / item.counts
-                )
-                entry_equity, entry_unrealized, carried = _state_equity(state, rules)
-                trace: list[tuple] = []
-                result = bt.run_backtest(
-                    dense,
-                    pools,
-                    bt.Predictions(
-                        item.hours, item.symbols, raw.detach().cpu().numpy(), item.sigma
-                    ),
-                    rules,
-                    cost,
-                    start=dense.time_of(item.chunk.start),
-                    end=dense.time_of(item.chunk.end),
-                    init_state=state,
-                    return_state=True,
-                    decision_trace=trace,
-                )
-                terms = chunk_cost(
-                    dense,
-                    result,
-                    result.decision_trace,
-                    item.keys,
-                    raw - means[item.group],
-                    rules,
-                    ca,
-                    entry_equity=entry_equity,
-                    entry_unrealized=entry_unrealized,
-                    carried=carried,
-                    short_slope_fixed=slope_fixed,
-                )
-                fee_term = ca.lambda_fee * terms.f
-                gross_term = -ca.lambda_gross * terms.g
-                loss = loss + ca.lambda_fee * terms.f - ca.lambda_gross * terms.g
-                state = result.state
-                exact = terms.exact
-                sums["g"] += exact["g"] * exact["n_days"]
-                sums["f"] += exact["f"] * exact["n_days"]
-                sums["days"] += exact["n_days"]
-                sums["n_fills"] += exact["n_fills"]
-                sums["n_decision_fills"] += exact["n_decision_fills"]
-                sums["slope"] += exact["slope_abs_sum"]
-                identity_max = max(
-                    identity_max, exact["identity_g"], exact["identity_f"]
-                )
-                if slope_fixed:
-                    counts_dirs = exact["direction_counts"]
-                    for side in ("long", "short", "flat"):
-                        sums["grad"][f"fill_{side}"] += int(counts_dirs["fills"][side])
-                        sums["grad"][f"decision_{side}"] += int(counts_dirs["decisions"][side])
+                fee_terms, gross_terms, phase_sums = [], [], {}
+                for ph in item.phase_inputs:  # 单时点：只有相位 0 一个输入，与阶段十六的路径逐步相同；六时点：各相位自己的账本与账户状态，交易项等权平均
+                    raw = model(x_fit[ph.decisions])[:, 0].double() * std_main + mu_main
+                    means = (
+                        torch.zeros(
+                            int(ph.counts.numel()), dtype=torch.float64, device=device
+                        ).index_add_(0, ph.group, raw)
+                        / ph.counts
+                    )
+                    entry_equity, entry_unrealized, carried = _state_equity(states.get(ph.hour), rules)
+                    trace: list[tuple] = []
+                    result = bt.run_backtest(
+                        dense,
+                        pools,
+                        bt.Predictions(
+                            ph.hours, ph.symbols, raw.detach().cpu().numpy(), ph.sigma
+                        ),
+                        rules,
+                        cost,
+                        start=dense.time_of(item.chunk.start),
+                        end=dense.time_of(item.chunk.end),
+                        init_state=states.get(ph.hour),
+                        return_state=True,
+                        decision_trace=trace,
+                        phase_hours=None if ph.hour == 0 else (ph.hour,),  # 阶段二十二 P1：该相位每天只在 ph.hour 决策（相位 0 = 主回测口径）
+                    )
+                    terms = chunk_cost(
+                        dense,
+                        result,
+                        result.decision_trace,
+                        ph.keys,
+                        raw - means[ph.group],
+                        rules,
+                        ca,
+                        entry_equity=entry_equity,
+                        entry_unrealized=entry_unrealized,
+                        carried=carried,
+                        short_slope_fixed=slope_fixed,
+                        phase=ph.hour,
+                    )
+                    states[ph.hour] = result.state
+                    exact = terms.exact
+                    fee_terms.append(ca.lambda_fee * terms.f)
+                    gross_terms.append(-ca.lambda_gross * terms.g)
+                    sums["g"] += exact["g"] * exact["n_days"]
+                    sums["f"] += exact["f"] * exact["n_days"]
+                    sums["days"] += exact["n_days"]
+                    sums["n_fills"] += exact["n_fills"]
+                    sums["n_decision_fills"] += exact["n_decision_fills"]
+                    sums["slope"] += exact["slope_abs_sum"]
+                    identity_max = max(
+                        identity_max, exact["identity_g"], exact["identity_f"]
+                    )
+                    if slope_fixed:
+                        counts_dirs = exact["direction_counts"]
+                        for side in ("long", "short", "flat"):
+                            sums["grad"][f"fill_{side}"] += int(counts_dirs["fills"][side])
+                            sums["grad"][f"decision_{side}"] += int(counts_dirs["decisions"][side])
+                    if len(item.phase_inputs) > 1:  # 阶段二十二 P1 只读登记：各相位的日频读数（单时点路径不出现）
+                        phase_sums[str(ph.hour)] = {"g": exact["g"] * exact["n_days"], "f": exact["f"] * exact["n_days"], "n_days": exact["n_days"],
+                                                   "n_fills": exact["n_fills"], "n_decision_fills": exact["n_decision_fills"]}
+                fee_term, gross_term = _sum(fee_terms) / len(fee_terms), _sum(gross_terms) / len(gross_terms)  # 六路等权（单时点时除以 1，逐位不变）
+                loss = loss + fee_term + gross_term
+                if phase_sums:
+                    sums["phases"] = _merge_phase_sums(sums.get("phases"), phase_sums)
             optimizer.zero_grad(set_to_none=True)
             if slope_fixed:  # 阶段十九 P0 只读梯度诊断：裁剪前，三项对共享层最后一层（trunk.fc2 的权重与偏置）的梯度
                 shared = list(model.trunk.fc2.parameters())
@@ -1049,6 +1249,16 @@ def fit_predict_cost_aware(
                 alt_best_criterion, alt_best_epoch = alt_criterion, epoch
                 alt_best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
             entry["cs"] = {"val_main": val_main_w, "val_ic": val_ic, "alt": alt_criterion, "alt_best": bool(improved)}
+        if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：验证窗上逐相位实际回放（eval 模式、不带梯度、从空仓起）
+            val_fees, val_gross, val_fills = _validation_trade_terms(
+                rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window
+            )
+            trade_criterion = val_loss + float(np.mean([ca.lambda_fee * f - ca.lambda_gross * g for f, g in zip(val_fees, val_gross, strict=True)]))
+            improved = trade_criterion < alt_best_criterion  # 平局取最早（NaN 永远不会更小）
+            if improved:
+                alt_best_criterion, alt_best_epoch = trade_criterion, epoch
+                alt_best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+            entry["trade_select"] = {"f": val_fees, "g": val_gross, "n_fills": val_fills, "criterion": trade_criterion, "alt_best": bool(improved)}
         if slope_fixed:  # 阶段十九 P0 只读梯度诊断（开关关闭时不出现）
             g = sums["grad"]
             n = max(int(g["n_steps"]), 1)
@@ -1079,6 +1289,8 @@ def fit_predict_cost_aware(
                 "n_decision_fills": int(sums["n_decision_fills"]),
                 "slope_abs_sum": sums["slope"],
                 "lpred": sums["lpred"] / max(int(sums["rows"]), 1),
+                **({"phases": {hour: {**part, "g": part["g"] / part["n_days"], "f": part["f"] / part["n_days"]} for hour, part in sums["phases"].items()}}
+                   if "phases" in sums else {}),  # 阶段二十二 P1：各相位的日频均值（单时点路径不出现）
             }
         if curves:
             entry["fit"] = _segment_curve(
@@ -1124,6 +1336,24 @@ def fit_predict_cost_aware(
     pred_test = _predict(model, x_test, device)[:, 0] * std_main + mu_main
     cs_alt_pred: np.ndarray | None = None
     cs_info: dict[str, Any] | None = None
+    trade_info: dict[str, Any] | None = None
+    if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：并行检查点（交易项选轮）的测试预测——主选轮权重先还原，再还原对照权重；两种方式不拼接
+        visited = [item for item in history if "trade_select" in item]
+        if alt_best_state is not None:
+            model.load_state_dict(alt_best_state)
+            cs_alt_pred = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+        else:
+            cs_alt_pred = pred_test.copy()
+        model.load_state_dict(best_state)
+        best_visit = visited[alt_best_epoch - 1] if visited and 1 <= alt_best_epoch <= len(visited) else None
+        trade_info = {
+            "alt_best_epoch": alt_best_epoch, "huber_best_epoch": best_epoch, "diverged": alt_best_epoch != best_epoch,
+            "alt_best_criterion": None if alt_best_criterion == float("inf") else alt_best_criterion,
+            "criterion_at_huber_best": None if not visited or not 1 <= best_epoch <= len(visited) else visited[best_epoch - 1]["trade_select"]["criterion"],
+            "val_window": {"start": val_window[0], "end": val_window[1], "n_days": (val_window[1] - val_window[0] + 1) / 24.0},
+            "val_decisions": {str(inp.hour): int(np.asarray(inp.hours).size) for inp in val_inputs},
+            "val_fills": None if best_visit is None else {str(inp.hour): int(count) for inp, count in zip(val_inputs, best_visit["trade_select"]["n_fills"], strict=True)},
+        }
     if cs is not None:  # 阶段十九 P1-B：并行选轮对照的测试预测（主选轮权重先还原，再还原对照权重；两种方式不拼接）
         if alt_best_state is not None:
             model.load_state_dict(alt_best_state)
@@ -1188,6 +1418,8 @@ def fit_predict_cost_aware(
                               "order_review_conservative": rules.order_review_conservative}}
                if ca.enabled and (rules.deadband_post_scale or rules.order_risk_review) else {}),  # 阶段二十：训练内回放用到的 P0 执行开关（交易项关闭或全关时不出现，旧登记逐字节不变）
             **({"grad_terms": _aggregate_grad_terms(history)} if slope_fixed else {}),
+            **({"trade_phases": {"hours": [int(hour) for hour in trade.hours], **({"select_by_trade": trade_info} if trade_info is not None else {})}}
+               if trade is not None else {}),  # 阶段二十二 P1：六时点交易项与并行选轮（全关时没有这个键，旧登记逐字节不变）
         },
     }
     if curves:
@@ -1196,7 +1428,7 @@ def fit_predict_cost_aware(
             if not history or not 1 <= best_epoch <= len(history)
             else {"epoch": best_epoch, **history[best_epoch - 1]}
         )
-    if cs is not None:  # 阶段十九 P1-B：并行选轮对照的测试预测（子类字段；不改 dataset.py 的冻结 FoldFit）
+    if cs is not None or (trade is not None and trade.select_by_trade):  # 并行选轮对照的测试预测（阶段十九 P1-B / 阶段二十二 P1；子类字段，不改 dataset.py 的冻结 FoldFit）
         return _CsFoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None, pred_test_alt=cs_alt_pred.astype(np.float64))
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
 
@@ -1208,11 +1440,14 @@ __all__ = [
     "Chunk",
     "ChunkCost",
     "CostAwareParams",
+    "PhaseInput",
     "PreparedChunk",
+    "TradePhases",
     "build_chunks",
     "chunk_cost",
     "fit_predict_cost_aware",
     "panel_start_day",
+    "parse_trade_phases",
     "prepare_chunks",
     "surrogate_slope",
 ]

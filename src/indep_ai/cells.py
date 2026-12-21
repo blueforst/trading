@@ -128,10 +128,13 @@ class Worlds:
     def source(self, obj: str) -> Path:
         return self.out_root / str(self.matrix["objects"][obj]["predictions"])  # 格清单里的预测目录已经是仓内相对路径
 
+    def prefix(self, obj: str) -> str:
+        """组级预测文件名的前缀：登记了 ``alt: true`` 的对象（R2）读并行选轮检查点的 ``predictions_alt_<组>.parquet``。"""
+        return "predictions_alt_" if self.matrix["objects"][obj].get("alt") else "predictions_"
+
     def ready(self, obj: str) -> bool:
         """这一条的预测来源是否已经落盘（P1 的 R1 / R2 要等训练入库）。"""
-        source = self.source(obj)
-        return (source / "predictions_g1.parquet").exists() or (self.smoke and obj in self.members)
+        return (self.source(obj) / f"{self.prefix(obj)}g1.parquet").exists() or (self.smoke and obj in self.members)
 
     def groups(self, obj: str, params: ai.AiParams, world: ai.World) -> tuple[dict[str, dict[str, Any]], Path]:
         """一条对象的集成组预测：冒烟里直接用伪造的预测；正式路径读已入库的组级文件（六段配置逐键核对 + 完整性校验）。"""
@@ -139,10 +142,10 @@ class Worlds:
         if obj not in self.members:
             if self.smoke:
                 raise ValueError("冒烟必须先登记伪造的集成组预测")
-            self.members[obj] = dg.load_groups(world, params, source)
+            self.members[obj] = dg.load_groups(world, params, source, alt=bool(self.matrix["objects"][obj].get("alt")))
         if obj not in self.prediction_sha:
             self.prediction_sha[obj] = {
-                group: hashlib.sha256((source / f"predictions_{group}.parquet").read_bytes()).hexdigest() for group in self.members[obj]
+                group: hashlib.sha256((source / f"{self.prefix(obj)}{group}.parquet").read_bytes()).hexdigest() for group in self.members[obj]
             }
         return self.members[obj], source
 

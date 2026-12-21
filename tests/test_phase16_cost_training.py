@@ -431,7 +431,7 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）
 
 
 @pytest.mark.slow
@@ -453,6 +453,7 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
         "p21_g03_f02.yaml", "p21_g03_f02_db06.yaml", "p21_g03_f03.yaml", "p21_g03_f03_db06.yaml",
         "p21_g05_f03.yaml", "p21_g05_f03_db06.yaml", "p21_g05_f05.yaml", "p21_g05_f05_db06.yaml",
     ]
+    assert [name for name in with_block if name.startswith("p22_")] == ["p22_r1_six.yaml", "p22_r2_six.yaml"]  # 阶段二十二 P1：一场训练 + 它的并行选轮 db03 评估
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
     assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置

@@ -80,12 +80,14 @@ def p0_rules(root: Path) -> bt.TradingRules:
     return dataclasses.replace(rules, order_review_conservative=True)
 
 
-def load_groups(world: ai.World, params: ai.AiParams, source: Path) -> dict[str, dict[str, Any]]:
-    """一条对象的三个集成组预测，按仓库主键严格对齐到当前样本表（六段配置逐键核对 + 完整性校验，任何一项不符即报错）。"""
+def load_groups(world: ai.World, params: ai.AiParams, source: Path, *, alt: bool = False) -> dict[str, dict[str, Any]]:
+    """一条对象的三个集成组预测，按仓库主键严格对齐到当前样本表（六段配置逐键核对 + 完整性校验，任何一项不符即报错）。
+
+    ``alt`` 为真（阶段二十二 P1 的 R2）读并行选轮检查点的 ``predictions_alt_<组>.parquet``，其余校验相同。"""
     seeds = ai.check_reuse_config(params, source)
     if list(seeds) != list(params.seeds):
         raise ValueError(f"{source.as_posix()} 的种子与当前配置不一致")
-    members, _ = ai.load_reused_groups(world, params, source, smoke=False)
+    members, _ = ai.load_reused_groups(world, params, source, smoke=False, alt=alt)
     return members
 
 
