@@ -1,0 +1,116 @@
+"""【独立 AI 线 · 阶段二十二】P0-B / P0-C 的全部格：零训练、每格只重放一次（docs/PHASE22_REGISTER.md 第 3 ~ 4 节、docs/phase22_matrix.yaml）。
+
+用法::
+
+    uv run python scripts/run_phase22_cells.py --list                      # 登记的全部格与落盘状态
+    uv run python scripts/run_phase22_cells.py --path A                    # A 路径：受限格（1,000 / 2,000 / 3,000 U × 5 / 10 U，8 bp）、不豁免敏感性格、收益率不变核对
+    uv run python scripts/run_phase22_cells.py --cells p22_a_g3f3_k1000_u5  # 指定格
+    uv run python scripts/run_phase22_cells.py --path A --smoke-test       # 合成面板 + 伪造的组级预测走完整条链路，只写 outputs/_p22_cells_smoke/
+
+每格落盘 ``reports/indep_ai/phase22_execution_stability/runs/<格>/summary.{json,md}`` 与 ``config_snapshot.yaml``；逐单明细留
+``outputs/p22_cells/<格>/``。已经落盘的格拒绝覆盖；预测来源尚未入库的格（P1 的 R1 / R2）跳过并如实报告。只读开发面板
+（``outputs/p13a_dev_panels/panel``），不读封存盲测集与实盘前瞻封存区，不读写模拟盘账本，不训练、不调参。
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import time
+from pathlib import Path
+
+try:
+    from scripts import diagnose_phase22_divergence as p0a  # 作为包模块导入（测试里）
+except ImportError:  # 直接运行脚本时 scripts/ 不在模块路径上
+    import diagnose_phase22_divergence as p0a  # noqa: F401  同目录的 P0-A 入口（只借它的冒烟伪造器）
+from src.config import REPO_ROOT
+from src.indep_ai import cells as ce
+from src.indep_ai import pipeline as ai
+
+SMOKE_DIR = "outputs/_p22_cells_smoke"
+SMOKE_SEEDS = {"G3F3-db06": (7, 11, 13), "T2-db06": (17, 19, 23), "G2-0-new": (29, 31, 37)}
+SMOKE_CODES = tuple(SMOKE_SEEDS)
+
+
+def select(matrix: dict, args: argparse.Namespace) -> list[ce.Cell]:
+    """按命令行挑格：``--cells`` 精确指定；否则取 ``--path`` 下的全部格，``--constrained`` 只取受限格。"""
+    cells = ce.all_cells(matrix)
+    if args.cells:
+        wanted = [name.strip() for name in args.cells.split(",") if name.strip()]
+        unknown = [name for name in wanted if name not in {cell.id for cell in cells}]
+        if unknown:
+            raise SystemExit(f"不在登记的格清单里：{unknown}")
+        return [cell for cell in cells if cell.id in wanted]
+    if not args.path:
+        raise SystemExit("要么用 --cells 指定格，要么用 --path 指定路径（A / B / C / D）")
+    return [cell for cell in cells if cell.path == args.path and (not args.constrained or cell.constrained)]
+
+
+def landed(root: Path, cell: ce.Cell) -> bool:
+    return (root / ce.RUNS_DIR / cell.id / "summary.json").exists()
+
+
+def show(root: Path, cells: list[ce.Cell]) -> None:
+    for cell in cells:
+        kind = "受限" if cell.constrained else ("核对" if cell.identity else "连续")
+        print(f"{cell.id:34s} 路径 {cell.path}  {cell.obj:12s} {kind}  {'已落盘' if landed(root, cell) else '未跑'}")
+    print(f"共 {len(cells)} 格，已落盘 {sum(landed(root, cell) for cell in cells)} 格")
+
+
+def smoke(root: Path, matrix: dict, args: argparse.Namespace) -> int:
+    """合成面板 + 伪造三条 A 路径对象的「已入库」组级预测，把挑出的 A 路径格各跑一遍，全部写进 ``SMOKE_DIR``（不写真实的 reports/）。"""
+    smoke_params = ai.smoke_params(ce.object_params(root, matrix, SMOKE_CODES[0]))
+    world = ai.build_world(smoke_params, smoke=True)
+    fake = root / SMOKE_DIR
+    if fake.exists():
+        shutil.rmtree(fake)
+    worlds = ce.Worlds(root, matrix, smoke=True, out_root=fake)
+    for code in SMOKE_CODES:  # P0-A 的冒烟伪造器：合成预测按正式口径回放后落盘组级预测、账本与成交
+        worlds.members[code] = p0a._fabricate(
+            fake, world, code, ce.object_rules(root, matrix, code), smoke_params.cost.levels[smoke_params.cost.base_tag], SMOKE_SEEDS[code]
+        )
+    picked = [cell for cell in select(matrix, args) if cell.path == "A" and cell.obj in SMOKE_CODES and (cell.constrained or cell.identity)]
+    for cell in picked:
+        ce.land_cell(root, matrix, cell, worlds, log=lambda line: print(line, flush=True) if args.verbose else None)
+    print(f"冒烟：{len(picked)} 格写入 {fake / ce.RUNS_DIR}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="阶段二十二：P0-B / P0-C 的全部格（零训练，每格只重放一次）")
+    parser.add_argument("--list", action="store_true", help="只列出格与落盘状态")
+    parser.add_argument("--cells", default="", help="逗号分隔的格 ID")
+    parser.add_argument("--path", default="", help="路径 A / B / C / D")
+    parser.add_argument("--constrained", action="store_true", help="只取受限格")
+    parser.add_argument("--smoke-test", action="store_true", help="合成面板 + 伪造预测走完整条链路")
+    parser.add_argument("--root", type=Path, default=REPO_ROOT, help="仓库根目录")
+    parser.add_argument("--verbose", action="store_true", help="逐组打印进度")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    matrix = ce.load_matrix(root)
+    if args.list:
+        cells = select(matrix, args) if args.cells or args.path else ce.all_cells(matrix)
+        show(root, cells)
+        return 0
+    cells = select(matrix, args)
+    if args.smoke_test:
+        return smoke(root, matrix, args)
+    worlds = ce.Worlds(root, matrix)
+    started, ran, skipped = time.perf_counter(), [], []
+    for cell in cells:
+        if landed(root, cell):
+            skipped.append((cell.id, "已落盘"))
+        elif not worlds.ready(cell.obj):
+            skipped.append((cell.id, "预测来源尚未入库"))
+        else:
+            ce.land_cell(root, matrix, cell, worlds, log=lambda line: print(line, flush=True) if args.verbose else None)
+            ran.append(cell.id)
+            print(f"[{cell.id}] 落盘", flush=True)
+    for name, reason in skipped:
+        print(f"[{name}] 跳过：{reason}")
+    print(f"跑 {len(ran)} 格、跳过 {len(skipped)} 格，用时 {time.perf_counter() - started:.0f} 秒")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

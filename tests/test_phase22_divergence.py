@@ -396,10 +396,16 @@ def test_instance_rows_list_both_sides():
 # ======================================================================================
 # 五、合成面板 + 伪造入库运行的整条链路
 # ======================================================================================
+def _landed_files(root) -> dict:
+    """仓库里本阶段报告目录下已有的文件（字节快照），用来断言冒烟不写 reports/。"""
+    folder = root / dg.REPORT_DIR
+    return {path: path.read_bytes() for path in folder.glob("*") if path.is_file()} if folder.exists() else {}
+
+
 @pytest.mark.slow
 def test_smoke_runs_the_whole_chain_and_is_deterministic(capsys):
     root = REPO_ROOT
-    landed = {path: path.read_bytes() for path in (root / dg.REPORT_DIR).glob("*")} if (root / dg.REPORT_DIR).exists() else {}
+    landed = _landed_files(root)  # 只取文件：同目录下的 runs/ 子目录是格的落盘区，另由 test_phase22_cells.py 的冒烟守着
     first = entry.smoke(root)
     capsys.readouterr()
     folder = root / entry.SMOKE_DIR
@@ -412,7 +418,7 @@ def test_smoke_runs_the_whole_chain_and_is_deterministic(capsys):
     assert {verdict["verdict"] for block in data["verdicts"].values() for verdict in block.values()} <= allowed
     for code, block in data["verdicts"].items():
         assert all(name in text for name in block) and code in text
-    landed_after = {path: path.read_bytes() for path in (root / dg.REPORT_DIR).glob("*")} if (root / dg.REPORT_DIR).exists() else {}
+    landed_after = _landed_files(root)
     assert landed_after == landed  # 冒烟不写仓库的 reports/
     for code, item in data["objects"].items():
         for group in dg.GROUPS:
