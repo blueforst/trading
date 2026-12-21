@@ -41,7 +41,12 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ``CostAwareParams`` 的锁定常数；只有纯函数。
 * :mod:`src.indep_ai.compare_p18`：阶段十八 P1 的横向对比与实验报告（训练安排 / 主动调仓频率 / 预测跨度；首页四问、登记对照的配对 Bootstrap、
   原 G2 六项核心门槛的两套参照、防空仓清单与同风险对照、条件触发的 D 批）；只读入库汇总与本地明细，不重跑、不调参。
+* :mod:`src.indep_ai.compare_p19`：阶段十九的横向对比与实验报告（P0 放行核对、P1-A / P1-B 登记对照的配对 Bootstrap、P2 增量拒单、
+  G2 六项核心门槛两套参照）；只读入库汇总与 P0 重放，不重跑、不调参。
+* :mod:`src.indep_ai.compare_p20`：阶段二十的横向对比与实验报告（`C2-fix` 降换手与压极差：Stage 1 零训练执行档帕累托、Stage 2 的
+  `lambda_fee` × 执行档 3 × 2、训练侧梯度诊断、登记对照的配对 Bootstrap、G2 六项核心门槛两套参照、防空仓清单与稳健性复核）；
+  只读 11 场入库汇总、Phase 19 的 P0 重放与本地明细，不重跑、不调参。
 """
 
-__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "eval_common", "exposure_audit", "grid_5m",
+__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "eval_common", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]

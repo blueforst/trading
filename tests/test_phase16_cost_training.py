@@ -431,15 +431,24 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）
+
+
 @pytest.mark.slow
 def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() -> None:
     assert {field.name: field.default for field in dataclasses.fields(ai.AiParams)}["cost_aware"] is None
     configs = sorted(AI_DIR.glob("*.yaml"))
     assert configs
     with_block = [path.name for path in configs if "cost_aware" in (_yaml_of(path.stem).get("model") or {}).get("params") or {}]
-    assert with_block and all(name.startswith(("p16_c", "p17_db_", "p18_", "p19_a", "p19_b")) for name in with_block)  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版
-    offenders = [path.name for path in configs if not path.name.startswith(("p16_c", "p17_db_", "p18_", "p19_a", "p19_b")) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
+    assert with_block and all(name.startswith(COST_AWARE_PREFIXES) for name in with_block)
+    offenders = [path.name for path in configs if not path.name.startswith(COST_AWARE_PREFIXES) and ai.load_params(_yaml_of(path.stem)).cost_aware is not None]
     assert not offenders  # 其余（含已入库的 M0 / G2-0 / M2 / A1）解析后都是关闭
+    assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
+    assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
+    assert [name for name in with_block if name.startswith("p20_")] == [  # 阶段二十：登记第 3 节的 11 份都带 C2-fix 骨架的成本感知块（Stage 1 与交叉重放只复用预测，不训练）
+        "p20_e0_base.yaml", "p20_e1_db06.yaml", "p20_e2_db08.yaml", "p20_e3_db10.yaml", "p20_e4_weak10.yaml",
+        "p20_t1_c2_f03.yaml", "p20_t1_db06.yaml", "p20_t2_c2_f06.yaml", "p20_t2_db06.yaml", "p20_t3_c2_f10.yaml", "p20_t3_db06.yaml",
+    ]
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
     assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置

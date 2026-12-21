@@ -58,6 +58,20 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 `scripts/run_phase19_p2.py`（冻结 `p18_or_c0_seq` 预测上的 24H 增量价值拒单模型 → `reports/indep_ai/p19_p2/p2_reject_model.{md,json}`）与
 `scripts/compare_phase19.py`（横向对比 → `reports/indep_ai/phase19_reward/comparison.{md,json}`）。
 
+## 本轮验证（阶段二十：`C2-fix` 降换手与压极差专项攻关；各只跑一次）
+
+11 份配置都在 `p19_a3_c2_fix` 骨架上显式打开统一 P0 执行基线的四个开关（`model.params.short_slope_fixed`、`trading.deadband_post_scale`、`trading.order_risk_review`、`trading.order_review_conservative`）；Stage 2 三场训练的训练内回放与评估走同一套规则（阶段十八登记的「订单复核 + 成本感知交易项不可组合」只对订单复核解除，口径见 `docs/PHASE20_REGISTER.md` 第 2.2 节）。弱信号滤网 `trading.weak_entry_filter_quantile` / `weak_entry_filter_lookback_days` 默认关闭（分位 `0.0`）。结论见 `reports/indep_ai/phase20_c2_turnover/comparison.{md,json}` 与 `docs/PHASE20_REGISTER.md` 文末的追加记录：**10 个候选都不提名**（两套参照下都没有候选通过 G2 六项核心门槛），现役路线保留 `C0-seq`；换手与种子组极差同时低于正式参照（0.275）的只有 `E2`与`T1-db06`，都只差净夏普提升一项。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p20_e0_base` | Stage 1 锚点：冻结 `C2-fix` 预测在登记的基准执行档（entry 0.0020 / exit 0.0004 / 死区 0.03）上的重放，与 Phase 19 P0 重放的 `p19_a3_c2_fix` 逐位相同（5,859 个数值，最大绝对差 0）：净夏普 1.578、极差 0.469、换手 200.2× |
+| `p20_e1_db06` / `p20_e2_db08` / `p20_e3_db10` | Stage 1 零训练执行档：冻结 `C2-fix` 预测（`--reuse-preds outputs/p19_a3_c2_fix`），只提高开仓门槛与调仓死区。`E1`（entry 0.0030 / 死区 0.06）：净夏普 1.287、极差 1.000、换手 126.2×；`E2`（entry 0.0040 / 死区 0.08）：净夏普 1.089、极差 0.111、换手 78.9×；`E3`（entry 0.0050 / 死区 0.10）：净夏普 0.814、极差 0.370、换手 45.6× |
+| `p20_e4_weak10` | Stage 1：`db06` 执行档 + 弱信号滤网（分位 0.10、回看 60 日；基准档拒绝 441 笔）。净夏普 1.216、极差 0.569、换手 115.6×；对 `E1` 的全期净夏普差 -0.072 [-0.279, +0.249]，含 0——证据不足（区间跨 0） |
+| `p20_t1_c2_f03` / `p20_t2_c2_f06` / `p20_t3_c2_f10` | Stage 2 三场训练：`p19_a3_c2_fix` 骨架（`mlp_multitask` 9,637 参数、λ_gross 0.1），λ_fee 依次 0.3 / 0.6 / 1.0，训练内回放与评估同一套统一 P0 执行基线（基准执行档 `db03`）。`T1`：净夏普 1.160、近 10 折 1.129、种子组极差 0.506、年化单边换手 136.1×；`T2`：净夏普 1.411、近 10 折 1.574、种子组极差 0.556、年化单边换手 123.8×；`T3`：净夏普 1.139、近 10 折 1.678、种子组极差 0.315、年化单边换手 79.9×；费用项 / 预测项梯度比 0.280 / 0.508 / 0.680（登记预期约 0.35 / 0.65 / 1.00） |
+| `p20_t1_db06` / `p20_t2_db06` / `p20_t3_db06` | Stage 2 交叉重放：三场训练的组级预测（`--reuse-preds outputs/p20_t1_c2_f03` / `p20_t2_c2_f06` / `p20_t3_c2_f10`）换到 `db06` 执行档（entry 0.0030 / exit 0.0004 / 死区 0.06），零重训。`T1-db06`：净夏普 1.067、近 10 折 1.419、种子组极差 0.144、年化单边换手 83.9×；`T2-db06`：净夏普 1.224、近 10 折 1.594、种子组极差 0.403、年化单边换手 67.7×；`T3-db06`：净夏普 1.097、近 10 折 1.573、种子组极差 0.336、年化单边换手 36.4× |
+
+只读入口：`scripts/compare_phase20.py`（横向对比 → `reports/indep_ai/phase20_c2_turnover/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

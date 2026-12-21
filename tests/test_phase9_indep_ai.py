@@ -75,7 +75,7 @@ OTHER_BRANCH_TOKENS = ("src/cta", "src/carry", "src/oi_rev", "src/meta_ai", "src
 PORTFOLIO_TOKENS = ("src/portfolio", "src.portfolio", "reports/portfolio", "outputs/")
 COMPARISON_MODULE = "compare_p9.py"
 ENTRY_SCRIPTS = ("compare_phase9.py", "run_phase9_indep_ai.py", "run_phase9_sample_inventory.py")
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 AI_CONFIGS = ("p9_ai_b1_ridge.yaml", "p9_ai_b2_lgbm.yaml", "p9_ai_b3_catboost.yaml", "p9_ai_n1_tcn30k.yaml", "p9_ai_n2_tcn100k.yaml",
               "p9_ai_n3_tcn300k.yaml")

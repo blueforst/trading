@@ -1,0 +1,295 @@
+note: config 为运行时读取的原始配置；resolved 为解析后的全部参数（冒烟运行时 resolved 是缩短后的合成日历）；阶段十新增的 window
+  / trading 键只在该配置声明了它们时才列入 resolved；阶段十一新增的 trading / run 键同样只在该配置声明了它们时才列入 resolved；阶段十五-B
+  新增的 run / diagnostics 键同理
+config:
+  run:
+    name: p20_t3_c2_f10
+    seeds:
+    - 42
+    - 1042
+    - 2042
+    - 1024
+    - 2024
+    - 3024
+    - 2026
+    - 3026
+    - 4026
+    ensemble_groups:
+    - - 42
+      - 1042
+      - 2042
+    - - 1024
+      - 2024
+      - 3024
+    - - 2026
+      - 3026
+      - 4026
+    output_dir: outputs
+    reports_dir: reports/indep_ai
+    fold_cache: true
+  data:
+    panel_dir: outputs/p13a_dev_panels/panel
+    start: '2020-01-01'
+    end: '2026-05-31 23:00:00'
+    btc_symbol: BTC/USDT:USDT
+    sealed_from: '2026-06-01 00:00:00'
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases:
+    - USDC
+    - FDUSD
+    - TUSD
+    - USDP
+    - DAI
+    - BUSD
+    - EUR
+    - USDT
+    - UST
+    - USTC
+    - SUSD
+    - GUSD
+    - USDD
+    - FRAX
+    - LUSD
+    - USDY
+    - EURC
+    - GBP
+    - AEUR
+    - USD1
+  folds:
+    fit_start: '2020-07-01'
+    oos_start: '2021-03-01'
+    oos_end: '2026-05-31 23:00:00'
+    test_months: 3
+    n_folds: 21
+    val_days: 30
+    purge_hours: 24
+  window:
+    window_bars: 168
+    min_valid_bars: 152
+    decision_hours: 4
+    hold_hours: 24
+    label_clip: 0.25
+    clip_r_1h: 0.25
+    clip_hl_range: 0.3
+    clip_log_qvol: 6.0
+    clip_taker_imb: 1.0
+    clip_funding: 0.005
+    std_eps: 1.0e-08
+    std_clip: 5.0
+    table_clip: 5.0
+    mom_eps: 1.0e-06
+    pos_eps: 1.0e-08
+    label_mode: cs_residual
+  model:
+    kind: mlp_multitask
+    params:
+      hidden1: 96
+      hidden2: 64
+      dropout: 0.2
+      lr: 0.001
+      weight_decay: 0.001
+      batch_size: 256
+      max_epochs: 30
+      patience: 6
+      grad_clip: 1.0
+      smooth_l1_beta: 1.0
+      aux_weight: 0.25
+      device: auto
+      short_slope_fixed: true
+      cost_aware:
+        chunk_days: 20
+        lambda_fee: 1
+        lambda_gross: 0.1
+        return_scale: 0.01
+        surrogate_tau: 0.0004
+        surrogate_tau_deadband: 0.0075
+  trading:
+    entry_thresh: 0.002
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+    target_vol_ann: 0.15
+    n_eff: 6.0
+    max_single_weight: 0.15
+    max_gross_leverage: 1.0
+    sigma_min: 0.01
+    sigma_max: 0.3
+    stale_hours: 24
+    initial_equity: 1.0
+    periods_per_year: 365
+    decision_hours: 24
+    signal_mode: cs_demean
+    weight_state_mode: mtm
+    net_exposure_cap: 0.2
+    portfolio_vol_target_ann: 0.15
+    portfolio_vol_lookback_days: 20
+    portfolio_vol_min_days: 15
+    portfolio_vol_scale_min: 0.25
+    portfolio_vol_scale_max: 1.0
+    funding_filter_24h_cap: 0.0008
+    deadband_post_scale: true
+    order_risk_review: true
+    order_review_conservative: true
+    weak_entry_filter_quantile: 0.0
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      one_way: 0.0003
+      taker_one_way: 0.0008
+  diagnostics:
+    shock_top_quantile: 0.05
+resolved:
+  run:
+    name: p20_t3_c2_f10
+    seeds:
+    - 42
+    - 1042
+    - 2042
+    - 1024
+    - 2024
+    - 3024
+    - 2026
+    - 3026
+    - 4026
+    output_dir: outputs
+    reports_dir: reports/indep_ai
+    ensemble_groups:
+    - - 42
+      - 1042
+      - 2042
+    - - 1024
+      - 2024
+      - 3024
+    - - 2026
+      - 3026
+      - 4026
+    fold_cache: true
+  data:
+    panel_dir: outputs/p13a_dev_panels/panel
+    start: '2020-01-01T00:00:00+00:00'
+    end: '2026-05-31T23:00:00+00:00'
+    btc_symbol: BTC/USDT:USDT
+    sealed_from: '2026-06-01T00:00:00+00:00'
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000.0
+    top_n: 20
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases:
+    - AEUR
+    - BUSD
+    - DAI
+    - EUR
+    - EURC
+    - FDUSD
+    - FRAX
+    - GBP
+    - GUSD
+    - LUSD
+    - SUSD
+    - TUSD
+    - USD1
+    - USDC
+    - USDD
+    - USDP
+    - USDT
+    - USDY
+    - UST
+    - USTC
+  window:
+    window_bars: 168
+    min_valid_bars: 152
+    decision_hours: 4
+    hold_hours: 24
+    label_clip: 0.25
+    clip_r_1h: 0.25
+    clip_hl_range: 0.3
+    clip_log_qvol: 6.0
+    clip_taker_imb: 1.0
+    clip_funding: 0.005
+    std_eps: 1.0e-08
+    std_clip: 5.0
+    table_clip: 5.0
+    mom_eps: 1.0e-06
+    pos_eps: 1.0e-08
+    label_mode: cs_residual
+  folds:
+    fit_start: '2020-07-01T00:00:00+00:00'
+    oos_start: '2021-03-01T00:00:00+00:00'
+    oos_end: '2026-05-31T23:00:00+00:00'
+    test_months: 3
+    n_folds: 21
+    val_days: 30
+    purge_hours: 24
+  model:
+    kind: mlp_multitask
+    hidden1: 96
+    hidden2: 64
+    dropout: 0.2
+    lr: 0.001
+    weight_decay: 0.001
+    batch_size: 256
+    max_epochs: 30
+    patience: 6
+    grad_clip: 1.0
+    smooth_l1_beta: 1.0
+    aux_weight: 0.25
+    device: auto
+    short_slope_fixed: true
+    cost_aware:
+      chunk_days: 20
+      lambda_fee: 1
+      lambda_gross: 0.1
+      return_scale: 0.01
+      surrogate_tau: 0.0004
+      surrogate_tau_deadband: 0.0075
+  trading:
+    entry_thresh: 0.002
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+    target_vol_ann: 0.15
+    n_eff: 6.0
+    max_single_weight: 0.15
+    max_gross_leverage: 1.0
+    sigma_min: 0.01
+    sigma_max: 0.3
+    stale_hours: 24
+    initial_equity: 1.0
+    periods_per_year: 365
+    decision_hours: 24
+    weak_entry_filter_quantile: 0.0
+    order_review_conservative: true
+    order_risk_review: true
+    deadband_post_scale: true
+    funding_filter_24h_cap: 0.0008
+    signal_mode: cs_demean
+    weight_state_mode: mtm
+    net_exposure_cap: 0.2
+    portfolio_vol_target_ann: 0.15
+    portfolio_vol_lookback_days: 20
+    portfolio_vol_min_days: 15
+    portfolio_vol_scale_min: 0.25
+    portfolio_vol_scale_max: 1.0
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker_one_way: 0.0003
+    maker_taker_one_way: 0.0008
+  diagnostics:
+    shock_top_quantile: 0.05
