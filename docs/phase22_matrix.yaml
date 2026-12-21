@@ -1,0 +1,73 @@
+# Phase 22 格清单（事前登记的机器可读版；docs/PHASE22_REGISTER.md 第 2 ~ 5 节与第 4.4 节）
+# 严禁见结果后修改。连续数量格 = 全部成本档（5 / 8 / 10 / 15 bp）+ Maker + 六个单相位；受限格 = 只做 8 bp 基准档（不做 Maker 与单相位）。
+objects:                        # 对象 → 组级预测目录、规则来源、执行档 (entry, exit, 死区)；九种子集成（C）另需要训练运行的按折完成标记
+  G3F3:
+    predictions: outputs/p21_g03_f03
+    rules: configs/indep_ai/p21_g03_f03.yaml
+    tier: [0.0020, 0.0004, 0.03]
+  G3F3-db06:
+    predictions: outputs/p21_g03_f03_db06
+    rules: configs/indep_ai/p21_g03_f03_db06.yaml
+    tier: [0.0030, 0.0006, 0.06]
+    training: outputs/p21_g03_f03
+  T2-db06:
+    predictions: outputs/p20_t2_db06
+    rules: configs/indep_ai/p20_t2_db06.yaml
+    tier: [0.0030, 0.0004, 0.06]
+    training: outputs/p20_t2_c2_f06
+  G2-0-new:
+    predictions: outputs/p13a_base
+    rules: configs/indep_ai/p18_or_c0_seq.yaml   # 再打开 order_review_conservative（Phase 19 p0_rules()）
+    tier: [0.0020, 0.0004, 0.03]
+  G3F3-db06e4:                   # 2 × 2 互换：G3F3 的预测 + T2-db06 的退出阈值
+    predictions: outputs/p21_g03_f03_db06
+    rules: configs/indep_ai/p21_g03_f03_db06.yaml
+    tier: [0.0030, 0.0004, 0.06]
+  T2-db06e6:                     # 2 × 2 互换：T2 的预测 + G3F3-db06 的退出阈值
+    predictions: outputs/p20_t2_db06
+    rules: configs/indep_ai/p20_t2_db06.yaml
+    tier: [0.0030, 0.0006, 0.06]
+  R1-db06:
+    predictions: outputs/p22_r1_six
+    rules: configs/indep_ai/p22_r1_six.yaml
+    tier: [0.0030, 0.0006, 0.06]
+  R2-db06:
+    predictions: outputs/p22_r1_six             # predictions_alt_<组>.parquet（并行选轮检查点）
+    alt: true
+    rules: configs/indep_ai/p22_r1_six.yaml
+    tier: [0.0030, 0.0006, 0.06]
+groups: [[42, 1042, 2042], [1024, 2024, 3024], [2026, 3026, 4026]]
+seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]
+phases: [0, 4, 8, 12, 16, 20]   # B：六时点等权风险预算
+resize_fraction: 0.5             # D
+capital: [1000, 2000, 3000]     # USDT；1,000 为主账户，2,000 / 3,000 为规模敏感性
+min_notional: [5, 10]           # 假设最小开仓名义（USDT，全市场统一）；人为压力假设
+constrained_cost_level: 0.0008  # 受限格只做 8 bp
+paths:                          # 路径 × 对象（A 的连续格直接引用已入库结果，不重跑）
+  A: [G3F3-db06, T2-db06, G2-0-new]
+  B: [G3F3-db06, T2-db06, G2-0-new]
+  C: [G3F3-db06, T2-db06]
+  D: [G3F3-db06, T2-db06]
+codes: {G3F3-db06: g3f3, T2-db06: t2, G2-0-new: g2, G3F3-db06e4: g3f3_x4, T2-db06e6: t2_x6, R1-db06: r1, R2-db06: r2}
+continuous_extra:               # 连续数量的补充格（全部成本档 + 六个单相位）
+  - {id: p22_x_g3f3_x4, path: A, object: G3F3-db06e4}
+  - {id: p22_x_t2_x6, path: A, object: T2-db06e6}
+  - {id: p22_r1_db06, path: A, object: R1-db06}
+  - {id: p22_r2_db06, path: A, object: R2-db06}
+constrained_extra:              # 受限格的补充格（8 bp）：不豁免敏感性格、P1 的受限复核、连续 1,000 U 的收益率不变核对
+  - {id: p22_a_g3f3_k1000_u5_strict, path: A, object: G3F3-db06, capital: 1000, min_notional: 5, strict: true}
+  - {id: p22_a_g3f3_k1000_u10_strict, path: A, object: G3F3-db06, capital: 1000, min_notional: 10, strict: true}
+  - {id: p22_r1_db06_k1000_u5, path: A, object: R1-db06, capital: 1000, min_notional: 5}
+  - {id: p22_r1_db06_k1000_u10, path: A, object: R1-db06, capital: 1000, min_notional: 10}
+  - {id: p22_r2_db06_k1000_u5, path: A, object: R2-db06, capital: 1000, min_notional: 5}
+  - {id: p22_r2_db06_k1000_u10, path: A, object: R2-db06, capital: 1000, min_notional: 10}
+identity_cell: {id: p22_a_g3f3_k1000_cont, path: A, object: G3F3-db06, capital: 1000}   # 连续数量、1,000 U、只做基准档：对已入库的 1.0 账本核对收益率不变
+training:
+  run_id: p22_r1_six            # R1（Huber 选轮）与 R2（并行检查点）出自同一场训练，只跑一次
+  config: configs/indep_ai/p22_r1_six.yaml
+  skeleton: configs/indep_ai/p21_g03_f03.yaml
+  trade_phases: [0, 4, 8, 12, 16, 20]
+  select_by_trade: true
+  lambda_fee: 0.30
+  lambda_gross: 0.03
+  workers: 3
