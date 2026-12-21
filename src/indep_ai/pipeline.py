@@ -184,6 +184,7 @@ STAGE_P18 = "阶段十八 执行敞口核查与低换手模型研究"  # run.nam
 STAGE_P19 = "阶段十九 交易奖励函数与持仓决策（24H 双路径增量价值）"  # run.name 以 p19_ 开头、或打开保守订单复核的运行（只改报告抬头的标注）
 STAGE_P20 = "阶段二十 C2-fix 降换手与压极差专项攻关"  # run.name 以 p20_ 开头、或打开弱信号滤网的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P21 = "阶段二十一 梯度平衡治本（降 lambda_gross 压极差）与多进程训练提速"  # run.name 以 p21_ 开头的运行（只改报告抬头的标注；不改任何数值）
+STAGE_P22 = "阶段二十二 千 U 永续合约执行与 AI 稳定性修复"  # run.name 以 p22_ 开头、或打开离散数量成交的运行（只改报告抬头的标注；不改任何数值）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -412,6 +413,12 @@ class AiParams:
             switches.append(
                 f"弱信号滤网（有可选新腿候选的决策日，|score| 最小的候选不高于过去 {rules.weak_entry_filter_lookback_days} 个已完成决策日里同 kind "
                 f"候选 |score| 的 {rules.weak_entry_filter_quantile:.0%} 分位即拒绝该笔新腿；历史不足 {rules.weak_entry_filter_lookback_days} 日不拒）"
+            )
+        if rules.phase22:  # 阶段二十二 P0-B 离散数量成交（默认关闭：关闭时这一行不存在）
+            switches.append(
+                f"离散数量成交（新增风险的最小名义 {rules.min_notional:g} U、只减仓{'不豁免' if rules.min_notional_strict else '豁免'}"
+                + (f"、数量步长 {rules.qty_step:g}" if rules.qty_step is not None else "") + (f"、保证金率 {rules.margin_rate:g}" if rules.margin_rate is not None else "")
+                + "；成交之后按实际持仓复核净敞口与总名义）"
             )
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
             switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}"
@@ -1252,6 +1259,9 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if not params.rules.phase20:  # 阶段二十的弱信号滤网：关闭时两个键都不计入，指纹逐位不变
         rules.pop("weak_entry_filter_quantile", None)
         rules.pop("weak_entry_filter_lookback_days", None)
+    if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变
+        for key in bt.PHASE22_TRADING_KEYS:
+            rules.pop(key, None)
     if params.rules.decision_stride_days == 1:  # 主动调仓日历关闭时两个键都不计入
         rules.pop("decision_stride_days")
         rules.pop("decision_day_phase")
@@ -1522,6 +1532,8 @@ def evaluate_predictions(
         run["crash_guard_events"] = replayed["crash_guard_events"]
     if params.rules.phase20:  # 阶段二十：基准档的逐笔弱信号滤网事件（只读对账用；各档计数已在 levels 里）
         run["weak_entry_filter_events"] = replayed["weak_entry_filter_events"]
+    if params.rules.phase22:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
+        run["execution_events"] = replayed["execution_events"]
     if read_only:  # 只读诊断 #1：基准档的全部新开仓与反手新腿按开仓决策时刻的历史方向资金费负担分桶（规格书 2.4）
         run["episodes"] = bt.position_episodes(world.dense, replayed["fills"])
         base["funding_buckets"] = bt.funding_bucket_attribution(world.dense, run["episodes"], decision_hours=params.rules.decision_hours)
@@ -2176,6 +2188,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE20_TRADING_KEYS:  # 阶段二十的新键同理（弱信号滤网）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE22_TRADING_KEYS:  # 阶段二十二的新键同理（离散数量成交）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:
         if key not in declared["window"]:
             sections["window"].pop(key, None)
@@ -2314,7 +2329,7 @@ def save_outputs(
             ).write_parquet(out_dir / f"predictions_alt_{key}.parquet")
         run["ledger"].write_csv(out_dir / f"ledger_base_{key}.csv")
         run["fills"].write_csv(out_dir / f"fills_base_{key}.csv")
-        for name in ("funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events", "weak_entry_filter_events"):
+        for name in ("funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events", "weak_entry_filter_events", "execution_events"):
             if run.get(name) is not None and run[name].height:
                 run[name].write_csv(out_dir / f"{name}_{key}.csv")
     write_summary_files(out_dir, summary, markdown, cfg, params)
@@ -2930,6 +2945,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P20
     if params.run_name.startswith("p21_"):  # 阶段二十一：抬头标阶段二十一（只改标注，不改任何数值）
         summary["stage"] = STAGE_P21
+    if params.run_name.startswith("p22_") or params.rules.phase22:  # 阶段二十二：抬头标阶段二十二（只改标注，不改任何数值）
+        summary["stage"] = STAGE_P22
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -2956,7 +2973,7 @@ __all__ = [
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21",
+    "STAGE_P21", "STAGE_P22",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
