@@ -1398,6 +1398,7 @@ def run_backtest(
     folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
     init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
+    decision_hook: Callable[..., None] | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1418,6 +1419,9 @@ def run_backtest(
             ``return_state`` 为真时把窗口末的账户状态放在 :attr:`BacktestResult.state`。
         exposure_trace: 阶段十八 P0 的只读敞口追踪（缺省 None = 不记录、逐位不变）：给出一个 :class:`ExposureTrace` 时要求阶段十映射，
             每个决策点与每个小时各追加记录（模块文档），结果同时放在 :attr:`BacktestResult.exposure`；不改任何交易。
+        decision_hook: 阶段二十二 P0-A 的只读钩子（缺省 None = 不存在、逐位不变；docs/PHASE22_REGISTER.md 第 2.2 节第 3 步）：阶段十映射下
+            每个决策点在决策**之前**以 ``(小时下标, 时刻, 账户状态副本, 当月币池, 退池目标, 决策权益)`` 调用一次——副本是决策前账户状态的
+            深拷贝，钩子在副本上做的任何事都不回到这条回放（:mod:`src.indep_ai.divergence` 用它算同一时点换分数的反事实订单）。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
@@ -1508,6 +1512,10 @@ def run_backtest(
                     elif j not in current_set:
                         targets[j] = (0.0, EXIT_POOL)
             equity_dec = cash + _unrealized(positions)
+            if decision_hook is not None:  # 阶段二十二 P0-A 只读钩子（缺省 None 时这一行不存在）：决策之前交出账户状态的深拷贝，副本用完即弃
+                decision_hook(
+                    i, now, BacktestState(positions, pending, cash, tuple(day_equity)).copy(), list(current), dict(targets), equity_dec
+                )
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
                 decided = len(exposure.decisions) if exposure is not None else None
                 gross, row = _phase10_decision(

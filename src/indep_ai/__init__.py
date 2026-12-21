@@ -49,6 +49,7 @@ docs/PHASE10_AI_R15_SPEC.md）。
 * :mod:`src.indep_ai.compare_p21`：阶段二十一的横向对比与实验报告（梯度平衡治本：降 `lambda_gross` 的四场训练 × 四场 `db06` 零重训交叉重放、
   梯度诊断对比表、16 组登记对照的配对 Bootstrap、G2 六项核心门槛两套参照 + 第七项观察门槛 `DSR(N_eff) ≥ 0.95`、6 相位下限与稳健性复核）；
   只读 8 场入库汇总、Phase 20 锚点、Phase 19 的 P0 重放、本地明细与 21 折开发池的入库汇总，不重跑、不调参。
+* :mod:`src.indep_ai.divergence`：阶段二十二 P0-A 的只读诊断（预测分歧怎样变成收益分歧：四条对象三个集成组的复算、分叉段与首次不同的环节、回测器只读钩子上的同一时点 2 × 2、逐折剔除与分叉实例）；零重训、不改任何交易。
 * :mod:`src.indep_ai.dsr`：Deflated Sharpe Ratio（Bailey & López de Prado 2014）评估与 21 折开发池的只读试验统计——全部在非年化的日频夏普口径下
   （:func:`probabilistic_sharpe_ratio` 含偏度 / Pearson 峰度与 Mertens 标准误、:func:`expected_max_sharpe`、:func:`effective_num_trials`
   取日收益相关矩阵特征值的有效秩 ``N_eff = (Σλ)² / Σλ²``、:func:`deflated_sharpe_ratio`）；:func:`summarize_dev_trial_pool` 只读扫描入库汇总
@@ -57,5 +58,5 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ``scripts/audit_dsr_history.py``）。评估函数经 :mod:`src.indep_ai.eval_common` re-export。
 """
 
-__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "dsr", "eval_common", "exposure_audit", "grid_5m",
+__all__ = ["backtester", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]
