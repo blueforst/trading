@@ -1,5 +1,5 @@
 {
-  "created_at": "2026-12-21T10:20:34.661395+00:00",
+  "created_at": "2026-12-21T15:13:52.792854+00:00",
   "stage": "DSR 历史体检 · Phase 9 ~ 21（Deflated Sharpe Ratio，Bailey & López de Prado 2014）",
   "window_kind": "历史研究对照窗（21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 第 6 节属于开发与内部验证池）",
   "threshold": 0.95,
@@ -3817,6 +3817,10 @@
       },
       {
         "run_id": "phase20_c2_turnover",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase21_grad_balance",
         "reason": "无 summary.json（不是一场运行的入库目录）"
       },
       {

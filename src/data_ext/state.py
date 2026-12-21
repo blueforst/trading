@@ -85,6 +85,16 @@ class StateStore:
             self._con.commit()
         return len(rows)
 
+    def set_checksum_verified(self, dataset: str, keys: Iterable[str]) -> int:
+        """只补记「已与桶里的 .CHECKSUM 核对一致」（阶段二十二-A 的 ``--verify-checksums`` 用），不改状态与其他字段。"""
+        rows = [(dataset, key) for key in keys]
+        if not rows:
+            return 0
+        with self._lock:
+            self._con.executemany("update archives set checksum_verified = 1 where dataset = ? and key = ?", rows)
+            self._con.commit()
+        return len(rows)
+
     def forget(self, dataset: str) -> None:
         with self._lock:
             self._con.execute("delete from archives where dataset = ?", (dataset,))

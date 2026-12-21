@@ -1,0 +1,78 @@
+# Phase 22-A Pre-Registered Batch 2 Free Orthogonal Data Sources
+phase: phase22a_data_ext_batch2
+branch: feat/p22a-data-ext-batch2
+register_doc: docs/PHASE22A_REGISTER.md
+raw_root: data_ext/batch2
+audit_output: reports/data_ext/batch2_audit
+dev_window:
+  start: "2020-01-01 00:00:00"
+  end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+
+sources:
+  binance_um_premium_1h:
+    granularity: 1h
+    scope: per_symbol_dev_universe
+    endpoint: "https://data.binance.vision/data/futures/um/monthly/premiumIndexKlines/{symbol}/1h/{symbol}-1h-{yyyy}-{mm}.zip"
+    expected_start: "2020-01-01"
+    causal_lag: "1h_closed_bar"
+    candidate_features:
+      - name: prem_close_1h
+        formula: "1H premium index close"
+      - name: prem_mean_24h
+        formula: "24H rolling mean of 1H premium index close"
+      - name: prem_z_168h
+        formula: "(prem_close_1h - roll_mean_168h) / (roll_std_168h + 1e-8)"
+      - name: prem_chg_24h
+        formula: "prem_mean_24h - shift_24h(prem_mean_24h)"
+      - name: prem_range_24h
+        formula: "24H rolling mean of (prem_high - prem_low)"
+
+  coinbase_spot_1h:
+    granularity: 1h
+    scope: market_btc_eth
+    products: ["BTC-USD", "ETH-USD"]
+    endpoint: "https://api.exchange.coinbase.com/products/{product}/candles?granularity=3600"
+    expected_start: "2020-07-01"
+    causal_lag: "1h_closed_bar"
+    candidate_features:
+      - name: cb_btc_prem_1h
+        formula: "(coinbase_btc_close - binance_btc_close) / binance_btc_close"
+      - name: cb_btc_prem_z_168h
+        formula: "168H rolling z-score of cb_btc_prem_1h"
+      - name: cb_eth_prem_z_168h
+        formula: "168H rolling z-score of cb_eth_prem_1h"
+      - name: cb_btc_vol_share_24h
+        formula: "24H Coinbase BTC USD volume / (Coinbase + Binance BTC USDT quote vol)"
+
+  defillama_stablecoins_1d:
+    granularity: 1d
+    scope: market_onchain
+    endpoint: "https://stablecoins.llama.fi/stablecoincharts/all"
+    expected_start: "2020-01-01"
+    causal_lag: "1d_strict_prior_utc_day"
+    candidate_features:
+      - name: stable_mcap_chg_7d
+        formula: "7D pct change of total peggedUSD supply (T-1 lagged)"
+      - name: stable_mcap_chg_30d
+        formula: "30D pct change of total peggedUSD supply (T-1 lagged)"
+      - name: stable_mcap_accel
+        formula: "stable_mcap_chg_7d - (stable_mcap_chg_30d / 4.2857)"
+
+  deribit_dvol_1h:
+    granularity: 1h
+    scope: market_options
+    currencies: ["BTC", "ETH"]
+    endpoint: "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+    expected_start: "2021-03-24"
+    causal_lag: "1h_closed_bar"
+    missing_before_start: "keep_nan_with_avail_mask"
+    candidate_features:
+      - name: btc_dvol_level
+        formula: "BTC 1H DVOL close / 100.0"
+      - name: btc_dvol_chg_24h
+        formula: "24H change of BTC DVOL / 100.0"
+      - name: btc_iv_rv_spread
+        formula: "btc_dvol_level - btc_rv_7d_ann"
+      - name: eth_btc_dvol_spread
+        formula: "(ETH DVOL - BTC DVOL) / 100.0"
