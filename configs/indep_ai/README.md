@@ -72,6 +72,18 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 
 只读入口：`scripts/compare_phase20.py`（横向对比 → `reports/indep_ai/phase20_c2_turnover/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
 
+## 本轮验证（阶段二十一：梯度平衡治本——降 lambda_gross 压极差 + 多进程训练提速；各只跑一次）
+
+8 份配置都以 Phase 20 的 `p20_t2_c2_f06` 为骨架（`mlp_multitask` 9,637 参数、统一 P0 执行基线四开关全开、`run.fold_cache: true`、弱信号滤网显式写 0.0），只改 `lambda_gross` / `lambda_fee`（Stage 2 另加执行档三项）。Stage 1 四场训练用 `--workers 3` 启动（按种子切给 3 个子进程，命令行开关、不写 YAML；缺省 1 走不变的单进程循环）。结论见 `reports/indep_ai/phase21_grad_balance/comparison.{md,json}` 与 `docs/PHASE21_REGISTER.md` 文末的追加记录。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p21_g05_f03` / `p21_g05_f05` | Stage 1 训练：λ_gross 0.05、λ_fee 依次 0.30 / 0.50；基准执行档 `db03`（entry 0.0020 / exit 0.0004 / 死区 0.03）。启动：`uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/<名称>.yaml --workers 3` |
+| `p21_g03_f02` / `p21_g03_f03` | Stage 1 训练：λ_gross 0.03、λ_fee 依次 0.20 / 0.30；执行档同上 |
+| `p21_g05_f03_db06` / `p21_g05_f05_db06` / `p21_g03_f02_db06` / `p21_g03_f03_db06` | Stage 2 零训练交叉重放：对应 Stage 1 的组级预测（`--reuse-preds outputs/<Stage 1 run_id>`）换到 `db06` 执行档（entry 0.0030 / exit 0.0006 / 死区 0.06——exit 与 Phase 20 的 `T*-db06`（0.0004）不同） |
+
+只读入口：`scripts/compare_phase21.py`（横向对比 → `reports/indep_ai/phase21_grad_balance/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

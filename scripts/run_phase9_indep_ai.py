@@ -74,13 +74,19 @@ def main(argv: list[str] | None = None) -> int:
         help="只读附录（规格书 4.3.4 的「完整重放」）：给定自然日窗口（含止日，如 2026-08-19/2026-08-22）内强制空仓后，"
              "用同一份样本外预测在 0.08% 与 0.10% 两档各完整重放一遍，结果单列在汇总里；窗口不进入任何配置、策略规则或正式计分",
     )
+    parser.add_argument(
+        "--workers", type=int, default=1, metavar="N",
+        help="阶段二十一 P0：有训练时把 run.seeds 按原顺序切成 N 段（至多种子数），每段交给一个子进程并行（Windows spawn；"
+             "子进程只读重建样本后调用同一个逐种子函数，结果按原始种子顺序合并，逐位不变；默认 1 = 原有单进程循环）。"
+             "不新增配置键、不改配置快照；--reuse-preds 复用预测或只有 1 个种子时不生效",
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     print(f"模型：{MODEL_LABELS.get(str(cfg.get('model', {}).get('kind')), cfg.get('model', {}).get('kind'))}")
     run_indep_ai(
         cfg, smoke=args.smoke_test, save=not args.no_save, run_id=args.run_id, console=make_console(), write_report=not args.no_reports,
         reuse_preds=args.reuse_preds, read_only=args.read_only_diagnostics,
-        flat_windows=parse_flat_windows(args.flat_window_replay) if args.flat_window_replay else (),
+        flat_windows=parse_flat_windows(args.flat_window_replay) if args.flat_window_replay else (), workers=args.workers,
     )
     return 0
 

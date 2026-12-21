@@ -196,4 +196,32 @@ D0 状态机常数除表里的执行档外不变。
 
 （开工后在此追加，不改写上面的登记项。）
 
+### 追加记录 1 · 2026-12-21 工程里程碑：`--workers` 多进程与三层逐位一致核对（正式实验启动之前）
+
+- **实现**：`scripts/run_phase9_indep_ai.py` 新增可选命令行 `--workers N`（缺省 1，不写任何 YAML 键）→ `pipeline.run_indep_ai(..., workers=N)`。
+  `workers > 1` 且本场有训练（不是 `--reuse-preds`、种子数 > 1）时按种子原顺序切成 `min(N, 种子数)` 段、每段一个 `spawn` 子进程
+  （`ProcessPoolExecutor`），子进程只读重建一次样本后调用与单进程循环**同一个**逐种子函数，写互不重叠的
+  `fold_cache/seed<seed>_fold<fold>.npz`，主进程按原始种子顺序合并后走原有的集成与回放；`workers == 1`（缺省）走完全不变的单进程循环。
+  多进程运行的汇总多登记一个 `workers` 键（实际子进程数）；单进程运行不写这个键（旧汇总逐字节不变）。
+- **单测逐位一致**（`tests/test_phase21_grad_balance.py`，2 折 × 2 种子、`cost_aware` + `short_slope_fixed: true`）：`workers=1` 对 `workers=2`
+  的整份汇总去掉计时 / 峰值键后逐键相同；CPU 与 CUDA 上逐折预测数组的最大绝对差都是 **0.000e+00（逐位相同）**，按折完成标记里的输入指纹
+  相同；单模型（岭回归）与双树集成（LightGBM + CatBoost）两条训练路径同样逐位相同；`--reuse-preds` 时打印「`--workers 3` 不生效」且汇总
+  不带 `workers` 键；子进程的异常在主进程原样重新抛出。
+- **真实开发面板静默干跑**（登记第 4 节：1 组 × 2 种子 42、1042 × 21 折，配置取 `p21_g05_f03` 只缩种子与输出目录，输出到仓库外的临时目录、
+  控制台静默、不写 `reports/`、没有读任何绩效数字）：`--workers 1` 与 `--workers 2` 的 42 个按折完成标记逐个比较——输入指纹逐位相同、
+  行索引相同、预测数组最大绝对差 **0.000e+00**、逐折训练登记去掉计时键后差异路径 0；组级预测 `predictions_g1.parquet`、基准档账本
+  `ledger_base_g1.csv`、成交明细 `fills_base_g1.csv` 与两份资金费事件 / 反事实文件**逐字节相同**；`summary.json` 去掉计时键与 `created_at`
+  后差异路径 0（多进程那一份另多一个 `workers` 键），`config_snapshot.yaml` 只差两行输出目录。判定：**逐位一致**。
+- **提速与开销实测**（干跑）：`--workers 1` 训练合计 1,802 秒（42 次拟合、均值 42.9 秒 / 次）、全程 1,878 秒；`--workers 2` 训练合计 1,810 秒
+  （43.1 秒 / 次）、全程 1,003 秒——每次拟合的计算量不变，2 个子进程把训练墙钟时间大约压到一半（两次干跑有约 1,000 秒同时在跑，单进程那一次
+  的全程被拖长，这里比的是每次拟合的均值）。内存：Phase 20 `T2` 入库登记的单进程 `peak_rss_mb` 最大 7,779 MB（任务书按约 2 GB / 进程
+  估算偏低），干跑的两个训练进程 4.2 ~ 5.7 GB；torch 显存峰值 112 MB，3 个 CUDA 上下文合计约 1.1 GB。按此估算正式训练 `--workers 3`
+  （每个子进程 3 个种子 × 21 折 = 63 次拟合）：每场约 45 ~ 75 分钟（每次拟合 43 ~ 71 秒，取干跑与 Phase 20 三场的区间），四场**顺序执行**
+  约 3 ~ 5 小时；内存约 15 ~ 24 GB，64 GB 里只容得下一场，所以不并行跑两场。
+- **既有告警（不改）**：真实面板上 `src/indep_ai/dataset.py:605` 报 `RuntimeWarning: All-NaN slice encountered`（`forward_aux_labels` 的
+  `mdd_24h`：`np.where` 的两个分支都会先求值，24 根 low 全缺的行在 `nanmin` 上触发告警，而这些行在 `all_low_ok` 一侧本来就被置为 NaN，
+  结果不受影响）。`dataset.py` 是本阶段的红线锁定区，一个字节都没有改；留研发团队知悉。
+- **测试**：`tests/test_phase21_grad_balance.py` 15 项通过（1 项入库复现测试在正式入库前跳过）；连同 `tests/test_phase9_indep_ai.py`、
+  `tests/test_phase10_ai_r15.py`、`tests/test_dsr.py` 共 216 项通过；`uvx ruff check` 只剩锁定裁判层既有的 6 条 B905。
+
 <!-- APPEND-MARKER -->
