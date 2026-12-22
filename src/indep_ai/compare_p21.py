@@ -359,8 +359,8 @@ def build_p21_report(
     views["G2-0-new"] = c20.replay_view(replay_data["runs"][REF_RUNS["G2-0-new"]])
     registered = c20.summary_view(_summary(root, REGISTERED_RUN))
     views[REGISTERED] = registered
-    t3_data = c19.rule_daily_series(root) if t3 is None else t3
-    correlation = c20.correlation_facts(views, t3_data, CANDIDATES)
+    t3_data, t3_evidence = c19.rule_reference(root) if t3 is None else (t3, {"status": "ok", "reason": "", "label": None, "source": t3["source"]})
+    correlation = c20.correlation_facts(views, t3_data, CANDIDATES, evidence=t3_evidence)
     promotion = p21_promotion(views, registered, correlation, gate_1=gate_1, sealed=checked["sealed"])
 
     engines: dict[tuple[tuple[str, ...], str | None], dict[str, Any]] = {}

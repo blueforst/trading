@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 import src.indep_ai as src_indep_ai
@@ -134,16 +136,17 @@ def _snapshot(run_id: str, *, switch: bool) -> dict[str, Any]:
 
 def _tree(root: Path) -> dict[str, dict[str, list[float]]]:
     rng = np.random.default_rng(17)
-    near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)]
+    near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 6, 1) - datetime(2023, 12, 1)).days)]
     near_nav = 1.0 + np.cumsum(rng.normal(0.0005, 0.01, len(near_days)))
     rule_dates = [day.strftime("%Y-%m-%d") for day in near_days]
     (root / c9.DETAILS_DIR / c9.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"date": rule_dates, c9.NAV_COLUMN: near_nav}).write_csv(root / c9.DETAILS_DIR / c9.P13_RULE_RUN / "daily_nav.csv")
+    write_rule_source(root, c9.P13_RULE_RUN)
     (root / c9.RULE_DIR / c9.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     (root / c9.RULE_DIR / c9.P13_RULE_RUN / "summary.json").write_text(json.dumps({
         "stress": [{"cost_one_way": 0.0008, "tag": "0.0800%", **{k: 0.1 for k in c9.METRIC_KEYS}}],
         "maker_stress": {"tag": "maker", **{k: 0.1 for k in c9.METRIC_KEYS}},
-        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00", "n_days": len(near_nav)},
+        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(near_nav)},
         "config_line": "fixture", "metrics": {**{k: 0.1 for k in c9.METRIC_KEYS}, "total_return": float(near_nav[-1] - 1.0)}, "pillars": {}, "yearly": [],
     }), encoding="utf-8")
     rule = {day: value / prev - 1.0 for day, value, prev in zip(rule_dates[1:], near_nav[1:], near_nav[:-1], strict=True)}
@@ -327,5 +330,6 @@ def _assert_landed_p17_rebuild_matches(root: Path, replay: Any = None) -> None:
     reason="阶段十七-ENG 的验证报告尚未入库，或本地没有八场运行的组级预测（带追踪重放要用的不入库明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_deadband_report_is_reproduced_from_the_landed_runs() -> None:
     _assert_landed_p17_rebuild_matches(REPO_ROOT)

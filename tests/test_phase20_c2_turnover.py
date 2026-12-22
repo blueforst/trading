@@ -144,7 +144,10 @@ def test_weak_filter_config_wiring_keeps_the_off_paths_byte_identical():
     quiet = dataclasses.replace(base, rules=dataclasses.replace(base.rules, weak_entry_filter_lookback_days=99))  # 关闭时回看天数也不计入
     assert fingerprint == ai.world_fingerprint(world, ai.smoke_params(quiet))
     assert ai.world_fingerprint(world, ai.smoke_params(on)) != fingerprint
-    assert ai._reuse_signature(on) == ai._reuse_signature(base) == ai._reuse_signature(ai.load_params(_cfg("p20_t3_c2_f10")))
+    assert ai._reuse_signature(on) == ai._reuse_signature(base)  # 同一场训练、只换 trading 段（弱信号滤网）：复用照常放行
+    heavier, source = ai._reuse_signature(ai.load_params(_cfg("p20_t3_c2_f10"))), ai._reuse_signature(base)
+    assert {key for key in heavier if heavier[key] != source[key]} == {"model"} and heavier["model"]["cost_aware"] != source["model"]["cost_aware"]
+    # 阶段二十二-FIX P0-3：交易项权重（λ_fee 0.1 对 1.0）进了复用核对——T3 不能再拿 λ 不同的那一场的预测来复用
 
 
 def test_phase20_configs_match_the_registered_matrix():

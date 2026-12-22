@@ -16,6 +16,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 import src.indep_ai as src_indep_ai
@@ -507,6 +509,7 @@ def _tree(root: Path, *, conditional: bool = False) -> dict[str, dict[str, list[
     dates = [day.strftime("%Y-%m-%d") for day in rule_days]
     (root / c9.DETAILS_DIR / c9.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"date": dates, c9.NAV_COLUMN: nav}).write_csv(root / c9.DETAILS_DIR / c9.P13_RULE_RUN / "daily_nav.csv")
+    write_rule_source(root, c9.P13_RULE_RUN)
     (root / c9.RULE_DIR / c9.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     (root / c9.RULE_DIR / c9.P13_RULE_RUN / "summary.json").write_text(json.dumps({
         "stress": [{"cost_one_way": 0.0008, "tag": "0.0800%", **{key: 0.1 for key in c9.METRIC_KEYS}}],
@@ -835,5 +838,6 @@ def _assert_landed_p18_rebuild_matches(root: Path, fakes: tuple[Any, Any, Any] |
     reason="阶段十八 P1 的实验报告尚未入库，或本地没有十五场运行的基准档明细与组级预测（不入库的明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p18_report_is_reproduced_from_the_landed_runs() -> None:
     _assert_landed_p18_rebuild_matches(REPO_ROOT)

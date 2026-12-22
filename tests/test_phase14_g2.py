@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import write_rule_source
 import yaml
 
 import test_phase10_ai_r15 as T10
@@ -726,7 +727,7 @@ def cal_summary(params: dict[str, Any]) -> dict[str, Any]:
 def _p14_tree(root: Path) -> dict[str, Any]:
     rng = np.random.default_rng(14)
     # 规则序列（与阶段十三-A 的伪造树一样：2023-12 起的 T3_ASVOL 本地逐日净值）
-    near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)]
+    near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 6, 1) - datetime(2023, 12, 1)).days)]
     near_nav = 1.0 + np.cumsum(rng.normal(0.0005, 0.01, len(near_days)))
     rule_dates = [day.strftime("%Y-%m-%d") for day in near_days]
     rule_nav = pl.DataFrame({"date": [day.strftime("%Y-%m-%d") for day in near_days], cp.NAV_COLUMN: near_nav})
@@ -734,10 +735,11 @@ def _p14_tree(root: Path) -> dict[str, Any]:
     rule_folder.mkdir(parents=True, exist_ok=True)
     rule_nav.write_csv(rule_folder / "daily_nav.csv")
     # 入库的 T3_ASVOL 汇总（day count / 期末净值与日线一致）：load_rule_run 不需要完整的指标表
+    write_rule_source(root, cp.P13_RULE_RUN)
     T13.P9._write_json(root / cp.RULE_DIR / cp.P13_RULE_RUN / "summary.json", {
         "stress": [{"cost_one_way": 0.0008, "tag": "0.0800%", **{k: 0.1 for k in cp.METRIC_KEYS}}],
         "maker_stress": {"tag": "maker", **{k: 0.1 for k in cp.METRIC_KEYS}},
-        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00", "n_days": len(near_nav)},
+        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(near_nav)},
         "config_line": "fixture", "metrics": {**{k: 0.1 for k in cp.METRIC_KEYS}, "total_return": float(near_nav[-1] - 1.0)}, "pillars": {}, "yearly": [],
     })
     rule = {day: value / prev - 1.0 for day, value, prev in zip(rule_dates[1:], near_nav[1:], near_nav[:-1], strict=True)}

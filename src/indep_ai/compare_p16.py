@@ -691,15 +691,14 @@ def build_cost_aware_report(
     models = {code: load_p16_run(code, run_id, root) for code, run_id in COST_RUNS}
     facts = check_p16_cost_runs(models, root)
     window = facts["window"]
-    rule_runs = {run.code: run for run in c9.RULE_RUNS}
-    if rule_runs[c9.P13_RULE_ANCHOR].run_id != c9.P13_RULE_RUN:
-        raise ValueError("T3_ASVOL 的 run_id 登记不符")
-    t3 = c9.load_rule_run(rule_runs[c9.P13_RULE_ANCHOR], root)
+    t3, t3_evidence = c9.rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
     rules: dict[str, Any] = {}
-    rules[c9.P13_RULE_SEGMENT] = None if t3["daily"] is None else {
+    rules[c9.P13_RULE_SEGMENT] = None if t3 is None or t3["daily"] is None else {
         "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
     }
     correlation = c9.p13_correlation(models, rules)
+    if t3_evidence["status"] != "ok":
+        correlation["evidence"] = t3_evidence  # 阶段二十二-FIX P0-2：缺证如实标注，第 ⑤ 项（相关性）暂停判定、不记通过
     eras = {code: c9.p13_slices(model, c9.P13_ERAS) for code, model in models.items()}
     crashes = {code: c9.p13_slices(model, c9.P13_CRASHES) for code, model in models.items()}
     bootstrap = p16_bootstrap(models)
@@ -715,7 +714,7 @@ def build_cost_aware_report(
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "facts": facts, "runs": {code: ec._p11_public(model) for code, model in models.items()},
-        "rules": {c9.P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "rules": {c9.P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key not in ("daily",)}},
         "eras": eras, "crashes": crashes, "correlation": correlation, "bootstrap": bootstrap, "useless": useless, "exposure": exposure,
         "gate_components": gate_components, "promotion": promotion, "route": route, "fits": fits, "turnover": _turnover_summary(root),
         "thresholds": {"promotion": P16_PROMOTION, "bootstrap": P16_BOOT, "exposure_drop": EXPOSURE_DROP, "mlp_params": c9.P14_MLP_PARAMS_LOCKED,
@@ -861,8 +860,10 @@ def render_cost_markdown(data: Mapping[str, Any]) -> str:
         item = block[code] if block else None
         rows.append([f"`{code}`", "—" if item is None or item["median"] is None else fmt(item["median"], 3), "—" if item is None or item["max_abs"] is None else fmt(item["max_abs"], 3),
                      "—" if item is None else str(item["n_days"]), "—" if item is None or not item["window"] else f"{item['window'][0]} ~ {item['window'][1]}"])
-    lines += ["## 3. 与 T3_ASVOL 的日收益相关性（重叠窗见表）", "", md_table(["代号", "ρ 跨组中位", "max abs(ρ)", "共同天数", "重叠窗"], rows), "",
-              "## 4. 「改善是否来自更少的无用交易」统计（基准档；跨组中位数；单位为初始净值）", ""]
+    lines += ["## 3. 与 T3_ASVOL 的日收益相关性（重叠窗见表）", "", md_table(["代号", "ρ 跨组中位", "max abs(ρ)", "共同天数", "重叠窗"], rows), ""]
+    if data["correlation"].get("evidence"):
+        lines += [ec.t3_evidence_line(data["correlation"]["evidence"]), ""]
+    lines += ["## 4. 「改善是否来自更少的无用交易」统计（基准档；跨组中位数；单位为初始净值）", ""]
     header = ["代号", *[label for _, label in USELESS_KEYS], "持仓段数"]
     rows = []
     for code in codes:

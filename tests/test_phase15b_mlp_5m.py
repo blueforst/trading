@@ -32,6 +32,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 import test_phase10_ai_r15 as T10
@@ -206,7 +208,9 @@ def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_p
     before = ai.world_fingerprint(world, params)
     original = world.table.y[0]
     world.table.y[0] = original + 1.0  # 标签变了：旧标记一律作废
-    assert ai.world_fingerprint(world, params) != before and ai.FoldCache.open(tmp_path, world, params, False, False).load(42, 0) is None
+    moved = tmp_path / "moved"
+    shutil.copytree(folder, moved / ai.FOLD_CACHE_DIR)
+    assert ai.world_fingerprint(world, params) != before and ai.FoldCache.open(moved, world, params, False, False).load(42, 0) is None  # 在拷贝上读：原件不动
     world.table.y[0] = original
     assert ai.world_fingerprint(world, params) == before
     wider = dataclasses.replace(params, model_params=dataclasses.replace(params.model_params, hidden1=193))
@@ -214,11 +218,17 @@ def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_p
     assert ai.world_fingerprint(world, dataclasses.replace(params, training_curves=False)) != before
     assert ai.world_fingerprint(world, params, ("telemetry",)) != before
     path = folder / "seed42_fold01.npz"
-    path.write_bytes(path.read_bytes()[:64])  # 半截文件：当作没有，不抛异常
+    path.write_bytes(path.read_bytes()[:64])
+    with pytest.raises(ValueError, match="损坏或半截"):  # 阶段二十二-FIX P0-3：半截文件不再静默当作没有，直接拒绝续用
+        cache.load(42, 1)
+    path.rename(tmp_path / "quarantine.npz")  # 按报错提示移出之后：这一折没有完成标记
     assert cache.load(42, 1) is None
     (folder / "seed42_fold00.writing.npz").write_bytes(b"not an npz")  # 未完成的临时文件不算完成标记
     assert cache.load(42, 0) is not None
     (folder / "seed42_fold02.npz").write_bytes(b"not an npz")
+    with pytest.raises(ValueError, match="损坏或半截"):
+        cache.load(42, 2)
+    (folder / "seed42_fold02.npz").unlink()
     assert cache.load(42, 2) is None
     off = dataclasses.replace(params, fold_cache=False)
     assert ai.FoldCache.open(tmp_path, world, off) is None
@@ -1084,17 +1094,22 @@ def _p15_snapshot(code: str) -> dict[str, Any]:
 
 def _p15_tree(root: Path, *, coverage: bool = True) -> dict[str, Any]:
     rng = np.random.default_rng(15)
+    # 规则序列先按原先的长度（到 2026-12-01）抽满再截到开发窗右端：随机流与各条模型序列和此前逐位相同；截断之后伪造的 T3 产物物理止于
+    # 2026-05-31，阶段二十二-FIX P0-2 的来源核验（tests/landed_paths.py）才认它是开发窗内的产物
     near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)]
     near_nav = 1.0 + np.cumsum(rng.normal(0.0005, 0.01, len(near_days)))
+    keep = sum(day < datetime(2026, 6, 1, tzinfo=UTC) for day in near_days)
+    near_days, near_nav = near_days[:keep], near_nav[:keep]
     rule_dates = [day.strftime("%Y-%m-%d") for day in near_days]
     rule_folder = root / cp.DETAILS_DIR / cp.P13_RULE_RUN
     rule_folder.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"date": rule_dates, cp.NAV_COLUMN: near_nav}).write_csv(rule_folder / "daily_nav.csv")
+    write_rule_source(root, cp.P13_RULE_RUN)
     (root / cp.RULE_DIR / cp.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     (root / cp.RULE_DIR / cp.P13_RULE_RUN / "summary.json").write_text(json.dumps({
         "stress": [{"cost_one_way": 0.0008, "tag": "0.0800%", **{k: 0.1 for k in cp.METRIC_KEYS}}],
         "maker_stress": {"tag": "maker", **{k: 0.1 for k in cp.METRIC_KEYS}},
-        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00", "n_days": len(near_nav)},
+        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(near_nav)},
         "config_line": "fixture", "metrics": {**{k: 0.1 for k in cp.METRIC_KEYS}, "total_return": float(near_nav[-1] - 1.0)}, "pillars": {}, "yearly": [],
     }), encoding="utf-8")
     rule = {day: value / prev - 1.0 for day, value, prev in zip(rule_dates[1:], near_nav[1:], near_nav[:-1], strict=True)}
@@ -1444,6 +1459,7 @@ def test_p15_comparison_closes_batch1_while_batch2_is_deferred(landed_p15, tmp_p
 
 @pytest.mark.skipif(not LANDED_P15.exists(), reason="阶段十五-B 的横向对比尚未入库")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p15_comparison_reproduces_byte_for_byte() -> None:
     if not (REPO_ROOT / "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv").exists():
         pytest.skip("需要本地产物（T3_ASVOL 的本地逐日净值不入库）：干净的检出 / worktree 里没有")

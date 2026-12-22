@@ -34,6 +34,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase12a import main as compare_cli
@@ -1419,6 +1421,7 @@ def snapshot_tree(root: Path) -> dict[str, int]:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_builds_every_section_from_the_landed_summaries_and_changes_nothing(landed_tree: Path, tmp_path: Path):
     before = snapshot_tree(landed_tree)
     with pytest.raises(ValueError, match="gate_1 只能是"):
@@ -1529,6 +1532,7 @@ MISMATCHES: dict[str, tuple[str, Any, str]] = {  # 用例 → (入库汇总, 改
 
 @pytest.mark.parametrize("label", sorted(MISMATCHES))
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_refuses_landed_products_that_contradict_the_registration(landed_copy: Path, label: str):
     rel, mutate, message = MISMATCHES[label]
     edit_summary(landed_copy, rel, mutate)
@@ -1537,6 +1541,7 @@ def test_comparison_refuses_landed_products_that_contradict_the_registration(lan
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_missing_run(landed_copy: Path):
     path = landed_copy / "outputs" / qd.T3_ASVOL.run_id / "daily_nav.csv"
     frame = pl.read_csv(path)
@@ -1557,6 +1562,7 @@ def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_miss
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: Path, capsys):
     assert compare_cli(["--root", str(landed_copy), "--gate-1", "passed", "--gate-1-note", "fabricated"]) == 0
     out = capsys.readouterr().out
@@ -1576,6 +1582,7 @@ def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: P
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_the_r_n2_flat_window_replay_comes_from_the_local_diagnostics_product_only_when_it_matches_the_landed_run(landed_copy: Path):
     rn2 = json.loads((landed_copy / "reports" / AI_REPORT["R_N2"]).read_text(encoding="utf-8"))
     replay = json.loads((landed_copy / "reports" / AI_REPORT["N2_F"]).read_text(encoding="utf-8"))["flat_window_replay"]
@@ -1695,6 +1702,7 @@ def p12a_ready() -> bool:
 
 @pytest.mark.skipif(not p12a_ready(), reason="阶段十二-A 的对比报告尚未生成，或本地没有横向对比要读的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase12a_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in cq.QUAD_RUNS:
         folder = REPO_ROOT / "reports" / "joint" / run_id

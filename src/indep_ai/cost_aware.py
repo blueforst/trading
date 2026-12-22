@@ -49,7 +49,7 @@ import polars as pl
 from . import backtester as bt
 from . import cs_loss as csl
 from . import train_schedule as ts
-from .dataset import FoldFit, forward_aux_labels, split_indices
+from .dataset import FoldFit, forward_aux_labels
 from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
 from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
 from .universe import DensePanel
@@ -924,7 +924,7 @@ def fit_predict_cost_aware(
         raise ValueError("model.params.trade_phases / select_by_trade 只配交易项打开的 cost_aware 训练（λ_f / λ_g > 0）")
     started = time.perf_counter()
     table = world.table
-    fit, val, test = split_indices(table, world.codes, fold)
+    fit, val, test = ts.split_rows(table, world.codes, world.folds[fold], schedule, params.window.hold_hours)  # 阶段二十二-FIX P0-1：带版本的边界切分
     target = table.y_fit
     aux_labels = forward_aux_labels(
         world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours

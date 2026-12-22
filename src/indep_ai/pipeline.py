@@ -66,7 +66,7 @@ import time
 import zipfile
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -199,9 +199,13 @@ WEIGHTED_MODELS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST, tr.BLEND)  # 分层样
 PHASE15_RUN_KEYS: tuple[str, ...] = ("fold_cache",)  # 阶段十五-B 新增的 run 键（缺省 False = 不写按折完成标记、不续跑）
 PHASE15_DIAGNOSTIC_KEYS: tuple[str, ...] = ("training_curves",)  # 阶段十五-B 新增的 diagnostics 键（缺省 False = 不记同口径训练曲线）
 FOLD_CACHE_DIR = "fold_cache"  # outputs/<run_id>/fold_cache/：按 (种子, 折) 的完成标记
+FOLD_CACHE_FORMAT = 2  # 按折完成标记的文件内格式（阶段二十二-FIX P0-3）：2 = 带文件内元数据；没有元数据的旧标记不再续用
+LEGACY_CACHE_DIR = "legacy_unknown"  # fold_cache/legacy_unknown/：旧版来源不明的标记单独保留，禁止静默续接
+STALE_CACHE_DIR = "stale"  # fold_cache/stale/：输入指纹不同的标记（参数改过的另一个实验）移到这里
 PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：p12a_ / p13a_ / p13a2_ 这类带字母、数字后缀的阶段名都认
 CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
+REUSE_MODE = "frozen_predictions_replay"  # --reuse-preds 的性质：冻结预测后按当前执行参数回放（不是续训同一实验）
 PREDICTION_COLUMNS: tuple[str, ...] = ("timestamp", "symbol", "fold", "y_true", "y_hat", "sigma_day")
 RUN_KEYS: tuple[str, ...] = ("name", "seeds", "output_dir", "reports_dir", "ensemble_groups", "reuse_manifest", "fold_cache")  # run 段允许的键（最后一项阶段十四-G2 新增）
 REUSE_MANIFEST_KEYS: tuple[str, ...] = ("dir", "sha256")  # run.reuse_manifest 里允许的键：预测源目录 + 文件 SHA-256 指纹表
@@ -1079,8 +1083,8 @@ def fit_fold(
     ``tier_counts`` / ``weight_sum_fit`` / ``weight_sum_val`` / ``val_loss_weighted``（只描述）；关闭时这些键都不出现。
     """
     table = world.table
-    fit, val, test = split_indices(table, world.codes, fold)
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关；旧测试的轻量参数对象没有这个属性 → 关闭）
+    fit, val, test = ts.split_rows(table, world.codes, world.folds[fold], schedule, params.window.hold_hours)  # 阶段二十二-FIX P0-1：带版本的边界切分
     clip, spec, target = params.window.label_clip, params.model_params, table.y_fit  # 训练目标：绝对 / 残差 / 排序高斯标签
     cost_aware = getattr(params, "cost_aware", None)  # 阶段十六：交易成本感知训练（旧测试的轻量参数对象没有这个属性 → 关闭）
     if params.window.label_mode == LABEL_RANK_GAUSS:  # Z 值 × 折内尺度 = 原始 24H 标签在拟合段各决策时点横截面标准差的中位数（回到收益量纲）
@@ -1170,10 +1174,14 @@ def fit_fold(
     if schedule is not None:  # 阶段十八 P1：训练安排的逐折登记（只描述）——每轮更新步数（时间块路径 = 块数；小批量路径 = ⌈样本数 / 批大小⌉）与 H 标签的覆盖
         row["train_schedule"] = {
             "sample_order": schedule.sample_order, "label_horizon_hours": schedule.label_horizon_hours, "shuffle_chunks": schedule.shuffle_chunks,
-            "updates_per_epoch": int(info["cost_aware"]["n_chunks"]) if cost_aware is not None else (int(fit.size) + int(spec.batch_size) - 1) // int(spec.batch_size),
+            "updates_per_epoch": int(info["cost_aware"]["n_chunks"]) if cost_aware is not None else (
+                (int(fit.size) + int(spec.batch_size) - 1) // int(spec.batch_size) if hasattr(spec, "batch_size") else 1
+            ),  # 树模型一轮 = 一次提升 = 一次更新（没有批大小）
         }
         if schedule.label_horizon_hours is not None:
             row["train_schedule"]["label_coverage"] = ts.label_coverage(table, fit, val, test)
+        if schedule.boundary_version != ts.BOUNDARY_LEGACY:  # 阶段二十二-FIX P0-1：严格边界切分只在打开时登记（关闭时逐折诊断逐字节不变）
+            row["train_schedule"][ts.BOUNDARY_KEY] = schedule.boundary_version
     if phase15 and params.model_kind == TCN_DUAL:  # 分钟分支视图与整窗全屏蔽的样本数（只描述）；被短路掉的训练微批数（工程提速，只描述）
         row["minute_view"], row["n_empty_minute_window"] = info.get("minute_view"), info.get("n_empty_minute_window")
         row["n_minute_skipped_batches"] = info.get("n_minute_skipped_batches")
@@ -1265,6 +1273,25 @@ def fold_code_modules(kind: str) -> tuple[str, ...]:
     return ("models_tree.py", *shared)
 
 
+def _training_cost(params: AiParams) -> dict[str, Any]:
+    """阶段二十二-FIX P0-3：成本感知训练的交易项在训练里实际按它回放的基准成本档（``cost.base_tag`` 指向的那一档）。非成本感知的
+    运行不计入——它们的指纹与阶段十五及以前逐位相同。"""
+    if params.cost_aware is None:
+        return {}
+    return {"training_cost": {"base_tag": params.cost.base_tag, **dataclasses.asdict(params.cost.levels[params.cost.base_tag])}}
+
+
+def _training_execution_modules(params: AiParams) -> tuple[str, ...]:
+    """成本感知训练在可导账本里逐块精确回放时用到的执行模块源码（阶段二十二-FIX P0-3）：可导交易层与回测器始终计入；订单复核、
+    离散数量成交只在对应开关打开时计入（关闭时模块列表与此前逐位相同）。"""
+    names = ["cost_aware.py", "backtester.py"]
+    if params.rules.order_risk_review:
+        names.append("order_review.py")
+    if params.rules.phase22:
+        names.append("execution.py")
+    return tuple(names)
+
+
 def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ()) -> str:
     """一次运行里全部折的输入指纹（BLAKE2b，32 位十六进制）：样本表的全部模型输入数组、稠密面板数组、折切分、全部参数、
     运行期诊断开关，以及这一类模型训练路径上的模块源码（:func:`fold_code_modules`；第二批另有 5 分钟网格数组）。任何一项变了
@@ -1326,7 +1353,10 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
                          **_trade_phases_declared(params)},
         "run_name": params.run_name, "flags": list(flags),
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
-        "cost_aware": None if params.cost_aware is None else {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)},
+        "cost_aware": None if params.cost_aware is None else {
+            **dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule),
+            **_training_cost(params),  # 阶段二十二-FIX P0-3：交易项在训练里实际按它回放的基准成本档
+        },
     }), sort_keys=True, ensure_ascii=False).encode())
     if getattr(world, "grid", None) is not None:  # 阶段十五-B 第二批：5 分钟网格数组同样是模型输入
         add_array("grid_keys", world.grid.keys)
@@ -1334,7 +1364,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         add_array("grid_masks", world.grid.masks)
     folder = Path(__file__).parent
     # 阶段十六：交易成本感知训练的训练路径另含可导交易层与回测器；关闭时模块列表与阶段十五及以前逐位相同
-    for name in fold_code_modules(params.model_kind) + (() if params.cost_aware is None else ("cost_aware.py", "backtester.py")) + (
+    for name in fold_code_modules(params.model_kind) + (() if params.cost_aware is None else _training_execution_modules(params)) + (
         ("cs_loss.py",) if getattr(params, "cs_loss", None) is not None else ()
     ) + (
         ("train_schedule.py",) if params.model_kind in mlp.MLP_KINDS or schedule is not None else ()
@@ -1344,45 +1374,151 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     return h.hexdigest()
 
 
+def _rows_digest(rows: np.ndarray) -> str:
+    return hashlib.blake2b(np.ascontiguousarray(rows, dtype=np.int64).tobytes(), digest_size=16).hexdigest()
+
+
+def fold_marker_problems(
+    meta: Any, rows: Any, pred: Any, alt: Any, *, seed: int, fold: int, fingerprint: str,
+    expected: np.ndarray | None = None, window: tuple[datetime, datetime] | None = None, alt_required: bool = False,
+) -> list[str]:
+    """按折完成标记的强校验（阶段二十二-FIX P0-3）：文件内元数据与数组逐项核对，返回全部不符项（空列表 = 通过）。
+
+    ``expected`` / ``window`` 给出时另与当前样本表对照：第 ``fold`` 折测试段的样本表行号与首末决策时点。校验不只看文件名——
+    把 seed 42 fold 0 的标记复制成 seed 1042 fold 1 的名字，元数据里的种子与折号对不上，一律拒绝。
+    """
+    if not isinstance(meta, dict):
+        return ["文件内没有元数据（旧版来源不明的标记）"]
+    problems: list[str] = []
+    if meta.get("format") != FOLD_CACHE_FORMAT:
+        problems.append(f"格式版本 {meta.get('format')!r} 不是 {FOLD_CACHE_FORMAT}")
+    if meta.get("seed") != int(seed) or meta.get("fold") != int(fold):
+        problems.append(f"文件名是 seed {seed} fold {fold}，元数据登记的是 seed {meta.get('seed')} fold {meta.get('fold')}（放错了位置）")
+    if meta.get("fingerprint") != fingerprint:
+        problems.append("输入指纹不同")
+    rows, pred = np.asarray(rows), np.asarray(pred)
+    if rows.dtype != np.int64 or rows.ndim != 1:
+        problems.append(f"行号数组不是一维 int64（{rows.dtype.str} {rows.shape}）")
+    if rows.size != meta.get("n_rows") or meta.get("rows_hash") != _rows_digest(rows):
+        problems.append("行号的长度或哈希与元数据不符（行号被改过 / 截断过）")
+    if pred.shape != (rows.size,) or meta.get("n_pred") != int(pred.size):
+        problems.append(f"预测长度 {pred.size} 与行号数 {rows.size} / 元数据登记的 {meta.get('n_pred')} 不符")
+    if pred.dtype != np.float64 or not bool(np.isfinite(pred).all()):
+        problems.append("预测不全是有限的 float64")
+    has_alt = alt is not None
+    if has_alt != bool(meta.get("has_alt")):
+        problems.append("并行选轮对照预测的有无与元数据不符")
+    if has_alt and (np.asarray(alt).shape != (rows.size,) or np.asarray(alt).dtype != np.float64 or not bool(np.isfinite(np.asarray(alt)).all())):
+        problems.append("并行选轮对照预测不是与行号等长的有限 float64")
+    if alt_required and not (has_alt and meta.get("alt_selection")):
+        problems.append("本次运行并行选轮，标记里没有并行选轮产出的对照预测")
+    if rows.size:
+        if expected is not None and not np.array_equal(rows, expected):
+            problems.append("行号与当前样本表这一折的测试段不一致（样本 / 切分变过，或不是这一折）")
+        if (meta.get("rows_first"), meta.get("rows_last")) != (int(rows[0]), int(rows[-1])):
+            problems.append("测试段首末行号与元数据不符")
+        if window is not None and (meta.get("test_start"), meta.get("test_end")) != (window[0].isoformat(), window[1].isoformat()):
+            problems.append("测试段首末决策时点与当前折不符")
+    return problems
+
+
 @dataclass(frozen=True)
 class FoldCache:
     """按 ``(种子, 折)`` 落盘的完成标记（阶段十五-B 任务书 0.3：支持断点续跑）。
 
-    ``outputs/<run_id>/fold_cache/seed<种子>_fold<折>.npz`` 里是测试段样本外预测、逐折训练登记与本次运行的输入指纹。读回时指纹一致才
-    采用；文件先写临时名再原子改名，最终名字下只会出现完整的标记（半截文件一律当作没有）。
+    ``outputs/<run_id>/fold_cache/seed<种子>_fold<折>.npz`` 里是测试段样本外预测、逐折训练登记、本次运行的输入指纹，以及文件内
+    元数据（格式 2，阶段二十二-FIX P0-3）：种子、折号、测试段首末决策时点与首末行号、行号哈希与长度、预测长度、是否带并行选轮
+    对照预测。读回时逐项强校验（:func:`fold_marker_problems`）并与当前样本表这一折的测试段行号对照，任何一项不符即报错拒绝续用
+    （放错位置、被改过、损坏或半截），不静默重训。两类标记不报错但也不再续用，移到单独的子目录保留并登记原因：输入指纹不同的
+    （另一个实验 / 参数改过 → ``stale/``）与旧版来源不明、没有元数据的（→ ``legacy_unknown/``）。文件先写临时名再原子改名，
+    最终名字下只会出现完整的标记。
     """
 
     folder: Path
     fingerprint: str
+    expected: tuple[np.ndarray, ...] = ()  # 各折测试段的样本表行号；直接构造而没有给出时只做文件内自洽校验
+    windows: tuple[tuple[datetime, datetime], ...] = ()  # 各折测试段的首末决策时点
+    alt_required: bool = False  # 本次运行并行选轮：每个标记都必须带对照预测
+    retired: list[str] = field(default_factory=list)  # 本次运行被移走的标记（原因逐条），调用方打印并登记
 
     @classmethod
     def open(cls, out_dir: Path | None, world: World, params: AiParams, *flags: Any) -> FoldCache | None:
         if out_dir is None or not getattr(params, "fold_cache", False) or params.run_id.startswith("smoke_"):
             return None
-        return cls(folder=out_dir / FOLD_CACHE_DIR, fingerprint=world_fingerprint(world, params, flags))
+        return cls(
+            folder=out_dir / FOLD_CACHE_DIR, fingerprint=world_fingerprint(world, params, flags),
+            expected=tuple(split_indices(world.table, world.codes, int(fold.index))[2] for fold in world.folds),
+            windows=tuple((fold.test_start, fold.test_end) for fold in world.folds),
+            alt_required=bool(params.parallel_selection),
+        )
 
     def path(self, seed: int, fold: int) -> Path:
         return self.folder / f"seed{seed}_fold{fold:02d}.npz"
 
-    def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
+    def _read(self, seed: int, fold: int) -> dict[str, Any] | None:
         path = self.path(seed, fold)
         if not path.exists():
             return None
         try:
             with path.open("rb") as handle, np.load(handle, allow_pickle=False) as data:
-                if str(data["fingerprint"]) != self.fingerprint:
-                    return None
-                return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):  # 损坏 / 半截的标记：当作没有
+                return {name: np.array(data[name]) for name in data.files}
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as error:  # 最终名字下出现半截 / 损坏的标记
+            raise ValueError(f"按折完成标记 {path.as_posix()} 是损坏或半截的文件，拒绝续用：{error}；请把它移出后重跑") from error
+
+    def _retire(self, seed: int, fold: int, meta: dict[str, Any], sub: str, reason: str) -> None:
+        """把不再续用的标记移到单独的子目录（保留、不删除）：这一折按没有标记处理，重新训练后另写新的标记。"""
+        source = self.path(seed, fold)
+        target = self.folder / sub / (source.name if sub == LEGACY_CACHE_DIR else f"{source.stem}.{str(meta.get('fingerprint'))[:8]}.npz")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source, target)
+        self.retired.append(f"{source.name} → {sub}/{target.name}：{reason}")
+
+    def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
+        """读回 ``(种子, 折)`` 的完成标记：没有 / 已移走返回 None；放错位置、被改过、损坏一律报错拒绝。"""
+        data = self._read(seed, fold)
+        if data is None:
             return None
+        if "meta" not in data:
+            self._retire(seed, fold, {}, LEGACY_CACHE_DIR, "旧版来源不明的标记（没有文件内元数据，无法核验种子 / 折号 / 行号）")
+            return None
+        try:
+            meta = json.loads(str(data["meta"]))
+        except ValueError as error:
+            raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 的元数据读不出，拒绝续用：{error}") from error
+        if isinstance(meta, dict) and (meta.get("seed"), meta.get("fold")) != (int(seed), int(fold)):
+            raise ValueError(
+                f"按折完成标记 {self.path(seed, fold).name} 放错了位置：文件名是 seed {seed} fold {fold}，元数据登记的是 "
+                f"seed {meta.get('seed')} fold {meta.get('fold')}，拒绝续用；请把它移出后重跑"
+            )
+        if not isinstance(meta, dict) or meta.get("fingerprint") != self.fingerprint:
+            self._retire(seed, fold, meta if isinstance(meta, dict) else {}, STALE_CACHE_DIR, f"输入指纹不同（标记来自另一个实验或参数改过：{str(meta.get('fingerprint') if isinstance(meta, dict) else '?')[:8]} ≠ 本次 {self.fingerprint[:8]}）")
+            return None
+        problems = fold_marker_problems(
+            meta, data.get("rows"), data.get("pred"), data.get("pred_alt"), seed=seed, fold=fold, fingerprint=self.fingerprint,
+            expected=self.expected[fold] if len(self.expected) > fold else None,
+            window=self.windows[fold] if len(self.windows) > fold else None, alt_required=self.alt_required,
+        )
+        if problems:
+            raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 未通过完整性校验，拒绝续用：" + "；".join(problems) + "；请把它移出后重跑")
+        return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))
 
     def store(self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any], *, pred_alt: np.ndarray | None = None) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         final = self.path(seed, fold)
         tmp = final.with_name(final.name + ".writing")
+        rows = np.asarray(rows, dtype=np.int64)
+        window = self.windows[fold] if len(self.windows) > fold else (None, None)
+        meta = {  # 文件内元数据（阶段二十二-FIX P0-3）：读回时逐项强校验
+            "format": FOLD_CACHE_FORMAT, "seed": int(seed), "fold": int(fold), "fingerprint": self.fingerprint,
+            "test_start": None if window[0] is None else window[0].isoformat(), "test_end": None if window[1] is None else window[1].isoformat(),
+            "rows_first": None if rows.size == 0 else int(rows[0]), "rows_last": None if rows.size == 0 else int(rows[-1]),
+            "n_rows": int(rows.size), "rows_hash": _rows_digest(rows), "n_pred": int(np.asarray(pred).size),
+            "has_alt": pred_alt is not None, "alt_selection": bool(self.alt_required),
+        }
         payload: dict[str, Any] = {
-            "rows": np.asarray(rows, dtype=np.int64), "pred": np.asarray(pred, dtype=np.float64),
+            "rows": rows, "pred": np.asarray(pred, dtype=np.float64),
             "row": np.array(json.dumps(rp.jsonable(row), ensure_ascii=False)), "fingerprint": np.array(self.fingerprint),
+            "meta": np.array(json.dumps(meta, ensure_ascii=False)),
         }
         if pred_alt is not None:  # 阶段十九 P1-B：并行选轮对照的逐折测试预测（与主选轮预测同存一份，指纹一致才读）
             payload["pred_alt"] = np.asarray(pred_alt, dtype=np.float64)
@@ -1390,17 +1526,21 @@ class FoldCache:
         os.replace(tmp.with_name(tmp.name + ".npz"), final)
 
     def load_alt(self, seed: int, fold: int) -> np.ndarray | None:
-        """阶段十九 P1-B：读回并存进同一完成标记的并行选轮对照预测；指纹不同 / 没有这个键 / 损坏都返回 None。"""
-        path = self.path(seed, fold)
-        if not path.exists():
+        """阶段十九 P1-B：读回并存进同一完成标记的并行选轮对照预测；指纹不同 / 没有这个键 / 旧格式都返回 None；对照预测与行号不等长、
+        含非有限值或文件损坏则报错拒绝续用。"""
+        data = self._read(seed, fold)
+        if data is None or "meta" not in data or "pred_alt" not in data:
             return None
         try:
-            with path.open("rb") as handle, np.load(handle, allow_pickle=False) as data:
-                if str(data["fingerprint"]) != self.fingerprint or "pred_alt" not in data.files:
-                    return None
-                return np.array(data["pred_alt"], dtype=np.float64)
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            meta = json.loads(str(data["meta"]))
+        except ValueError:
             return None
+        if not isinstance(meta, dict) or meta.get("fingerprint") != self.fingerprint:
+            return None
+        alt = np.array(data["pred_alt"], dtype=np.float64)
+        if alt.shape != np.asarray(data.get("rows")).shape or not bool(np.isfinite(alt).all()):  # 与行号等长（一维）、全部有限
+            raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 的并行选轮对照预测不完整（长度不符或有非有限值），拒绝续用")
+        return alt
 
 
 def seed_predictions(
@@ -1418,18 +1558,27 @@ def seed_predictions(
         con.print(f"      seed {seed}: 复用 {reused['source']} 的样本外预测（{rows.size:,} 行；六段配置逐键一致，未重新训练）")
         return {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": reused["source"]}
     rows_all, pred_all, fold_ids, training, alt_all = [], [], [], [], []
+    hits = trained = 0  # 阶段二十二-FIX P0-3：按折完成标记的命中 / 重新训练计数（随种子结果登记）
+    retired: list[str] = []
     cache = FoldCache.open(out_dir, world, params, telemetry, importance)  # run.fold_cache 开启时才有；否则 None（原代码路径）
     for k in range(len(world.folds)):
         hit = None if cache is None else cache.load(seed, k)
+        if cache is not None and cache.retired:  # 不再续用的标记已移走：原因逐条打印，不静默
+            for note in cache.retired:
+                con.print(f"      seed {seed} 折 {k:>2}: 按折完成标记不再续用——{note}")
+            retired.extend(cache.retired)
+            cache.retired.clear()
         alt_pred = None
         if hit is not None:
             rows, pred, row, model = *hit, None
+            hits += 1
             if cache is not None and params.parallel_selection:
                 alt_pred = cache.load_alt(seed, k)
         else:
             rows, pred, row, model = fit_fold(
                 world, params, k, seed, telemetry=telemetry, importance=importance, aux_labels=aux_labels
             )
+            trained += 1
             alt_pred = row.pop("_cs_loss_alt_pred", None)  # 并行选轮对照的测试预测（不进 row 登记）
             if cache is not None:
                 cache.store(seed, k, rows, pred, row, pred_alt=alt_pred)
@@ -1453,6 +1602,8 @@ def seed_predictions(
     out = {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": None}
     if pred_alt is not None:  # 并行选轮开启（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade）时才带对照预测
         out["pred_alt"] = pred_alt
+    if cache is not None:  # 阶段二十二-FIX P0-3：完成标记的使用情况随种子结果登记（没有完成标记的运行不带这个键）
+        out["fold_cache"] = {"format": FOLD_CACHE_FORMAT, "fingerprint": cache.fingerprint, "hits": hits, "trained": trained, "retired": retired}
     return out
 
 
@@ -1608,6 +1759,8 @@ def run_seed(
         world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance, aux_labels=aux_labels
     )
     run = evaluate_predictions(world, params, member, read_only=read_only, flat_windows=flat_windows)
+    if member.get("fold_cache") is not None:  # 阶段二十二-FIX P0-3：按折完成标记的命中 / 重新训练 / 隔离情况随这个种子的登记进汇总
+        run["fold_cache"] = member["fold_cache"]
     if member.get("pred_alt") is not None:  # 阶段十九 P1-B：并行选轮对照的完整重放（同规则、同档成本）
         run["cs_loss_alt"] = evaluate_predictions(world, params, {**member, "pred": member["pred_alt"]}, read_only=read_only, flat_windows=flat_windows)
     return run
@@ -2442,8 +2595,46 @@ def _reuse_signature(params: AiParams) -> dict[str, Any]:
         "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params), **ts.declared(getattr(params, "train_schedule", None)),
                   **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
                   **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
-                  **_trade_phases_declared(params)},
+                  **_trade_phases_declared(params), **_training_signature(params)},  # 阶段二十二-FIX P0-3：交易项权重与训练基准成本档同属训练配置
         "seeds": list(params.seeds),
+    }
+
+
+def _training_signature(params: AiParams) -> dict[str, Any]:
+    """阶段二十二-FIX P0-3：预测的产出方式里与交易成本有关的训练常数——交易项权重（``model.params.cost_aware``）与训练基准成本档。
+    成本感知关闭时两项都是 None（阶段十五及以前的配置按默认值补齐后算相同）。"""
+    training_cost = _training_cost(params)
+    return {
+        "cost_aware": None if params.cost_aware is None else dataclasses.asdict(params.cost_aware),
+        "training_cost": None if not training_cost else training_cost["training_cost"],
+    }
+
+
+def _cost_block(params: AiParams) -> dict[str, Any]:
+    return {
+        "fee_one_way": params.cost.fee_one_way, "stress_levels": list(params.cost.stress_levels),
+        "maker_one_way": params.cost.maker_one_way, "maker_taker_one_way": params.cost.maker_taker_one_way,
+    }
+
+
+def _reuse_labels(params: AiParams, source: Path) -> dict[str, Any]:
+    """阶段二十二-FIX P0-3：``--reuse-preds`` 是「冻结预测后按当前执行参数回放」，不是续训同一实验。预测由源目录的**训练**配置产出
+    （``train_config``：模型与训练常数，已在六段里逐键核对一致），本次运行自己的是**执行**配置（``eval_config``：交易映射与成本档）；
+    两者在执行段上的差异逐键列出（如 db03 执行档训练 → db06 执行档复验）。"""
+    source_params = load_params(_source_config(source), run_id="reuse_source")
+    mine, theirs = dataclasses.asdict(params.rules), dataclasses.asdict(source_params.rules)
+    mine_cost, theirs_cost = _cost_block(params), _cost_block(source_params)
+    differences: dict[str, Any] = {
+        f"rules.{key}": {"train": theirs.get(key), "eval": mine.get(key)} for key in sorted(mine.keys() | theirs.keys()) if mine.get(key) != theirs.get(key)
+    }
+    differences.update({f"cost.{key}": {"train": theirs_cost[key], "eval": mine_cost[key]} for key in mine_cost if mine_cost[key] != theirs_cost[key]})
+    return {
+        "mode": REUSE_MODE,
+        "train_config": rp.jsonable({
+            "model": {"kind": source_params.model_kind, **dataclasses.asdict(source_params.model_params)}, **_training_signature(source_params),
+        }),
+        "eval_config": rp.jsonable({"rules": mine, **_cost_block(params)}),
+        "execution_differences": rp.jsonable(differences),
     }
 
 
@@ -2546,6 +2737,7 @@ def load_reused_predictions(
     info = {
         "dir": reuse_source_text(source), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
         "n_predictions_per_seed": int(rows.size), "config_sections": list(REUSE_SECTIONS),
+        **_reuse_labels(params, source),
     }
     return out, info
 
@@ -2677,6 +2869,7 @@ def load_reused_groups(
         "dir": reuse_source_text(source), "run_id": summary.get("run_id"), "created_at": summary.get("created_at"),
         "n_predictions_per_seed": int(rows.size), "n_predictions_per_group": int(rows.size),
         "config_sections": list(REUSE_SECTIONS), "granularity": "ensemble_group",
+        **_reuse_labels(params, source),
     }
     if alt:
         info["alt"] = True
@@ -2712,6 +2905,9 @@ def load_reused_members(
         "created_at": max(str(info["created_at"]) for info in infos), "n_predictions_per_seed": infos[0]["n_predictions_per_seed"],
         "config_sections": list(REUSE_SECTIONS),
         "sources": [{key: info[key] for key in ("dir", "run_id", "created_at")} for info in infos],
+        "mode": REUSE_MODE, "train_config": [info["train_config"] for info in infos],  # 每个源目录各自的训练配置
+        "eval_config": infos[0]["eval_config"],
+        "execution_differences": {str(info["run_id"]): info["execution_differences"] for info in infos},
     }
 
 
@@ -2982,6 +3178,7 @@ def run_indep_ai(
                 {
                     "seed": seed, "source": members[seed]["source"], "n_predictions": int(np.asarray(members[seed]["rows"]).size),
                     "rank_ic": _member_rank_ic(world.table, members[seed]),
+                    **({"fold_cache": members[seed]["fold_cache"]} if members[seed].get("fold_cache") is not None else {}),
                 }
                 for seed in group
             ]

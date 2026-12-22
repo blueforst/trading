@@ -437,9 +437,15 @@ def paired_contrast(
 
 def correlation_facts(
     views: Mapping[str, Mapping[str, Any]], t3: Mapping[str, Any] | None, codes: Sequence[str] = CANDIDATES,
+    evidence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """各候选与 T3_ASVOL 的日收益相关系数（只在重叠窗 2023-12 ~ 2026-05 上）：逐集成组 ρ、跨组中位数与 max abs。"""
-    out: dict[str, Any] = {"complete": t3 is not None, "segment": c9.P13_RULE_SEGMENT, "by_code": {}}
+    """各候选与 T3_ASVOL 的日收益相关系数（只在重叠窗 2023-12 ~ 2026-05 上）：逐集成组 ρ、跨组中位数与 max abs。``evidence`` 是参照的证据状态
+    （:func:`src.indep_ai.compare_p19.rule_reference`）：没有合规的开发窗 T3 产物时 ``complete`` 为 False、各项为 None，依赖它的门禁只能暂停判定。"""
+    out: dict[str, Any] = {
+        "complete": t3 is not None, "segment": c9.P13_RULE_SEGMENT, "by_code": {},
+        "evidence": (dict(evidence) if evidence else {"status": "missing", "reason": "没有提供合规的 T3 参照", "label": c19.T3_MISSING_EVIDENCE, "source": None})
+        if t3 is None else {"status": "ok", "reason": "", "label": None, "source": t3.get("source")},
+    }
     for code in codes:
         view = views[code]
         rhos: dict[str, float | None] = {group: None for group in view["groups"]}
@@ -743,8 +749,8 @@ def build_p20_report(
     views.update({code: replay_view(replay_data["runs"][run_id]) for code, run_id in REF_RUNS.items()})
     registered = summary_view(_summary(root, REGISTERED_RUN))
     views[REGISTERED] = registered
-    t3_data = c19.rule_daily_series(root) if t3 is None else t3
-    correlation = correlation_facts(views, t3_data)
+    t3_data, t3_evidence = c19.rule_reference(root) if t3 is None else (t3, {"status": "ok", "reason": "", "label": None, "source": t3["source"]})
+    correlation = correlation_facts(views, t3_data, evidence=t3_evidence)
     promotion = p20_promotion(views, registered, correlation, gate_1=gate_1, sealed=checked["sealed"])
 
     engines: dict[tuple[tuple[str, ...], str | None], dict[str, Any]] = {}

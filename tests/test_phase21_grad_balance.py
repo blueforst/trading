@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import test_phase9_indep_ai as T9
 import test_phase10_ai_r15 as T10
 import test_phase20_compare as T20C
@@ -651,6 +652,7 @@ def test_compare_phase21_cli_writes_the_report_under_the_registered_folder(
     reason="本机没有阶段二十一的入库汇总与对比报告（依赖不入库的本地明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p21_report_is_reproduced_from_the_landed_runs() -> None:
     from src.indep_ai.report import jsonable
 

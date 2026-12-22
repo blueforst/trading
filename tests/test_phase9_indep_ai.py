@@ -37,6 +37,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import RULE_RUNS_ALL
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase9 import main as compare_cli
@@ -1137,6 +1139,7 @@ def landed(tmp_path: Path) -> Path:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_path: Path):
     reports = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")
     data = reports["rule"]["data"]
@@ -1177,6 +1180,7 @@ def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_p
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_ai_comparison_bootstraps_correlates_and_rules_as_registered(landed: Path):
     reports = cp.build_comparison(landed)
     data, markdown = reports["ai"]["data"], reports["ai"]["markdown"]
@@ -1287,6 +1291,7 @@ def test_expansion_and_capacity_verdicts_need_every_clause(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="缺少实验汇总"):
         cp.build_comparison(tmp_path / "empty")
@@ -1327,6 +1332,7 @@ def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, t
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
     """对比表每格是 3 个种子的中位数 [min, max]：不得再写成会与中位种子混淆的「中位种子 [min, max]」。"""
     markdown = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")["ai"]["markdown"]
@@ -1336,6 +1342,7 @@ def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only(landed: Path):
     """净损益不为正的种子没有占比：全部种子都不为正时整格记 -，只有 1 个种子为正时区间是一个点；表里写明参与计算的种子数。"""
     for run_id, nets in (("p9_ai_n1_tcn30k", (-0.5, 0.2, -0.3)), ("p9_ai_n2_tcn100k", (-0.5, -0.2, -0.3))):  # N1 只有种子 1024 为正；N2 全不为正
@@ -1364,6 +1371,7 @@ def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Path):
     """空仓的区间记「空仓」（不报复利收益与为正的天数占比）；T3 亏损日不连续，只报平均日收益与为正的天数占比。"""
     path = landed / cp.AI_DIR / "p9_ai_b2_lgbm" / "summary.json"
@@ -1390,6 +1398,7 @@ def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Pa
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_compare_cli_writes_both_reports_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     for folder in (cp.RULE_OUT_DIR, cp.AI_OUT_DIR):
@@ -1456,6 +1465,7 @@ def test_phase9_sample_inventory_regenerates_byte_for_byte():
 
 @pytest.mark.skipif(not phase9_comparison_ready(), reason="阶段九的两张对比报告尚未生成，或本地没有各场纯规则实验的逐日净值")
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_committed_phase9_comparisons_match_what_the_current_code_generates():
     for part, folder in (("rule", cp.RULE_OUT_DIR), ("ai", cp.AI_OUT_DIR)):
         saved = json.loads((REPO_ROOT / folder / "comparison.json").read_text(encoding="utf-8"))

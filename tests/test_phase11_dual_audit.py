@@ -30,6 +30,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase11 import main as compare_cli
@@ -1293,6 +1295,7 @@ def landed_p11(tmp_path: Path) -> Path:
     return _p11_land(tmp_path)
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     data = report["data"]
@@ -1363,6 +1366,7 @@ def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: P
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_pairs_dispersion_buckets_and_diagnoses_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     assert list(data["pairs"]) == [name for name, _, _ in cp.P11_PAIRS]
@@ -1424,6 +1428,7 @@ def _rule_series(root: Path) -> tuple[list[str], np.ndarray]:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     first, last = cp.P11_APPENDIX_WINDOW
@@ -1482,6 +1487,7 @@ def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_the_p11_report_is_labelled_well_formed_and_names_no_historical_date_as_a_rule(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     markdown = report["markdown"]
@@ -1538,6 +1544,7 @@ VERDICT_KEYS = ("baseline", "pairs", "ensemble", "funding", "n3", "conclusions",
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_without_local_details_the_report_dashes_them_and_keeps_every_verdict(tmp_path: Path):
     root = _p11_land(tmp_path)
     full = cp.build_p11_comparison(root)["data"]
@@ -1565,6 +1572,7 @@ def _edit(root: Path, run_id: str, mutate: Any) -> None:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path: Path):
     base = _p11_land(tmp_path / "base")  # 一棵完整的树：逐例复制后再破坏，各例互不影响
 
@@ -1597,6 +1605,7 @@ def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
     def appendix(root: Path, name: str, mutate: Any) -> Path:
         path = root / cp.DETAILS_DIR / cp.P11_RN2_APPENDIX / "summary.json"
@@ -1629,6 +1638,7 @@ def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed_p11: Path, capsys: pytest.CaptureFixture[str]):
     assert compare_cli(["--root", str(landed_p11), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed_p11 / cp.P11_OUT_DIR
@@ -1661,6 +1671,7 @@ def p11_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not p11_comparison_ready(), reason="阶段十一的对比报告尚未生成，或本地没有只读诊断要用的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
     for _code, run_id, inputs, funding in cp.P11_RUNS:
         folder = REPO_ROOT / cp.AI_DIR / run_id

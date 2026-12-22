@@ -50,6 +50,9 @@ DSR_PASS = float(dsr.DSR_PASS)
 PHASE_FLOOR_TARGET = 0.90  # 6 相位下限的观察目标（只观察、不进判定）
 FOLD_MONTHS = 3  # 登记的切分：每折 3 个自然月，21 折精确铺满 2021-03 ~ 2026-05
 IDENTITY_TOL = 1e-9  # 账务恒等式（按资金档归一）的上限（登记第 6.4 节）
+DEV_DAYS = (ec.DEV_END_DATE - date.fromisoformat(c9.P13_DEV_START)).days + 1  # 开发验证窗的日历天数：1,918
+DEV_CALENDAR: tuple[str, ...] = tuple((date.fromisoformat(c9.P13_DEV_START) + timedelta(days=offset)).isoformat() for offset in range(DEV_DAYS))
+COMPOUND_TOL = 1e-9  # 日收益复利与入库总收益的容差（逐日连乘的舍入误差实测在 1e-14 量级）
 EQUIVALENT_TOL = 1e-12  # 最小名义 / 资金档相同的两个受限格（同一情景）基准档日收益的最大绝对差
 # 全部格显式沿用的统一 P0 执行开关里落在回测规则上的三个（第四个 short_slope_fixed 在训练参数里）
 P0_SWITCHES: tuple[str, ...] = ("deadband_post_scale", "order_risk_review", "order_review_conservative")
@@ -143,7 +146,9 @@ P22_CAVEATS: tuple[str, ...] = (
     "④ 第七项观察门槛（Diagnostic Gate 7）只观察、不作一票否决：试验池 = `dsr.summarize_dev_trial_pool` 的 21 折开发池全部入库运行 × 集成组；"
     "本阶段只有 `p22_r1_six`（训练）与 `p22_r2_six`（并行选轮的 db03 评估，同一场训练）落在扫描面上，78 个零训练的执行重放格不在试验池里。"
     "修正口径把 `p22_r2_six` 的三条序列折算回同一场训练；扫描口径的其余重复（历史各阶段对同一份预测的多次重放）沿用试验池自己的 N_eff 折算，本报告不改它。",
-    "⑤ 与 `T3_ASVOL` 的日收益相关性只在重叠窗（2023-12 ~ 2026-05）上计算：读它的本地逐日净值（读前与入库汇总交叉核对）。开发验证窗按 AGENTS.md 第 6 节"
+    "⑤ 与 `T3_ASVOL` 的日收益相关性只在重叠窗（2023-12 ~ 2026-05）上计算：参照只认来源可核（入库配置快照登记的数据右端不晚于 2026-05-31）且物理止于"
+    "开发窗的产物，读任何汇总 / 逐日净值之前先核验来源与物理时间边界；没有这样的产物时标「T3 相关性缺证（无合规开发窗产物）」并暂停依赖它的第 5 项"
+    "判定，严禁从跨窗文件现切一段充当合规输入。开发验证窗按 AGENTS.md 第 6 节"
     "属于开发与内部验证池，本报告所有结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）与实盘前瞻封存区（2026-12-01 起）"
     "一个字节都没有读。",
     "⑥ 受限格的全部常数（最小名义 5 U / 10 U、只减仓豁免 / 不豁免）都是人为压力假设：数量步长、最小数量、保证金档位与过滤器的历史生效情况本阶段都没有"
@@ -221,8 +226,76 @@ def _check_calendar(section: Mapping[str, Any], label: str) -> None:
         raise ValueError(f"{label}的数据右端 {data.get('end')} / 封存起点 {data.get('sealed_from')} 与登记不符")
 
 
-def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: Mapping[str, Any], shares: dict[str, tuple[Any, ...]]) -> float:
-    """一个格的登记核对，返回按资金档归一的账务恒等式最大误差（任何一项不符直接报错）。"""
+def _check_daily_series(label: str, dates: Sequence[Any], returns: Sequence[Any], total_return: Any) -> str:
+    """一条日收益序列的严格核验（任何一项不符直接报错），返回末日：起止日期严格是 ``2021-03-01 ~ 2026-05-31``、恰好 1,918 天、与开发验证窗的
+    日历逐日相同（无重复、无缺口、不乱序）、全部有限，且逐日复利与该档入库的总收益一致。"""
+    days = [str(day)[:10] for day in dates]
+    if len(days) != DEV_DAYS:
+        raise ValueError(f"{label} 的日收益天数 {len(days)} 不是开发验证窗的 {DEV_DAYS} 天")
+    try:
+        values = np.asarray([float(value) for value in returns], dtype=float)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{label} 的日收益含无法解析的数值") from error
+    if days[0] != DEV_CALENDAR[0] or days[-1] != DEV_CALENDAR[-1]:
+        raise ValueError(
+            f"{label} 的日收益起止 {days[0]} ~ {days[-1]} 不是严格的 {DEV_CALENDAR[0]} ~ {DEV_CALENDAR[-1]}"
+            + (f"（末日 {days[-1]} 越过封存起点）" if days[-1] > DEV_CALENDAR[-1] else "")
+        )
+    if days != list(DEV_CALENDAR):  # 起止与天数都已核对：与日历不同只能是重复或乱序（有缺口 / 多出日期必然先在起止或天数上暴露）
+        where = next(i for i, (got, want) in enumerate(zip(days, DEV_CALENDAR, strict=True)) if got != want)
+        kind = "有重复日期" if len(set(days)) != len(days) else "乱序"
+        raise ValueError(f"{label} 的日收益日历{kind}：第 {where + 1} 个日期 {days[where]}，应为 {DEV_CALENDAR[where]}")
+    if not np.isfinite(values).all():
+        raise ValueError(f"{label} 的日收益含 NaN / Inf")
+    compounded = float(np.prod(1.0 + values)) - 1.0
+    if ec._blank(total_return) or abs(compounded - float(total_return)) > COMPOUND_TOL:
+        raise ValueError(f"{label} 的日收益复利总收益 {compounded!r} 与入库的 {total_return!r} 对不上")
+    return days[-1]
+
+
+def _seal_record(label: str, right_edge: Any, series: Sequence[tuple[str, Sequence[Any], Sequence[Any], Any]]) -> dict[str, Any]:
+    """一份输入的封存核验记录：登记的面板 / 窗口右端必须早于封存起点 ``2026-06-01``；它的每条逐组逐档日收益序列都实际核验过（一条都没有即
+    漏检，报错）。记录核验过的条数与最晚的末日，:func:`seal_verdict` 只用这些实际核验结果产出 ``sealed``。"""
+    if right_edge is None or datetime.fromisoformat(str(right_edge)) >= DEV_SEALED_FROM:
+        raise ValueError(f"{label} 的右端 {right_edge} 越过了封存起点，或没有登记可核验的右端")
+    if not series:
+        raise ValueError(f"{label} 没有任何逐组逐档的日收益序列，封存核验漏检")
+    ends = [_check_daily_series(name, dates, returns, total) for name, dates, returns, total in series]
+    return {"label": label, "right_edge": str(right_edge)[:10], "n_series": len(series), "max_end": max(ends)}
+
+
+def seal_verdict(records: Sequence[Mapping[str, Any]], expected: int) -> dict[str, Any]:
+    """封存核验的动态结论：只有每一份进入报告的输入都留有核验记录（份数与登记的 ``expected`` 相同）、每份的右端与每条序列的末日都不晚于
+    ``2026-05-31``，``sealed`` 才是 True；任何一份漏检即 False——绝不硬编码。"""
+    checked = [dict(record) for record in records]
+    sealed = len(checked) == expected and bool(checked) and all(str(record["max_end"]) <= c9.P13_DEV_END for record in checked)
+    return {
+        "sealed": sealed, "expected_inputs": expected, "checked_inputs": len(checked),
+        "n_series": sum(int(record["n_series"]) for record in checked),
+        "max_end": max((str(record["max_end"]) for record in checked), default=None),
+        "inputs": [{key: record[key] for key in ("label", "right_edge", "n_series", "max_end")} for record in checked],
+    }
+
+
+def _identity_error(block: Mapping[str, Any], label: str, capital: float = 1.0) -> float:
+    """阶段二十二-FIX P1-4：一格 / 一场的账务恒等式误差必须登记在册、是有限的非负实数，再按资金档归一。
+
+    旧写法 ``float(block.get("identity_error") or 0.0)`` 把缺证（键不在 / null）当成 0 放行：缺了这一项的账本等于没有核过账务恒等式。"""
+    if "identity_error" not in block or block["identity_error"] is None:
+        raise ValueError(f"{label} 没有登记账务恒等式误差（identity_error）")
+    raw = block["identity_error"]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"{label} 的账务恒等式误差不是数：{raw!r}")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"{label} 的账务恒等式误差不是有限数：{raw!r}")
+    if value < 0.0:
+        raise ValueError(f"{label} 的账务恒等式误差为负：{raw!r}")
+    return value / capital
+
+
+def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: Mapping[str, Any], shares: dict[str, tuple[Any, ...]], seals: list[dict[str, Any]]) -> float:
+    """一个格的登记核对，返回按资金档归一的账务恒等式最大误差（任何一项不符直接报错）；它的逐组逐档日收益另做封存核验并留记录。"""
     cell_id = cell.id
     window = summary["window"]
     if (_day(window["start"]), _day(window["end"]), int(window["n_folds"])) != (c9.P13_DEV_START, c9.P13_DEV_END, c9.P13_N_FOLDS):
@@ -243,7 +316,7 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
     tags = [BASE_TAG] if single else list(LEVEL_TAGS)
     if [str(tag) for tag in summary["cost"]["levels"]] != tags or str(summary["cost"]["base_tag"]) != BASE_TAG:
         raise ValueError(f"{cell_id} 的成本档 {summary['cost']['levels']} 不是登记的 {tags}")
-    identity = max(float(block["levels"][tag].get("identity_error") or 0.0) for block in summary["groups"].values() for tag in tags) / capital
+    identity = max(_identity_error(block["levels"][tag], f"{cell_id} 的 {group} / {tag} 档", capital) for group, block in summary["groups"].items() for tag in tags)
     if (cell.constrained or cell.identity) and (float(rules["initial_equity"]) != capital or capital != float(cell.capital)):
         raise ValueError(f"{cell_id} 的资金档 {capital} 与规则里的初始权益 / 登记不一致")
     if not single and (float(rules["initial_equity"]) != 1.0 or capital != 1.0):
@@ -287,6 +360,11 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
     if (str(block.get("cell")), str(block.get("path")), str(block.get("object")), float(block.get("capital"))) != (cell_id, cell.path, cell.obj, capital):
         raise ValueError(f"{cell_id} 的配置快照格定义与汇总不一致：{block}")
     _check_calendar(snapshot.get("resolved") or {}, f"{cell_id} 的快照 ")
+    seals.append(_seal_record(
+        f"格 {cell_id}", window["end"],
+        [(f"格 {cell_id} 的 {group} 组 {tag} 档", block["daily_dates"], block["daily_returns"], block["metrics"].get("total_return"))
+         for group, by_tag in summary["groups"].items() for tag in tags for block in (by_tag["levels"][tag],)],
+    ))
     if cell.identity:
         checks = summary.get("identity_check") or {}
         if sorted(checks) != sorted(summary["groups"]):
@@ -325,7 +403,8 @@ def equivalent_cells(registered: Mapping[str, ce.Cell], cells: Mapping[str, Mapp
 def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Mapping[str, Any], landed: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """登记核对（任何一项不符直接报错）：格清单与模块常数逐项相同、78 格齐全、窗口 / 折数 / 封存 / 折日历、阶段标注、路径开关（B 的六时点、D 的
     比例、C 的一条账本与重建链）、同一对象各路径的预测指纹一致、恒等式、资金档与风险预算、收益率不变核对；入库运行的窗口 / 封存 / 折日历 /
-    复用来源 / 训练开关；最小名义 / 资金档相同的受限格是同一情景，逐组日收益逐位相同。"""
+    复用来源 / 训练开关；最小名义 / 资金档相同的受限格是同一情景，逐组日收益逐位相同。每份输入的逐组逐档日收益另做严格核验（起止 / 1,918 天 / 日历 /
+    有限 / 复利一致）并留封存核验记录（``seal_records``），``sealed`` 由 :func:`seal_verdict` 在报告装配时按实际核验结果产出。"""
     got = (list(matrix["phases"]), float(matrix["resize_fraction"]), [float(value) for value in matrix["capital"]], [float(value) for value in matrix["min_notional"]])
     if got != (list(PHASES), RESIZE_FRACTION, list(CAPITALS), list(MIN_NOTIONALS)) or str(matrix["identity_cell"]["id"]) != IDENTITY_CELL:
         raise ValueError(f"格清单 docs/phase22_matrix.yaml 与对比模块登记的常数不一致：{got} / {matrix['identity_cell']['id']}")
@@ -333,9 +412,10 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
     if set(cells) != set(registered):
         raise FileNotFoundError(f"格不是登记的 {len(registered)} 个：缺 {sorted(set(registered) - set(cells))}，多 {sorted(set(cells) - set(registered))}")
     shares: dict[str, tuple[Any, ...]] = {}
+    seals: list[dict[str, Any]] = []
     identity_max = 0.0
     for cell_id, cell in registered.items():
-        identity_max = max(identity_max, _check_cell(root, cell, cells[cell_id], matrix, shares))
+        identity_max = max(identity_max, _check_cell(root, cell, cells[cell_id], matrix, shares, seals))
     if identity_max > IDENTITY_TOL:
         raise ValueError(f"格的账务恒等式（按资金档归一）最大误差 {identity_max:.3e} 超过 {IDENTITY_TOL:.0e}")
     equivalent = equivalent_cells(registered, cells)
@@ -347,11 +427,16 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
         if datetime.fromisoformat(str(window["panel_end"])) >= DEV_SEALED_FROM:
             raise ValueError(f"{run_id} 的面板右端 {window['panel_end']} 越过了封存起点")
         tags = [str(tag) for tag in summary["cost"]["order"]]
-        identity = max(float(summary["runs"][g]["levels"][t].get("identity_error") or 0.0) for g in summary["seeds"] for t in tags)
+        identity = max(_identity_error(summary["runs"][g]["levels"][t], f"{run_id} 的 {g} / {t} 档") for g in summary["seeds"] for t in tags)
         if identity > IDENTITY_TOL:
             raise ValueError(f"{run_id} 的账务恒等式最大误差 {identity:.3e} 超过 {IDENTITY_TOL:.0e}")
         _check_calendar(_yaml(root / ec.AI_DIR / run_id / "config_snapshot.yaml").get("config") or {}, f"{run_id} 的快照 ")
         identity_max = max(identity_max, identity)
+        seals.append(_seal_record(
+            f"入库运行 {run_id}", window["panel_end"],
+            [(f"{run_id} 的 {group} 组 {tag} 档", block["daily_dates"], block["daily_returns"], block["metrics"].get("total_return"))
+             for group in summary["seeds"] for tag in tags for block in (summary["runs"][group]["levels"][tag],)],
+        ))
     declared = {"hours": list(PHASES), "select_by_trade": True}
     for run_id in (LANDED["R1-db03"], LANDED["R2-db03"]):
         snapshot = _yaml(root / ec.AI_DIR / run_id / "config_snapshot.yaml").get("config") or {}
@@ -370,7 +455,7 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
     ):
         raise ValueError(f"{LANDED['R2-db03']} 没有复用 {LANDED['R1-db03']} 的并行选轮预测：{reused}")
     return {
-        "n_cells": len(cells), "identity_max": identity_max, "sealed": True, "window": dict(cells[IDENTITY_CELL]["window"]),
+        "n_cells": len(cells), "identity_max": identity_max, "window": dict(cells[IDENTITY_CELL]["window"]), "seal_records": seals,
         "identity_check": cells[IDENTITY_CELL].get("identity_check") or {},
         "equivalent": equivalent,  # 最小名义 / 资金档相同的受限格（同一情景的两次独立落盘）
     }
@@ -493,9 +578,15 @@ def p22_promotion(
         "vs_registered": {"run_id": REGISTERED_RUN, **c20._core(registered)},
         "vs_new_baseline": {"run_id": REF_RUNS["G2-0-new"], **c20._core(views["G2-0-new"])},
     }
+    evidence = dict(correlation.get("evidence") or {})
+    suspended = not bool(correlation.get("complete"))  # 没有合规的开发窗 T3 产物：依赖它的第 5 项只能暂停判定，不记通过也不记未过
+    suspension: dict[str, Any] = {
+        "active": suspended, "item": "corr", "label": evidence.get("label") or c19.T3_MISSING_EVIDENCE,
+        "status": evidence.get("status") or "missing", "reason": evidence.get("reason") or "",
+    }
     out: dict[str, Any] = {
         "recent_era": RECENT, "sealed": sealed, "gate_1": gate_1, "thresholds": thresholds, "candidates": {}, "divergence": {}, "item_divergence": {},
-        "review_list": {}, "single_ledger": list(SINGLE_LEDGER), **bases,
+        "review_list": {}, "pending_review": {}, "suspension": suspension, "single_ledger": list(SINGLE_LEDGER), **bases,
     }
     for name, base in bases.items():
         for cand in CANDIDATES:
@@ -509,13 +600,18 @@ def p22_promotion(
             )
             if cand in SINGLE_LEDGER:  # 一条账本：极差没有定义——不适用 / 无法完整判定，不记通过
                 checks["seed_range"] = {**checks["seed_range"], "passed": False, "not_applicable": True}
+            if suspended:
+                checks["corr"] = {**checks["corr"], "suspended": True}
             passed = sum(1 for check in checks.values() if check["passed"])
+            pending = [key for key, check in checks.items() if check.get("suspended")]  # 暂停判定的项：不在「未过」里，也不在「通过」里
             out["candidates"].setdefault(cand, {})[name] = {
                 "sharpe": stats["sharpe"], "recent_sharpe": stats["recent_sharpe"], "spread": stats["spread"], "turnover": stats["turnover"],
-                "gain": gain, "checks": checks, "n_core_passed": passed, "passed": passed == len(checks),
-                "failed": [key for key, check in checks.items() if not check["passed"]],
+                "gain": gain, "checks": checks, "n_core_passed": passed, "passed": passed == len(checks), "pending": pending,
+                "n_core_judged": len(checks) - len(pending),
+                "failed": [key for key, check in checks.items() if not check["passed"] and not check.get("suspended")],
             }
         out["review_list"][name] = [cand for cand in CANDIDATES if out["candidates"][cand][name]["passed"]]
+        out["pending_review"][name] = [cand for cand in CANDIDATES if out["candidates"][cand][name]["pending"] and not out["candidates"][cand][name]["failed"]]
     for cand in CANDIDATES:
         left, right = out["candidates"][cand]["vs_registered"], out["candidates"][cand]["vs_new_baseline"]
         if left["passed"] != right["passed"]:
@@ -726,17 +822,33 @@ def build_p22_report(
     landed = {code: _summary(root, run_id) for code, run_id in LANDED.items()}
     checked = check_inputs(root, cells, matrix, landed)
     replay_data = c20.load_p0_replay(root) if replay is None else replay
+    registered_summary = _summary(root, REGISTERED_RUN)
+    seals = list(checked["seal_records"])
+    for run_id in REF_RUNS.values():  # P0 重放只有基准档的逐组日收益
+        aggregate = replay_data["runs"][run_id]["aggregate"]
+        seals.append(_seal_record(
+            f"P0 重放 {run_id}", replay_data["runs"][run_id]["window"]["oos_end"],
+            [(f"{run_id} 的 {group} 组基准档", aggregate["per_group"][group]["daily_dates"], aggregate["per_group"][group]["daily_returns"],
+              aggregate["per_group"][group]["levels"][BASE_TAG]["total_return"]) for group in aggregate["groups"]],
+        ))
+    seals.append(_seal_record(
+        f"正式参照 {REGISTERED_RUN}", registered_summary["window"]["panel_end"],
+        [(f"{REGISTERED_RUN} 的 {group} 组 {tag} 档", block["daily_dates"], block["daily_returns"], block["metrics"].get("total_return"))
+         for group in registered_summary["seeds"] for tag in registered_summary["cost"]["order"] for block in (registered_summary["runs"][group]["levels"][tag],)],
+    ))
+    seal = seal_verdict(seals, expected=len(cells) + len(LANDED) + len(REF_RUNS) + 1)
     settings = {key: int(value) if key != "confidence" else float(value) for key, value in (BOOT if boot is None else boot).items()}
     views: dict[str, dict[str, Any]] = {code: cell_view(cells[cell_id]) for code, cell_id in CONTINUOUS.items()}
     views.update({code: c20.summary_view(landed[code]) for code in LANDED})
     views.update({code: c20.replay_view(replay_data["runs"][run_id]) for code, run_id in REF_RUNS.items()})
-    views[REGISTERED] = c20.summary_view(_summary(root, REGISTERED_RUN))
+    views[REGISTERED] = c20.summary_view(registered_summary)
     constrained = constrained_cells(matrix)
     for item in constrained:  # 受限格与核对格各成一个视图（代码 = 格名）
         views[item["cell"]] = cell_view(cells[item["cell"]])
-    t3_data = c19.rule_daily_series(root) if t3 is None else t3
-    correlation = c20.correlation_facts(views, t3_data, CANDIDATES)
-    promotion = p22_promotion(views, views[REGISTERED], correlation, gate_1=gate_1, sealed=checked["sealed"])
+    t3_data, t3_evidence = c19.rule_reference(root) if t3 is None else (t3, {"status": "ok", "reason": "", "label": None, "source": t3["source"]})
+    seal["rule_reference"] = {key: t3_evidence[key] for key in ("status", "reason", "label")}
+    correlation = c20.correlation_facts(views, t3_data, CANDIDATES, evidence=t3_evidence)
+    promotion = p22_promotion(views, views[REGISTERED], correlation, gate_1=gate_1, sealed=seal["sealed"])
     engines: dict[tuple[tuple[str, ...], str | None], dict[str, Any]] = {}
 
     def contrast(weights: Mapping[str, float]) -> dict[str, Any]:
@@ -762,7 +874,7 @@ def build_p22_report(
     local: dict[str, Any] = {code: cell_local_facts(root, cells[cell_id]) for code, cell_id in CONTINUOUS.items()}
     local.update({code: c20.local_facts(root, run_id, landed[code]) for code, run_id in LANDED.items()})
     local.update({code: c20._replay_local(replay_data["runs"][run_id]) for code, run_id in REF_RUNS.items()})
-    local[REGISTERED] = c20.local_facts(root, REGISTERED_RUN, _summary(root, REGISTERED_RUN))
+    local[REGISTERED] = c20.local_facts(root, REGISTERED_RUN, registered_summary)
     local.update({item["cell"]: cell_local_facts(root, cells[item["cell"]]) for item in constrained})
     budget = {code: budget_facts(cells[cell_id]) for code, cell_id in CONTINUOUS.items() if code.startswith("B-")}
     budget.update({item["cell"]: budget_facts(cells[item["cell"]]) for item in constrained if item["path"] == "B"})
@@ -770,7 +882,7 @@ def build_p22_report(
     blocked = {item["cell"]: blocked_facts(cells[item["cell"]]) for item in constrained if not item["identity"]}
     identity = next(item for item in constrained if item["identity"])
     data: dict[str, Any] = {
-        "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": checked["sealed"],
+        "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": seal["sealed"], "seal_check": seal,
         "window": checked["window"], "recent": RECENT, "boot": settings, "turnover_cap": TURNOVER_CAP, "n_cells": checked["n_cells"],
         "identity_max": checked["identity_max"], "landed": dict(LANDED), "p1_training": P1_TRAINING, "ref_runs": dict(REF_RUNS),
         "registered_run": {"code": REGISTERED, "run_id": REGISTERED_RUN}, "continuous": dict(CONTINUOUS), "candidates": list(CANDIDATES),
@@ -787,7 +899,7 @@ def build_p22_report(
         "phase_floor": {code: phase_floor(views[code]) for code in (*CANDIDATES, "G3F3-db06", "T2-db06", "G2-0-new", "C0-seq", REGISTERED)},
         "promotion": promotion,
         "correlation": {
-            "complete": correlation["complete"], "segment": correlation["segment"], "by_code": correlation["by_code"],
+            "complete": correlation["complete"], "segment": correlation["segment"], "by_code": correlation["by_code"], "evidence": correlation["evidence"],
             "rule": {"source": (t3_data or {}).get("source"), "n_days": len((t3_data or {}).get("returns") or [])},
         },
         "budget": budget,
@@ -920,14 +1032,22 @@ def p22_decisions(data: Mapping[str, Any]) -> dict[str, Any]:
     历史规则与受限格缺的历史参数（只是清单，没有数字）。"""
     promo, boot = data["promotion"], data["bootstrap"]
     keep = sorted({cand for name in promo["review_list"] for cand in promo["review_list"][name]})
+    suspension = promo.get("suspension") or {}
+    needed = [
+        "1,000 U 历史规则完整时的受限 A − 连续 A（主检验 ②）：各合约逐时期的最小名义 / 数量步长 / 保证金档位与只减仓豁免的历史生效情况",
+        "受限格的数量步长、最小数量与保证金率（本轮都未模拟）",
+        "实盘前瞻封存区（2026-12-01 起）的前向观测按登记留待策略与风控定型之后",
+    ]
+    if suspension.get("active"):  # 没有合规的开发窗 T3 产物：复核名单暂停判定，只列出其余各项全过、待补判的候选
+        needed.insert(0, "来源可核（入库配置快照登记的数据右端不晚于 2026-05-31）且物理止于开发窗的 T3_ASVOL 产物——补齐之前 G2 第 5 项只能暂停判定")
     return {
         "keep": keep,
+        "suspended": {
+            "label": suspension.get("label"), "reason": suspension.get("reason"),
+            "pending_review": sorted({cand for name in promo.get("pending_review", {}) for cand in promo["pending_review"][name]}),
+        } if suspension.get("active") else None,
         "stop": sorted(name for name, entry in boot.items() if entry["stable"].get("regression")),
-        "data_needed": [
-            "1,000 U 历史规则完整时的受限 A − 连续 A（主检验 ②）：各合约逐时期的最小名义 / 数量步长 / 保证金档位与只减仓豁免的历史生效情况",
-            "受限格的数量步长、最小数量与保证金率（本轮都未模拟）",
-            "实盘前瞻封存区（2026-12-01 起）的前向观测按登记留待策略与风控定型之后",
-        ],
+        "data_needed": needed,
         "note": "保留 / 停止都只是复核建议，不构成提名或晋级判定；现役路线不因本报告改变；封存盲测集与实盘前瞻封存区一个字节都没有读。",
     }
 
@@ -955,7 +1075,11 @@ def _failed(entry: Mapping[str, Any]) -> str:
     labels = dict(c20.FAILED_LABELS)
     if entry.get("checks", {}).get("seed_range", {}).get("not_applicable"):
         labels["seed_range"] = "种子组极差（不适用）"
-    return "、".join(labels.get(key, key) for key in entry["failed"]) or "无"
+    text = "、".join(labels.get(key, key) for key in entry["failed"]) or "无"
+    pending = list(entry.get("pending") or [])
+    if pending:  # 暂停判定的项（没有合规参照）：不记未过，如实标出
+        text += "；" + "、".join(f"{labels.get(key, key)}（暂停：缺证）" for key in pending)
+    return text
 
 
 def _ci_pct(block: Mapping[str, Any]) -> str:
@@ -990,6 +1114,18 @@ SUB_HEADER: tuple[str, str] = (
     "| 格 | 资金 | 相位（UTC） | 决策点 | 指令 | 成交归因笔数 | 已实现价格损益 | 资金费 | 手续费 | 期末持仓 |",
     "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
 )
+
+
+def _seal_line(data: Mapping[str, Any]) -> str:
+    """封存核验的实际结果（``sealed`` 只由它产出）：核验过的输入份数、逐组逐档日收益条数、最晚末日，以及 T3 参照的证据状态。"""
+    seal, evidence = data["seal_check"], data["correlation"].get("evidence") or {}
+    state = evidence.get("status") or "missing"
+    return (
+        f"- 封存核验（`sealed` = {data['sealed']}）：{seal['checked_inputs']} / {seal['expected_inputs']} 份输入的 {seal['n_series']:,} 条逐组逐档日收益序列"
+        f"全部实际核验（起止严格 {c9.P13_DEV_START} ~ {c9.P13_DEV_END}、{DEV_DAYS} 天、无重复 / 缺口 / 乱序、全部有限、复利与入库总收益一致），"
+        f"最晚末日 {seal['max_end']}；T3 相关性参照的证据状态 `{state}`"
+        + (f"：{evidence['label']}（{evidence['reason']}）" if state != "ok" else f"（来源 {evidence.get('source')}）") + "。"
+    )
 
 
 def render_p22_markdown(data: Mapping[str, Any]) -> str:
@@ -1191,6 +1327,7 @@ def render_p22_markdown(data: Mapping[str, Any]) -> str:
         "一组的等权平均逐位复现已入库的组级预测。",
         f"- 入库运行的窗口 / 封存 / 折日历与登记一致；`{data['landed']['R2-db03']}` 用 `--reuse-alt` 复用 `{data['landed']['R1-db03']}` 的并行选轮预测；"
         "P0-A 的诊断汇总四条对象齐全。",
+        _seal_line(data),
         "", "## 8. 口径说明", "",
     ]
     lines += [f"- {text}" for text in data["caveats"]] + [""]

@@ -18,6 +18,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+import yaml
+
 from src.config import REPO_ROOT
 
 TOP_LEVEL = ("outputs", "reports", "data", "configs", "docs", "src", "scripts", "archive", "tests")
@@ -57,3 +60,43 @@ def read_normalized(path: str | Path) -> str:
 def load_normalized(path: str | Path) -> Any:
     """读一个 JSON 文件并归一化。"""
     return normalize(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def write_rule_source(root: Path, run_id: str, *, end: str = "2026-05-31 23:00:00") -> None:
+    """给合成树里的一场纯规则实验写入库配置快照：登记的数据右端在开发窗内（缺省 ``2026-05-31 23:00:00``）。
+
+    阶段二十二-FIX P0-2 起 ``compare_p9.load_rule_run`` 在读任何汇总 / 本地逐日净值之前先核验来源（:func:`src.indep_ai.compare_p9.rule_source_verdict`
+    只认这份快照登记的数据窗口）：没有它、或登记的右端越过 2026-05-31，一律按封存红线拒绝读取。合成树里的 T3_ASVOL 本来就止于开发窗内。
+    """
+    folder = root / "reports/portfolio" / run_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config_snapshot.yaml").write_text(yaml.safe_dump({
+        "note": "fixture",
+        "config": {"data": {"start": "2022-11-01", "end": end, "oos_start": "2023-12-01", "oos_end": end}},
+    }, sort_keys=False), encoding="utf-8")
+
+
+RULE_RUNS_ALL = ("p6_port_t2_tri_pillar_o2", "p8_ctrl_t2_pillar_svol", "p9_ctrl_t3_acct_svol", "p7_port_t3_rp_base")  # Phase 6 ~ 9 的四场纯规则实验
+T3_ONLY = ("p9_ctrl_t3_acct_svol",)
+
+
+def rule_sources_within_dev_window(*run_ids: str) -> bool:
+    """这些纯规则实验的入库配置快照登记的数据右端是否都不晚于 2026-05-31（与 ``compare_p9.rule_source_verdict`` 同一判据；只读配置快照，
+    不打开任何汇总或逐日净值）。"""
+    from src.indep_ai import compare_p9 as c9
+
+    return all(c9.rule_source_verdict(REPO_ROOT, run_id)["status"] == "within_dev_window" for run_id in run_ids)
+
+
+def needs_rule_sources(*run_ids: str):
+    """历史报告逐字复现 / 重建用例的装饰器（阶段二十二-FIX P0-2）：打 ``historical`` 标记；只要其中一场纯规则参照的来源越过封存起点
+    （或无法核验），用例即 skip 并写明原因——skip 不计入 passed，在验收报告里如实列为「未验证」。"""
+
+    def reason(run_id: str) -> str:
+        from src.indep_ai import compare_p9 as c9
+
+        return c9.rule_source_verdict(REPO_ROOT, run_id)["reason"]
+
+    sealed = [run_id for run_id in run_ids if not rule_sources_within_dev_window(run_id)]
+    text = "纯规则参照不在开发窗内，按封存红线不读取：" + "；".join(reason(run_id) for run_id in sealed)
+    return pytest.mark.historical(pytest.mark.skipif(bool(sealed), reason=text))

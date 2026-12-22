@@ -41,7 +41,7 @@ import dataclasses
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +69,9 @@ from .eval_common import (  # noqa: F401
     BASE_TAG,
     STRESS_TAG,
     NAV_COLUMN,
+    SealedSourceError,
+    t3_evidence_line,
+    DEV_END_DATE,
     BLOCK_DAYS,
     BOOT_B,
     BOOT_SEED,
@@ -87,6 +90,7 @@ from .eval_common import (  # noqa: F401
     _daily_nav,
     _ratio,
     load_ai_run,
+    csv_date_bounds,
     align_series,
     correlation_matrix,
     _block_sharpes,
@@ -218,9 +222,37 @@ def config_diff(root: Path, base: RuleRun, other: RuleRun) -> dict[str, Any]:
     return {"changed": changed, "only_one_side": sorted(key for key in left.keys() ^ right.keys() if key != RUN_INFO_KEY)}
 
 
+def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
+    """打开一场纯规则实验的任何入库汇总 / 本地逐日净值**之前**的来源核验（阶段二十二-FIX P0-2；全仓库唯一允许读纯规则入库产物的例外留在本模块）：只读它的 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里
+    登记的数据右端 ``data.end``。严格不晚于开发窗右端 ``2026-05-31`` 才是 ``within_dev_window``；更晚即 ``sealed``；快照缺失或没有登记数据
+    窗口即 ``unverifiable``——后两种都不打开 ``summary.json`` 与 ``daily_nav.csv``。"""
+    path = root / RULE_DIR / run_id / "config_snapshot.yaml"
+    if not path.exists():
+        return {"run_id": run_id, "status": "unverifiable", "config_start": None, "config_end": None, "reason": f"缺少入库配置快照 {RULE_DIR}/{run_id}/config_snapshot.yaml，来源无法核验"}
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = (document.get("config") or {}).get("data") if isinstance(document, dict) else None
+    start, end = str(data.get("start") or "")[:10], str(data.get("end") or "")[:10] if data else ""
+    if not end:
+        return {"run_id": run_id, "status": "unverifiable", "config_start": start or None, "config_end": None, "reason": f"{RULE_DIR}/{run_id}/config_snapshot.yaml 没有登记数据窗口，来源无法核验"}
+    if date.fromisoformat(end) > DEV_END_DATE:
+        return {
+            "run_id": run_id, "status": "sealed", "config_start": start, "config_end": end,
+            "reason": f"{run_id} 登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：它的入库汇总与本地逐日净值含封存期，不读取",
+        }
+    return {"run_id": run_id, "status": "within_dev_window", "config_start": start, "config_end": end, "reason": ""}
+
+
 def load_rule_run(run: RuleRun, root: Path) -> dict[str, Any]:
-    """一场纯规则实验：入库汇总里的基准档指标、5 档成本、支柱损益 / 风险贡献与分年度净值，外加本地补算的最差自然月。"""
+    """一场纯规则实验：入库汇总里的基准档指标、5 档成本、支柱损益 / 风险贡献与分年度净值，外加本地补算的最差自然月。
+
+    打开任何文件之前先做来源核验（:func:`rule_source_verdict`，只读入库配置快照登记的数据窗口）：登记右端越过
+    ``2026-05-31`` 或无法核验即抛 :class:`SealedSourceError`——跨窗旧汇总与全窗逐日净值一个字节都不读；读入汇总后再核一次它登记的右端。"""
+    verdict = rule_source_verdict(root, run.run_id)
+    if verdict["status"] != "within_dev_window":
+        raise SealedSourceError(f"{run.run_id} 不是开发窗内的产物（{verdict['reason']}）：不打开它的入库汇总与本地逐日净值")
     summary = _read_summary(root / RULE_DIR / run.run_id / "summary.json")
+    if str(summary["window"]["oos_end"])[:10] > DEV_END_DATE.isoformat():
+        raise SealedSourceError(f"{run.run_id} 的入库汇总登记的右端 {summary['window']['oos_end']} 越过开发窗右端：不使用")
     recorded = (summary.get("vol_parity") or {}).get("s_vol_source")
     if recorded is not None and recorded != run.vol_source:
         raise ValueError(f"{run.run_id} 入库汇总里的 s_vol_source 是 {recorded}，与 2×2 表登记的 {run.vol_source} 不符")
@@ -248,6 +280,52 @@ def load_rule_run(run: RuleRun, root: Path) -> dict[str, Any]:
         "daily_source": f"{DETAILS_DIR}/{run.run_id}/daily_nav.csv" if daily else None,
         "daily": daily,
     }
+
+
+T3_MISSING_EVIDENCE = "T3 相关性缺证（无合规开发窗产物）"
+T3_UNAVAILABLE_LABELS: dict[str, str] = {
+    "sealed": "来源登记的数据窗口越过开发窗右端 2026-05-31（含封存期）：按封存红线不读取",
+    "unverifiable": "来源的登记窗口无法核验：不读取",
+    "missing": "来源在开发窗内，但本地逐日净值不在本机",
+}
+
+
+def rule_reference(root: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """T3_ASVOL 作为相关性参照的 (:func:`load_rule_run` 的读数, 证据状态)——阶段十三 ~ 十八的横向对比共用（阶段十九起另有同一判据的封装）。
+
+    任何读取之前先核验来源（:func:`rule_source_verdict` 只读入库配置快照登记的数据窗口）：登记右端越过 ``2026-05-31``、无法核验、入库汇总 /
+    本地文件的物理边界越过封存起点，都返回 ``(None, 证据)``，证据的 ``label`` 是「T3 相关性缺证（无合规开发窗产物）」——严禁从跨窗文件
+    现切一段充当合规输入，依赖它的门禁只能暂停判定。本地逐日净值不在本机时读数照给（``daily`` 为 None，同样缺证）。"""
+    rule_runs = {run.code: run for run in RULE_RUNS}
+    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
+        raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
+    verdict = rule_source_verdict(root, P13_RULE_RUN)
+    if verdict["status"] != "within_dev_window":
+        return None, {"status": verdict["status"], "reason": verdict["reason"], "label": T3_MISSING_EVIDENCE, "source": None}
+    try:
+        t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
+    except SealedSourceError as error:  # 登记在开发窗内，入库汇总或本地文件的物理边界却越过了封存起点
+        return None, {"status": "sealed", "reason": str(error), "label": T3_MISSING_EVIDENCE, "source": None}
+    if t3["daily"] is None:
+        return t3, {"status": "missing", "reason": T3_UNAVAILABLE_LABELS["missing"], "label": T3_MISSING_EVIDENCE, "source": None}
+    return t3, {"status": "ok", "reason": "", "label": None, "source": t3["daily_source"]}
+
+
+def _t3_correlation(models: dict[str, Any], t3: dict[str, Any] | None, evidence: dict[str, Any]) -> dict[str, Any]:
+    """与 T3_ASVOL 在重叠窗上的相关性；参照缺证（``t3`` 为 None）时没有序列、``complete`` 为 False，证据随结果登记（第 5 项暂停判定、不记通过）。"""
+    rules: dict[str, Any] = {P13_RULE_SEGMENT: None if t3 is None or t3["daily"] is None else {
+        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
+    }}
+    correlation = p13_correlation(models, rules)
+    if evidence["status"] != "ok":
+        correlation["evidence"] = evidence
+    return correlation
+
+
+def _t3_note(correlation: dict[str, Any]) -> str:
+    """相关性小节里 T3 缺证的说明（有证据才追加到口径说明后面）。"""
+    evidence = correlation.get("evidence")
+    return "" if not evidence else f" **{evidence['label']}**：{evidence['reason']}——依赖它的晋级项暂停判定、不记通过。"
 
 
 def rule_quad(runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -3327,15 +3405,8 @@ def build_p13_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
     models = {code: load_p13_run(code, run_id, root) for code, run_id in P13_RUNS}
     facts = check_p13_runs(models, root)
     window = facts["window"]
-    rule_runs = {run.code: run for run in RULE_RUNS}
-    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
-        raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
-    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
-    rules: dict[str, Any] = {}
-    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
-        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
-    }
-    correlation = p13_correlation(models, rules)
+    t3, t3_evidence = rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
+    correlation = _t3_correlation(models, t3, t3_evidence)
     eras = {code: p13_slices(model, P13_ERAS) for code, model in models.items()}
     crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
     events = {code: load_crash_events(root, models[code]) for code in P13_CANDIDATES}
@@ -3350,7 +3421,7 @@ def build_p13_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "runs": {code: _p11_public(model) for code, model in models.items()},
-        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "rules": {P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key not in ("daily",)}},
         "blind_ai": {key: value for key, value in blind_ai.items() if key not in ("daily", "series")},
         "eras": eras, "crashes": crashes, "crash_blocks": blocks, "correlation": correlation,
         "importance": {code: p13_importance(models[code]) for code in ("P13_F2", "P13_F3")},
@@ -3455,7 +3526,7 @@ def _p13_corr_section(data: dict[str, Any]) -> list[Block]:
             "从 2023-12-01 起，开发验证窗的前半段（2021-03 ~ 2023-11）没有任何已入库的 `T3_ASVOL` 逐日净值，所以规格书写的「在 21 折开发窗上"
             "计算」只做到了后段——**口径说明，请研发团队确认**。同一套规则在早期历史盲测窗上的单跑是联合层产物，独立 AI 线的隔离锁不允许本模块"
             "读它，所以没有拿它充当早段的参照。晋级标准第 5 项就取这一段的 abs(中位 ρ)。")
-    return [("4. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+    return [("4. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note + _t3_note(data["correlation"]), ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
 
 
 def _p13_importance_sections(data: dict[str, Any]) -> list[Block]:
@@ -3889,15 +3960,8 @@ def build_p13a2_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unkno
     models = {code: load_p13a2_run(code, run_id, root) for code, run_id in P13A2_RUNS}
     facts = check_p13a2_runs(models, root)
     window = facts["window"]
-    rule_runs = {run.code: run for run in RULE_RUNS}
-    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
-        raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
-    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
-    rules: dict[str, Any] = {}
-    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
-        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
-    }
-    correlation = p13_correlation(models, rules)
+    t3, t3_evidence = rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
+    correlation = _t3_correlation(models, t3, t3_evidence)
     eras = {code: p13_slices(model, P13_ERAS) for code, model in models.items()}
     crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
     events = {code: load_crash_events(root, models[code]) for code in models if code != P13A2_BASE}
@@ -3913,7 +3977,7 @@ def build_p13a2_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unkno
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "runs": {code: _p11_public(model) for code, model in models.items()},
-        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "rules": {P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key not in ("daily",)}},
         "eras": eras, "crashes": crashes, "crash_blocks": blocks, "correlation": correlation,
         "importance": {code: p13_importance(models[code]) for code in ("P13_F3", "P13A2_S2", "P13A2_S3")},
         "promotion": promotion, "signals": signals, "flat": flat, "aux_coverage": load_aux_coverage(root),
@@ -3987,7 +4051,7 @@ def _p13a2_corr_section(data: dict[str, Any]) -> list[Block]:
             "从 2023-12-01 起，开发验证窗的前半段（2021-03 ~ 2023-11）没有任何已入库的 `T3_ASVOL` 逐日净值；规格书第 4 节第 6 项写的重叠窗"
             "（2023-12 ~ 2026-05）正好就是这一段。同一套规则在早期历史盲测窗上的单跑是联合层产物，独立 AI 线的隔离锁不允许本模块读它。"
             "晋级标准第 6 项取跨组中位 ρ 的绝对值；本地规则明细缺失时整段记 -、该项无法判定。")
-    return [("4. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+    return [("4. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note + _t3_note(data["correlation"]), ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
 
 
 def _p13a2_importance_sections(data: dict[str, Any]) -> list[Block]:
@@ -4817,7 +4881,7 @@ def _p14_corr_sections(data: dict[str, Any]) -> list[Block]:
     note = ("日收益的皮尔逊相关系数：每格是 3 个集成组的中位数 [min, max]。只在六格与 `T3_ASVOL` 的重叠窗上计算——现役最优纯规则的入库运行"
             "从 2023-12-01 起，开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值；规格书 5.2 第 5 项写的窗口正是这一段。晋级标准第 5 项"
             "取跨组中位 ρ 的绝对值；本地规则明细缺失时整段记 -、该项无法判定。")
-    return [("6. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+    return [("6. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note + _t3_note(data["correlation"]), ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
 
 
 def _p14_calibration_sections(data: dict[str, Any]) -> list[Block]:
@@ -5106,15 +5170,8 @@ def build_p14_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
     facts = check_p14_runs(models, root)
     window = facts["window"]
     f1_models = {code: load_p13_run(code, run_id, root) for code, run_id in P14_F1_RUNS if code not in models}
-    rule_runs = {run.code: run for run in RULE_RUNS}
-    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
-        raise ValueError("T3_ASVOL 的 run_id 登记不符")
-    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
-    rules: dict[str, Any] = {}
-    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
-        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
-    }
-    correlation = p13_correlation(models, rules)
+    t3, t3_evidence = rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
+    correlation = _t3_correlation(models, t3, t3_evidence)
     eras = {code: p13_slices(model, P13_ERAS) for code, model in models.items()}
     crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
     bootstrap = p14_bootstrap(models)
@@ -5214,7 +5271,7 @@ def build_p14_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "facts": facts, "runs": {code: _p11_public(model) for code, model in models.items()},
-        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "rules": {P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key not in ("daily",)}},
         "f1_2x2": {"cells": f1_cells, "effects": effects, "effect_values": effect_values},
         "eras": eras, "crashes": crashes, "correlation": correlation, "bootstrap": bootstrap, "gate_components": gate_components,
         "attribution": attribution, "equal_risk": equal_risk, "f1_guard": f1_guard, "promotion": promotion, "mlp": mlp,
@@ -5972,7 +6029,7 @@ def _p15_corr_section(data: dict[str, Any]) -> Block:
         "从 2023-12-01 起，开发验证窗的前半段没有任何已入库的 `T3_ASVOL` 逐日净值（独立 AI 线的隔离锁不允许本模块读联合层产物）。"
         "晋级标准第 5 项取跨组中位 ρ 的绝对值；本地规则明细缺失时整段记 -、该项无法判定。"
     )
-    return [("9. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note, ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
+    return [("9. 与纯规则 T3_ASVOL 的日收益相关性（0.08% 基准档）", note + _t3_note(data["correlation"]), ["重叠窗", "实验", "共同天数", "ρ（跨组）", "中位 ρ", "max abs(ρ)（跨组）"], rows)]
 
 
 def _p15_metric_render(metric: str):
@@ -6155,15 +6212,8 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
     models = {code: load_p15_run(code, run_id, root) for code, run_id in P15_RUNS if code not in batch2["deferred"]}
     facts = check_p15_runs(models, root, deferred=batch2["deferred"])
     window = facts["window"]
-    rule_runs = {run.code: run for run in RULE_RUNS}
-    if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
-        raise ValueError("T3_ASVOL 的 run_id 登记不符")
-    t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
-    rules: dict[str, Any] = {}
-    rules[P13_RULE_SEGMENT] = None if t3["daily"] is None else {
-        "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
-    }
-    correlation = p13_correlation(models, rules)
+    t3, t3_evidence = rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
+    correlation = _t3_correlation(models, t3, t3_evidence)
     eras = {code: p13_slices(model, (*P13_ERAS, P15_SLICE)) for code, model in models.items()}
     crashes = {code: p13_slices(model, P13_CRASHES) for code, model in models.items()}
     bootstrap = p15_bootstrap(models)
@@ -6178,7 +6228,7 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
         "window_note": "开发验证窗（2021-03-01 ~ 2026-05-31 23:00 UTC，21 个等长 3 月折）：按 AGENTS.md 第 6 节属于开发与内部验证池，"
         "上面的任何结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）一个字节都没有读。",
         "facts": facts, "runs": {code: _p11_public(model) for code, model in models.items()},
-        "rules": {P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key not in ("daily",)}},
+        "rules": {P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key not in ("daily",)}},
         "eras": eras, "crashes": crashes, "correlation": correlation, "bootstrap": bootstrap, "fits": fits, "gate_components": gate_components,
         "promotion": promotion, "answers": answers,
         "thresholds": {"promotion": P15_PROMOTION, "bootstrap": P15_BOOT, "mlp_params": P14_MLP_PARAMS_LOCKED, "dual_params": dataclasses.asdict(dual.DualParams())},
@@ -6213,7 +6263,8 @@ def build_p15_comparison(root: Path | str = REPO_ROOT, *, gate_1: str = "unknown
 
 __all__ = [
     "AI_OUT_DIR", "AI_RUNS", "RULE_OUT_DIR", "RULE_RUNS", "align_series", "block_bootstrap", "build_comparison", "config_diff", "correlation_matrix",
-    "load_ai_run", "load_rule_run", "next_step", "rule_markdown", "rule_quad", "t3_context", "verdict_capacity", "verdict_n2_expansion",
+    "load_ai_run", "load_rule_run", "rule_reference", "rule_source_verdict", "T3_MISSING_EVIDENCE", "T3_UNAVAILABLE_LABELS", "csv_date_bounds",
+    "SealedSourceError", "t3_evidence_line", "next_step", "rule_markdown", "rule_quad", "t3_context", "verdict_capacity", "verdict_n2_expansion",
     "verdict_valid_baseline", "write_report",
     # 阶段十 Round 1.5
     "MAPPING_BETA_CAP", "MAPPING_B3_SHARPE_FLOOR", "MAPPING_MDD_FLOOR", "P10_FOCUS_MONTH", "P10_ORIGINALS", "P10_OUT_DIR",

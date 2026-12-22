@@ -36,6 +36,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import RULE_RUNS_ALL
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase10 import main as compare_cli
@@ -849,10 +851,15 @@ def test_reuse_preds_reproduces_the_full_run_bit_for_bit_without_retraining(tmp_
     reused = ai.run_indep_ai(cfg, smoke=True, console=console, reuse_preds=source)
     assert sum("未重新训练" in line for line in console.lines) == 3 and not any("拟合" in line for line in console.lines)
     assert "六段配置逐键一致" in " ".join(console.lines) and "reused_predictions_from" not in trained
-    assert reused["reused_predictions_from"] == {
+    info = reused["reused_predictions_from"]
+    assert {key: info[key] for key in ("dir", "run_id", "created_at", "n_predictions_per_seed", "config_sections")} == {
         "dir": source.as_posix(), "run_id": "smoke_ridge", "created_at": trained["created_at"],
         "n_predictions_per_seed": trained["inventory"]["totals"]["test"]["n_windows"], "config_sections": list(ai.REUSE_SECTIONS),
     }
+    # 阶段二十二-FIX P0-3：登记里显式区分训练配置与执行配置（同一份执行参数回放：没有差异）
+    assert info["mode"] == ai.REUSE_MODE == "frozen_predictions_replay" and info["execution_differences"] == {}
+    assert info["train_config"]["model"]["kind"] == "ridge" and info["train_config"]["cost_aware"] is None and info["train_config"]["training_cost"] is None
+    assert info["eval_config"]["fee_one_way"] == 0.0008 and isinstance(info["eval_config"]["rules"], dict)
     assert ai.REUSE_SECTIONS == ("data", "universe", "folds", "window", "model", "seeds")
 
     def stable(summary: dict[str, Any]) -> str:
@@ -1147,6 +1154,7 @@ def landed(tmp_path: Path) -> Path:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
     data = cp.build_p10_comparison(landed, gate_1="passed", gate_1_note="999 passed")["data"]
     assert data["codes"] == [code for code, _ in cp.P10_RUNS] and data["mapping"] == LOCKED_TRADING and data["strongest"] == "R_B2"
@@ -1204,6 +1212,7 @@ def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(landed: Path):
     data = cp.build_p10_comparison(landed)["data"]
     comp = data["complementarity"]
@@ -1248,6 +1257,7 @@ def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_there_is_no_blend(tmp_path: Path):
     root = _landed(tmp_path)
     (root / cp.DETAILS_DIR / "p9_ctrl_t3_acct_svol" / "daily_nav.csv").unlink()  # 缺 T3_ASVOL 的本地逐日净值
@@ -1266,6 +1276,7 @@ def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_refuses_unregistered_or_inconsistent_inputs(landed: Path):
     def patch(run_id: str, mutate: Any) -> None:
         path = landed / cp.AI_DIR / run_id / "summary.json"
@@ -1352,6 +1363,7 @@ def test_equal_vol_blend_hand_case():
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed / cp.P10_OUT_DIR
@@ -1390,6 +1402,7 @@ def phase10_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not phase10_comparison_ready(), reason="阶段十的对比报告尚未生成，或本地没有纯规则两场的逐日净值")
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_committed_phase10_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in (*cp.P10_RUNS, *P9_RUNS):
         folder = REPO_ROOT / cp.AI_DIR / run_id
