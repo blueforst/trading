@@ -403,12 +403,13 @@ def _landed_files(root) -> dict:
 
 
 @pytest.mark.slow
-def test_smoke_runs_the_whole_chain_and_is_deterministic(capsys):
+def test_smoke_runs_the_whole_chain_and_is_deterministic(capsys, tmp_path):
     root = REPO_ROOT
     landed = _landed_files(root)  # 只取文件：同目录下的 runs/ 子目录是格的落盘区，另由 test_phase22_cells.py 的冒烟守着
-    first = entry.smoke(root)
+    smoke_root = tmp_path / "smoke"  # 自己的临时目录：并行的 worker 互不删目录
+    first = entry.smoke(root, out_root=smoke_root)
     capsys.readouterr()
-    folder = root / entry.SMOKE_DIR
+    folder = smoke_root
     report = folder / dg.REPORT_DIR / dg.REPORT_NAME
     text = report.with_suffix(".md").read_text(encoding="utf-8")
     data = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
@@ -431,6 +432,6 @@ def test_smoke_runs_the_whole_chain_and_is_deterministic(capsys):
     written = {path.name for path in (folder / dg.DETAILS / dg.DETAIL_DIR).glob("*.csv")}
     expected = {f"{kind}_{code}_{x}_{y}.csv" for code in dg.OBJECTS for x, y in dg.PAIRS for kind in ("episodes", "days", "decomposition")}
     assert written == expected  # 合成噪声让每一对组都有分叉段
-    second = entry.smoke(root)
+    second = entry.smoke(root, out_root=smoke_root)
     capsys.readouterr()
     assert report.with_suffix(".md").read_text(encoding="utf-8") == text and second["verdicts"] == first["verdicts"]

@@ -14,12 +14,14 @@ import hashlib
 import json
 import shutil
 from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import test_phase9_indep_ai as T9
 import test_phase10_ai_r15 as T10
 import test_phase20_compare as T20C
@@ -27,8 +29,10 @@ import test_phase21_grad_balance as T21
 import yaml
 from test_phase4_meta_ai import imported_modules, src_roots
 from test_phase5_carry import assert_tables_well_formed
+from test_phase22_fix_gate1 import VALID as GATE1_RECORD
 
 import src.indep_ai as src_indep_ai
+import scripts.compare_phase22 as entry22
 from scripts.compare_phase22 import LABELS, QUESTIONS
 from scripts.compare_phase22 import main as cli22
 from src.config import REPO_ROOT
@@ -402,6 +406,41 @@ def _fixture_tree(root: Path) -> None:
             _write_cell_details(root, summary)
     (root / cp.OUT_DIR).mkdir(parents=True, exist_ok=True)
     (root / cp.OUT_DIR / f"{cp.P0A_REPORT}.json").write_text(json.dumps(_p0a_document()), encoding="utf-8")
+    _normalise_daily(root)
+
+
+def _compounded(values: Sequence[float]) -> float:
+    return float(np.prod(1.0 + np.asarray(values, dtype=float)) - 1.0)
+
+
+def _normalise_daily(root: Path) -> None:
+    """给合成树补齐逐组逐档的日收益序列（与入库汇总同构：每个成本档都带开发验证窗 1,918 天的日历），并把各档的 ``total_return`` 改成这条序列的
+    实际复利值——阶段二十二-FIX 起 ``check_inputs`` 逐组逐档核对起止 / 天数 / 日历 / 有限 / 复利一致。基准档原有的日收益序列一个数都不动。"""
+    assert DATES == list(cp.DEV_CALENDAR), "合成日历必须就是登记的开发验证窗"
+
+    def walk(node: Any) -> bool:
+        touched = False
+        if isinstance(node, dict):
+            levels = node.get("levels")
+            if isinstance(levels, dict) and isinstance(levels.get(TAG), dict) and (returns := levels[TAG].get("daily_returns") or node.get("daily_returns")) is not None:
+                node["daily_dates"] = DATES
+                node["daily_returns"] = returns
+                for block in levels.values():
+                    block["daily_dates"], block["daily_returns"] = DATES, returns
+                    if "metrics" in block:
+                        block["metrics"]["total_return"] = _compounded(returns)
+                    else:  # Phase 19 P0 重放的紧凑结构：档里没有 metrics，日收益挂在 per_group 这一层
+                        block["total_return"] = _compounded(returns)
+                touched = True
+            touched = any([walk(value) for value in node.values()]) or touched  # 列表先行：any 短路会漏掉后面的兄弟节点
+        elif isinstance(node, list):
+            touched = any([walk(value) for value in node])
+        return touched
+
+    for path in sorted(root.rglob("summary.json")) + sorted(root.rglob("p0_replay.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if walk(document):
+            path.write_text(json.dumps(document), encoding="utf-8")
 
 
 # ======================================================================================
@@ -579,7 +618,10 @@ def test_report_on_the_fabricated_tree_answers_the_four_questions(landed_p22: tu
         view = kpi[item["cell"]]
         assert view["sharpe"] == pytest.approx(target, abs=1e-6) and view["spread"] == pytest.approx(2 * step, abs=1e-6)
         assert view["turnover"] == pytest.approx(turnover, rel=1e-12) and view["recent_sharpe"] == pytest.approx(recent, abs=1e-6)
-        assert view["fees"] == pytest.approx(0.4) and view["total_return"] == pytest.approx(0.8)
+        landed_summary = json.loads((landed_p22[0] / cp.RUNS_DIR / item["cell"] / "summary.json").read_text(encoding="utf-8"))
+        assert view["fees"] == pytest.approx(0.4) and view["total_return"] == pytest.approx(
+            float(np.median([_compounded(landed_summary["groups"][group]["levels"][TAG]["daily_returns"]) for group in landed_summary["groups"]]))
+        )
     assert kpi[cp.IDENTITY_CELL]["sharpe"] == pytest.approx(SPEC_REF["G3F3-db06"][0], abs=1e-6)
     # 点估计 = 两场跨组中位数之差；全期与近 10 折各自的样本数
     assert boot[cp.MAIN_1]["full"]["sharpe"]["point"] == pytest.approx(kpi["B-G3F3"]["sharpe"] - kpi["G3F3-db06"]["sharpe"], abs=1e-12)
@@ -651,7 +693,9 @@ def test_report_on_the_fabricated_tree_answers_the_four_questions(landed_p22: tu
     assert identity["kpi"]["sharpe"] == pytest.approx(SPEC_REF["G3F3-db06"][0], abs=1e-6) and data["identity_max"] < 1e-9
     # 首页四问与建议清单
     answers, decisions = data["answers"], data["decisions"]
-    assert set(answers) == set(QUESTIONS) and set(decisions) == {"keep", "stop", "data_needed", "note"} and len(decisions["data_needed"]) == 3
+    # 合成树的 T3_ASVOL 登记在开发窗内：相关性证据齐全，G2 第 5 项照常判定，suspended 为 None
+    assert set(answers) == set(QUESTIONS) and set(decisions) == {"keep", "stop", "data_needed", "note", "suspended"} and len(decisions["data_needed"]) == 3
+    assert decisions["suspended"] is None and promo["suspension"]["active"] is False and data["seal_check"]["sealed"] is True and data["seal_check"]["checked_inputs"] == 86
     assert decisions["keep"] == sorted(set(REVIEW_REGISTERED_22) | set(REVIEW_NEW_BASELINE_22)) and decisions["stop"] == [STOP_CONTRAST]
     assert "四条对象新起段数最多的环节都是「分数过开仓门槛」" in answers["seed"] and "不适用" in answers["seed"] and "3 / 3 对" in answers["seed"]
     assert all(code in answers["seed"] for code in cp.P0A_VIEW) and "G3F3 三对组合计" in answers["seed"]  # 四条对象都列了
@@ -699,7 +743,14 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
     "sha": (lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["prediction_sha256"].update(g1="ff" * 16)), ValueError, "指纹或来源不一致"),
     "identity_error": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
     "twin_returns": (
-        lambda root: _edit_cell(root, "p22_d_t2_k2000_u10", lambda s: s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(5, 0.01)), ValueError, "同一情景",
+        # 交换两天的日收益：复利总收益不变（否则先被逐组逐档的复利核验拒绝），只有「同一情景逐位相同」这一道会拒绝它
+        lambda root: _edit_cell(
+            root, "p22_d_t2_k2000_u10",
+            lambda s: s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(
+                slice(5, 7), list(reversed(s["groups"]["g3"]["levels"][TAG]["daily_returns"][5:7])),
+            ),
+        ),
+        ValueError, "同一情景",
     ),
     "snapshot_capital": (
         lambda root: _edit_yaml(root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义",
@@ -733,8 +784,82 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
         ValueError, "折日历",
     ),
     "p0a": (lambda root: (root / cp.OUT_DIR / f"{cp.P0A_REPORT}.json").unlink(), FileNotFoundError, "P0-A"),
+    # 阶段二十二-FIX P0-2（docs/PHASE22FIX_TASK_SPEC.md）：逐组逐档日收益序列的严格核验——末日记成 2026-06-01、重复日期、缺口、乱序、
+    # NaN / Inf、复利与入库总收益不一致、天数不足；入库运行的序列同样核验
+    "daily_sealed_end": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点",
+    ),
+    "daily_duplicate": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"]["0.1500%"]["daily_dates"].__setitem__(10, cp.DEV_CALENDAR[9])),
+        ValueError, "重复日期",
+    ),
+    "daily_gap": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: (s["groups"]["g3"]["levels"][TAG]["daily_dates"].pop(100), s["groups"]["g3"]["levels"][TAG]["daily_returns"].pop(100))),
+        ValueError, "天数",
+    ),
+    "daily_disorder": (
+        lambda root: _edit_cell(
+            root, "p22_d_g3f3",
+            # 交换相邻两天的日期：起止与天数都不变，只有日历的逐日核对能认出乱序
+            lambda s: s["groups"]["g1"]["levels"][TAG]["daily_dates"].__setitem__(
+                slice(200, 202), list(reversed(s["groups"]["g1"]["levels"][TAG]["daily_dates"][200:202])),
+            ),
+        ),
+        ValueError, "乱序",
+    ),
+    "daily_nan": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_returns"].__setitem__(7, float("nan"))), ValueError, "NaN / Inf",
+    ),
+    "daily_inf": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"]["maker"]["daily_returns"].__setitem__(7, float("inf"))), ValueError, "NaN / Inf",
+    ),
+    "daily_compound": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].__setitem__(3, 0.01)), ValueError, "复利总收益",
+    ),
+    "daily_short": (
+        lambda root: _edit_cell(
+            root, "p22_d_g3f3", lambda s: (s["groups"]["g1"]["levels"][TAG]["daily_dates"].pop(), s["groups"]["g1"]["levels"][TAG]["daily_returns"].pop()),
+        ),
+        ValueError, "天数",
+    ),
+    "r1_daily_sealed_end": (
+        lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g3"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点",
+    ),
     "details": (lambda root: _tamper_fills(root), ValueError, "成交名义之和"),
+    # 阶段二十二-FIX P1-4：账务恒等式误差必须登记在册、是有限的非负实数——缺证不再当成 0 放行（入库运行同样核验）
+    "identity_missing": (
+        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差",
+    ),
+    "identity_null": (
+        lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=None)), ValueError, "没有登记账务恒等式误差",
+    ),
+    "identity_negative": (
+        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=-1e-12)), ValueError, "为负",
+    ),
+    "identity_nan": (
+        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("nan"))), ValueError, "不是有限数",
+    ),
+    "identity_inf": (
+        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("-inf"))), ValueError, "不是有限数",
+    ),
+    "identity_string": (
+        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error="1e-12")), ValueError, "不是数",
+    ),
+    "r1_identity_missing": (
+        lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差",
+    ),
 }
+
+
+def test_identity_error_must_be_registered_finite_and_non_negative() -> None:
+    """阶段二十二-FIX P1-4 的判定函数本身：按资金档归一；缺证 / 负数 / 非有限数 / 非数值一律拒绝。"""
+    assert cp._identity_error({"identity_error": 5e-7}, "x", 1000.0) == pytest.approx(5e-10, rel=1e-12) and cp._identity_error({"identity_error": 0.0}, "x") == 0.0
+    for block, match in [
+        ({}, "没有登记"), ({"identity_error": None}, "没有登记"), ({"identity_error": -1e-12}, "为负"), ({"identity_error": float("nan")}, "不是有限数"),
+        ({"identity_error": float("inf")}, "不是有限数"), ({"identity_error": "1e-12"}, "不是数"), ({"identity_error": True}, "不是数"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            cp._identity_error(block, "x")
 
 
 @pytest.mark.slow
@@ -761,7 +886,15 @@ def test_compare_phase22_cli_writes_the_report_under_the_registered_folder(
     root, built = landed_p22
     copied = _copy_tree(root, tmp_path)
     monkeypatch.setattr(cp, "BOOT", SMALL_BOOT)
-    assert cli22(["--root", str(copied), "--gate-1", "passed", "--gate-1-note", "fixture 通过"]) == 0
+    # 阶段二十二-FIX P2：passed 必须带在当前提交上产出的测试记录；依据原文的生成与各项拒绝在 tests/test_phase22_fix_gate1.py 里逐项核对
+    record = tmp_path / "gate1.json"
+    record.write_text(json.dumps(GATE1_RECORD), encoding="utf-8")
+    monkeypatch.setattr(entry22, "git_head", lambda folder: GATE1_RECORD["commit"])
+    monkeypatch.setattr(entry22, "gate_note", lambda item: "fixture 通过")
+    with pytest.raises(SystemExit) as stopped:
+        cli22(["--root", str(copied), "--gate-1", "passed"])
+    assert stopped.value.code == 2 and "真实测试记录" in capsys.readouterr().err
+    assert cli22(["--root", str(copied), "--gate-1", "passed", "--test-record", str(record)]) == 0
     out = capsys.readouterr().out
     folder = copied / cp.OUT_DIR
     assert (folder / "comparison.md").exists() and (folder / "comparison.json").exists()
@@ -779,6 +912,7 @@ def test_compare_phase22_cli_writes_the_report_under_the_registered_folder(
     reason="本机没有阶段二十二的入库汇总与对比报告（依赖不入库的本地明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p22_report_is_reproduced_from_the_landed_runs() -> None:
     from src.indep_ai.report import jsonable
 

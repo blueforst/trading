@@ -130,12 +130,12 @@ def _fabricate(
     return out
 
 
-def smoke(root: Path) -> dict[str, Any]:
-    """合成面板 + 伪造四条对象的「已入库」运行，走完整条链路；只写 ``outputs/_p22_smoke/``。"""
+def smoke(root: Path, out_root: Path | None = None) -> dict[str, Any]:
+    """合成面板 + 伪造四条对象的「已入库」运行，走完整条链路；只写 ``outputs/_p22_smoke/``（或调用方给的 ``out_root``，测试并行时各用各的临时目录）。"""
     codes = tuple(dg.OBJECTS)
     params = {code: ai.smoke_params(dg.object_params(root, code)) for code in codes}
     world = ai.build_world(params[codes[0]], smoke=True)
-    fake = root / SMOKE_DIR
+    fake = out_root if out_root is not None else root / SMOKE_DIR
     if fake.exists():
         shutil.rmtree(fake)
     members, sources, rules = {}, {}, {}
