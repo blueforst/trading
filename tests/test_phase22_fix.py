@@ -199,6 +199,27 @@ def test_a_compliant_t3_reference_leaves_the_gate_active() -> None:
     assert decisions["suspended"] is None and decisions["keep"] == sorted(multi) and "T3_ASVOL" not in decisions["data_needed"][0]
 
 
+def test_needs_rule_sources_applies_both_the_tier_mark_and_the_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """装饰器必须先后贴上两个标记。第一版写成 ``pytest.mark.historical(pytest.mark.skipif(...))``——那只是 historical 一个标记、skipif 被当成它的
+    参数，永远不生效：2026-12-23 的全量档里 53 个依赖纯规则参照的历史复现用例一个都没有跳过，其中 47 个直接失败。"""
+    import landed_paths as lp
+
+    def marks(within: bool):  # with the verdict stubbed: are the registered rule sources inside the dev window?
+        monkeypatch.setattr(lp, "rule_sources_within_dev_window", lambda *run_ids: within)
+
+        @lp.needs_rule_sources("p9_ctrl_t3_acct_svol")
+        def sample() -> None:
+            pass
+
+        return {mark.name: mark for mark in sample.pytestmark}
+
+    sealed = marks(False)
+    assert sorted(sealed) == ["historical", "skipif"] and sealed["skipif"].args == (True,)
+    assert "按封存红线不读取" in sealed["skipif"].kwargs["reason"] and "2026-11-30" in sealed["skipif"].kwargs["reason"]
+    compliant = marks(True)
+    assert sorted(compliant) == ["historical", "skipif"] and compliant["skipif"].args == (False,)
+
+
 # --------------------------------------------------------------------------------------
 # P0-2 · 逐组逐档日收益序列的严格核验与动态的 sealed
 # --------------------------------------------------------------------------------------

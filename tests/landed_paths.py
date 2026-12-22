@@ -99,4 +99,10 @@ def needs_rule_sources(*run_ids: str):
 
     sealed = [run_id for run_id in run_ids if not rule_sources_within_dev_window(run_id)]
     text = "纯规则参照不在开发窗内，按封存红线不读取：" + "；".join(reason(run_id) for run_id in sealed)
-    return pytest.mark.historical(pytest.mark.skipif(bool(sealed), reason=text))
+
+    def decorate(obj: Any) -> Any:
+        # 两个标记要先后各自贴上去：`pytest.mark.historical(pytest.mark.skipif(...))` 只是 historical 一个标记、skipif 被当成它的参数，
+        # 永远不会生效（2026-12-23 全量档里 47 个依赖 T3 的用例因此照常运行并失败）
+        return pytest.mark.historical(pytest.mark.skipif(bool(sealed), reason=text)(obj))
+
+    return decorate
