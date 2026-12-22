@@ -104,7 +104,8 @@ def test_record_tests_runs_pytest_and_ruff_and_stamps_the_commit(tmp_path: Path,
     def run(command: list[str], **kwargs: Any):
         calls.append((command, kwargs))
         if command[1:4] == ["-m", "pytest", "-q"]:
-            return SimpleNamespace(returncode=1, stdout="...", stderr="12 failed, 2065 passed, 1 skipped in 2204.26s (0:36:44)\n")
+            kwargs["stdout"].write("...\n12 failed, 2065 passed, 1 skipped in 2204.26s (0:36:44)\n")  # pytest 的输出写进入口给的真实文件句柄
+            return SimpleNamespace(returncode=1)
         raise FileNotFoundError("uvx")
 
     monkeypatch.setattr(entry, "git_head", lambda root: HEAD)
@@ -116,4 +117,6 @@ def test_record_tests_runs_pytest_and_ruff_and_stamps_the_commit(tmp_path: Path,
     assert record["pytest"]["counts"] == dict(COUNTS, failed=12) and record["pytest"]["exit_code"] == 1 and record["pytest"]["command"] == ["-q"]
     assert record["ruff"]["status"] == "unavailable" and "FileNotFoundError" in record["ruff"]["error"]
     assert [command for command, _ in calls] == [[entry.sys.executable, "-m", "pytest", "-q"], ["uvx", "ruff", "check", "--output-format", "concise", "."]]
-    assert all(kwargs["cwd"] == tmp_path for _, kwargs in calls)
+    assert all(kwargs["cwd"] == tmp_path and kwargs["stdin"] == entry.subprocess.DEVNULL for _, kwargs in calls)
+    pytest_call = calls[0][1]  # 无窗口启动：标准流是真实文件 / 空句柄，不是管道（xdist 给 worker 复制管道句柄会以 WinError 6 崩掉）
+    assert pytest_call["stderr"] == entry.subprocess.STDOUT and "capture_output" not in pytest_call and pytest_call.get("creationflags") == entry.DETACHED.get("creationflags")

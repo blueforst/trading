@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -90,14 +92,20 @@ def ruff_verdict(findings: list[tuple[str, str]]) -> str:
     return "ok" if not extra else "新增告警：" + "、".join(extra[:10]) + ("…" if len(extra) > 10 else "")
 
 
+# pytest 子进程的启动方式（Windows）：标准流给真实的文件 / 空句柄，无窗口、独立进程组。入口从没有控制台的 pythonw 启动（长任务防控制台
+# 关闭事件）时，用管道接收输出再由 xdist 控制器给 worker 复制句柄，会以 INTERNALERROR OSError [WinError 6] 崩掉（2026-12-23 实测两次、
+# 只传 stdin=DEVNULL 仍会复现）；同一个口径的无窗口启动在本机的并行测试上一直稳定。
+DETACHED = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+
+
 def record_tests(root: Path, path: Path, pytest_args: list[str], *, run=subprocess.run) -> dict:
     """在当前检出上实际跑一遍 pytest 与 Ruff，把结果连同提交哈希写成测试记录（JSON）。只登记事实，不做判定。"""
     head, dirty = git_head(root), git_dirty(root)
     command = [sys.executable, "-m", "pytest", *pytest_args]
-    # stdin 给一个有效的空句柄：入口从没有控制台的 pythonw 启动（长任务防控制台关闭事件）时子进程继承不到有效的标准输入，
-    # xdist 控制器给 worker 复制句柄会以 INTERNALERROR OSError [WinError 6] 崩掉（2026-12-23 实测一次）
-    tested = run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    output = (tested.stdout or "") + (tested.stderr or "")
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace", newline="\n") as stream:
+        tested = run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **DETACHED)
+        stream.seek(0)
+        output = stream.read()
     try:
         counts, summary_error = parse_pytest_summary(output), ""
     except ValueError as error:
