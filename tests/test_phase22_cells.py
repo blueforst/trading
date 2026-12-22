@@ -1,7 +1,8 @@
 """阶段二十二：全部格的运行库（``src/indep_ai/cells.py``）与入口 ``scripts/run_phase22_cells.py``。
 
 格清单对登记的 ``docs/phase22_matrix.yaml``（78 格、无重复）、规则构造（资金档 / 最小名义 / 不豁免 / 执行档 / 共同基线的保守复核）、
-受限成交统计、落盘三件套与「每格只跑一次」的拒绝覆盖；一条 slow 冒烟用例在合成面板上把 A 路径的 21 个格各跑一遍。
+受限成交统计、落盘三件套与「每格只跑一次」的拒绝覆盖；P0-C 的格规则（B 开六时点组合账户、D 开部分调仓、C 只换预测）与 B / C 的
+汇总渲染；两条 slow 冒烟用例在合成面板上把 A 路径的 21 个格与 B / C / D 的全部格各跑一遍。
 """
 from __future__ import annotations
 
@@ -71,18 +72,34 @@ def test_select_filters_by_path_and_constrained_flag(matrix):
 # ======================================================================================
 def test_cell_rules_apply_capital_minimum_and_strict_mode(matrix):
     base = ce.object_rules(REPO_ROOT, matrix, "G3F3-db06")
-    constrained = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k2000_u10"))
+    constrained = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k2000_u10"), matrix)
     assert (constrained.initial_equity, constrained.min_notional, constrained.reduce_exempt, constrained.min_notional_strict) == (2000.0, 10.0, True, False)
-    strict = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k1000_u5_strict"))
+    strict = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k1000_u5_strict"), matrix)
     assert (strict.initial_equity, strict.min_notional, strict.reduce_exempt, strict.min_notional_strict) == (1000.0, 5.0, False, True)
     assert strict.phase22 and constrained.phase22 and not base.phase22
-    identity = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k1000_cont"))
+    identity = ce.cell_rules(base, ce.find_cell(matrix, "p22_a_g3f3_k1000_cont"), matrix)
     assert identity.initial_equity == 1000.0 and identity.min_notional == 0.0 and not identity.phase22
     swapped = ce.object_rules(REPO_ROOT, matrix, "G3F3-db06e4")
-    assert ce.cell_rules(swapped, ce.find_cell(matrix, "p22_x_g3f3_x4")) == swapped  # 连续数量的补充格：规则原样
-    for name in ("p22_b_g3f3", "p22_b_g3f3_k1000_u5", "p22_c_t2", "p22_d_g3f3"):
-        with pytest.raises(NotImplementedError):
-            ce.cell_rules(base, ce.find_cell(matrix, name))  # P0-C 的引擎尚未接入
+    assert ce.cell_rules(swapped, ce.find_cell(matrix, "p22_x_g3f3_x4"), matrix) == swapped  # 连续数量的补充格：规则原样
+
+
+def test_cell_rules_open_the_p0c_switches_from_the_matrix(matrix):
+    base = ce.object_rules(REPO_ROOT, matrix, "G3F3-db06")
+    assert base.phase_budget is None and base.resize_fraction is None and not base.phase22c  # 代码默认关闭
+    budget = ce.cell_rules(base, ce.find_cell(matrix, "p22_b_g3f3"), matrix)
+    assert budget.phase_budget == (0, 4, 8, 12, 16, 20) and budget.resize_fraction is None and budget.phase22c and budget.phase10
+    constrained = ce.cell_rules(base, ce.find_cell(matrix, "p22_b_g3f3_k1000_u5"), matrix)
+    assert constrained.phase_budget == (0, 4, 8, 12, 16, 20) and (constrained.initial_equity, constrained.min_notional) == (1000.0, 5.0)
+    partial = ce.cell_rules(base, ce.find_cell(matrix, "p22_d_g3f3_k1000_u10"), matrix)
+    assert partial.resize_fraction == 0.5 and partial.phase_budget is None and (partial.initial_equity, partial.min_notional) == (1000.0, 10.0)
+    nine = ce.cell_rules(base, ce.find_cell(matrix, "p22_c_g3f3"), matrix)  # C 只换预测：规则原样
+    assert nine == base and nine.phase_budget is None and nine.resize_fraction is None
+    t2 = ce.cell_rules(ce.object_rules(REPO_ROOT, matrix, "T2-db06"), ce.find_cell(matrix, "p22_c_t2_k2000_u5"), matrix)
+    assert (t2.initial_equity, t2.min_notional, t2.phase_budget) == (2000.0, 5.0, None)
+    baseline = ce.cell_rules(ce.object_rules(REPO_ROOT, matrix, "G2-0-new"), ce.find_cell(matrix, "p22_b_g2_k3000_u10"), matrix)
+    assert baseline.phase_budget == (0, 4, 8, 12, 16, 20) and baseline.order_review_conservative and (baseline.initial_equity, baseline.min_notional) == (3000.0, 10.0)
+    for name in ("p22_b_g3f3", "p22_c_t2", "p22_d_g3f3"):  # 登记的 C / D 只做两个对象、B 做三个对象
+        assert ce.find_cell(matrix, name).path == name.split("_")[1].upper()
 
 
 def test_object_rules_apply_the_registered_tier_and_the_baseline_switches(matrix):
@@ -149,6 +166,7 @@ def _summary(**changes) -> dict:
         "rules": {"initial_equity": 1000.0, "min_notional": 5.0, "qty_step": None, "margin_rate": None, "reduce_exempt": True, "min_notional_strict": False,
                   "entry_thresh": 0.003, "exit_thresh": 0.0006, "rebalance_deadband": 0.06,
                   "order_review_conservative": True, "deadband_post_scale": True, "order_risk_review": True},
+        "path_switch": {"phase_budget": None, "resize_fraction": None},
         "groups": {"g1": {"levels": {"0.0800%": level}, "phases": {}}}, "execution": {"g1": stats},
     }
     summary.update(changes)
@@ -164,11 +182,38 @@ def test_markdown_renders_constrained_continuous_and_identity_cells():
     phases = {str(hour): {"metrics": {"sharpe": 0.5 + hour / 100}} for hour in bt.PHASE_HOURS}
     flat = {"metrics": {"sharpe": 1.0, "total_return": 0.2, "max_drawdown": -0.05}, "turnover": {"monthly_one_way_turnover": 4.0}, "turnover_annual": 48.0,
             "pnl": {"sum_fees": 0.2}}
-    continuous = _summary(constrained=False, identity=False, min_notional=0.0, capital=1.0, cell="p22_b_g3f3", path="B", groups={"g1": {"levels": {"0.0800%": flat}, "phases": phases}}, execution={})
+    budget = {"n_budget_decisions": [4, 3, 2, 1, 0, 0], "n_budget_orders": [5, 4, 3, 2, 0, 0], "n_budget_fills": [5, 4, 3, 2, 0, 0], "n_budget_netted_fills": 2,
+              "n_budget_internal_offset": 1, "internal_offset_notional": 0.25, "n_budget_account_reduces": 1, "account_reduce_notional": 0.1,
+              "n_budget_max_identity_error": 1e-16, "max_sub_symbol_weight": 0.161,
+              "sub_pnl": [{"phase": hour, "price_pnl": 0.01 * k, "funding": -0.001, "fees": 0.002, "open_end": k % 2} for k, hour in enumerate(bt.PHASE_HOURS)]}
+    continuous = _summary(
+        constrained=False, identity=False, min_notional=0.0, capital=1.0, cell="p22_b_g3f3", path="B",
+        path_switch={"phase_budget": list(bt.PHASE_HOURS), "resize_fraction": None}, execution={},
+        groups={"g1": {"levels": {"0.0800%": {**flat, "phase22c": {"phase_budget": budget}}}, "phases": phases}},
+    )
     text = ce.cell_markdown(continuous)
     assert "未模拟（连续数量）" in text and "| g1 | 0.0800% | 1.0000 | 20.00% | -5.00% | 48.0× | 0.2000 |" in text
-    assert "| g1 | 0.5000 | 0.5400 | 0.5800 | 0.6200 | 0.6600 | 0.7000 |" in text
+    assert "| g1 | 0.5000 | 0.5400 | 0.5800 | 0.6200 | 0.6600 | 0.7000 |" in text  # B 的六个单相位表只在汇总带着 phases 时出现
     assert "资金档 单位净值账本（initial_equity = 1）；" in text and "USDT" not in text  # 连续数量格是归一化到 1 的入库账本，不写成 1 USDT
+    assert "| g1 | 00 | 4 | 5 | 5 | 0.0000 | -0.0010 | 0.0020 |" in text and "| g1 | 04 | 3 | 4 | 4 | 0.0100 | -0.0010 | 0.0020 |" in text
+    assert "| g1 | 2 | 1（0.25） | 1（0.10） | 1.000e-16 | 0.1610 |" in text  # 净额成交 / 内部抵消 / 账户级减仓 / 数量守恒 / 子策略单币权重最大
+
+
+def test_markdown_renders_the_nine_seed_block():
+    level = {"metrics": {"sharpe": 1.3, "total_return": 0.4, "max_drawdown": -0.1}, "turnover_annual": 50.0, "pnl": {"sum_fees": 0.2}}
+    summary = _summary(
+        constrained=False, identity=False, min_notional=0.0, capital=1.0, cell="p22_c_t2", path="C", object="T2-db06", execution={},
+        path_switch={"phase_budget": None, "resize_fraction": None}, groups={"g9": {"levels": {"0.0800%": level}, "phases": {}}},
+        nine_seed={"n_markers": 189, "fingerprint": "e23683c2584314d5a12bbb6e8a45ff4e", "group_check": "逐位复现已入库的 predictions_g1 / g2 / g3",
+                   "two_level_max_abs_diff": 3e-18, "seeds": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+                   "leave_one_out": {"loo_g1": {"dropped_seeds": [1, 2, 3], "level": level}}},
+    )
+    text = ce.cell_markdown(summary)
+    assert "| g9 | 0.0800% | 1.3000 | 40.00% | -10.00% | 50.0× | 0.2000 |" in text and "种子极差记「不适用」" in text
+    assert "189 个按折完成标记、输入指纹 `e23683c2584314d5a12bbb6e8a45ff4e`" in text and "最大绝对差 3.000e-18" in text
+    assert "| loo_g1 | [1, 2, 3] | 1.3000 | 40.00% | -10.00% | 50.0× | 0.2000 |" in text
+    plain = ce.cell_markdown(_summary(constrained=False, identity=False, min_notional=0.0, capital=1.0, execution={}))
+    assert "六时点组合账户" not in plain and "九种子集成" not in plain  # A / D 的格没有这两块
     identity = _summary(identity=True, constrained=False, min_notional=0.0, cell="p22_a_g3f3_k1000_cont", execution={},
                         identity_check={"g1": {"max_rel_daily_return_diff": 1e-15, "sharpe_diff": 2e-16, "n_days": 1918}})
     text = ce.cell_markdown(identity)
@@ -195,11 +240,17 @@ def test_cell_snapshot_carries_the_cell_rules_into_the_trading_section(matrix):
     assert (trading["initial_equity"], trading["min_notional"], trading["reduce_exempt"], trading["min_notional_strict"]) == (1000.0, 5.0, True, False)
     assert (trading["order_review_conservative"], trading["deadband_post_scale"], trading["order_risk_review"]) == (True, True, True)
     assert (trading["exit_thresh"], trading["entry_thresh"]) == (0.0006, 0.003)  # 登记的执行档也写进快照
-    assert snapshot["cell"] == {"cell": "p22_a_g3f3_k1000_u5", "path": "A", "object": "G2-0-new", "capital": 1000.0, "min_notional": 5.0, "min_notional_strict": False}
+    assert snapshot["cell"] == {"cell": "p22_a_g3f3_k1000_u5", "path": "A", "object": "G2-0-new", "capital": 1000.0, "min_notional": 5.0, "min_notional_strict": False,
+                                 "path_switch": {"phase_budget": None, "resize_fraction": None}}
+    opened = yaml.safe_load(ce.cell_snapshot(REPO_ROOT, matrix, _summary(
+        object="G3F3-db06", path="B", cell="p22_b_g3f3", path_switch={"phase_budget": list(bt.PHASE_HOURS), "resize_fraction": None},
+        rules={**_summary()["rules"], "phase_budget": list(bt.PHASE_HOURS)},
+    )))["resolved"]["trading"]
+    assert opened["phase_budget"] == [0, 4, 8, 12, 16, 20] and "resize_fraction" not in opened  # 这一格实际使用的交易规则（含路径开关）
 
 
 # ======================================================================================
-# 四、冒烟：合成面板上把 A 路径的 21 个格各跑一遍（slow）
+# 四、冒烟：合成面板上把 A 路径的 21 个格、B / C / D 的全部格各跑一遍（slow）
 # ======================================================================================
 @pytest.mark.slow
 def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix):
@@ -220,3 +271,48 @@ def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix):
         assert (fake / ce.DETAIL_DIR / cell_id / "fills_g1.csv").exists()
     with pytest.raises(FileExistsError, match="每格只跑一次"):
         ce.write_cell(fake, constrained, {}, "cell: {}\n")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("path", "n_cells"), [("B", 21), ("C", 14), ("D", 14)])
+def test_smoke_runs_every_p0c_cell_on_the_synthetic_world(matrix, path, n_cells):
+    assert entry.main(["--path", path, "--smoke-test"]) == 0
+    fake = REPO_ROOT / entry.SMOKE_DIR
+    runs = fake / ce.RUNS_DIR
+    landed = sorted(path_.name for path_ in runs.iterdir() if ce.find_cell(matrix, path_.name).path == path)
+    assert len(landed) == n_cells
+    summaries = {name: json.loads((runs / name / "summary.json").read_text(encoding="utf-8")) for name in landed}
+    assert all(summary["path"] == path for summary in summaries.values())
+    if path == "B":
+        first = summaries["p22_b_g3f3"]
+        assert first["path_switch"] == {"phase_budget": [0, 4, 8, 12, 16, 20], "resize_fraction": None} and first["rules"]["phase_budget"] == [0, 4, 8, 12, 16, 20]
+        assert all(block["phases"] == {} for block in first["groups"].values())  # B 不做单相位
+        for block in first["groups"].values():
+            budget = block["levels"][first["cost"]["base_tag"]]["phase22c"]["phase_budget"]
+            assert sum(budget["n_budget_decisions"]) == block["levels"][first["cost"]["base_tag"]]["counts"]["n_decisions"] and len(budget["sub_pnl"]) == 6
+            assert budget["n_budget_max_identity_error"] <= 1e-12 and budget["view_multiplier"] == 6
+            assert block["levels"][first["cost"]["base_tag"]]["max_target_leverage"] <= 6.0 + 1e-12  # 决策时点的合并目标杠杆（账户单位 = 合并目标 ÷ 相位数）
+        constrained = summaries["p22_b_g2_k3000_u10"]
+        assert constrained["constrained"] and constrained["capital"] == 3000.0 and constrained["min_notional"] == 10.0
+        assert set(summaries) == {cell.id for cell in ce.all_cells(matrix) if cell.path == "B"}
+    elif path == "C":
+        nine = summaries["p22_c_g3f3"]
+        assert set(nine["groups"]) == {"g9"} and nine["path_switch"] == {"phase_budget": None, "resize_fraction": None}
+        assert nine["nine_seed"]["n_markers"] == 9 * nine["window"]["n_folds"] and nine["nine_seed"]["group_check"].startswith("逐位复现")
+        assert nine["nine_seed"]["fingerprint"] == ce.TRAINING_FINGERPRINTS["outputs/p21_g03_f03"] and nine["nine_seed"]["two_level_max_abs_diff"] <= 1e-15
+        assert set(nine["nine_seed"]["leave_one_out"]) == {"loo_g1", "loo_g2", "loo_g3"} and all(len(part["dropped_seeds"]) == 3 for part in nine["nine_seed"]["leave_one_out"].values())
+        assert all("level" in part and "daily_returns" not in part["level"] for part in nine["nine_seed"]["leave_one_out"].values())
+        assert summaries["p22_c_t2_k2000_u5"]["nine_seed"]["fingerprint"] == ce.TRAINING_FINGERPRINTS["outputs/p20_t2_c2_f06"]
+        assert "九种子集成" in (runs / "p22_c_g3f3" / "summary.md").read_text(encoding="utf-8")
+    else:
+        partial = summaries["p22_d_t2"]
+        assert partial["path_switch"] == {"phase_budget": None, "resize_fraction": 0.5} and partial["rules"]["resize_fraction"] == 0.5
+        for block in partial["groups"].values():
+            level = block["levels"][partial["cost"]["base_tag"]]
+            assert level["phase22c"] == {"resize_fraction": 0.5} and set(block["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
+        assert summaries["p22_d_g3f3_k1000_u5"]["constrained"] and summaries["p22_d_g3f3_k1000_u5"]["rules"]["resize_fraction"] == 0.5
+    for summary in summaries.values():
+        assert sorted(path_.name for path_ in (runs / summary["cell"]).iterdir()) == ["config_snapshot.yaml", "summary.json", "summary.md"]
+        assert (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g1.csv").exists() or (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g9.csv").exists()
+    with pytest.raises(FileExistsError, match="每格只跑一次"):  # 已经落盘的格拒绝覆盖
+        ce.write_cell(fake, next(iter(summaries.values())), {}, "cell: {}\n")

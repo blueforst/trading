@@ -4,9 +4,14 @@
 预测，按登记的规则重放一次，落盘 ``reports/indep_ai/phase22_execution_stability/runs/<格>/`` 下的 ``summary.json`` / ``summary.md`` /
 ``config_snapshot.yaml``；逐单明细（账本、成交、事件）留 ``outputs/p22_cells/<格>/``（不入库）。
 
-* 连续数量格：全部成本档 + Maker + 六个单相位（与流水线的 ``replay`` 同一口径）；
+* 连续数量格：全部成本档 + Maker + 六个单相位（与流水线的 ``replay`` 同一口径；B 不做单相位——只给一个相位的 B 就是 A 的单相位
+  回放，退化等价由测试锁定）；
 * 受限格：只做 8 bp 基准档，``trading.initial_equity`` 取资金档、``trading.min_notional`` 取最小名义（不豁免的敏感性格另开
   ``min_notional_strict``），另报受限成交的统计（订单名义分位、拒单与名义占比、舍入损失、残仓时长、有效敞口、换手）。
+
+P0-C 的三条路径（登记第 4 节；开关全部默认关闭）：B ``trading.phase_budget``（六时点组合账户，:func:`src.indep_ai.execution.run_budget`）、
+C 九种子集成（:func:`nine_seed_predictions` 从源训练运行的按折完成标记重建九份原始预测，另报留一组的八种子重放）、D
+``trading.resize_fraction``（部分调仓）。C 只出一条账本：种子极差记「不适用」，不填零、不复制成三组。
 
 入口 ``scripts/run_phase22_cells.py``。每格只跑一次、零调参；不读封存盲测集与实盘前瞻封存区，不读写模拟盘账本。
 """
@@ -38,6 +43,11 @@ DETAIL_DIR = "outputs/p22_cells"
 CONTRACT_KEYS: tuple[str, ...] = ("initial_equity", "min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
 RESIDUAL_EPS = 1e-9  # 残仓名义严格小于门槛才算残仓（恰好等于门槛可以下单）
 SWITCH_KEYS: tuple[str, ...] = ("signal_mode", "weight_state_mode", "deadband_post_scale", "order_risk_review", "order_review_conservative")
+# 源训练运行按折完成标记的输入指纹（登记第 2.1 节「开工核对」的表；C 的重建链要求 189 个标记只有登记的那一个指纹）
+TRAINING_FINGERPRINTS: dict[str, str] = {
+    "outputs/p20_t2_c2_f06": "e23683c2584314d5a12bbb6e8a45ff4e",
+    "outputs/p21_g03_f03": "40bda977640731742ff01cb590ec18a3",
+}
 PREDICTION_CONFIG: dict[str, str] = {"G2-0-new": "configs/indep_ai/p18_or_g2_0.yaml"}  # 预测复用的六段核对要用与预测来源同一模型的配置（与 P0-A 的对象表同一定义）
 
 
@@ -103,6 +113,7 @@ class Worlds:
         self.out_root = root if out_root is None else out_root  # 预测来源与落盘的根目录（冒烟写临时树）
         self.cache: dict[str, ai.World] = {}
         self.members: dict[str, dict[str, dict[str, Any]]] = {}
+        self.nine: dict[str, dict[str, Any]] = {}  # C：各对象重建并校验过的九种子集成（含留一组的成员）
         self.prediction_sha: dict[str, dict[str, str]] = {}
 
     @staticmethod
@@ -136,6 +147,19 @@ class Worlds:
         """这一条的预测来源是否已经落盘（P1 的 R1 / R2 要等训练入库）。"""
         return (self.source(obj) / f"{self.prefix(obj)}g1.parquet").exists() or (self.smoke and obj in self.members)
 
+    def training(self, obj: str) -> Path:
+        """C 的源训练运行（按折完成标记所在）：登记了 ``training`` 的对象取它，否则预测目录自己就是那场训练。"""
+        entry = self.matrix["objects"][obj]
+        return self.out_root / str(entry.get("training") or entry["predictions"])
+
+    def nine_seed(self, obj: str, params: ai.AiParams, world: ai.World) -> tuple[dict[str, dict[str, Any]], Path, dict[str, Any]]:
+        """C 的九种子集成：返回 ({"g9": 九份等权平均的预测}, 源训练运行目录, 重建与校验的登记)。"""
+        if obj not in self.nine:
+            source = self.training(obj)
+            self.nine[obj] = nine_seed_predictions(world, source, self.matrix, expected=TRAINING_FINGERPRINTS[source.relative_to(self.out_root).as_posix()])
+            self.prediction_sha[obj] = {"g9": self.nine[obj]["sha256"]}
+        return {"g9": self.nine[obj]["nine"]}, self.training(obj), self.nine[obj]
+
     def groups(self, obj: str, params: ai.AiParams, world: ai.World) -> tuple[dict[str, dict[str, Any]], Path]:
         """一条对象的集成组预测：冒烟里直接用伪造的预测；正式路径读已入库的组级文件（六段配置逐键核对 + 完整性校验）。"""
         source = self.source(obj)
@@ -168,10 +192,13 @@ def object_rules(root: Path, matrix: Mapping[str, Any], obj: str) -> bt.TradingR
     return dataclasses.replace(rules, entry_thresh=entry, exit_thresh=exit_thresh, rebalance_deadband=deadband)
 
 
-def cell_rules(base: bt.TradingRules, cell: Cell) -> bt.TradingRules:
-    """把对象的基础规则换成这一格的规则：受限格换资金档与最小名义，核对格只换资金档，连续数量格原样。"""
-    if cell.path in ("B", "C", "D"):
-        raise NotImplementedError(f"路径 {cell.path} 的引擎尚未接入（阶段二十二 P0-C）")
+def cell_rules(base: bt.TradingRules, cell: Cell, matrix: Mapping[str, Any]) -> bt.TradingRules:
+    """把对象的基础规则换成这一格的规则：B 开六时点组合账户、D 开部分调仓（常数取自格清单）、C 的规则不变（只换预测）；
+    受限格另换资金档与最小名义，核对格只换资金档，连续数量格原样。"""
+    if cell.path == "B":
+        base = dataclasses.replace(base, phase_budget=tuple(int(hour) for hour in matrix["phases"]))
+    elif cell.path == "D":
+        base = dataclasses.replace(base, resize_fraction=float(matrix["resize_fraction"]))
     if cell.constrained:
         return dataclasses.replace(
             base, initial_equity=float(cell.capital), min_notional=float(cell.min_notional), reduce_exempt=not cell.strict, min_notional_strict=cell.strict
@@ -179,6 +206,69 @@ def cell_rules(base: bt.TradingRules, cell: Cell) -> bt.TradingRules:
     if cell.identity:
         return dataclasses.replace(base, initial_equity=float(cell.capital))
     return base
+
+
+def nine_seed_predictions(world: ai.World, source: Path, matrix: Mapping[str, Any], *, expected: str) -> dict[str, Any]:
+    """C：九份单种子的样本外预测从源训练运行的按折完成标记重建（登记第 4.2 节的校验链），任何一项不符即拒绝。
+
+    校验链：``189 个标记齐全且输入指纹只有登记的那一个``（``expected``）；每折的行下标与当前样本表的测试段逐位相同；预测全部有限；
+    每三个互斥种子一组的等权平均（``math.fsum`` / 3，与流水线 ``ensemble_predictions`` 同一算式）**逐位复现**已入库的
+    ``predictions_g<k>.parquet``。九份平均只出一份预测；另报「三组均值再平均」与直接九份平均的最大绝对差、留一组的三个八种子集成。"""
+    table = world.table
+    seeds = [int(seed) for seed in matrix["seeds"]]
+    groups = [[int(seed) for seed in group] for group in matrix["groups"]]
+    if sorted(sum(groups, [])) != sorted(seeds) or any(len(set(group)) != len(group) for group in groups):
+        raise ValueError("格清单的 groups 与 seeds 不一致（C 要求三个互斥的种子组恰好覆盖九个种子）")
+    tests = [ai.split_indices(table, world.codes, k)[2] for k in range(len(world.folds))]
+    rows = np.concatenate(tests)
+    fold_ids = np.concatenate([np.full(part.size, k, dtype=np.int32) for k, part in enumerate(tests)])
+    members: dict[int, dict[str, Any]] = {}
+    fingerprints: set[str] = set()
+    marks = sorted((source / ai.FOLD_CACHE_DIR).glob("seed*_fold*.npz"))
+    if len(marks) != len(seeds) * len(tests):
+        raise ValueError(f"C 拒绝：{source.as_posix()} 的按折完成标记应当有 {len(seeds) * len(tests)} 个，找到 {len(marks)} 个")
+    for seed in seeds:
+        parts = []
+        for k, test in enumerate(tests):
+            path = source / ai.FOLD_CACHE_DIR / f"seed{seed}_fold{k:02d}.npz"
+            if not path.exists():
+                raise ValueError(f"C 拒绝：缺少按折完成标记 {path.as_posix()}")
+            with np.load(path, allow_pickle=False) as data:
+                fingerprints.add(str(data["fingerprint"]))
+                part_rows, part = np.array(data["rows"]), np.array(data["pred"])
+            if not np.array_equal(part_rows, test):
+                raise ValueError(f"C 拒绝：{path.name} 的行下标与当前样本表第 {k} 折的测试段不同")
+            if part.shape != test.shape or not np.isfinite(part).all():
+                raise ValueError(f"C 拒绝：{path.name} 的预测与行下标不对齐或有非有限值")
+            parts.append(part)
+        members[seed] = {"rows": rows, "pred": np.concatenate(parts), "fold_ids": fold_ids, "training": [], "source": None}
+    if fingerprints != {expected}:
+        raise ValueError(f"C 拒绝：按折完成标记的输入指纹 {sorted(fingerprints)} 不是登记的那一个 {expected}")
+    rebuilt = {}
+    for g, group in enumerate(groups):
+        member = rebuilt[f"g{g + 1}"] = ai.ensemble_predictions(table, [members[seed] for seed in group], seeds=group)
+        landed = pl.read_parquet(source / f"predictions_g{g + 1}.parquet")
+        mine = pl.DataFrame({
+            "timestamp": pl.Series([table.start + int(hour) * ai.HOUR for hour in table.hour_idx[member["rows"]]], dtype=pl.Datetime("ms", "UTC")),
+            "symbol": [table.symbols[j] for j in table.symbol_idx[member["rows"]]], "fold": member["fold_ids"], "y_true": table.y[member["rows"]],
+            "y_hat": member["pred"], "sigma_day": table.sigma_day[member["rows"]],
+        })
+        if not mine.equals(landed.select(list(ai.PREDICTION_COLUMNS))):  # 列的先后、类型与取值都要相同（预测逐位）
+            raise ValueError(f"C 拒绝：种子 {group} 的等权平均对不上已入库的 predictions_g{g + 1}.parquet")
+    nine = ai.ensemble_predictions(table, [members[seed] for seed in seeds], seeds=seeds)
+    two_level = np.array(
+        [math.fsum(column) / len(column) for column in zip(*(rebuilt[name]["pred"] for name in sorted(rebuilt)), strict=True)], dtype=np.float64
+    )
+    leave = {
+        f"loo_g{g + 1}": ai.ensemble_predictions(table, [members[seed] for seed in seeds if seed not in group], seeds=[seed for seed in seeds if seed not in group])
+        for g, group in enumerate(groups)
+    }
+    return {
+        "nine": nine, "two_level": two_level, "two_level_max_abs_diff": float(np.max(np.abs(two_level - nine["pred"]))), "leave_one_out": leave,
+        "fingerprint": expected, "n_markers": len(marks), "group_check": "逐位复现已入库的 predictions_g1 / g2 / g3",
+        "sha256": hashlib.sha256(b"".join(path.read_bytes() for path in marks)).hexdigest(),
+    }
+
 
 
 # --------------------------------------------------------------------------------------
@@ -276,11 +366,17 @@ def run_cell(
     started = time.perf_counter()
     params = object_params(root, matrix, cell.obj)
     world = worlds.world(params)
-    members, source = worlds.groups(cell.obj, params, world)
-    rules = cell_rules(object_rules(root, matrix, cell.obj), cell)
+    rules = cell_rules(object_rules(root, matrix, cell.obj), cell, matrix)
     base_tag = params.cost.base_tag
     single = cell.constrained or cell.identity
+    nine = cell.path == "C"
+    if nine:
+        members, source, rebuilt = worlds.nine_seed(cell.obj, params, world)
+    else:
+        members, source = worlds.groups(cell.obj, params, world)
     levels = {base_tag: params.cost.levels[base_tag]} if single else params.cost.levels
+    # B 不做单相位：只给一个相位的 B 就是 A 的单相位回放（逐字节相同由测试锁定），不把 B 复制六次
+    phases = () if single or cell.path == "B" else bt.PHASE_HOURS
     start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
     summary: dict[str, Any] = {
         "cell": cell.id, "stage": ai.STAGE_P22, "path": cell.path, "object": cell.obj, "constrained": cell.constrained, "identity": cell.identity,
@@ -293,12 +389,13 @@ def run_cell(
         "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
         "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
         "prediction_sha256": worlds.prediction_sha[cell.obj], "rules": dataclasses.asdict(rules), "groups": {}, "execution": {},
+        "path_switch": {"phase_budget": list(rules.phase_budget) if rules.phase_budget is not None else None, "resize_fraction": rules.resize_fraction},
     }
     details: dict[str, pl.DataFrame] = {}
     for group, member in members.items():
         replayed = bt.replay(
             world.dense, world.universe.pools, dg.predictions_of(world, member), rules, levels, base_tag=base_tag, start=world.oos_start, end=world.oos_end,
-            btc_ret=world.btc_ret, phases=() if single else bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux, folds=world.folds,
+            btc_ret=world.btc_ret, phases=phases, shock_top_quantile=params.shock_top_quantile, aux=world.aux, folds=world.folds,
         )
         for level in replayed["levels"].values():  # 换手按初始权益归一化（G2 第 4 项口径：成交名义之和 ÷ 初始净值 ÷ 年数）；受限格的账本单位是 USDT
             level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
@@ -312,6 +409,22 @@ def run_cell(
                 min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
             )
         log(f"  {group}: 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}，成交 {replayed['fills'].height} 笔")
+    if nine:  # C：两级平均的差与留一组的三个八种子集成（基准档各重放一次，只作敏感性，不代替正式三组验收）
+        summary["nine_seed"] = {
+            "fingerprint": rebuilt["fingerprint"], "n_markers": rebuilt["n_markers"], "group_check": rebuilt["group_check"],
+            "two_level_max_abs_diff": rebuilt["two_level_max_abs_diff"], "seeds": [int(seed) for seed in matrix["seeds"]], "leave_one_out": {},
+        }
+        for name, member in rebuilt["leave_one_out"].items():
+            replayed = bt.replay(
+                world.dense, world.universe.pools, dg.predictions_of(world, member), rules, {base_tag: levels[base_tag]}, base_tag=base_tag, start=world.oos_start,
+                end=world.oos_end, btc_ret=world.btc_ret, phases=(), shock_top_quantile=params.shock_top_quantile, aux=world.aux, folds=world.folds,
+            )
+            level = replayed["levels"][base_tag]
+            for key in ("daily_dates", "daily_returns"):
+                level.pop(key, None)
+            level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
+            summary["nine_seed"]["leave_one_out"][name] = {"dropped_seeds": [int(seed) for seed in matrix["groups"][int(name[-1]) - 1]], "level": level}
+            log(f"  {name}: 净夏普 {level['metrics']['sharpe']:.4f}")
     if cell.identity:
         summary["identity_check"] = identity_check(matrix, summary, worlds)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -404,6 +517,38 @@ def cell_markdown(summary: Mapping[str, Any]) -> str:
             for group, block in summary["groups"].items():
                 lines.append(f"| {group} | " + " | ".join(_num(block["phases"][str(hour)]["metrics"]["sharpe"]) if str(hour) in block["phases"] else "—" for hour in bt.PHASE_HOURS) + " |")
         lines += [""]
+    if summary["path"] == "B":  # 六时点组合账户：逐子策略的决策 / 指令 / 成交归因，净额与数量守恒（基准档）
+        lines += [
+            "", "六时点组合账户（一个账户、六份等权风险预算；每个子策略的目标先过自己的限仓流水线，订单复核在合并的有效账本上做、账户级上限乘相位数判定）：", "",
+            "| 组 | 相位（UTC） | 决策点 | 指令 | 成交归因笔数 | 已实现价格损益 | 资金费 | 手续费 |", "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for group, block in summary["groups"].items():
+            budget = block["levels"][base_tag]["phase22c"]["phase_budget"]
+            lines += [
+                f"| {group} | {part['phase']:02d} | {budget['n_budget_decisions'][k]} | {budget['n_budget_orders'][k]} | {budget['n_budget_fills'][k]} | "
+                f"{_num(part['price_pnl'])} | {_num(part['funding'])} | {_num(part['fees'])} |" for k, part in enumerate(budget["sub_pnl"])
+            ]
+        lines += [
+            "", "| 组 | 净额成交笔数 | 内部抵消（名义） | 账户级必要减仓（名义） | 数量守恒最大误差 | 子策略单币权重最大 |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        lines += [
+            f"| {group} | {budget['n_budget_netted_fills']} | {budget['n_budget_internal_offset']}（{_num(budget['internal_offset_notional'], 2)}） | "
+            f"{budget['n_budget_account_reduces']}（{_num(budget['account_reduce_notional'], 2)}） | {budget['n_budget_max_identity_error']:.3e} | {_num(budget['max_sub_symbol_weight'], 4)} |"
+            for group, block in summary["groups"].items() for budget in (block["levels"][base_tag]["phase22c"]["phase_budget"],)
+        ]
+    if summary.get("nine_seed"):  # C：两级平均的差与留一组的八种子集成
+        lines += [
+            "", f"九种子集成：{summary['nine_seed']['n_markers']} 个按折完成标记、输入指纹 `{summary['nine_seed']['fingerprint']}`，三个种子组的等权平均"
+            f"{summary['nine_seed']['group_check']}；三组均值再平均对直接九份平均的最大绝对差 {summary['nine_seed']['two_level_max_abs_diff']:.3e}。"
+            "只有一条账本，种子极差记「不适用」。", "",
+            "| 留出的组 | 剩余种子 | 净夏普 | 累计净收益 | 日线最大回撤 | 年化单边换手 | 手续费 |", "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        lines += [
+            f"| {name} | {part['dropped_seeds']} | {_num(part['level']['metrics']['sharpe'])} | {_pct(part['level']['metrics']['total_return'])} | "
+            f"{_pct(part['level']['metrics']['max_drawdown'])} | {_num(part['level']['turnover_annual'], 1)}× | {_num(part['level']['pnl']['sum_fees'])} |"
+            for name, part in summary["nine_seed"]["leave_one_out"].items()
+        ]
     if summary.get("identity_check"):
         lines += ["收益率不变核对（对已入库的 1.0 账本）：" + "；".join(
             f"{group} 日收益最大相对误差 {part['max_rel_daily_return_diff']:.3e}、净夏普差 {part['sharpe_diff']:.3e}" for group, part in summary["identity_check"].items()
@@ -431,7 +576,7 @@ def cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[str, A
     cfg = yaml.safe_load((root / str(matrix["objects"][summary["object"]]["rules"])).read_text(encoding="utf-8"))
     resolved = yaml.safe_load(ai.snapshot(cfg, object_params(root, matrix, str(summary["object"]))))
     resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}  # 这一格实际使用的全部交易规则（含统一 P0 开关与执行档）
-    cell = {key: summary[key] for key in ("cell", "path", "object", "capital", "min_notional", "min_notional_strict")}
+    cell = {key: summary[key] for key in ("cell", "path", "object", "capital", "min_notional", "min_notional_strict", "path_switch")}
     return yaml.safe_dump({"cell": cell, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
 
 

@@ -6,6 +6,7 @@
     uv run python scripts/run_phase22_cells.py --path A                    # A 路径：受限格（1,000 / 2,000 / 3,000 U × 5 / 10 U，8 bp）、不豁免敏感性格、收益率不变核对
     uv run python scripts/run_phase22_cells.py --cells p22_a_g3f3_k1000_u5  # 指定格
     uv run python scripts/run_phase22_cells.py --path A --smoke-test       # 合成面板 + 伪造的组级预测走完整条链路，只写 outputs/_p22_cells_smoke/
+    uv run python scripts/run_phase22_cells.py --path B --smoke-test       # B / C / D 同样可以冒烟（C 另伪造九份单种子的按折完成标记）
 
 每格落盘 ``reports/indep_ai/phase22_execution_stability/runs/<格>/summary.{json,md}`` 与 ``config_snapshot.yaml``；逐单明细留
 ``outputs/p22_cells/<格>/``。已经落盘的格拒绝覆盖；预测来源尚未入库的格（P1 的 R1 / R2）跳过并如实报告。只读开发面板
@@ -14,10 +15,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import time
 from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
 
 try:
     from scripts import diagnose_phase22_divergence as p0a  # 作为包模块导入（测试里）
@@ -57,8 +63,41 @@ def show(root: Path, cells: list[ce.Cell]) -> None:
     print(f"共 {len(cells)} 格，已落盘 {sum(landed(root, cell) for cell in cells)} 格")
 
 
+def _fabricate_nine(fake: Path, world: ai.World, code: str, matrix: dict) -> None:
+    """C 的冒烟伪造：九份单种子预测按 (种子, 折) 写成源训练运行的按折完成标记（带登记的输入指纹），三个种子组的等权平均写成组级预测
+    文件——之后的重建、校验与逐位复现全部走真实代码。"""
+    table = world.table
+    tests = [ai.split_indices(table, world.codes, k)[2] for k in range(len(world.folds))]
+    rows = np.concatenate(tests)
+    fold_ids = np.concatenate([np.full(part.size, k, dtype=np.int32) for k, part in enumerate(tests)])
+    entry = matrix["objects"][code]
+    training = str(entry.get("training") or entry["predictions"])
+    folder = fake / training
+    (folder / ai.FOLD_CACHE_DIR).mkdir(parents=True, exist_ok=True)
+    members: dict[int, dict[str, Any]] = {}
+    for index, seed in enumerate(int(seed) for seed in matrix["seeds"]):
+        rng = np.random.default_rng(7919 * (1 + seed) + index)
+        parts = []
+        for k, test in enumerate(tests):
+            part = 0.0035 * np.sin(table.hour_idx[test] / 37.0 + table.symbol_idx[test]) + 0.0025 * rng.standard_normal(test.size)
+            np.savez(
+                folder / ai.FOLD_CACHE_DIR / f"seed{seed}_fold{k:02d}.npz", rows=test, pred=part, row=np.array(json.dumps({"smoke": True})),
+                fingerprint=np.array(ce.TRAINING_FINGERPRINTS[training]),
+            )
+            parts.append(part)
+        members[seed] = {"rows": rows, "pred": np.concatenate(parts), "fold_ids": fold_ids, "training": [], "source": None}
+    for g, group in enumerate(matrix["groups"]):
+        member = ai.ensemble_predictions(table, [members[int(seed)] for seed in group], seeds=[int(seed) for seed in group])
+        pl.DataFrame({
+            "timestamp": pl.Series([table.start + int(hour) * ai.HOUR for hour in table.hour_idx[member["rows"]]], dtype=pl.Datetime("ms", "UTC")),
+            "symbol": [table.symbols[j] for j in table.symbol_idx[member["rows"]]], "fold": member["fold_ids"], "y_true": table.y[member["rows"]],
+            "y_hat": member["pred"], "sigma_day": table.sigma_day[member["rows"]],
+        }).write_parquet(folder / f"predictions_g{g + 1}.parquet")
+
+
 def smoke(root: Path, matrix: dict, args: argparse.Namespace) -> int:
-    """合成面板 + 伪造三条 A 路径对象的「已入库」组级预测，把挑出的 A 路径格各跑一遍，全部写进 ``SMOKE_DIR``（不写真实的 reports/）。"""
+    """合成面板 + 伪造三条对象的「已入库」组级预测，把挑出的格各跑一遍，全部写进 ``SMOKE_DIR``（不写真实的 reports/）。
+    A 路径只跑受限格与核对格；B / C / D 另跑连续数量格（C 先伪造九份单种子的按折完成标记）。"""
     smoke_params = ai.smoke_params(ce.object_params(root, matrix, SMOKE_CODES[0]))
     world = ai.build_world(smoke_params, smoke=True)
     fake = root / SMOKE_DIR
@@ -69,7 +108,12 @@ def smoke(root: Path, matrix: dict, args: argparse.Namespace) -> int:
         worlds.members[code] = p0a._fabricate(
             fake, world, code, ce.object_rules(root, matrix, code), smoke_params.cost.levels[smoke_params.cost.base_tag], SMOKE_SEEDS[code]
         )
-    picked = [cell for cell in select(matrix, args) if cell.path == "A" and cell.obj in SMOKE_CODES and (cell.constrained or cell.identity)]
+    picked = [
+        cell for cell in select(matrix, args) if cell.obj in SMOKE_CODES
+        and (cell.constrained or cell.identity or cell.path in ("B", "C", "D"))  # A 路径的连续格直接引用已入库结果，冒烟不跑
+    ]
+    for code in sorted({cell.obj for cell in picked if cell.path == "C"}):
+        _fabricate_nine(fake, world, code, matrix)
     for cell in picked:
         ce.land_cell(root, matrix, cell, worlds, log=lambda line: print(line, flush=True) if args.verbose else None)
     print(f"冒烟：{len(picked)} 格写入 {fake / ce.RUNS_DIR}")

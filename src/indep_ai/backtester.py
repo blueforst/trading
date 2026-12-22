@@ -134,6 +134,7 @@ import polars as pl
 
 from ..judge import metrics as mt
 from .dataset import AuxPanel
+from . import execution as ex
 from .execution import EXECUTION_EVENT_SCHEMA, DiscreteExecution, ExecRules
 from .order_review import (
     CUT, COMPRESSED, FORCED, FROZEN, ORDER_REVIEW_CONSERVATIVE_RULE, ORDER_REVIEW_RULE, REVIEW_COUNT_KEYS, REVIEW_TOL, RISK_REDUCE,
@@ -185,6 +186,17 @@ PHASE19_TRADING_KEYS: tuple[str, ...] = ("order_review_conservative",)
 PHASE20_TRADING_KEYS: tuple[str, ...] = ("weak_entry_filter_quantile", "weak_entry_filter_lookback_days")
 # ---- 阶段二十二 P0-B：千 U 账户的离散数量成交（docs/PHASE22_REGISTER.md 第 3 节；全部默认关闭 = 连续数量账本 = 阶段二十一及以前的原行为）----
 PHASE22_TRADING_KEYS: tuple[str, ...] = ("min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
+# ---- 阶段二十二 P0-C：六时点组合账户（B）与部分调仓（D）（docs/PHASE22_REGISTER.md 第 4 节；全部默认关闭 = 阶段二十一及以前的原行为）----
+PHASE22C_TRADING_KEYS: tuple[str, ...] = ("phase_budget", "resize_fraction")
+PHASE_BUDGET_RULE = (
+    "六时点组合账户：每个相位一个子策略（等权风险预算 1/n），只更新到期的子策略，它的目标先过与单账户相同的限仓流水线（按它那份预算）；"
+    "订单复核在合并的有效账本上做（账户级上限按相位数放大判定，只压各道指令超出受保护基线的新增）；"
+    "同一合约上各子策略的指令先在内部净额，净额非零才有外部成交、只对净额计一次手续费；必要减仓是账户级指令、按子持仓数量等比回分"
+)
+RESIZE_FRACTION_RULE = (
+    "部分调仓：可选的同向调整（未被死区抑制的 resize 与出了防抖死区的 hold / kept）只执行目标差额的这一比例；"
+    "开仓、反手、平仓、退池与必要减仓不变"
+)
 WEAK_STAY, WEAK_EXIT = "weak_stay", "weak_exit"  # 弱信号滤网把空仓新开 / 反手降级（逐笔事件与决策追踪的 filter_action）
 WEAK_ENTRY_FILTER_RULE = (
     "有可选新腿候选的决策日，取 |score| 最小的候选；若它的 |score| 不高于过去 weak_entry_filter_lookback_days 个已完成决策日里同 kind 候选"
@@ -293,6 +305,9 @@ class TradingRules:
     stale_hours: int = 24
     initial_equity: float = 1.0
     periods_per_year: int = 365
+    # ---- 阶段二十二 P0-C（默认关闭；排在 P0-B 的离散数量键之前）----
+    phase_budget: tuple[int, ...] | None = None  # B：六时点分批决策的子策略 UTC 小时（升序、等权风险预算）；None = 关闭
+    resize_fraction: float | None = None  # D：可选的同向调整只执行目标差额的这一比例；None = 关闭
     # ---- 阶段二十二 P0-B：离散数量成交（默认关闭 = 连续数量账本；字段排在 decision_hours 之前：阶段二十的测试锁定弱信号滤网紧跟 decision_hours，旧键的相对位置全部不变）----
     min_notional: float = 0.0  # 新增风险的最小名义（USDT；账户权益单位）；0 = 不模拟
     qty_step: float | None = None  # 数量步长；None = 不模拟
@@ -393,6 +408,27 @@ class TradingRules:
             raise ValueError("min_notional_strict（不豁免的敏感性格）要求 min_notional > 0 且 reduce_exempt: false")
         if self.phase22 and not self.phase10:
             raise ValueError("min_notional / qty_step / margin_rate（阶段二十二 P0-B 离散数量成交）只与阶段十交易映射同时使用")
+        if self.phase_budget is not None:
+            if not isinstance(self.phase_budget, tuple):  # YAML 里的列表统一成元组（冻结数据类）
+                object.__setattr__(self, "phase_budget", tuple(self.phase_budget))
+            if (
+                not self.phase_budget or tuple(sorted(set(self.phase_budget))) != tuple(self.phase_budget)
+                or any(isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour < 24 for hour in self.phase_budget)
+            ):
+                raise ValueError("phase_budget 必须是 0 ~ 23 互不相同的整数（升序）")
+            if not self.phase10:
+                raise ValueError("phase_budget（六时点组合账户）只与阶段十交易映射同时使用")
+            if self.resize_fraction is not None:
+                raise ValueError("phase_budget 不与 resize_fraction 同时使用（B 与 D 各自只相对 A 改一项）")
+            if self.crash_guard is not None or self.calibration is not None or self.no_reversal or self.decision_stride_days > 1 or self.phase20:
+                raise ValueError("phase_budget（六时点组合账户）不支持崩盘防线、D1 校准、弱信号滤网、不反手与主动调仓日历")
+            if self.signal_mode != CS_DEMEAN or self.weight_state_mode != MTM or self.decision_hours != 24:
+                raise ValueError("phase_budget（六时点组合账户）只配 cs_demean 信号、mtm 状态口径与 decision_hours = 24")
+        if self.resize_fraction is not None:
+            if not 0.0 < self.resize_fraction <= 1.0:
+                raise ValueError("resize_fraction 必须在 (0, 1] 内")
+            if not self.phase10:
+                raise ValueError("resize_fraction（部分调仓）只与阶段十交易映射同时使用")
 
     @property
     def phase10(self) -> bool:
@@ -446,6 +482,11 @@ class TradingRules:
     def phase22(self) -> bool:
         """阶段二十二 P0-B 的离散数量成交开启（``min_notional > 0`` / ``qty_step`` / ``margin_rate`` 任一给出）。"""
         return self.min_notional > 0.0 or self.qty_step is not None or self.margin_rate is not None
+
+    @property
+    def phase22c(self) -> bool:
+        """阶段二十二 P0-C 的开关开启（``phase_budget`` / ``resize_fraction`` 任一给出）。"""
+        return self.phase_budget is not None or self.resize_fraction is not None
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1034,6 +1075,7 @@ class BacktestResult:
     calendar: dict[str, Any] | None = None  # 阶段十八：主动调仓日历（decision_stride_days > 1）的登记，否则 None
     weak_filter: dict[str, Any] | None = None  # 阶段二十：弱信号滤网开启时 {quantile, lookback_days, rule, events, counts}，否则 None
     execution: dict[str, Any] | None = None  # 阶段二十二 P0-B：离散数量成交开启时 {min_notional, qty_step, margin_rate, reduce_exempt, min_notional_strict, events, counts}，否则 None
+    budget: dict[str, Any] | None = None  # 阶段二十二 P0-C 的 B：六时点组合账户的分子策略统计（逐子策略成交 / 持仓归因、净额与内部抵消、数量守恒误差），否则 None
 
 
 @dataclass(frozen=True)
@@ -1138,6 +1180,11 @@ class _DecisionPlan:
     frozen: set[int]
 
 
+def _partial_resize(rules: TradingRules, weight: float, held: float) -> float:
+    """阶段二十二 P0-C 的 D（``trading.resize_fraction``）：可选的同向调整目标 = 当前权重 + 比例 × (目标 − 当前权重)。开关关闭时原样返回。"""
+    return weight if rules.resize_fraction is None else held + rules.resize_fraction * (weight - held)
+
+
 def _decision_plan(
     final: Mapping[int, float], kinds: Mapping[int, str], book: Mapping[int, float], positions: Mapping[int, _Pos], pending: Mapping[int, _Order],
     equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool],
@@ -1154,7 +1201,8 @@ def _decision_plan(
         suppressed = rules.deadband_post_scale and kind == RESIZE and j in book and abs(weight - held) <= rules.rebalance_deadband
         if kind not in (HOLD, STAY, KEPT) or resize:
             if not suppressed:
-                orders[j] = (RESIZE if resize and kind != RESIZE else kind, weight)
+                label_ = RESIZE if resize and kind != RESIZE else kind
+                orders[j] = (label_, _partial_resize(rules, weight, held) if label_ == RESIZE else weight)
             elif j in pending and pending[j].kind == RESIZE:
                 continue  # 顺延未成交的旧调仓指令一并撤销
         stale = pending.get(j)
@@ -1351,6 +1399,9 @@ def _phase10_decision(
             counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1  # 只在开关打开时出现这个计数键
         elif kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
+            if rules.resize_fraction is not None and label == RESIZE:  # 阶段二十二 P0-C 的 D：部分调仓（开关关闭时这一段不存在）
+                weight = _partial_resize(rules, weight, book.get(j, 0.0))
+                pos.w_cur = weight
         carried = False
         if reviewed is not None:
             # 阶段十八 P0：以复核结论改写这一笔（压缩 / 撤销 / 降级 / 追加必要减仓）。顺延的旧单没被改写就原样留着（追踪里仍记这道继续
@@ -1450,6 +1501,14 @@ def run_backtest(
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
+    if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B 路径：六时点组合账户引擎（docs/PHASE22_REGISTER.md 第 4.1 节；缺省 None 时这一行不存在）
+        if phase_hours is not None:  # 只给一个相位的 B 就是 A 的单相位回放（测试锁定逐字节相同），不做单相位敏感性
+            raise ValueError("phase_budget（六时点组合账户）不做单相位重放：单相位回放请关掉它直接跑 A")
+        return ex.run_budget(
+            dense, pools, preds, rules, cost, phases=rules.phase_budget, start=start, end=end, init_state=init_state, return_state=return_state,
+            decision_trace=decision_trace, exposure_trace=exposure_trace, reward_probe=reward_probe, reward_reject=reward_reject,
+            decision_hook=decision_hook, flat_windows=flat_windows,
+        )
     if exposure_trace is not None and not rules.phase10:
         raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
     exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review else None)
@@ -2071,6 +2130,12 @@ def evaluate(
         "max_target_leverage": result.max_target_leverage, "max_mtm_leverage": result.max_mtm_leverage,
         "sum_price_pnl": result.pnl["sum_price_pnl"], "sum_funding": result.pnl["sum_funding"], "sum_fees": result.pnl["sum_fees"],
     }
+    if result.rules.phase22c:  # 阶段二十二 P0-C：D 的比例 / B 的分子策略统计（开关关闭时没有这个键）
+        out["phase22c"] = {
+            **({"resize_fraction": result.rules.resize_fraction} if result.rules.resize_fraction is not None else {}),
+            **({"phase_budget": {"phases": [int(hour) for hour in result.rules.phase_budget], **(result.budget or {})}}
+               if result.rules.phase_budget is not None else {}),
+        }
     if result.trace is not None:  # 阶段十映射：组合波动缩放的分布与约束后的净敞口
         scaled = result.trace["s_vol"].to_numpy()
         out["vol_scale"] = {
@@ -2386,6 +2451,7 @@ __all__ = [
     "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
     "PHASE18_TRADING_KEYS", "PHASE19_TRADING_KEYS", "ORDER_REVIEW_CONSERVATIVE_RULE", "CONSERVATIVE_SCENARIOS", "REBALANCE_ANCHOR", "PHASE_SENSITIVITY_KEYS", "EXPOSURE_DECISION_SCHEMA", "EXPOSURE_CONTRACT_SCHEMA",
     "PHASE20_TRADING_KEYS", "WEAK_STAY", "WEAK_EXIT", "WEAK_ENTRY_FILTER_RULE", "WEAK_FILTER_SCHEMA", "PHASE22_TRADING_KEYS",
+    "PHASE22C_TRADING_KEYS", "PHASE_BUDGET_RULE", "RESIZE_FRACTION_RULE",
     "EXECUTION_EVENT_SCHEMA",
     "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
     "CUT", "FORCED", "FROZEN", "review_orders", "SCENARIO_KEYS",

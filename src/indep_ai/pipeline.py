@@ -428,6 +428,10 @@ class AiParams:
                 + (f"、数量步长 {rules.qty_step:g}" if rules.qty_step is not None else "") + (f"、保证金率 {rules.margin_rate:g}" if rules.margin_rate is not None else "")
                 + "；成交之后按实际持仓复核净敞口与总名义）"
             )
+        if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B（默认关闭：关闭时这一行不存在）
+            switches.append(f"六时点组合账户（{' / '.join(f'{hour:02d}' for hour in rules.phase_budget)} UTC；{bt.PHASE_BUDGET_RULE}）")
+        if rules.resize_fraction is not None:  # 阶段二十二 P0-C 的 D
+            switches.append(f"部分调仓（比例 {rules.resize_fraction:g}；{bt.RESIZE_FRACTION_RULE}）")
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
             switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}"
                             + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "）")
@@ -1305,6 +1309,10 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变
         for key in bt.PHASE22_TRADING_KEYS:
             rules.pop(key, None)
+    if params.rules.phase_budget is None:  # 阶段二十二 P0-C 的两个键：关闭时不计入，指纹逐位不变
+        rules.pop("phase_budget", None)
+    if params.rules.resize_fraction is None:
+        rules.pop("resize_fraction", None)
     if params.rules.decision_stride_days == 1:  # 主动调仓日历关闭时两个键都不计入
         rules.pop("decision_stride_days")
         rules.pop("decision_day_phase")
@@ -2239,6 +2247,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in bt.PHASE22_TRADING_KEYS:  # 阶段二十二的新键同理（离散数量成交）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
+    for key in bt.PHASE22C_TRADING_KEYS:  # 阶段二十二 P0-C 的新键同理（六时点组合账户 / 部分调仓）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:
