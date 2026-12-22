@@ -346,7 +346,11 @@ def _write_p1_run(root: Path, code: str) -> dict[str, Any]:
                 for fold in folds:
                     fold["cost_aware"].update(lambda_fee=0.30, lambda_gross=0.03, trade_phases={"hours": list(cp.PHASES), "select_by_trade": _pick(fold["fold"])})
     else:
-        summary["reused_predictions_from"] = {"dir": f"{cp.c9.DETAILS_DIR}/{cp.P1_TRAINING}", "run_id": cp.P1_TRAINING, "granularity": "ensemble_group"}
+        # 与入库汇总同一写法：dir 带中文注释，另带 run_id / granularity / alt
+        summary["reused_predictions_from"] = {
+            "dir": f"{cp.c9.DETAILS_DIR}/{cp.P1_TRAINING}（predictions_alt_<组>.parquet，并行选轮检查点）", "run_id": cp.P1_TRAINING,
+            "granularity": "ensemble_group", "alt": True,
+        }
         summary["reused_alt"] = True
     folder = root / cp.c9.AI_DIR / run_id
     folder.mkdir(parents=True)
@@ -494,6 +498,23 @@ def test_fold_facts_slice_every_fold_of_the_daily_series() -> None:
     assert folds["折01"]["sharpe"]["max"] - folds["折01"]["sharpe"]["min"] > 0.0  # 三组各不相同
 
 
+def test_equivalent_cells_pair_the_same_scenario_and_refuse_a_mismatch() -> None:
+    registered = {cell.id: cell for cell in ce.all_cells(MATRIX)}
+    cells = {cell_id: _cell_summary(cell) for cell_id, cell in registered.items() if cell.constrained}
+    pairs = cp.equivalent_cells(registered, cells)
+    first_tier = {
+        cell.id for cell in registered.values()
+        if cell.constrained and not cell.strict and not cell.identity and cell.capital == 1000.0 and cell.min_notional == 5.0 and cell.id.replace("k1000_u5", "k2000_u10") in registered
+    }  # P1 两格受限复核只有 1,000 U，没有孪生格
+    assert len(pairs) == len(first_tier) == 10  # 不豁免的补充格与收益率不变核对格不参与
+    assert {item["cell"] for item in pairs} == first_tier
+    assert all(item["twin"] == item["cell"].replace("k1000_u5", "k2000_u10") and item["ratio"] == 0.005 and item["max_abs_diff"] == 0.0 for item in pairs)
+    tampered = json.loads(json.dumps(cells["p22_a_g3f3_k2000_u10"]))  # 同一情景的两次落盘日收益却不同
+    tampered["groups"]["g2"]["levels"][TAG]["daily_returns"][3] += 1e-6
+    with pytest.raises(ValueError, match="同一情景"):
+        cp.equivalent_cells(registered, {**cells, "p22_a_g3f3_k2000_u10": tampered})
+
+
 # ======================================================================================
 # 四、合成入库树上的整份报告、拒绝路径、入口与落盘复现
 # ======================================================================================
@@ -543,6 +564,10 @@ def test_report_on_the_fabricated_tree_answers_the_four_questions(landed_p22: tu
     assert data["n_cells"] == 78 and data["window"]["n_folds"] == 21 and data["recent"] == cp.RECENT and data["landed"] == cp.LANDED
     assert data["candidates"] == list(cp.CANDIDATES) and list(data["bootstrap"]) == [*cp.MAIN_CONTRASTS, *cp.DIAGNOSTIC_CONTRASTS] and len(data["bootstrap"]) == 23
     assert len(data["constrained_bootstrap"]) == 66 and len(data["constrained"]) == 67 and data["table_codes"] == list(cp.TABLE_CODES)
+    twins = data["equivalent_cells"]  # 同一情景的两次独立落盘：逐对列出，报告里如实标注
+    assert len(twins) == 10 and all(item["max_abs_diff"] == 0.0 and item["twin"] == item["cell"].replace("k1000_u5", "k2000_u10") for item in twins)
+    assert "`p22_a_g3f3_k1000_u5` 与 `p22_a_g3f3_k2000_u10`（最小名义 / 权益 0.50%）" in markdown and "不是两份独立证据" in markdown
+    assert cp.POOL_UNTIL == "阶段二十二" and f"只计 {cp.POOL_UNTIL} 及更早阶段入库的运行" in markdown  # 第七项的试验池只计到本阶段
     for code, (target, step, turnover, recent) in {**SPEC22, **SPEC_REF}.items():  # 每一场 / 格的总览数都回到登记的合成读数
         view = kpi[code]
         assert view["sharpe"] == pytest.approx(target, abs=1e-6) and view["spread"] == pytest.approx(2 * step, abs=1e-6)
@@ -673,6 +698,9 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
     "tier": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["rules"].update(entry_thresh=0.002)), ValueError, "执行档"),
     "sha": (lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["prediction_sha256"].update(g1="ff" * 16)), ValueError, "指纹或来源不一致"),
     "identity_error": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
+    "twin_returns": (
+        lambda root: _edit_cell(root, "p22_d_t2_k2000_u10", lambda s: s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(5, 0.01)), ValueError, "同一情景",
+    ),
     "snapshot_capital": (
         lambda root: _edit_yaml(root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义",
     ),

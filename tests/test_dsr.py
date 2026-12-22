@@ -269,6 +269,23 @@ def test_trial_pool_statistics_on_a_fabricated_tree(tmp_path: Path) -> None:
     assert next(entry for entry in pool["skipped"] if entry["run_id"] == "phase9_ai_round1")["reason"].startswith("无 summary.json")
 
 
+def test_scan_until_keeps_later_phases_out_of_the_pool_without_opening_their_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """各阶段的横向对比只按「本阶段及更早」的试验池算第七项：晚于 until 的运行记进未纳入清单（写明原因），汇总一个字节都不打开。"""
+    _build_tree(tmp_path)
+    assert dsr.later_phases("阶段十九") == {"阶段二十", "阶段二十一", "阶段二十二"} and dsr.later_phases("阶段二十二") == set()
+    with pytest.raises(ValueError, match="until"):
+        dsr.later_phases("阶段九十九")
+    opened = _spy_reads(monkeypatch)
+    scan = dsr.scan_dev_runs(tmp_path, until="阶段十九")
+    runs = [run["run_id"] for run in scan["included"]]
+    assert not any(run_id.startswith("p20_") for run_id in runs) and any(run_id.startswith("p19_") for run_id in runs)
+    assert {run["phase"] for run in scan["included"]} == {"阶段十六", "阶段十八", "阶段十九", "其他"}  # 未知前缀的运行照常纳入
+    dropped = [entry for entry in scan["skipped"] if entry["run_id"].startswith("p20_")]
+    assert len(dropped) == 5 and all("晚于 阶段十九" in entry["reason"] and "未打开" in entry["reason"] for entry in dropped)
+    assert not any(path.name == "summary.json" and path.parent.name.startswith("p20_") for path in opened)
+    assert {run["run_id"] for run in dsr.scan_dev_runs(tmp_path)["included"]} == set(DEV_RUNS)  # 缺省口径不变：全部纳入
+
+
 def test_non_dev_summaries_are_never_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _build_tree(tmp_path)
     opened = _spy_reads(monkeypatch)

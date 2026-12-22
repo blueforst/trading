@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -49,6 +50,7 @@ DSR_PASS = float(dsr.DSR_PASS)
 PHASE_FLOOR_TARGET = 0.90  # 6 相位下限的观察目标（只观察、不进判定）
 FOLD_MONTHS = 3  # 登记的切分：每折 3 个自然月，21 折精确铺满 2021-03 ~ 2026-05
 IDENTITY_TOL = 1e-9  # 账务恒等式（按资金档归一）的上限（登记第 6.4 节）
+EQUIVALENT_TOL = 1e-12  # 最小名义 / 资金档相同的两个受限格（同一情景）基准档日收益的最大绝对差
 # 全部格显式沿用的统一 P0 执行开关里落在回测规则上的三个（第四个 short_slope_fixed 在训练参数里）
 P0_SWITCHES: tuple[str, ...] = ("deadband_post_scale", "order_risk_review", "order_review_conservative")
 
@@ -128,6 +130,7 @@ BUDGET_KEYS: tuple[str, ...] = ("n_budget_netted_fills", "n_budget_internal_offs
 P0A_VIEW: dict[str, str] = {"G3F3": "R0", "G3F3-db06": "G3F3-db06", "T2-db06": "T2-db06", "G2-0-new": "G2-0-new"}
 ENTRY_STAGE = "分数过开仓门槛"
 POOL_KEYS: tuple[str, ...] = ("n_runs", "n_raw", "n_eff", "sr_var_daily", "expected_max_sr")
+POOL_UNTIL = "阶段二十二"  # 第七项的试验池只计本阶段及更早入库的运行：之后入库的运行不改变已入库报告的逐字节复现
 
 P22_CAVEATS: tuple[str, ...] = (
     "① 两条参照：`vs_registered` = 已登记的正式参照 G2-0（`p13a_base` 入库汇总，旧死区旧规则），`vs_new_baseline` = 同回测器上的新基线 G2-0"
@@ -145,12 +148,15 @@ P22_CAVEATS: tuple[str, ...] = (
     "一个字节都没有读。",
     "⑥ 受限格的全部常数（最小名义 5 U / 10 U、只减仓豁免 / 不豁免）都是人为压力假设：数量步长、最小数量、保证金档位与过滤器的历史生效情况本阶段都没有"
     "历史参数（`qty_step` / `margin_rate` 为空 = 未模拟），名义校验价取撮合小时之前最后一根有效收盘价（按开盘价结论不同的决策点另报 `drift_differs`）；"
-    "所以「1,000 U 实际有多少订单受阻」只是情景诊断，不是真实成交验收。主检验 ②（1,000 U 历史规则完整时的受限 A − 连续 A）缺数据、本轮不执行。",
+    "所以「1,000 U 实际有多少订单受阻」只是情景诊断，不是真实成交验收。主检验 ②（1,000 U 历史规则完整时的受限 A − 连续 A）缺数据、本轮不执行。"
+    "最小名义 / 资金档相同的两个受限格是同一情景的两次独立落盘（第 2 节逐对列出，基准档日收益逐位相同），不当成两份独立证据。",
     "⑦ B（六时点组合账户）：每个子策略只动自己的 1/n 风险预算，到期子策略的数量乘 n、权益取账户权益后进入「子账户视图」，它的目标先过与 A 同一次"
     "限仓流水线（净敞口上限 → 波动缩放 → 总名义上限，都按它那份预算；波动缩放读合并账户的日权益），再把自己的指令与其余子策略的保留仓位、未成交建腿"
     "合成合并的有效账本交订单复核（含保守复核）：账户级上限乘相位数判定，只压各道指令超出受保护基线的新增（基线 = 其余子策略的保留仓位 + 自己不退出的"
     "旧仓位；子策略自己的平仓只平掉自己的那一份）。同一合约上各子策略的指令先内部净额、只对净额做一次外部成交与计费，必要减仓是账户级指令、按子持仓"
-    "数量等比回分。净敞口上限由复核保证；总名义上限只禁止新增——其余子策略的保留仓位随价格漂移造成的小幅超出由它们各自的下一个决策点收缩，"
+    "数量等比回分。成交种类按合并持仓的变化记：一个子策略在别的子策略已持有的合约上开仓或加仓，账户层面是同向加仓、记成 resize（只有其余子策略都空仓时"
+    "才记 open），所以 B 的 resize 笔数不是状态机的调仓笔数。B 成交明细的 `weight` 列口径不统一：同一合约只有一张子策略指令时记该指令在子账户视图里的权重"
+    "（= 账户权重 × 相位数），多张指令内部净额成交时记账户单位的权重；入库汇总与本文的数字都不读这一列。净敞口上限由复核保证；总名义上限只禁止新增——其余子策略的保留仓位随价格漂移造成的小幅超出由它们各自的下一个决策点收缩，"
     "小时末的总名义 / 权益也可能超过 1×（另报）。B 不做单相位重放（只给一个相位的 B 与 A 的单相位回放逐字节相同）。",
     "⑧ 逐子策略的已实现价格损益按各自的平均成本归因、手续费与资金费按子持仓的变动幅度分摊，只作登记：各子策略的已实现价格损益之和不等于账户的"
     "已实现价格损益（内部净额在子策略之间换手时成本基准不同），账务恒等式只在账户层面断言。",
@@ -291,10 +297,35 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
     return identity
 
 
+def equivalent_cells(registered: Mapping[str, ce.Cell], cells: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """最小名义 / 资金档相同的两个受限格是同一情景的两次独立落盘（本轮没有数量步长与最小数量、只按名义判定；权益与最小名义放大同一倍数后逐位
+    相同）：逐组核对基准档日收益逐位相同，返回对照清单——它们互为核对，不是两份独立证据（不豁免的补充格与收益率不变核对格不参与）。"""
+    same: dict[tuple[str, str, float], list[ce.Cell]] = {}
+    for cell in registered.values():
+        if cell.constrained and not cell.strict and not cell.identity:
+            same.setdefault((cell.path, cell.obj, cell.min_notional / cell.capital), []).append(cell)
+    out: list[dict[str, Any]] = []
+    for (path, obj, ratio), members in sorted(same.items()):
+        for first, second in itertools.combinations(members, 2):
+            one, two = cells[first.id], cells[second.id]
+            tag = str(one["cost"]["base_tag"])
+            worst = 0.0
+            for group, block in one["groups"].items():
+                mine = [float(value) for value in block["levels"][tag]["daily_returns"]]
+                theirs = [float(value) for value in two["groups"][group]["levels"][tag]["daily_returns"]]
+                if len(mine) != len(theirs):
+                    raise ValueError(f"{first.id} 与 {second.id} 是同一情景（最小名义 / 资金档 {ratio:.2%}），日收益天数却不同：{len(mine)} / {len(theirs)}")
+                worst = max(worst, max((abs(a - b) for a, b in zip(mine, theirs, strict=True)), default=0.0))
+            if worst > EQUIVALENT_TOL:
+                raise ValueError(f"{first.id} 与 {second.id} 是同一情景（最小名义 / 资金档 {ratio:.2%}），基准档日收益却对不上（最大绝对差 {worst:.3e}）")
+            out.append({"cell": first.id, "twin": second.id, "path": path, "object": obj, "ratio": ratio, "max_abs_diff": worst})
+    return out
+
+
 def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Mapping[str, Any], landed: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """登记核对（任何一项不符直接报错）：格清单与模块常数逐项相同、78 格齐全、窗口 / 折数 / 封存 / 折日历、阶段标注、路径开关（B 的六时点、D 的
     比例、C 的一条账本与重建链）、同一对象各路径的预测指纹一致、恒等式、资金档与风险预算、收益率不变核对；入库运行的窗口 / 封存 / 折日历 /
-    复用来源 / 训练开关。"""
+    复用来源 / 训练开关；最小名义 / 资金档相同的受限格是同一情景，逐组日收益逐位相同。"""
     got = (list(matrix["phases"]), float(matrix["resize_fraction"]), [float(value) for value in matrix["capital"]], [float(value) for value in matrix["min_notional"]])
     if got != (list(PHASES), RESIZE_FRACTION, list(CAPITALS), list(MIN_NOTIONALS)) or str(matrix["identity_cell"]["id"]) != IDENTITY_CELL:
         raise ValueError(f"格清单 docs/phase22_matrix.yaml 与对比模块登记的常数不一致：{got} / {matrix['identity_cell']['id']}")
@@ -307,6 +338,7 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
         identity_max = max(identity_max, _check_cell(root, cell, cells[cell_id], matrix, shares))
     if identity_max > IDENTITY_TOL:
         raise ValueError(f"格的账务恒等式（按资金档归一）最大误差 {identity_max:.3e} 超过 {IDENTITY_TOL:.0e}")
+    equivalent = equivalent_cells(registered, cells)
     for code, run_id in LANDED.items():
         summary = landed[code]
         window = summary["window"]
@@ -331,11 +363,16 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
         raise ValueError(f"{LANDED['R1-db03']} 不是登记的那一场六时点交易项训练（阶段标注 / 声明 / 选轮登记 / 预测复用）")
     if two.get("stage") != ai.STAGE_P22 or two["model"].get("trade_phases") != declared or two.get("reused_alt") is not True:
         raise ValueError(f"{LANDED['R2-db03']} 不是用 --reuse-alt 评估同一场训练的并行选轮检查点")
-    if (two.get("reused_predictions_from") or {}).get("dir") != f"{c9.DETAILS_DIR}/{LANDED['R1-db03']}":
-        raise ValueError(f"{LANDED['R2-db03']} 没有复用 {LANDED['R1-db03']} 的并行选轮预测：{two.get('reused_predictions_from')}")
+    reused = two.get("reused_predictions_from") or {}  # 入库汇总的 dir 带中文注释（outputs/p22_r1_six（predictions_alt_<组>.parquet，…）），按 run_id / alt / 前缀核对
+    if (
+        reused.get("run_id") != LANDED["R1-db03"] or reused.get("alt") is not True or reused.get("granularity") != "ensemble_group"
+        or not str(reused.get("dir", "")).startswith(f"{c9.DETAILS_DIR}/{LANDED['R1-db03']}")
+    ):
+        raise ValueError(f"{LANDED['R2-db03']} 没有复用 {LANDED['R1-db03']} 的并行选轮预测：{reused}")
     return {
         "n_cells": len(cells), "identity_max": identity_max, "sealed": True, "window": dict(cells[IDENTITY_CELL]["window"]),
         "identity_check": cells[IDENTITY_CELL].get("identity_check") or {},
+        "equivalent": equivalent,  # 最小名义 / 资金档相同的受限格（同一情景的两次独立落盘）
     }
 
 
@@ -643,7 +680,9 @@ def training_facts(summary: Mapping[str, Any], run_id: str) -> dict[str, Any]:
     picks = [pick for pick in picks if pick]
     out.update({
         "n_diverged": None, "diverged_share": None, "huber_best_median": None, "trade_best_median": None, "criterion_gain_median": None,
-        "val_decisions": None, "val_fills": None, "n_epochs_median": None, "val_loss_median": None, "workers": int(summary.get("workers") or 1),
+        "val_decisions": None, "val_fills": None, "workers": int(summary.get("workers") or 1),
+        "n_epochs_median": ec._median_of([float(row["n_epochs"]) for row in rows if row.get("n_epochs") is not None]),  # R0 也有：逐折训练诊断对两场同口径
+        "val_loss_median": ec._median_of([float(row["val_loss"]) for row in rows if row.get("val_loss") is not None]),
     })
     if not picks:
         return out
@@ -661,8 +700,6 @@ def training_facts(summary: Mapping[str, Any], run_id: str) -> dict[str, Any]:
         "huber_best_median": ec._median_of([float(pick["huber_best_epoch"]) for pick in picks]),
         "trade_best_median": ec._median_of([float(pick["alt_best_epoch"]) for pick in picks]), "criterion_gain_median": ec._median_of(gains),
         "val_decisions": per_phase("val_decisions"), "val_fills": per_phase("val_fills"),
-        "n_epochs_median": ec._median_of([float(row["n_epochs"]) for row in rows if row.get("n_epochs") is not None]),
-        "val_loss_median": ec._median_of([float(row["val_loss"]) for row in rows if row.get("val_loss") is not None]),
     })
     return out
 
@@ -719,7 +756,7 @@ def build_p22_report(
     constrained_contrasts = {f"{item['cell']} − {item['reference']}": contrast({item["cell"]: 1.0, item["reference"]: -1.0}) for item in constrained if not item["identity"]}
     # R2 复用 R1 那一场训练的并行选轮检查点，没有自己的逐折训练登记（--reuse-preds 不训练）
     training = {code: training_facts(landed[code], LANDED[code]) for code in TRAINED_RUNS}
-    scan_data = dsr.scan_dev_runs(root) if scan is None else scan
+    scan_data = dsr.scan_dev_runs(root, until=POOL_UNTIL) if scan is None else scan
     pool = dsr.trial_pool_summary(scan_data)
     gate7 = gate7_block(scan_data, pool)
     local: dict[str, Any] = {code: cell_local_facts(root, cells[cell_id]) for code, cell_id in CONTINUOUS.items()}
@@ -742,6 +779,7 @@ def build_p22_report(
         "contract": {"gross_cap": CONTRACT_CAP, "single_cap": CONTRACT_SINGLE, "net_cap": CONTRACT_NET_CAP},
         "constrained": constrained, "phase_floor_target": PHASE_FLOOR_TARGET,
         "identity": {"cell": identity["cell"], "reference": identity["reference"], "checks": checked["identity_check"]},
+        "equivalent_cells": checked["equivalent"],
         "main_contrasts": {name: dict(weights) for name, weights in MAIN_CONTRASTS.items()},
         "diagnostic_contrasts": {name: dict(weights) for name, weights in DIAGNOSTIC_CONTRASTS.items()},
         "bootstrap": contrasts, "constrained_bootstrap": constrained_contrasts,
@@ -1007,6 +1045,16 @@ def render_p22_markdown(data: Mapping[str, Any]) -> str:
         f"| {identity['cell']} | A · 收益率不变核对 | {data['capital_tiers'][0]:g} | 未模拟（连续数量） | {plain(identity['kpi']['sharpe'])} | "
         f"{plain(kpi[identity['reference']]['sharpe'])} | — | — | — | — | — | — |", "",
         "受限对连续的配对区间见第 4.3 节；最小名义 5 U / 10 U 与只减仓豁免 / 不豁免都是人为压力假设（口径说明 ⑥）。", "",
+    ]
+    twins = data.get("equivalent_cells") or []
+    if twins:  # 同一情景的两次独立落盘：如实标注，不当成两份独立证据
+        worst = max(float(item["max_abs_diff"]) for item in twins)
+        lines += [
+            "最小名义 / 资金档相同的两个受限格是同一情景的两次独立落盘（本轮没有数量步长与最小数量、只按名义判定；权益与最小名义放大同一倍数后逐位相同）："
+            + "、".join(f"`{item['cell']}` 与 `{item['twin']}`（最小名义 / 权益 {pct(item['ratio'], 2)}）" for item in twins)
+            + f"的基准档日收益逐组逐位相同（最大绝对差 {worst:.1e}）——互为核对，不是两份独立证据。", "",
+        ]
+    lines += [
         "## 3. G2 六项核心门槛（两套参照并列）与观察项", "",
         "| 候选 | 正式参照：净夏普提升 / 近期 / 极差 / 换手 / 相关 | 通过 | 未过 | 新基线：通过 | 未过 | 6 相位下限 | DSR(N_eff) | DSR(N_raw) |",
         "| :--- | :--- | ---: | :--- | ---: | :--- | ---: | ---: | ---: |",
@@ -1030,7 +1078,8 @@ def render_p22_markdown(data: Mapping[str, Any]) -> str:
         f"两套判定通过与否分歧的候选 {len(promo['divergence'])} 个、未过项不同的 {len(promo['item_divergence'])} 个（JSON 里逐项列出）。",
         f"第七项观察门槛：中位集成组 DSR(N_eff) ≥ {gate7['threshold']:.2f} 的候选 {gate7['n_passed']} / {n_p1_runs}、三个集成组全过 "
         f"{gate7['n_all_groups_passed']} / {n_p1_runs}；DSR(N_raw) 过线 {gate7['n_passed_nraw']} / {n_p1_runs}。",
-        f"试验池披露——扫描口径：{pool['n_runs']} 场、n_raw {pool['n_raw']}、n_eff {pool['n_eff']:.4f}、sr_var_daily {pool['sr_var_daily']:.3e}；"
+        f"试验池披露——扫描口径（只计 {POOL_UNTIL} 及更早阶段入库的运行，之后入库的运行不改变本文的复现）：{pool['n_runs']} 场、n_raw {pool['n_raw']}、"
+        f"n_eff {pool['n_eff']:.4f}、sr_var_daily {pool['sr_var_daily']:.3e}；"
         f"修正口径（把同一场训练的另一个评估档 `{corrected['folded_run']}` 的 {gate7['duplicate_series_in_scan']} 条序列折算回去）：{corrected['pool']['n_runs']} 场、"
         f"n_raw {corrected['pool']['n_raw']}、n_eff {corrected['pool']['n_eff']:.4f}；本阶段独立训练 {gate7['independent_trainings']} 场、评估档 "
         f"{gate7['evaluation_variants']} 个；{gate7['replay_cells_outside_pool']} 个零训练的执行重放格不进试验池（压力场景与重复回放不是独立训练证据）；"

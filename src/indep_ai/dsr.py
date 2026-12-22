@@ -268,16 +268,26 @@ def _load_dev_run(run_id: str, path: Path) -> dict[str, Any]:
     }
 
 
-def scan_dev_runs(root: Path, ai_dir: str = AI_DIR) -> dict[str, list[dict[str, Any]]]:
+def later_phases(until: str) -> set[str]:
+    """:data:`PHASES` 里排在 ``until`` 之后的全部阶段标签（``until`` 必须是其中一个标签）。"""
+    labels = [label for _, label in PHASES]
+    if until not in labels:
+        raise ValueError(f"until 必须是 PHASES 里的阶段标签之一，收到 {until!r}")
+    return set(labels[labels.index(until) + 1:])
+
+
+def scan_dev_runs(root: Path, ai_dir: str = AI_DIR, *, until: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """只读扫描 ``<root>/<ai_dir>/`` 下的入库运行目录，返回 ``{"included": [...], "skipped": [...]}``。
 
     每个目录按固定次序判定：没有 ``summary.json`` 的不是一场运行（跳过）→ 没有可解析的 ``config_snapshot.yaml`` 就无法认定窗口
     （跳过，汇总未打开）→ 快照不是 21 折开发窗（跳过，汇总未打开）→ 认定了才打开 ``summary.json`` 逐集成组核对
     （:func:`_load_dev_run`：任何一项对不上直接报错，而不是静默跳过）。本审计自己的输出目录不参与扫描。``included`` 里每场运行的
-    ``series`` 是内存里的数组，不直接进 JSON。"""
+    ``series`` 是内存里的数组，不直接进 JSON。``until``（阶段标签）给出时，晚于它的阶段入库的运行记进 ``skipped``（写明原因）而不进试验池——
+    各阶段的横向对比报告据此只按「本阶段及更早」的试验池计算第七项，之后入库的运行不会改变已入库报告的复现。"""
     folder = Path(root) / ai_dir
     if not folder.is_dir():
         raise FileNotFoundError(f"缺少入库汇总目录 {folder}")
+    dropped = later_phases(until) if until is not None else set()
     included: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for run_dir in sorted(folder.iterdir(), key=lambda path: path.name):
@@ -298,6 +308,9 @@ def scan_dev_runs(root: Path, ai_dir: str = AI_DIR) -> dict[str, list[dict[str, 
             continue
         if not _is_dev_window(facts):
             skipped.append({"run_id": run_id, "reason": f"非 21 折开发窗（快照：{_describe(facts)}）；summary.json 未打开", "snapshot": facts})
+            continue
+        if phase_of(run_id) in dropped:
+            skipped.append({"run_id": run_id, "reason": f"晚于 {until} 的阶段入库的运行；试验池只计到 {until}，summary.json 未打开"})
             continue
         included.append(_load_dev_run(run_id, summary_path))
     return {"included": included, "skipped": skipped}

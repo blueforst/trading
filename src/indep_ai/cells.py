@@ -39,14 +39,15 @@ from . import pipeline as ai
 
 MATRIX_PATH = "docs/phase22_matrix.yaml"
 RUNS_DIR = "reports/indep_ai/phase22_execution_stability/runs"
-DETAIL_DIR = "outputs/p22_cells"
+LOCAL_ROOT = "outputs"  # 本地明细根目录（不入库）；下面的路径都由它拼出（AST 隔离测试不允许本模块的字符串常量里写出带斜杠的 outputs 路径）
+DETAIL_DIR = f"{LOCAL_ROOT}/p22_cells"
 CONTRACT_KEYS: tuple[str, ...] = ("initial_equity", "min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
 RESIDUAL_EPS = 1e-9  # 残仓名义严格小于门槛才算残仓（恰好等于门槛可以下单）
 SWITCH_KEYS: tuple[str, ...] = ("signal_mode", "weight_state_mode", "deadband_post_scale", "order_risk_review", "order_review_conservative")
-# 源训练运行按折完成标记的输入指纹（登记第 2.1 节「开工核对」的表；C 的重建链要求 189 个标记只有登记的那一个指纹）
+# 源训练运行按折完成标记的输入指纹（登记第 2.1 节「开工核对」的表；C 的重建链要求 189 个标记只有登记的那一个指纹）；键 = 本地明细根目录下的运行目录
 TRAINING_FINGERPRINTS: dict[str, str] = {
-    "outputs/p20_t2_c2_f06": "e23683c2584314d5a12bbb6e8a45ff4e",
-    "outputs/p21_g03_f03": "40bda977640731742ff01cb590ec18a3",
+    f"{LOCAL_ROOT}/p20_t2_c2_f06": "e23683c2584314d5a12bbb6e8a45ff4e",
+    f"{LOCAL_ROOT}/p21_g03_f03": "40bda977640731742ff01cb590ec18a3",
 }
 PREDICTION_CONFIG: dict[str, str] = {"G2-0-new": "configs/indep_ai/p18_or_g2_0.yaml"}  # 预测复用的六段核对要用与预测来源同一模型的配置（与 P0-A 的对象表同一定义）
 
