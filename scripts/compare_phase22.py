@@ -94,14 +94,16 @@ def record_tests(root: Path, path: Path, pytest_args: list[str], *, run=subproce
     """在当前检出上实际跑一遍 pytest 与 Ruff，把结果连同提交哈希写成测试记录（JSON）。只登记事实，不做判定。"""
     head, dirty = git_head(root), git_dirty(root)
     command = [sys.executable, "-m", "pytest", *pytest_args]
-    tested = run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # stdin 给一个有效的空句柄：入口从没有控制台的 pythonw 启动（长任务防控制台关闭事件）时子进程继承不到有效的标准输入，
+    # xdist 控制器给 worker 复制句柄会以 INTERNALERROR OSError [WinError 6] 崩掉（2026-12-23 实测一次）
+    tested = run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     output = (tested.stdout or "") + (tested.stderr or "")
     try:
         counts, summary_error = parse_pytest_summary(output), ""
     except ValueError as error:
         counts, summary_error = dict.fromkeys(COUNT_NAMES, 0), str(error)
     try:
-        linted = run(["uvx", "ruff", "check", "--output-format", "concise", "."], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        linted = run(["uvx", "ruff", "check", "--output-format", "concise", "."], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         findings = ruff_findings((linted.stdout or "") + (linted.stderr or ""))
         ruff_block = {"status": "error" if linted.returncode not in (0, 1) else ruff_verdict(findings), "exit_code": linted.returncode, "findings": [f"{p}: {c}" for p, c in findings]}
     except (OSError, ValueError) as error:  # uvx 不在 PATH 上等：Ruff 没有跑，不能当作通过
