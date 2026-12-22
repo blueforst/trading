@@ -431,6 +431,7 @@ BUDGET_COUNT_KEYS: tuple[str, ...] = (
 )
 BUDGET_IDENTITY_REL_TOL = 1e-12  # 「各子策略数量之和 = 真实持仓」的相对容差（尺度 = 该合约累计成交数量）
 BUDGET_SHARE_TOL = 1e-9  # 回分比例的浮点保护：恰好落在 [0, 1] 边界上的比例不被判成越界
+ALLOCATION_TAIL = 1e-9  # 子仓合计与账户实仓的差额不超过 max(1, |实仓|) × 这个数时只是连续数量的浮点尾数，不收口
 
 
 class _Sub:
@@ -475,12 +476,16 @@ def allocate_sub_positions(before: Sequence[float], intended: Sequence[float], e
 
 
 def _close_allocation(after: list[float], executed: float) -> list[float]:
-    """阶段二十二-FIX P1-2：把分摊结果收口到账户实仓——各子仓之和**严格等于** ``executed``。
+    """阶段二十二-FIX P1-2：把分摊结果收口到账户实仓——只减仓离零取整多减了数量时，多减的部分按各子仓剩余数量等比例缩放分摊
+    （不翻转任何子仓的符号），收口之后各子仓之和**严格等于** ``executed``（浮点尾差落在最大的那个子仓上）。
 
-    意图的减仓全部成交之后账户实仓仍比意图的合计更靠近零（步长离零取整多减了）时，多减的部分按各子仓剩余数量等比例缩放
-    分摊（不翻转任何子仓的符号）；最后把浮点尾差落在最大的那个子仓上（严格相等，不是容差内相等）。"""
+    子仓合计与账户实仓只差浮点尾数（连续数量下 :func:`allocate_sub_positions` 的回分比例带来的尾差）时原样返回、不动分摊：
+    2026-12-23 实测一笔 B 路径的回放里 71,944 次分摊的差额最大只有 2.8e-14，若按「严格相等」逐次缩放，第 16 位有效数字的扰动会
+    经子仓的当前仓位传进之后的指令数量（首个分歧是一笔 ``exit`` 的末位），整条成交路径随之改变。"""
     left = math.fsum(after)
-    if left != executed and left != 0.0 and executed * left >= 0.0:
+    if abs(executed - left) <= ALLOCATION_TAIL * max(1.0, abs(executed)):
+        return after
+    if left != 0.0 and executed * left >= 0.0:
         after = [value * (executed / left) for value in after]
     residual = executed - math.fsum(after)
     if residual != 0.0 and any(value != 0.0 for value in after):

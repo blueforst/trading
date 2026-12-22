@@ -147,6 +147,17 @@ def test_sub_positions_sum_exactly_to_the_executed_account_position(before, inte
     assert math.fsum(after) == executed  # 严格相等（不是容差内相等）
 
 
+def test_a_float_tail_in_a_continuous_allocation_is_left_exactly_as_it_was() -> None:
+    """收口只针对取整多减的实打实差额：连续数量下回分带来的浮点尾数不能触发缩放。2026-12-23 的只读重量里，按「严格相等」逐次缩放
+    让 B 路径 21 个已落盘格的数字都变了（71,944 次分摊的差额最大只有 2.8e-14，首个分歧是一笔 ``exit`` 的第 16 位有效数字）。"""
+    before, intended, executed = [0.3, -0.1], [0.30000000000000004, -0.1], 0.2
+    legacy = [0.30000000000000004, -0.1]  # 修复前 allocate_sub_positions 的返回值（慢路径不做任何收口）：合计与实仓差 -2.8e-17
+    assert math.fsum(legacy) != executed and abs(math.fsum(legacy) - executed) < 1e-15
+    assert ex.allocate_sub_positions(before, intended, executed) == legacy  # 逐位相同，不缩放
+    assert ex._close_allocation([0.30000000000000004, -0.1], 0.2) == legacy
+    assert ex._close_allocation([0.5, 0.5], 1.0) == [0.5, 0.5]
+
+
 def test_allocation_never_flips_a_sub_position_sign():
     after = ex.allocate_sub_positions([2.0, -1.0], [1.0, -0.5], 0.5)
     assert math.fsum(after) == 0.5 and after[0] >= 0.0 and after[1] <= 0.0
