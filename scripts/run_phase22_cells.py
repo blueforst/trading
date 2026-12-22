@@ -56,11 +56,34 @@ def landed(root: Path, cell: ce.Cell) -> bool:
     return (root / ce.RUNS_DIR / cell.id / "summary.json").exists()
 
 
+def land_or_recover(root: Path, matrix: dict, cell: ce.Cell, worlds, *, log) -> tuple[str, str]:
+    """一格的处置（阶段二十二-FIX P1-3 的状态机，docs/PHASE22FIX_TASK_SPEC.md）：返回 ``(动作, 原因)``。
+
+    * ``completed``：跳过；``recoverable``（汇总在、报告或快照缺）：从已落盘的汇总恢复渲染，**不重跑实验**；
+    * 三件套与完成标记对不上：不覆盖，交研发团队裁定；
+    * ``incomplete`` / ``missing`` 且预测来源已入库：跑一遍并落盘（落盘时三件套齐全才写完成标记）。
+    """
+    state = ce.cell_state(root / ce.RUNS_DIR / cell.id)
+    if state["state"] == ce.STATE_COMPLETED:
+        return "skipped", "已落盘（完成）"
+    if state["state"] == ce.STATE_RECOVERABLE:
+        ce.recover_cell(root, matrix, root / ce.RUNS_DIR / cell.id)
+        return "recovered", ("缺 " + "、".join(state["missing"])) if state["missing"] else str(state["marker"])
+    if (root / ce.RUNS_DIR / cell.id / "summary.json").exists():
+        return "skipped", f"{state['state']}（{state.get('marker')}）：不覆盖，须研发团队确认后先移走旧结果"
+    if worlds is None or not worlds.ready(cell.obj):
+        return "skipped", "预测来源尚未入库"
+    ce.land_cell(root, matrix, cell, worlds, log=log)
+    return "ran", "落盘"
+
+
 def show(root: Path, cells: list[ce.Cell]) -> None:
     for cell in cells:
         kind = "受限" if cell.constrained else ("核对" if cell.identity else "连续")
-        print(f"{cell.id:34s} 路径 {cell.path}  {cell.obj:12s} {kind}  {'已落盘' if landed(root, cell) else '未跑'}")
-    print(f"共 {len(cells)} 格，已落盘 {sum(landed(root, cell) for cell in cells)} 格")
+        state = ce.cell_state(root / ce.RUNS_DIR / cell.id)
+        label = '已落盘' if state['state'] == ce.STATE_COMPLETED else state['state'] + (f"（缺 {'、'.join(state['missing'])}）" if state['missing'] else '')
+        print(f"{cell.id:34s} 路径 {cell.path}  {cell.obj:12s} {kind}  {label}")
+    print(f"共 {len(cells)} 格，已完成 {sum(ce.cell_state(root / ce.RUNS_DIR / cell.id)['state'] == ce.STATE_COMPLETED for cell in cells)} 格")
 
 
 def _fabricate_nine(fake: Path, world: ai.World, code: str, matrix: dict) -> None:
@@ -95,12 +118,14 @@ def _fabricate_nine(fake: Path, world: ai.World, code: str, matrix: dict) -> Non
         }).write_parquet(folder / f"predictions_g{g + 1}.parquet")
 
 
-def smoke(root: Path, matrix: dict, args: argparse.Namespace) -> int:
+def smoke(root: Path, matrix: dict, args: argparse.Namespace, out_root: Path | None = None) -> int:
     """合成面板 + 伪造三条对象的「已入库」组级预测，把挑出的格各跑一遍，全部写进 ``SMOKE_DIR``（不写真实的 reports/）。
-    A 路径只跑受限格与核对格；B / C / D 另跑连续数量格（C 先伪造九份单种子的按折完成标记）。"""
+
+    A 路径只跑受限格与核对格；B / C / D 另跑连续数量格（C 先伪造九份单种子的按折完成标记）。``out_root`` 缺省是仓库下的
+    ``SMOKE_DIR``；测试并行时每个用例传自己的临时目录（阶段二十二-FIX P2：固定路径在并行 worker 之间互相删目录）。"""
     smoke_params = ai.smoke_params(ce.object_params(root, matrix, SMOKE_CODES[0]))
     world = ai.build_world(smoke_params, smoke=True)
-    fake = root / SMOKE_DIR
+    fake = out_root if out_root is not None else root / SMOKE_DIR
     if fake.exists():
         shutil.rmtree(fake)
     worlds = ce.Worlds(root, matrix, smoke=True, out_root=fake)
@@ -120,7 +145,7 @@ def smoke(root: Path, matrix: dict, args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, smoke_root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十二：P0-B / P0-C 的全部格（零训练，每格只重放一次）")
     parser.add_argument("--list", action="store_true", help="只列出格与落盘状态")
     parser.add_argument("--cells", default="", help="逗号分隔的格 ID")
@@ -138,21 +163,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     cells = select(matrix, args)
     if args.smoke_test:
-        return smoke(root, matrix, args)
+        return smoke(root, matrix, args, smoke_root)
     worlds = ce.Worlds(root, matrix)
-    started, ran, skipped = time.perf_counter(), [], []
+    started, ran, recovered, skipped = time.perf_counter(), [], [], []
     for cell in cells:
-        if landed(root, cell):
-            skipped.append((cell.id, "已落盘"))
-        elif not worlds.ready(cell.obj):
-            skipped.append((cell.id, "预测来源尚未入库"))
-        else:
-            ce.land_cell(root, matrix, cell, worlds, log=lambda line: print(line, flush=True) if args.verbose else None)
+        action, reason = land_or_recover(
+            root, matrix, cell, worlds, log=lambda line: print(line, flush=True) if args.verbose else None
+        )
+        if action == "ran":
             ran.append(cell.id)
-            print(f"[{cell.id}] 落盘", flush=True)
+        elif action == "recovered":
+            recovered.append(cell.id)
+        else:
+            skipped.append((cell.id, reason))
+        print(f"[{cell.id}] " + {"ran": "落盘", "recovered": "恢复渲染（不重跑实验）"}.get(action, "跳过：" + reason), flush=True)
     for name, reason in skipped:
         print(f"[{name}] 跳过：{reason}")
-    print(f"跑 {len(ran)} 格、跳过 {len(skipped)} 格，用时 {time.perf_counter() - started:.0f} 秒")
+    print(f"跑 {len(ran)} 格、恢复渲染 {len(recovered)} 格、跳过 {len(skipped)} 格，用时 {time.perf_counter() - started:.0f} 秒")
     return 0
 
 

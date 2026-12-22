@@ -22,6 +22,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -41,6 +42,9 @@ MATRIX_PATH = "docs/phase22_matrix.yaml"
 RUNS_DIR = "reports/indep_ai/phase22_execution_stability/runs"
 LOCAL_ROOT = "outputs"  # 本地明细根目录（不入库）；下面的路径都由它拼出（AST 隔离测试不允许本模块的字符串常量里写出带斜杠的 outputs 路径）
 DETAIL_DIR = f"{LOCAL_ROOT}/p22_cells"
+CELL_ARTIFACTS: tuple[str, ...] = ("summary.json", "summary.md", "config_snapshot.yaml")  # 一格落盘的三件套
+COMPLETE_MARK = "_complete.json"  # 完成标记：三件套全部写完并逐项校验通过之后最后原子写入（记三件套的 SHA-256 与大小）
+STATE_MISSING, STATE_INCOMPLETE, STATE_RECOVERABLE, STATE_COMPLETED = "missing", "incomplete", "recoverable", "completed"
 CONTRACT_KEYS: tuple[str, ...] = ("initial_equity", "min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
 RESIDUAL_EPS = 1e-9  # 残仓名义严格小于门槛才算残仓（恰好等于门槛可以下单）
 SWITCH_KEYS: tuple[str, ...] = ("signal_mode", "weight_state_mode", "deadband_post_scale", "order_risk_review", "order_review_conservative")
@@ -310,9 +314,27 @@ def position_rows(dense: bt.DensePanel, fills: pl.DataFrame, start_hour: int, en
     return out
 
 
+def exposure_watch_stats(watch: pl.DataFrame | None) -> dict[str, Any]:
+    """阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（:meth:`ex.DiscreteExecution.fill_hour` 的逐小时观测，全部只描述）。
+
+    成交之后复核只看本小时的新开成交：只减仓的单被最小名义拒掉、旧仓本来就在限外、缺线冻结这些情形下敞口实实在在超了限，
+    ``n_post_fill_infeasible`` 却仍是 0——这里如实数出来：超限小时数（净 / 总）、最长连续小时数、最大越限幅度（USDT）与原因分布。"""
+    if watch is None or watch.height == 0:
+        return {"hours": 0, "hours_net": 0, "hours_gross": 0, "longest_hours": 0, "max_excess": 0.0, "max_abs_net": 0.0, "max_gross": 0.0, "by_reason": {}}
+    reasons: dict[str, int] = {}
+    for row in watch["reasons"]:  # 明细表里的原因是以分号并起的字符串（ex.watch_frame）
+        for reason in str(row).split(";"):
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return {
+        "hours": int(watch.height), "hours_net": int(watch["over_net"].sum()), "hours_gross": int(watch["over_gross"].sum()),
+        "longest_hours": int(watch["hours"].max()), "max_excess": float(max(watch["excess_net"].max(), watch["excess_gross"].max())),
+        "max_abs_net": float(watch["net"].abs().max()), "max_gross": float(watch["gross"].max()), "by_reason": dict(sorted(reasons.items())),
+    }
+
+
 def execution_stats(
     dense: bt.DensePanel, ledger: pl.DataFrame, fills: pl.DataFrame, events: pl.DataFrame, counts: Mapping[str, float], *,
-    min_notional: float, margin_simulated: bool, start_hour: int, end_hour: int,
+    min_notional: float, margin_simulated: bool, start_hour: int, end_hour: int, watch: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """一条账本的受限成交统计（登记 3.3 节「连续 vs 受限配对」要报的量；全部只描述）。"""
     stale = int((fills["kind"] == bt.STALE_CLOSE).sum()) if fills.height else 0  # 缺线强平不是订单：不计入请求口径
@@ -354,6 +376,7 @@ def execution_stats(
         "margin_rejected": int(counts["n_rejected_margin"]) if margin_simulated else None,
         "residual": {"hours": int(small.sum()), "episodes": episodes, "max_run_hours": int(max(runs, default=0)), "max_notional": biggest},
         "effective": {"gross_mean": float(np.mean(gross / equity)), "gross_p10_p50_p90": _percentiles(gross / equity), "abs_net_mean": float(np.mean(np.abs(net) / equity))},
+        "exposure_watch": exposure_watch_stats(watch),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（本轮之前落盘的格没有这个键）
     }
 
 
@@ -405,9 +428,12 @@ def run_cell(
         details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
         if "execution_events" in replayed:
             details[f"execution_events_{group}"] = replayed["execution_events"]
+            if replayed.get("execution_watch") is not None and replayed["execution_watch"].height:  # 阶段二十二-FIX P1-1：有超限小时才另存逐小时观测
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
             summary["execution"][group] = execution_stats(
                 world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][base_tag]["execution"],
                 min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=replayed.get("execution_watch"),
             )
         log(f"  {group}: 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}，成交 {replayed['fills'].height} 笔")
     if nine:  # C：两级平均的差与留一组的三个八种子集成（基准档各重放一次，只作敏感性，不代替正式三组验收）
@@ -577,15 +603,114 @@ def cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[str, A
     cfg = yaml.safe_load((root / str(matrix["objects"][summary["object"]]["rules"])).read_text(encoding="utf-8"))
     resolved = yaml.safe_load(ai.snapshot(cfg, object_params(root, matrix, str(summary["object"]))))
     resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}  # 这一格实际使用的全部交易规则（含统一 P0 开关与执行档）
-    cell = {key: summary[key] for key in ("cell", "path", "object", "capital", "min_notional", "min_notional_strict", "path_switch")}
+    cell = {key: summary[key] for key in ("cell", "path", "object", "capital", "min_notional", "min_notional_strict")}
+    if "path_switch" in summary:  # A 路径先落盘的 23 个格登记时还没有这个键：按入库汇总的原样有无渲染，恢复渲染才与入库原件逐字节相同
+        cell["path_switch"] = summary["path_switch"]
     return yaml.safe_dump({"cell": cell, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
 
 
+def _digests(runs: Path) -> dict[str, dict[str, Any]]:
+    return {
+        name: {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
+        for name in CELL_ARTIFACTS if (runs / name).exists() for blob in ((runs / name).read_bytes(),)
+    }
+
+
+def _artifact_problems(runs: Path) -> list[str]:
+    """三件套里缺失或不成器的那些（阶段二十二-FIX P1-3）：汇总要能解析成带格代号的一格汇总、报告非空、配置快照能解析成映射。
+    返回 ``名称`` 或 ``名称：原因``（空列表 = 三件套齐全成器）。"""
+    out: list[str] = []
+    for name in CELL_ARTIFACTS:
+        path = runs / name
+        if not path.exists():
+            out.append(name)
+            continue
+        try:
+            if name == "summary.json":
+                summary = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(summary, dict) or not str(summary.get("cell") or ""):
+                    raise ValueError("不是一格汇总")
+            elif name == "summary.md":
+                if not path.read_text(encoding="utf-8").strip():
+                    raise ValueError("报告是空的")
+            elif not isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict):
+                raise ValueError("不是配置快照")
+        except (OSError, ValueError) as error:
+            out.append(f"{name}：{error}")
+    return out
+
+
+def _seal_cell(runs: Path) -> Path:
+    """三件套逐项校验之后原子写入完成标记（阶段二十二-FIX P1-3）：标记落盘才算 ``completed``。"""
+    problems = _artifact_problems(runs)
+    if problems:
+        raise ValueError(f"{runs.as_posix()} 的入库产物不成器，不写完成标记：" + "；".join(problems))
+    mark = runs / COMPLETE_MARK
+    tmp = mark.with_name(mark.name + ".writing")
+    tmp.write_text(
+        json.dumps({"artifacts": _digests(runs), "sealed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n",
+    )
+    os.replace(tmp, mark)
+    return runs
+
+
+def cell_state(runs: Path) -> dict[str, Any]:
+    """一格的落盘状态（阶段二十二-FIX P1-3 的状态机）。
+
+    * ``completed``：完成标记在、三件套的 SHA-256 与大小都与标记一致；本轮之前落盘的格没有标记，三件套齐全成器同样算已完成
+      （``marker`` 记 ``legacy``，不补写、不动入库产物）。
+    * ``recoverable``：``summary.json`` 在且成器，报告或配置快照缺 / 不成器（或完成标记读不出）——正式实验的结果已经落盘，
+      只差渲染，:func:`recover_cell` 不重跑实验就能补齐。
+    * ``incomplete``：没有成器的汇总（只有明细 / 半截），或者三件套与完成标记对不上（落盘之后被改过：不覆盖，交研发团队裁定）。
+    * ``missing``：目录都不在。
+    """
+    if not runs.exists():
+        return {"state": STATE_MISSING, "missing": list(CELL_ARTIFACTS), "marker": None}
+    problems = _artifact_problems(runs)
+    if problems:
+        if (runs / "summary.json").exists() and not any(problem.startswith("summary.json") for problem in problems):
+            return {"state": STATE_RECOVERABLE, "missing": problems, "marker": None}
+        return {"state": STATE_INCOMPLETE, "missing": problems, "marker": None}
+    mark = runs / COMPLETE_MARK
+    if not mark.exists():
+        return {"state": STATE_COMPLETED, "missing": [], "marker": "legacy"}
+    try:
+        recorded = json.loads(mark.read_text(encoding="utf-8"))["artifacts"]
+    except (OSError, ValueError, KeyError) as error:
+        return {"state": STATE_RECOVERABLE, "missing": [], "marker": f"完成标记读不出（{error}）"}
+    if recorded != _digests(runs):
+        return {"state": STATE_INCOMPLETE, "missing": [], "marker": "三件套与完成标记对不上（落盘之后被改过）"}
+    return {"state": STATE_COMPLETED, "missing": [], "marker": "sealed"}
+
+
+def recover_cell(root: Path, matrix: Mapping[str, Any], runs: Path) -> Path:
+    """从已经落盘的 ``summary.json`` 恢复渲染缺 / 不成器的报告与配置快照，再补完成标记——不重跑正式实验（阶段二十二-FIX P1-3）。
+
+    只有 ``recoverable`` 的格可以恢复：Markdown 渲染抛错之后目录里只剩汇总的格，重跑又拒绝覆盖，此前只能人工处理。"""
+    state = cell_state(runs)
+    if state["state"] != STATE_RECOVERABLE:
+        raise ValueError(f"{runs} 的状态是 {state['state']}（{state.get('marker')}），不是 {STATE_RECOVERABLE}：不能恢复")
+    summary = json.loads((runs / "summary.json").read_text(encoding="utf-8"))
+    if any(problem.startswith("summary.md") for problem in state["missing"]):
+        (runs / "summary.md").write_text(cell_markdown(summary), encoding="utf-8", newline="\n")
+    if any(problem.startswith("config_snapshot.yaml") for problem in state["missing"]):
+        (runs / "config_snapshot.yaml").write_text(cell_snapshot(root, matrix, summary), encoding="utf-8", newline="\n")
+    return _seal_cell(runs)
+
+
 def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """入库汇总三件套写 ``reports/.../runs/<格>/``（已经落盘的格拒绝覆盖）；逐单明细写 ``outputs/p22_cells/<格>/``。"""
+    """入库汇总三件套写 ``reports/.../runs/<格>/``（已经落盘的格拒绝覆盖）；逐单明细写 ``outputs/p22_cells/<格>/``。
+
+    三件套全部写完并逐项校验通过之后才原子写入完成标记（:func:`_seal_cell`）：渲染中途抛错时目录里只有汇总，状态是
+    ``recoverable``，:func:`recover_cell` 不重跑实验就能补齐。"""
     runs = root / RUNS_DIR / str(summary["cell"])
-    if (runs / "summary.json").exists():
-        raise FileExistsError(f"{runs} 已经落盘：每格只跑一次，确需重做须研发团队确认后先移走旧结果")
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or (runs / "summary.json").exists():
+        raise FileExistsError(
+            f"{runs} 已经落盘（{state['state']}）：每格只跑一次；{STATE_RECOVERABLE} 的格用 recover_cell 只补渲染，"
+            "确需重做须研发团队确认后先移走旧结果"
+        )
     detail = root / DETAIL_DIR / str(summary["cell"])
     detail.mkdir(parents=True, exist_ok=True)
     for name, frame in details.items():
@@ -594,7 +719,7 @@ def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.
     (runs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n", encoding="utf-8", newline="\n")
     (runs / "summary.md").write_text(cell_markdown(summary), encoding="utf-8", newline="\n")
     (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
-    return runs
+    return _seal_cell(runs)
 
 
 def land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell, worlds: Worlds, *, log: Callable[[str], None] = print) -> Path:

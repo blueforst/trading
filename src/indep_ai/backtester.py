@@ -1705,6 +1705,7 @@ def run_backtest(
                 symbol_of=lambda j: dense.symbols[j], open_of=lambda j, hour=hour: float(dense.open[j, hour]),
                 mark_of=lambda j, hour=hour: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price,
                 validation_price=lambda j, hour=hour: validation_close(j, hour), book=book, flows=flows,
+                frozen=len(pending) - len(ready),  # 这一小时因缺线顺延的指令腿数（事后敞口观测的原因登记）
             )
             counts["n_fills"] += len(fill_rows) - filled
         if exposure is not None and decided is not None:  # 阶段十八 P0：真实成交后组合——同一小时开盘成交之后，按开盘价（缺线的沿用最后有效价）、同一决策权益
@@ -1859,6 +1860,7 @@ def run_backtest(
         "min_notional": rules.min_notional, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate,
         "reduce_exempt": rules.reduce_exempt, "min_notional_strict": rules.min_notional_strict,
         "events": pl.DataFrame(discrete.events, schema=EXECUTION_EVENT_SCHEMA, orient="row"), "counts": {key: float(value) for key, value in discrete.counts.items()},
+        "watch": ex.watch_frame(discrete.watch),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时
     }
     return BacktestResult(
         start=start, end=end, cost=cost, rules=rules, ledger=ledger, fills=fills,
@@ -2159,7 +2161,7 @@ def evaluate(
             "quantile": result.weak_filter["quantile"], "lookback_days": result.weak_filter["lookback_days"], **result.weak_filter["counts"],
         }
     if result.execution is not None:  # 阶段二十二 P0-B：离散数量成交的计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
-        out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts")} | result.execution["counts"]
+        out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts", "watch")} | result.execution["counts"]
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -2200,6 +2202,7 @@ def replay(
                 out["weak_entry_filter_events"] = result.weak_filter["events"]
             if result.execution is not None:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（拒单 / 舍入 / 部分成交 / 成交之后复核；开关关闭时没有这个键）
                 out["execution_events"] = result.execution["events"]
+                out["execution_watch"] = result.execution["watch"]  # 阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（只观测，只在有超限小时时有行）
     base = levels[base_tag]
     for hour in phases:
         result = run_backtest(

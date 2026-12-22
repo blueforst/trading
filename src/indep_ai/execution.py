@@ -67,9 +67,23 @@ EXECUTION_COUNT_KEYS: tuple[str, ...] = (
     "n_exec_orders", "n_exec_legs", "n_rejected_min_notional", "n_rejected_min_notional_reduce", "n_rejected_margin", "n_rounded_to_zero",
     "n_partial", "n_post_fill_reduce", "n_post_fill_blocked", "n_post_fill_stuck", "n_post_fill_infeasible", "n_drift_differs",
     "rejected_notional", "rounded_notional_lost", "post_fill_cut_notional",
+    # 阶段二十二-FIX P1-1：全账户事后敞口观测（每个撮合小时结算之后；只记账）
+    "n_exposure_watch", "n_exposure_watch_net", "n_exposure_watch_gross", "longest_exposure_watch_hours", "exposure_watch_max_excess",
 )
+EXECUTION_WATCH_SCHEMA: dict[str, pl.DataType] = {  # 事后敞口观测的逐小时明细（只在超限的小时有行）
+    "i": pl.Int64, "timestamp": pl.Datetime("ms", "UTC"), "net": pl.Float64, "gross": pl.Float64,  # 实际净 / 总敞口（同一决策权益，权重）
+    "net_cap": pl.Float64, "gross_cap": pl.Float64, "over_net": pl.Boolean, "over_gross": pl.Boolean,
+    "excess_net": pl.Float64, "excess_gross": pl.Float64,  # 越限幅度（账户计价单位；不超限的那一项为 0）
+    "hours": pl.Int64,  # 连续超限的第几个小时（回到限内即重新计数）
+    "reduce_rejected": pl.Int64, "frozen": pl.Int64, "opened": pl.Int64, "reasons": pl.String,
+}
 NOTIONAL_EPS = 1e-12  # 目标与现状无差的指令不产生成交（与连续路径同一阈值）
 STEP_EPS = 1e-9  # 步长取整的浮点保护：恰好落在步长整数倍上的数量不被舍掉一步
+
+
+def watch_frame(watch: list[dict[str, Any]]) -> pl.DataFrame:
+    """:attr:`DiscreteExecution.watch` 的逐小时观测行 → 明细表：原因列表并成一个以分号分隔的字符串（另存 CSV 时一行一格）。"""
+    return pl.DataFrame([{**row, "reasons": ";".join(row["reasons"])} for row in watch], schema=EXECUTION_WATCH_SCHEMA, orient="row")
 
 
 @dataclass(frozen=True)
@@ -131,6 +145,9 @@ class DiscreteExecution:
         self.rules = rules
         self.counts: dict[str, float] = dict.fromkeys(EXECUTION_COUNT_KEYS, 0.0)
         self.events: list[tuple] = []
+        self.watch: list[dict[str, Any]] = []  # 阶段二十二-FIX P1-1：结算之后仍超限的那些小时的观测行（全部成交与拒单之后）
+        self._over_hours = 0  # 连续超限的小时数
+        self._hour = {"reduce_rejected": 0, "frozen": 0, "infeasible": 0}  # 本小时的上下文：被拒的只减仓腿 / 缺线顺延的指令 / 复核压不回去
         self.notes: list[tuple[float, str | None]] = []  # 与成交明细逐行对齐：(请求的数量变动, 执行标记)；回测器直接入账的成交记 (NaN, None)
 
     def over(self, net: float, gross: float) -> bool:
@@ -154,17 +171,21 @@ class DiscreteExecution:
     def _reject(self, i: int, now: Any, leg: Mapping[str, Any], part: str, reason: str, qty: float, *, drift: bool = False) -> None:
         self._event(i, now, leg, part, ACTION_REJECTED, reason, qty, 0.0, drift=drift)
         self.counts[f"n_rejected_{reason}"] += 1
+        if reason == REASON_MIN_NOTIONAL_REDUCE:
+            self._hour["reduce_rejected"] += 1
         self.counts["rejected_notional"] += notional_of(qty, leg["price"])
 
     def fill_hour(
         self, i: int, now: Any, orders: Sequence[tuple[int, Any]], positions: Mapping[int, Any], equity_dec: float, fee_rate: float, *,
         symbol_of: Callable[[int], str], open_of: Callable[[int], float], mark_of: Callable[[int], float], validation_price: Callable[[int], float],
-        book: Callable[..., None], flows: list[float],
+        book: Callable[..., None], flows: list[float], frozen: int = 0,
     ) -> int:
         """这一小时可成交的指令（``orders`` = ``[(合约, _Order)]``，缺线的已剔除；同一合约只保留最后一版指令，与回测器的挂单字典同一
         语义）：先只减仓、再新增风险，最后成交之后复核。成交经 ``book(pos, 合约, 动作, 价格, 成交后数量, 费率, 计价口径, 权重, flows)``
         回调入账；``mark_of`` 给出持仓在开盘价 / 缺线时最后有效价上的标记价。返回这一小时入账的成交笔数。"""
         rules = self.rules
+        self._hour = {"reduce_rejected": 0, "frozen": int(frozen), "infeasible": 0}  # frozen = 这一小时因缺线顺延的指令腿数
+        before = self.exposure(positions, equity_dec, mark_of) if equity_dec > 0.0 else None
         reduce_legs, new_legs = [], []
         for j, order in sorted({j: order for j, order in orders}.items()):
             price, current = open_of(j), positions[j].qty
@@ -205,7 +226,51 @@ class DiscreteExecution:
             if admitted:
                 fills += self._fill_new(i, now, leg, positions, book, fee_rate, flows)
                 opened.append(leg)
-        return fills + self._review_after_fills(i, now, opened, positions, equity_dec, mark_of, book, fee_rate, flows)
+        fills += self._review_after_fills(i, now, opened, positions, equity_dec, mark_of, book, fee_rate, flows)
+        self._observe_exposure(i, now, positions, equity_dec, mark_of, len(opened), before_over=before is not None and self.over(*before))
+        return fills
+
+    def _observe_exposure(
+        self, i: int, now: Any, positions: Mapping[int, Any], equity: float, mark_of: Callable[[int], float], opened: int, *, before_over: bool,
+    ) -> None:
+        """阶段二十二-FIX P1-1：全部成交与拒单结算之后的**全账户**事后敞口观测（只记账，不改任何成交、不补成交）。
+
+        成交之后复核（:meth:`_review_after_fills`）只看这一小时新开的成交：没有新开成交时它直接返回，于是「只减仓的单被拒、
+        旧仓本来就在限外、缺线冻结」这些情形下敞口实实在在超了限，``n_post_fill_infeasible`` 却还是 0。这里每一小时独立地量一次
+        实际净敞口与总敞口，超限时记一行：越限幅度、连续第几个小时、以及本小时能解释它的原因。回到限内即重新计数。"""
+        rules = self.rules
+        if equity <= 0.0:
+            return
+        net, gross = self.exposure(positions, equity, mark_of)
+        over_net = rules.net_cap is not None and abs(net) > rules.net_cap + rules.tol
+        over_gross = gross > rules.gross_cap + rules.tol
+        if not (over_net or over_gross):
+            self._over_hours = 0
+            return
+        self._over_hours += 1
+        reasons = []
+        if before_over:
+            reasons.append("old_position_over")  # 结算之前账户就已经超限（旧仓超限，不是这一小时的成交造成的）
+        if self._hour["reduce_rejected"]:
+            reasons.append("reduce_rejected")  # 本小时有只减仓的一腿被拒（不豁免的严格最小名义）
+        if self._hour["frozen"]:
+            reasons.append("frozen_missing_line")  # 本小时有指令因缺线顺延，仓位冻结
+        if self._hour["infeasible"]:
+            reasons.append("cut_infeasible")  # 新开成交之后等比减仓也压不回去
+        if opened == 0:
+            reasons.append("no_new_fill")  # 本小时没有任何新开成交
+        excess_net = (abs(net) - float(rules.net_cap)) * equity if over_net else 0.0
+        excess_gross = (gross - rules.gross_cap) * equity if over_gross else 0.0
+        self.watch.append({
+            "i": i, "timestamp": now, "net": net, "gross": gross, "net_cap": rules.net_cap, "gross_cap": rules.gross_cap,
+            "over_net": over_net, "over_gross": over_gross, "excess_net": excess_net, "excess_gross": excess_gross, "hours": self._over_hours,
+            "reduce_rejected": self._hour["reduce_rejected"], "frozen": self._hour["frozen"], "opened": opened, "reasons": reasons,
+        })
+        self.counts["n_exposure_watch"] += 1
+        self.counts["n_exposure_watch_net"] += int(over_net)
+        self.counts["n_exposure_watch_gross"] += int(over_gross)
+        self.counts["longest_exposure_watch_hours"] = max(self.counts["longest_exposure_watch_hours"], self._over_hours)
+        self.counts["exposure_watch_max_excess"] = max(self.counts["exposure_watch_max_excess"], excess_net, excess_gross)
 
     def _worsens(self, leg: Mapping[str, Any], positions: Mapping[int, Any], equity: float, mark_of: Callable[[int], float]) -> bool:
         """账户在只减仓之后已经超限时，这一腿新增风险是否会加重超出的那一项（净敞口同向，或总名义超限）。"""
@@ -234,6 +299,9 @@ class DiscreteExecution:
             return False
         if rules.margin_rate is not None:
             used = math.fsum(abs(pos.qty) * pos.last_price for pos in positions.values() if pos.qty != 0.0)
+            # 阶段二十二-FIX P1-2：反手的平旧腿走到这里已经确定能成交（不豁免的严格门槛在之前裁决，被拒的整张作废、根本到不了这里；
+            # 新腿之后无论成交 / 被阻断，平旧部分都会入账），它占用的额度先释放出来再审查新腿。平旧腿被拒不释放任何额度。
+            used -= notional_of(leg.get("close_qty", 0.0), positions[leg["j"]].last_price)
             if notional_of(leg["qty"], leg["price"]) > equity_dec / rules.margin_rate - used + rules.tol:
                 self._reject(i, now, leg, LEG_NEW, REASON_MARGIN, leg["qty"])
                 return False
@@ -296,6 +364,7 @@ class DiscreteExecution:
             excess = (abs(net) - rules.net_cap) if rules.net_cap is not None and abs(net) > rules.net_cap + rules.tol else 0.0
             self._event(i, now, None, LEG_ACCOUNT, ACTION_STUCK, REASON_POST_FILL, max(excess, gross - rules.gross_cap), 0.0)
             self.counts["n_post_fill_infeasible"] += 1
+            self._hour["infeasible"] += 1
         return fills
 
     def _cut(
@@ -398,11 +467,28 @@ def allocate_sub_positions(before: Sequence[float], intended: Sequence[float], e
         share = (executed - math.fsum(before) - total_reduce) / total_open
         if -BUDGET_SHARE_TOL <= share <= 1.0 + BUDGET_SHARE_TOL:
             share = min(max(share, 0.0), 1.0)
-            return [old + cut + share * add for old, cut, add in zip(before, reducing, opening, strict=True)]
+            return _close_allocation([old + cut + share * add for old, cut, add in zip(before, reducing, opening, strict=True)], executed)
     if total_reduce != 0.0:  # 新增风险全部没成交、减仓也只成交了一部分
         share = min(max((executed - math.fsum(before)) / total_reduce, 0.0), 1.0)
-        return [old + share * cut for old, cut in zip(before, reducing, strict=True)]
+        return _close_allocation([old + share * cut for old, cut in zip(before, reducing, strict=True)], executed)
     return list(before)
+
+
+def _close_allocation(after: list[float], executed: float) -> list[float]:
+    """阶段二十二-FIX P1-2：把分摊结果收口到账户实仓——各子仓之和**严格等于** ``executed``。
+
+    意图的减仓全部成交之后账户实仓仍比意图的合计更靠近零（步长离零取整多减了）时，多减的部分按各子仓剩余数量等比例缩放
+    分摊（不翻转任何子仓的符号）；最后把浮点尾差落在最大的那个子仓上（严格相等，不是容差内相等）。"""
+    left = math.fsum(after)
+    if left != executed and left != 0.0 and executed * left >= 0.0:
+        after = [value * (executed / left) for value in after]
+    residual = executed - math.fsum(after)
+    if residual != 0.0 and any(value != 0.0 for value in after):
+        biggest = max(range(len(after)), key=lambda k: abs(after[k]))
+        after[biggest] += residual
+        if math.fsum(after) != executed:
+            after[biggest] += executed - math.fsum(after)
+    return after
 
 
 def _net_fill_kind(orders: Sequence[Any], account_reduce: bool, current: float, target: float) -> str:
@@ -853,9 +939,11 @@ def run_budget(
         touched = sorted({j for sub in subs for j in sub.pending} | set(account_orders))
         ready: list[tuple[int, Any]] = []
         allocations: list[tuple[int, list[float], list[float]]] = []  # 离散路径：成交之后回分用 (合约, 成交前子持仓, 各子策略的目标)
+        frozen_here = 0  # 这一小时因缺线顺延的指令腿数（交给离散成交引擎做事后敞口观测的原因登记）
         for j in touched:
             if not dense.valid[j, i]:
                 counts["n_deferred"] += sum(1 for sub in subs if j in sub.pending) + int(j in account_orders)
+                frozen_here += sum(1 for sub in subs if j in sub.pending) + int(j in account_orders)
                 continue
             price = float(dense.open[j, i])
             sources = [(m, subs[m].pending.pop(j)) for m in range(n) if j in subs[m].pending]
@@ -908,7 +996,7 @@ def run_budget(
                 hour, now, ready, positions, equity_dec if decided is not None else last_equity, cost.fee_one_way,
                 symbol_of=lambda j: dense.symbols[j], open_of=lambda j, hour=hour: float(dense.open[j, hour]),
                 mark_of=lambda j, hour=hour: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price,
-                validation_price=lambda j, hour=hour: validation_close(j, hour), book=book, flows=flows,
+                validation_price=lambda j, hour=hour: validation_close(j, hour), book=book, flows=flows, frozen=frozen_here,
             )
             counts["n_fills"] += len(fill_rows) - filled
             for j, before, intended in allocations:
@@ -1039,6 +1127,7 @@ def run_budget(
         "min_notional": rules.min_notional, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate,
         "reduce_exempt": rules.reduce_exempt, "min_notional_strict": rules.min_notional_strict,
         "events": pl.DataFrame(discrete.events, schema=EXECUTION_EVENT_SCHEMA, orient="row"), "counts": {key: float(value) for key, value in discrete.counts.items()},
+        "watch": watch_frame(discrete.watch),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时
     }
     budget["sub_pnl"] = [
         {

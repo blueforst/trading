@@ -27,8 +27,9 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.data_ext.batch2 import (  # noqa: E402
-    BATCH2_DIR, COMPLETE, DATASET_OF, SOURCES, SMOKE_DIR, INGESTORS, IngestSettings, SealBreach, StateStore, batch2_root, coinbase_units, defillama_unit,
-    deribit_units, dev_panel_pairs, export_manifests, load_symbol_map, make_batch2_client, manifest_dir, premium_units, run_smoke, state_path,
+    BATCH2_DIR, COMPLETE, DATASET_OF, SOURCES, SMOKE_DIR, STATUS_OK, INGESTORS, IngestSettings, SealBreach, StateStore, batch2_root, check_raw,
+    coinbase_units, defillama_unit, deribit_units, dev_panel_pairs, export_manifests, load_symbol_map, make_batch2_client, manifest_dir, premium_units,
+    run_smoke, state_path,
     summary_path, verify_premium_checksums, write_ingest_summary,
 )
 from src.data_ext.cli import Log, base_parser, describe, fail, make_config  # noqa: E402
@@ -47,6 +48,11 @@ def main(argv: list[str] | None = None) -> int:
         "--verify-checksums", action="store_true",
         help="只核对（只对 --sources premium 生效）：对已 ok 的归档逐个重新取桶里的 .CHECKSUM 与状态表里的 sha256 比对，一致的补记 checksum_verified；"
              "不下载、不重建、不改任何落盘数据；有不一致或取不到 .CHECKSUM 时退出码 1",
+    )
+    parser.add_argument(
+        "--check-raw", action="store_true",
+        help="只读核对：对状态为 ok 的每个采集单元核验原始文件还在、大小与 SHA-256 都与状态表登记的一致（不联网、不下载、不改任何落盘数据）；"
+             "有不符的退出码 1",
     )
     args = parser.parse_args(argv)
     cfg = make_config(args)
@@ -67,12 +73,28 @@ def main(argv: list[str] | None = None) -> int:
     client, state = make_batch2_client(cfg), StateStore(state_path(root))
     settings = IngestSettings(workers=cfg.workers, min_free_gb=cfg.min_free_gb, min_free_frac=cfg.min_free_frac, log=log)
     summaries: dict[str, dict] = {}
-    incomplete, verify_bad = False, False
+    incomplete, verify_bad, raw_bad = False, False, False
     for source in args.sources:
+        if source == "premium":
+            pairs = dev_panel_pairs(_ROOT / args.panel_dir)
+            units = premium_units(pairs, load_symbol_map(registry, {symbol for symbol, _ in pairs}))
+        elif source == "coinbase":
+            units = coinbase_units()
+        elif source == "deribit":
+            units = deribit_units()
+        else:
+            units = [defillama_unit()]  # 单次请求、零分页：恰好一个采集单元
+        if args.check_raw:  # 只读核对（阶段二十二-FIX P1-3）：不联网、不下载、不改任何落盘数据
+            problems = check_raw(root, units)
+            known = state.ok_keys(units[0].dataset) if units else {}
+            settled = sum(1 for record in known.values() if record.get("status") == STATUS_OK)
+            log(f"[{source}] 原始文件核对：状态为 ok 的单元 {settled} 个，原始文件丢失 / 大小或 SHA-256 与状态表不符 {len(problems)} 个")
+            for key, problem in problems[:10]:
+                log(f"[{source}] {key}：{problem}")
+            raw_bad = raw_bad or bool(problems)
+            continue
         if args.verify_checksums:  # 只核对：不下载、不重建
             if source == "premium":
-                pairs = dev_panel_pairs(_ROOT / args.panel_dir)
-                units = premium_units(pairs, load_symbol_map(registry, {symbol for symbol, _ in pairs}))
                 outcome = verify_premium_checksums(client, state, units, workers=cfg.workers, log=log)
                 verify_bad = verify_bad or outcome["n_mismatched"] > 0 or outcome["n_unavailable"] > 0
                 for key in outcome["mismatches"]:
@@ -87,15 +109,6 @@ def main(argv: list[str] | None = None) -> int:
                     export_manifests(root, state)
                     log(f"[{source}] 已记核对结果 {entry['n_checksum_verified']} / {entry['n_ok']}，汇总与逐单元清单已更新")
             continue
-        if source == "premium":
-            pairs = dev_panel_pairs(_ROOT / args.panel_dir)
-            units = premium_units(pairs, load_symbol_map(registry, {symbol for symbol, _ in pairs}))
-        elif source == "coinbase":
-            units = coinbase_units()
-        elif source == "deribit":
-            units = deribit_units()
-        else:
-            units = [defillama_unit()]  # 单次请求、零分页：恰好一个采集单元
         log(f"[{source}] 计划 {len(units)} 个采集单元")
         summary = INGESTORS[source](client, state, root, units, settings)
         summaries[source] = summary
@@ -107,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     total = write_ingest_summary(root, summaries, proxy_used=bool(cfg.proxy))
     log(f"[batch2] 逐单元清单：{export_manifests(root, state)}（{manifest_dir(root).as_posix()}/<source>.parquet）")
     log(f"[batch2] 汇总 {summary_path(root).as_posix()}：complete={total['complete']}（{BATCH2_DIR}/ 下四类源）")
-    return 1 if incomplete or verify_bad else 0
+    return 1 if incomplete or verify_bad or raw_bad else 0
 
 
 if __name__ == "__main__":

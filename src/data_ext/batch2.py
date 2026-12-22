@@ -14,8 +14,11 @@
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import io
 import json
+import os
 import shutil
 import time
 import zipfile
@@ -23,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator, Mapping
 from urllib.parse import parse_qs, urlencode
 
 import polars as pl
@@ -554,9 +557,19 @@ def download_units(
         return [], 0
     dataset = units[0].dataset
     known = state.ok_keys(dataset)
-    todo = [unit for unit in units if known.get(unit.key, {}).get("status") not in SETTLED]
+    todo: list[Unit] = []
+    broken: list[str] = []
+    for unit in units:
+        record = known.get(unit.key, {})
+        if record.get("status") == STATUS_OK and (problem := _raw_intact(root, record, unit)) is not None:
+            broken.append(f"{unit.key}（{problem}）")  # 阶段二十二-FIX P1-3：状态为 ok 但原始文件被移走 / 损坏，只重取这一个单元
+            todo.append(unit)
+        elif record.get("status") not in SETTLED:  # failed / 未下载的照常处理；真实无归档（missing）如实保留、不再请求
+            todo.append(unit)
     skipped = len(units) - len(todo)
     log(f"[{dataset}] 单元 {len(units)} 个：已了结 {skipped}，待处理 {len(todo)}")
+    if broken:
+        log(f"[{dataset}] {len(broken)} 个状态为 ok 的单元原始文件丢失 / 损坏，重新获取：" + "、".join(broken[:5]) + ("…" if len(broken) > 5 else ""))
     if not todo:
         return [], skipped
     results: list[UnitResult] = []
@@ -633,22 +646,93 @@ def _ok_units(state: StateStore, units: list[Unit]) -> list[Unit]:
     return [unit for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK]
 
 
+def _raw_path(root: Path, unit: Unit) -> Path:
+    """单元原始文件的位置。DefiLlama 的快照目录带下载时刻的 UTC 戳（每次规划单元都会生成一个新的戳），续跑时单元自己的 ``raw_rel``
+    指向一个并不存在的新目录——按 :func:`build_defillama` 同一规则取已落盘的最新一份；其余数据集的路径是确定的。"""
+    if unit.dataset == DATASET_OF["defillama"]:
+        files = sorted(raw_dir(root, unit.dataset).glob("*/stablecoincharts_all.json"))
+        return files[-1] if files else root / unit.raw_rel
+    return root / unit.raw_rel
+
+
+def _raw_intact(root: Path, record: Mapping[str, Any], unit: Unit) -> str | None:
+    """阶段二十二-FIX P1-3：状态为 ``ok`` 的单元，原始文件必须还在、大小与 SHA-256 都与状态表登记的一致。返回不符的原因（None = 完好）。"""
+    path = _raw_path(root, unit)
+    if not path.exists():
+        return "原始文件不在"
+    size = record.get("size")
+    if size is None or path.stat().st_size != int(size):
+        return f"大小 {path.stat().st_size} 与登记的 {size} 不符"
+    digest = record.get("sha256")
+    if not digest:
+        return "状态表没有登记 SHA-256"
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            hasher.update(chunk)
+    return None if hasher.hexdigest() == digest else "SHA-256 与登记的不同"
+
+
+def check_raw(root: Path, units: list[Unit]) -> list[tuple[str, str]]:
+    """只读核对（阶段二十二-FIX P1-3；``scripts/data_ext/ingest_batch2.py --check-raw``）：状态为 ``ok`` 的单元逐个核验原始文件
+    （:func:`_raw_intact`），返回 ``(单元键, 不符原因)``。不联网、不下载、不改任何落盘数据。"""
+    if not units:
+        return []
+    known = StateStore(state_path(root)).ok_keys(units[0].dataset)
+    return [
+        (unit.key, problem) for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK
+        and (problem := _raw_intact(root, known[unit.key], unit)) is not None
+    ]
+
+
+@contextlib.contextmanager
+def _rebuild_into(target: Path, expected_files: int) -> Iterator[Path]:
+    """阶段二十二-FIX P1-3：重建写到同级的临时目录，全部写完、文件数与预期一致之后再原子切换到正式目录。
+
+    写的过程中抛错（分页解析失败、掉盘 …）或文件数不对时删掉临时目录、原样抛出，上一版数据始终完整可读；切换的瞬间上一版先改名
+    挪开、新版本改名就位，再把旧版删掉（新版本就位失败就把旧版换回去）。"""
+    building = target.with_name(f"{target.name}.building-{os.getpid()}")
+    shutil.rmtree(building, ignore_errors=True)
+    building.mkdir(parents=True)
+    try:
+        yield building
+        written = sum(1 for _ in building.rglob("*.parquet"))
+        if written != expected_files:
+            raise RuntimeError(f"重建 {target.name} 写出 {written} 个 Parquet，预期 {expected_files} 个：放弃切换，保留上一版")
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+    retired = target.with_name(f"{target.name}.retired-{os.getpid()}")
+    shutil.rmtree(retired, ignore_errors=True)
+    if target.exists():
+        os.replace(target, retired)
+    try:
+        os.replace(building, target)
+    except BaseException:
+        if retired.exists():
+            os.replace(retired, target)  # 新版本没能就位：把上一版换回去
+        raise
+    shutil.rmtree(retired, ignore_errors=True)
+
+
 def build_premium(root: Path, state: StateStore, units: list[Unit]) -> dict[str, Any]:
     """从原始归档重建 ``binance_um_premium_1h/year=YYYY/month=MM/data.parquet``（每次从零重建）：只收 ``ok`` 的归档，``missing`` 的如实缺席。"""
     by_period: dict[str, list[Unit]] = {}
     for unit in _ok_units(state, units):
         by_period.setdefault(unit.period, []).append(unit)
     target = dataset_dir(root, DATASET_OF["premium"])
-    if target.exists():
-        shutil.rmtree(target)
+    if not by_period:
+        shutil.rmtree(target, ignore_errors=True)
+        return landing_summary(target, n_rows=0)
     rows, first, last = 0, None, None
-    for period, members in sorted(by_period.items()):
-        frame = pl.concat([parse_premium_zip((root / unit.raw_rel).read_bytes(), unit.symbol, period) for unit in members], how="vertical")
-        frame = frame.sort(["open_time", "symbol"])
-        assert_before_seal(frame["open_time"], what=f"溢价指数 {period} 分区")
-        write_parquet_atomic(frame, target / f"year={period[:4]}" / f"month={period[5:]}" / "data.parquet")
-        rows += frame.height
-        first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
+    with _rebuild_into(target, len(by_period)) as staging:
+        for period, members in sorted(by_period.items()):
+            frame = pl.concat([parse_premium_zip((root / unit.raw_rel).read_bytes(), unit.symbol, period) for unit in members], how="vertical")
+            frame = frame.sort(["open_time", "symbol"])
+            assert_before_seal(frame["open_time"], what=f"溢价指数 {period} 分区")
+            write_parquet_atomic(frame, staging / f"year={period[:4]}" / f"month={period[5:]}" / "data.parquet")
+            rows += frame.height
+            first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
     return landing_summary(target, n_rows=rows, first=first, last=last)
 
 
@@ -659,17 +743,18 @@ def build_pages(root: Path, state: StateStore, units: list[Unit], parse: Callabl
     for unit in _ok_units(state, units):
         groups.setdefault(unit.symbol, []).append(unit)
     target = dataset_dir(root, dataset)
-    if target.exists():
-        for stale in target.glob("*.parquet"):
-            stale.unlink()
+    if not groups:
+        shutil.rmtree(target, ignore_errors=True)
+        return landing_summary(target, n_rows=0)
     rows, first, last = 0, None, None
-    for label, members in sorted(groups.items()):
-        frame = pl.concat([parse(unit) for unit in members], how="vertical")
-        frame = frame.unique(subset=["open_time"], keep="last", maintain_order=True).sort("open_time")
-        assert_before_seal(frame["open_time"], what=f"{dataset} {label}")
-        write_parquet_atomic(frame, target / f"{label}.parquet")
-        rows += frame.height
-        first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
+    with _rebuild_into(target, len(groups)) as staging:
+        for label, members in sorted(groups.items()):
+            frame = pl.concat([parse(unit) for unit in members], how="vertical")
+            frame = frame.unique(subset=["open_time"], keep="last", maintain_order=True).sort("open_time")
+            assert_before_seal(frame["open_time"], what=f"{dataset} {label}")
+            write_parquet_atomic(frame, staging / f"{label}.parquet")
+            rows += frame.height
+            first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
     return landing_summary(target, n_rows=rows, first=first, last=last)
 
 
@@ -682,10 +767,8 @@ def build_defillama(root: Path, state: StateStore) -> dict[str, Any]:
         raise FileNotFoundError(f"状态为 ok 的 DefiLlama 快照不在 {raw_dir(root, DATASET_OF['defillama']).as_posix()}")
     frame = parse_defillama(files[-1].read_bytes())
     target = dataset_dir(root, DATASET_OF["defillama"])
-    if target.exists():
-        for stale in target.glob("*.parquet"):
-            stale.unlink()
-    write_parquet_atomic(frame, target / "data.parquet")
+    with _rebuild_into(target, 1) as staging:
+        write_parquet_atomic(frame, staging / "data.parquet")
     return landing_summary(target, n_rows=frame.height, first=frame["snap_date"].min(), last=frame["snap_date"].max())
 
 

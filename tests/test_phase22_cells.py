@@ -226,7 +226,8 @@ def test_write_cell_lands_three_files_and_refuses_to_overwrite(tmp_path):
     details = {"ledger_g1": pl.DataFrame({"equity": [1.0, 1.1]}), "fills_g1": pl.DataFrame(schema=bt.FILL_SCHEMA)}
     snapshot = yaml.safe_dump({"cell": {"cell": summary["cell"]}, "resolved": {"trading": {"initial_equity": 1000.0}}})
     runs = ce.write_cell(tmp_path, summary, details, snapshot)
-    assert sorted(path.name for path in runs.iterdir()) == ["config_snapshot.yaml", "summary.json", "summary.md"]
+    assert sorted(path.name for path in runs.iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]  # 三件套 + 最后写的完成标记
+    assert ce.cell_state(runs) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
     assert json.loads((runs / "summary.json").read_text(encoding="utf-8"))["cell"] == "p22_a_g3f3_k1000_u5"
     assert yaml.safe_load((runs / "config_snapshot.yaml").read_text(encoding="utf-8"))["resolved"]["trading"]["initial_equity"] == 1000.0
     assert (tmp_path / ce.DETAIL_DIR / "p22_a_g3f3_k1000_u5" / "ledger_g1.csv").exists()
@@ -253,9 +254,9 @@ def test_cell_snapshot_carries_the_cell_rules_into_the_trading_section(matrix):
 # 四、冒烟：合成面板上把 A 路径的 21 个格、B / C / D 的全部格各跑一遍（slow）
 # ======================================================================================
 @pytest.mark.slow
-def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix):
-    assert entry.main(["--path", "A", "--smoke-test"]) == 0
-    fake = REPO_ROOT / entry.SMOKE_DIR
+def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix, tmp_path):
+    assert entry.main(["--path", "A", "--smoke-test"], smoke_root=tmp_path / "smoke") == 0  # 自己的临时目录：并行的 worker 互不删目录
+    fake = tmp_path / "smoke"
     runs = fake / ce.RUNS_DIR
     landed = sorted(path.name for path in runs.iterdir())
     assert len(landed) == 21 and {"p22_a_g3f3_k1000_cont", "p22_a_g3f3_k1000_u5_strict", "p22_a_g2_k3000_u10", "p22_a_t2_k2000_u5"} <= set(landed)
@@ -264,10 +265,12 @@ def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix):
     constrained = json.loads((runs / "p22_a_g3f3_k1000_u5" / "summary.json").read_text(encoding="utf-8"))
     assert constrained["constrained"] and set(constrained["execution"]) == {"g1", "g2", "g3"} and constrained["cost"]["levels"] == ["0.0800%"]
     assert constrained["window"]["n_folds"] == 2 and constrained["capital"] == 1000.0 and constrained["min_notional"] == 5.0
+    assert all(group["exposure_watch"]["hours"] >= 0 and "by_reason" in group["exposure_watch"] for group in constrained["execution"].values())  # 阶段二十二-FIX P1-1
     strict = json.loads((runs / "p22_a_g3f3_k1000_u5_strict" / "summary.json").read_text(encoding="utf-8"))
     assert strict["rules"]["reduce_exempt"] is False and strict["rules"]["min_notional_strict"] is True
     for cell_id in landed:
-        assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["config_snapshot.yaml", "summary.json", "summary.md"]
+        assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+        assert ce.cell_state(runs / cell_id) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
         assert (fake / ce.DETAIL_DIR / cell_id / "fills_g1.csv").exists()
     with pytest.raises(FileExistsError, match="每格只跑一次"):
         ce.write_cell(fake, constrained, {}, "cell: {}\n")
@@ -275,9 +278,9 @@ def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(("path", "n_cells"), [("B", 21), ("C", 14), ("D", 14)])
-def test_smoke_runs_every_p0c_cell_on_the_synthetic_world(matrix, path, n_cells):
-    assert entry.main(["--path", path, "--smoke-test"]) == 0
-    fake = REPO_ROOT / entry.SMOKE_DIR
+def test_smoke_runs_every_p0c_cell_on_the_synthetic_world(matrix, path, n_cells, tmp_path):
+    assert entry.main(["--path", path, "--smoke-test"], smoke_root=tmp_path / "smoke") == 0
+    fake = tmp_path / "smoke"
     runs = fake / ce.RUNS_DIR
     landed = sorted(path_.name for path_ in runs.iterdir() if ce.find_cell(matrix, path_.name).path == path)
     assert len(landed) == n_cells
@@ -312,7 +315,8 @@ def test_smoke_runs_every_p0c_cell_on_the_synthetic_world(matrix, path, n_cells)
             assert level["phase22c"] == {"resize_fraction": 0.5} and set(block["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
         assert summaries["p22_d_g3f3_k1000_u5"]["constrained"] and summaries["p22_d_g3f3_k1000_u5"]["rules"]["resize_fraction"] == 0.5
     for summary in summaries.values():
-        assert sorted(path_.name for path_ in (runs / summary["cell"]).iterdir()) == ["config_snapshot.yaml", "summary.json", "summary.md"]
+        assert sorted(path_.name for path_ in (runs / summary["cell"]).iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+        assert ce.cell_state(runs / summary["cell"])["state"] == ce.STATE_COMPLETED
         assert (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g1.csv").exists() or (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g9.csv").exists()
     with pytest.raises(FileExistsError, match="每格只跑一次"):  # 已经落盘的格拒绝覆盖
         ce.write_cell(fake, next(iter(summaries.values())), {}, "cell: {}\n")

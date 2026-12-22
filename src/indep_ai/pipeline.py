@@ -1737,6 +1737,7 @@ def evaluate_predictions(
         run["weak_entry_filter_events"] = replayed["weak_entry_filter_events"]
     if params.rules.phase22:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
         run["execution_events"] = replayed["execution_events"]
+        run["execution_watch"] = replayed["execution_watch"]  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（各档计数已在 levels 里；逐小时明细另存 outputs/）
     if read_only:  # 只读诊断 #1：基准档的全部新开仓与反手新腿按开仓决策时刻的历史方向资金费负担分桶（规格书 2.4）
         run["episodes"] = bt.position_episodes(world.dense, replayed["fills"])
         base["funding_buckets"] = bt.funding_bucket_attribution(world.dense, run["episodes"], decision_hours=params.rules.decision_hours)
@@ -2544,7 +2545,9 @@ def save_outputs(
             ).write_parquet(out_dir / f"predictions_alt_{key}.parquet")
         run["ledger"].write_csv(out_dir / f"ledger_base_{key}.csv")
         run["fills"].write_csv(out_dir / f"fills_base_{key}.csv")
-        for name in ("funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events", "weak_entry_filter_events", "execution_events"):
+        for name in (
+            "funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events", "weak_entry_filter_events", "execution_events", "execution_watch",
+        ):
             if run.get(name) is not None and run[name].height:
                 run[name].write_csv(out_dir / f"{name}_{key}.csv")
     write_summary_files(out_dir, summary, markdown, cfg, params)
