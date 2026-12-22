@@ -11,7 +11,7 @@
 * :func:`deflated_sharpe_ratio`：以 ``SR₀ = E[max]`` 为基准的 PSR（``N = 1`` 时与 PSR 逐位相同）；
 * :func:`summarize_dev_trial_pool`：只读扫描 ``reports/indep_ai/*/``，纳入 21 折开发验证窗（``2021-03-01 ~ 2026-05-31``）基准成本档
   （0.08%）的入库账本级日收益，输出 ``n_raw`` / ``n_eff`` / ``sr_var_daily`` 与纳入清单；
-* :func:`build_dsr_audit`：Phase 9 ~ 21 入库运行的只读历史体检报告。
+* :func:`build_dsr_audit`：Phase 9 ~ 22 入库运行的只读历史体检报告。
 
 封存红线：每场先读 ``config_snapshot.yaml`` 认定 21 折开发窗，认定了才打开 ``summary.json``——Phase 9 ~ 12 的旧汇总是 12 折、样本外延伸到
 ``2026-11-30``（文件里内嵌 ``2026-06-01`` 之后的日收益），Phase 12-B 的盲测汇总也不在开发窗，这些文件一个字节都不打开；纳入的每一条序列
@@ -46,13 +46,13 @@ SEALED_FROM = DEV_SEALED_FROM.date().isoformat()
 SHARPE_TOLERANCE = 1e-9  # 读前核对：复算净夏普对入库净夏普（与 eval_common.load_ai_run 同一口径）
 OUT_DIR = "reports/indep_ai/dsr_audit"
 REPORT = "summary"
-STAGE = "DSR 历史体检 · Phase 9 ~ 21（Deflated Sharpe Ratio，Bailey & López de Prado 2014）"
+STAGE = "DSR 历史体检 · Phase 9 ~ 22（Deflated Sharpe Ratio，Bailey & López de Prado 2014）"
 TRIAL_UNIT = "一场入库运行 × 一个集成组，即入库账本级日收益序列"
 WINDOW_KIND = "历史研究对照窗（21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 第 6 节属于开发与内部验证池）"
 _NORMAL = NormalDist()
 PHASES: tuple[tuple[str, str], ...] = (  # run_id 前缀 → 阶段（纳入清单按阶段汇总；前缀长的在前）
     ("p13a2_", "阶段十三-A2"), ("p13a_", "阶段十三-A"), ("p14_", "阶段十四-G2"), ("p15_", "阶段十五-B"), ("p16_", "阶段十六"), ("p17_", "阶段十七"),
-    ("p18_", "阶段十八"), ("p19_", "阶段十九"), ("p20_", "阶段二十"), ("p21_", "阶段二十一"),  # 阶段二十一：只追加前缀标签，统计口径不变
+    ("p18_", "阶段十八"), ("p19_", "阶段十九"), ("p20_", "阶段二十"), ("p21_", "阶段二十一"), ("p22_", "阶段二十二"),  # 阶段二十一 / 二十二：只追加前缀标签，统计口径不变
 )
 STRATEGIES: tuple[tuple[str, str], ...] = (  # 体检名单：(代号, run_id)；前五个的代号沿用阶段二十对比模块的 REF_RUNS / 阶段十九登记
     ("G2-0-new", "p18_or_g2_0"), ("C0-seq", "p16_c0_seq"), ("C1-fix", "p19_a1_c1_fix"), ("C2-fix", "p19_a3_c2_fix"), ("B3", "p19_b3_both"),
@@ -382,7 +382,7 @@ def summarize_dev_trial_pool(root: Path, ai_dir: str = AI_DIR) -> dict[str, Any]
 
 
 # ======================================================================================
-# 四、Phase 9 ~ 21 的只读历史体检
+# 四、Phase 9 ~ 22 的只读历史体检
 # ======================================================================================
 DEFINITIONS: tuple[tuple[str, str], ...] = (
     ("夏普口径", "非年化日频 ŜR = mean(r_d) / std(r_d, ddof=1)，T 为日收益样本数；年化净夏普 = ŜR × √365，只用于展示"),
@@ -407,7 +407,7 @@ def _evaluate(returns: np.ndarray, pool: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_dsr_audit(root: Path, ai_dir: str = AI_DIR) -> dict[str, Any]:
-    """Phase 9 ~ 21 入库运行的只读历史体检：试验池统计 + 体检名单（:data:`STRATEGIES`）逐集成组的 PSR / DSR，返回 ``{"data", "markdown"}``。"""
+    """Phase 9 ~ 22 入库运行的只读历史体检：试验池统计 + 体检名单（:data:`STRATEGIES`）逐集成组的 PSR / DSR，返回 ``{"data", "markdown"}``。"""
     scan = scan_dev_runs(root, ai_dir)
     pool = trial_pool_summary(scan)
     by_run = {run["run_id"]: run for run in scan["included"]}

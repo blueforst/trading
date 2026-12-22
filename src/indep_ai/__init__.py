@@ -49,6 +49,10 @@ docs/PHASE10_AI_R15_SPEC.md）。
 * :mod:`src.indep_ai.compare_p21`：阶段二十一的横向对比与实验报告（梯度平衡治本：降 `lambda_gross` 的四场训练 × 四场 `db06` 零重训交叉重放、
   梯度诊断对比表、16 组登记对照的配对 Bootstrap、G2 六项核心门槛两套参照 + 第七项观察门槛 `DSR(N_eff) ≥ 0.95`、6 相位下限与稳健性复核）；
   只读 8 场入库汇总、Phase 20 锚点、Phase 19 的 P0 重放、本地明细与 21 折开发池的入库汇总，不重跑、不调参。
+* :mod:`src.indep_ai.compare_p22`：阶段二十二的横向对比与实验报告（千 U 永续合约执行与 AI 稳定性修复：首页四问——种子差异在哪一步被放大、
+  统一账户分批执行扣费后改善了多少、1,000 U 实际有多少订单受阻、多时点奖励与选轮各自的增量；78 个格 + P1 三场入库运行的对照总览、主检验与
+  诊断配对的 Bootstrap、受限对连续、G2 六项核心门槛两套参照 + 第七项观察门槛 + 6 相位下限、B / C / D 与 P1 的细节、逐折与稳健性复核）；
+  只读 78 个格的入库汇总与配置快照、A 路径与 P1 的入库汇总、Phase 19 的 P0 重放、P0-A 的诊断汇总、本地明细与 21 折开发池的入库汇总，不重跑、不调参。
 * :mod:`src.indep_ai.cells`：阶段二十二全部格的运行库（格清单 ``docs/phase22_matrix.yaml`` 的定义、规则构造、零训练重放、受限成交统计与落盘；入口
   ``scripts/run_phase22_cells.py``）。
 * :mod:`src.indep_ai.execution`：阶段二十二 P0-B 的千 U 账户离散数量成交引擎（``trading.min_notional`` / ``qty_step`` / ``margin_rate`` 任一给出时接管
@@ -58,9 +62,10 @@ docs/PHASE10_AI_R15_SPEC.md）。
   （:func:`probabilistic_sharpe_ratio` 含偏度 / Pearson 峰度与 Mertens 标准误、:func:`expected_max_sharpe`、:func:`effective_num_trials`
   取日收益相关矩阵特征值的有效秩 ``N_eff = (Σλ)² / Σλ²``、:func:`deflated_sharpe_ratio`）；:func:`summarize_dev_trial_pool` 只读扫描入库汇总
   （每场先读 ``config_snapshot.yaml`` 认定 21 折开发窗，认定了才打开 ``summary.json``；Phase 9 ~ 12 的旧汇总一个字节都不打开），输出
-  ``n_raw`` / ``n_eff`` / ``sr_var_daily`` 与纳入清单；:func:`build_dsr_audit` 是 Phase 9 ~ 21 的只读历史体检报告（入口
+  ``n_raw`` / ``n_eff`` / ``sr_var_daily`` 与纳入清单；:func:`build_dsr_audit` 是 Phase 9 ~ 22 的只读历史体检报告（入口
   ``scripts/audit_dsr_history.py``）。评估函数经 :mod:`src.indep_ai.eval_common` re-export。
 """
 
-__all__ = ["backtester", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
+__all__ = ["backtester", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p22",
+           "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]
