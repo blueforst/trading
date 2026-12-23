@@ -374,17 +374,26 @@ def test_p10_params_carry_the_locked_mapping_and_config_line(name: str):
     assert snapshot["resolved"]["window"]["label_mode"] == params.window.label_mode
 
 
-@pytest.mark.skipif(
-    not all((REPO_ROOT / "reports" / "indep_ai" / run_id / "summary.json").exists() for _, run_id in cp.AI_RUNS),
-    reason="阶段九的六组 AI 模型尚未运行",
-)
+# 阶段九六组模型的配置行（最小黄金样本；第三轮独立验收 §4）：2026-12-24 在基线提交 603b808 的检出上只用锁定配置 configs/indep_ai/p9_ai_*.yaml
+# 算出（``ai.load_params(...).config_line()``），不打开任何入库汇总。它与入库汇总里的 ``config_line`` 相等这一点由该提交上的正式 Gate 1 测试记录
+# （outputs/_gate1/p22fix_rework2.json：本用例 6 个 ID 当时对照入库汇总全部实际通过）作证；入库汇总登记的数据右端是 2026-11-30、含封存期，
+# 日常档从此不再为了取一行配置行去打开它。
+PHASE9_CONFIG_LINES: dict[str, str] = {
+    "p9_ai_b1_ridge": "B1 岭回归（alpha=100，折内中位数填补 + 标准化 + 截断 ±5）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_b2_lgbm": "B2 LightGBM（Huber(alpha=0.05)，lr=0.03，leaves=15，depth=5，≤1000 轮，早停 50）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_b3_catboost": "B3 CatBoost（Huber:delta=0.05，lr=0.03，depth=5，l2=10，≤1500 轮，早停 50）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n1_tcn30k": "因果 TCN（C=30，29,971 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n2_tcn100k": "因果 TCN（C=56，102,537 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n3_tcn300k": "因果 TCN（C=96，298,657 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+}
+
+
 @pytest.mark.parametrize("run_id", [run_id for _, run_id in cp.AI_RUNS])
 def test_phase9_params_are_untouched_and_render_the_committed_config_line(run_id: str):
     params = ai.load_params(load_config(P10_DIR / f"{run_id}.yaml"), run_id=run_id)
-    committed = json.loads((REPO_ROOT / "reports" / "indep_ai" / run_id / "summary.json").read_text(encoding="utf-8"))
     assert not params.rules.phase10 and not params.phase10
     assert (params.window.label_mode, params.rules.decision_hours) == ("absolute", 4)
-    assert params.config_line() == committed["config_line"]
+    assert params.config_line() == PHASE9_CONFIG_LINES[run_id]
 
 
 @pytest.mark.slow

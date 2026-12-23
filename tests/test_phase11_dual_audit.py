@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import needs_dev_window_reports
 from landed_paths import T3_ONLY
 from landed_paths import needs_rule_sources
 import yaml
@@ -1705,7 +1706,10 @@ def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
 # ======================================================================================
 # 6b. 只在正式模式执行的读取与报告分支（用已入库的阶段八窗口与「正式化」的冒烟结果覆盖）
 # ======================================================================================
+@needs_dev_window_reports("reports/portfolio/phase8_p0_audit")
 def test_published_t3_windows_come_from_the_landed_phase8_audit_and_match_the_local_t3_ledger(tmp_path: Path):
+    """历史档 · 读已入库的阶段八 P0 审计（T3_ASVOL 的 OI 事件窗口；该目录没有配置快照、无法核验登记窗口 → 按 ``needs_dev_window_reports``
+    的元数据核验 skip、不读取——第三轮独立验收 §4；适用的检出上须先给它补一份登记数据窗口的配置快照）。"""
     assert ap.P0_AUDIT_JSON.as_posix() == "reports/portfolio/phase8_p0_audit/p0_audit.json" and (REPO_ROOT / ap.P0_AUDIT_JSON).is_file()
     shared = ap.published_t3_windows(REPO_ROOT)
     assert shared["source"] == "published" and shared["published_file"] == ap.P0_AUDIT_JSON.as_posix()

@@ -38,6 +38,7 @@ import numpy as np
 import polars as pl
 import pytest
 from landed_paths import RULE_RUNS_ALL
+from landed_paths import needs_dev_window_reports
 from landed_paths import needs_rule_sources
 import yaml
 
@@ -1438,10 +1439,15 @@ def phase9_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not phase9_ai_ready(), reason="阶段九的六组 AI 模型尚未运行")
+@needs_dev_window_reports(*(f"{cp.AI_DIR}/{run_id}" for run_id in PHASE9_AI_RUNS))
 @pytest.mark.parametrize("run_id", PHASE9_AI_RUNS)
 def test_phase9_ai_summaries_regenerate_byte_for_byte(run_id: str):
     """六组模型入库的 summary.md 与 config_snapshot.yaml，用当前代码 + 已入库的 summary.json / 锁定配置重新生成后逐字节相同
-    （快照里的检出目录归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。"""
+    （快照里的检出目录归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。
+
+    历史档（第三轮独立验收 §4）：入库汇总登记的数据右端是 2026-11-30、含封存期——来源先过元数据核验（``needs_dev_window_reports``），
+    不合规即 skip、一个字节都不读。只依赖锁定配置的那一半（配置快照逐字节复现）另有日常档用例
+    ``test_phase9_config_snapshots_regenerate_from_the_locked_configs_alone``；报告排版另有合成汇总上的用例（冒烟运行与 ``rp.summary_markdown``）。"""
     committed = REPO_ROOT / cp.AI_DIR / run_id
     summary = json.loads((committed / "summary.json").read_text(encoding="utf-8"))
     assert summary["run_id"] == run_id and summary["smoke"] is False
@@ -1451,7 +1457,17 @@ def test_phase9_ai_summaries_regenerate_byte_for_byte(run_id: str):
     assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((committed / "config_snapshot.yaml").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("run_id", PHASE9_AI_RUNS)
+def test_phase9_config_snapshots_regenerate_from_the_locked_configs_alone(run_id: str):
+    """六组模型入库的 config_snapshot.yaml 只由锁定配置决定：用当前代码 + ``configs/indep_ai/<run_id>.yaml`` 重新生成后逐字节相同。
+    只读入库配置快照（纯配置，不含任何行情或指标），不打开 summary.json / summary.md——它们登记的数据右端是 2026-11-30，
+    日常档不读取（真实汇总的逐字节复现是上一条历史档用例）。"""
+    config = load_config(AI_DIR / f"{run_id}.yaml")
+    assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((REPO_ROOT / cp.AI_DIR / run_id / "config_snapshot.yaml").read_text(encoding="utf-8"))
+
+
 @pytest.mark.skipif(not (REPO_ROOT / cp.AI_DIR / ai.INVENTORY_RUN_ID / "sample_inventory.json").exists(), reason="阶段九的样本盘点尚未运行")
+@needs_dev_window_reports(f"{cp.AI_DIR}/{ai.INVENTORY_RUN_ID}")
 def test_phase9_sample_inventory_regenerates_byte_for_byte():
     folder = REPO_ROOT / cp.AI_DIR / ai.INVENTORY_RUN_ID
     payload = json.loads((folder / "sample_inventory.json").read_text(encoding="utf-8"))

@@ -24,7 +24,10 @@ Gate 1 的测试记录（阶段二十二-FIX P2 → 返工 04）：``--gate-1 pa
   失败 / 缺料都不算；可选的缺料跳过另列并带原因；
 * **退出码为零、无失败 / 错误、确有通过项**；跳过与 xfail 另列，不计入 ``passed``；
 * **提交与工作树**：记录登记的提交 = 跑完时的 ``HEAD`` = 消费时的 ``HEAD``；开始、结束两次工作区都干净，消费时工作区也干净；
-* **Ruff**：告警逐条对照锁定目录 ``src/judge/`` 既有的 6 条 B905（含文件、行、列）——多一条、少一条、位置变一点都不行。
+* **Ruff**：告警逐条对照锁定目录 ``src/judge/`` 既有的 6 条 B905（含文件、行、列）——多一条、少一条、位置变一点都不行；
+* **逐项结果可独立重算**（第三轮独立验收 §5）：记录里内嵌脱敏后的 JUnit XML（另在记录旁边留一份 ``*.junit.xml``），消费端只从这份 XML
+  重算逐项结果，再核对记录里的每一张清单（应收 / 缺料 / 多跑 / 跳过 / xfail / 失败 / 错误 / 跳过原因 / historical / 覆盖 / 必测）、计数、
+  汇总行与 SHA-256 是否都与之相符，并对着当前源码重新清点应收清单与必测范围（必测范围由通配式推出：Phase 22-FIX 家族的测试文件整体在内）。
 
 任何一项不符都拒绝（退出码 2）并说清楚缺的是什么；``failed`` / ``unknown`` 照旧可以只给依据原文（保守方向）。
 
@@ -70,7 +73,7 @@ LABELS = (
     "④ 多时点奖励与选轮各自带来什么增量：",
 )
 RECORD_TOOL = "scripts/compare_phase22.py --record-tests"
-RECORD_VERSION = 3  # 返工复验 C 的记录格式：净化过的子进程环境与生效配置、单次带标记的可信收集 + 静态对账、必测项逐 ID、跳过原因（此前的 v2 在 067816e）
+RECORD_VERSION = 4  # 第三轮的记录格式：内嵌脱敏 JUnit XML + 逐项结果 + 汇总行 + historical 清单，消费端全量交叉对账（v3 在 2361867，v2 在 067816e）
 CODE_PATHS = ("src", "scripts", "tests", "configs", "pyproject.toml", "uv.lock")  # 工作区是否干净只看代码与配置（报告 / 文档的改动不算）
 COUNT_NAMES = ("passed", "failed", "errors", "skipped", "xfailed", "xpassed", "deselected")
 COUNT_WORD = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
@@ -84,18 +87,35 @@ GATE_MARKER = "not historical"  # 官方 Gate 1 档的测试范围（AGENTS.md �
 ANTI_LEAKAGE = "tests/test_anti_leakage.py"  # 反泄漏用例：必须在应收 / 实跑的 ID 里
 HISTORICAL_MARKER = "historical"  # 官方 Gate 1 档按它排除的标记
 COLLECT_PLUGIN = "scripts.gate1_collect"  # 单次可信收集的探针（只随 -p 显式加载，见 scripts/gate1_collect.py）
-# 必测项（返工复验 C）：这些测试文件里的每一个应收 ID 都必须**实际通过**——跳过 / xfail / 失败 / 缺料都不行。第一组是反泄漏与封存（反泄漏、封存边界、
-# 纯规则来源核验、训练 / 测试标签边界），第二组是资金（账务、B 的风险预算、子仓回分、受限成交、订单复核、敞口观测），第三组是恢复（发布与读回、
-# 格落盘状态、折缓存），第四组是记录器与并行测试框架自己。会整文件依赖 torch 的用例集不在其中（没装 torch 的环境里会跳过，它们属于 GPU 链）。
-CRITICAL_FILES: tuple[str, ...] = (
-    "tests/test_anti_leakage.py", "tests/test_phase17_sealed_boundary.py", "tests/test_phase22_fix.py",
-    "tests/test_phase22_fix_boundary.py", "tests/test_phase22_fix_rework_boundary.py",
-    "tests/test_judge_accounting.py", "tests/test_phase22_budget.py", "tests/test_phase22_fix_rework_budget.py", "tests/test_phase22_execution.py",
-    "tests/test_phase22_fix_execution.py", "tests/test_phase18_order_review.py", "tests/test_phase18_exposure_audit.py", "tests/test_phase22_fix_rework_watch.py",
-    "tests/test_phase22_fix_batch2.py", "tests/test_phase22_fix_rework_batch2.py", "tests/test_phase22_fix_rework2_batch2.py",
-    "tests/test_phase22_fix_cells.py", "tests/test_phase22_fix_rework_cells.py", "tests/test_phase22_fix_fold_cache.py", "tests/test_phase22_fix_rework_cache.py",
-    "tests/test_phase22_fix_gate1.py", "tests/test_phase22_fix_rework2_gate1.py", "tests/test_phase22_fix_harness.py",
+# tests/landed_paths.py 里每一个给用例打 historical 标记的装饰器（名字以 needs_ 开头）：静态清点（static_scope）只认这份名单里的名字——
+# 新增一个这样的装饰器必须同时登记在这里，否则它标记的用例会被当成「非 historical 的测试函数却不在应收里」，应收清单与源码对不上账。
+# tests/test_phase22_fix_rework3_gate1.py 逐个核对：landed_paths 里以 needs_ 开头的函数名 ⊆ 这份名单，且每个都真的打上 historical 标记。
+NEEDS_DECORATORS: tuple[str, ...] = ("needs_rule_sources", "needs_p14_sources", "needs_dev_window_reports")
+
+# 必测项（返工复验 C → 第三轮）：这些测试文件里的每一个应收 ID 都必须**实际通过**——跳过 / xfail / 失败 / 缺料都不算。第一组是反泄漏与封存（反泄漏、
+# 封存边界、纯规则来源核验、训练 / 测试标签边界），第二组是资金（账务、B 的风险预算、子仓回分、受限成交、订单复核、敞口观测），第三组是恢复
+# （发布与读回、格落盘状态、折缓存），第四组是记录器与并行测试框架自己。会整文件依赖 torch 的用例集不在其中（没装 torch 的环境里会跳过，它们属于
+# GPU 链）。
+# 第三轮起必测范围由通配式推出（critical_files）：Phase 22-FIX 家族（tests/test_phase22_fix*.py，含今后新增的文件——来源隔离、恢复、记录器都在
+# 这个家族里）整体在内，新增一个这样的测试文件不可能漏登记；确有可以合法跳过的用例的文件要显式写进 CRITICAL_EXEMPT 并写明原因。
+CRITICAL_GLOBS: tuple[str, ...] = (
+    "tests/test_anti_leakage.py", "tests/test_phase17_sealed_boundary.py", "tests/test_judge_accounting.py",
+    "tests/test_phase22_budget.py", "tests/test_phase22_execution.py", "tests/test_phase18_order_review.py", "tests/test_phase18_exposure_audit.py",
+    "tests/test_phase22_fix*.py",
 )
+CRITICAL_EXEMPT: dict[str, str] = {}  # 命中通配式、但有可以合法跳过的用例的测试文件 → 原因（空 = 没有豁免）
+
+
+def critical_files(root: Path) -> tuple[str, ...]:
+    """当前检出里的必测文件（:data:`CRITICAL_GLOBS` 命中的、去掉 :data:`CRITICAL_EXEMPT` 里写明原因的），按路径排序。"""
+    files: set[str] = set()
+    for pattern in CRITICAL_GLOBS:
+        files.update(path.relative_to(root).as_posix() for path in root.glob(pattern) if path.is_file())
+    return tuple(sorted(files - set(CRITICAL_EXEMPT)))
+
+
+CRITICAL_FILES: tuple[str, ...] = critical_files(_ROOT)
+
 # 会改变收集范围或插件集合的环境变量：正式记录器给 pytest 子进程的环境里一律去掉，去掉的原值记进记录
 SELECTION_ENV: tuple[str, ...] = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD")
 # 决定子进程输出编码的变量：有的用例用 UTF-8 解码子进程的输出，它们一变那些用例就跟着变——记进生效配置
@@ -233,43 +253,56 @@ def _run_pytest(root: Path, args: Sequence[str], run: Runner) -> tuple[int, str]
         return int(done.returncode), stream.read()
 
 
-def junit_outcomes(root: Path, xml: Path, reasons: dict[str, str] | None = None) -> dict[str, str]:
-    """JUnit XML → ``{测试 ID: 结果}``。XML 里只有点分的 ``classname``（模块路径 + 类名）与 ``name``：按「仓库里确实存在的 ``.py`` 文件」
-    把 ``classname`` 还原成文件路径，拼回 pytest 的测试 ID。给了 ``reasons`` 时另收下每个跳过 / xfail 用例的原因原文（截 200 字）。"""
+def desensitise(text: str, root: Path) -> str:
+    """把机器相关的绝对路径换成记号后再进记录（账号名与盘上的目录结构不外泄）：检出目录 → ``[repo]``、用户目录 → ``[home]``、系统临时目录 →
+    ``[tmp]``；其余字符原样。记号里不用尖括号——这份文本是 XML，要能被消费端重新解析。记录器读结果时读的就是脱敏之后的文本，与消费端重算用的是
+    同一份字节。"""
+    for raw, token in ((str(root), "[repo]"), (str(Path.home()), "[home]"), (tempfile.gettempdir(), "[tmp]")):
+        for variant in {raw, raw.replace("\\", "/")}:
+            if variant:
+                text = text.replace(variant, token)
+    text = re.sub(r"[A-Za-z]:[\\/]Users[\\/]!?[^\\/\s\"'<>()]+", "[home]", text)
+    return re.sub(r"/home/[^/\s\"'<>()]+", "[home]", text)
+
+
+def junit_outcomes(root: Path, xml: Path | str, reasons: dict[str, str] | None = None, *, known: Sequence[str] | None = None) -> dict[str, str]:
+    """JUnit XML（文件路径，或已经读出来的 XML 文本）→ ``{测试 ID: 结果}``。XML 里只有点分的 ``classname``（模块路径 + 类名）与 ``name``：按「仓库里
+    确实存在的 ``.py`` 文件」把 ``classname`` 还原成文件路径，拼回 pytest 的测试 ID（给了 ``known`` 时另认得出清单里的 ID——消费端的检出目录不一定
+    还是记录时的那一个）。同一个测试 ID 在 XML 里只能出现一次。给了 ``reasons`` 时另收下每个跳过 / xfail 用例的原因原文（截 200 字）。"""
+    document = ElementTree.parse(xml).getroot() if isinstance(xml, Path) else ElementTree.fromstring(xml)
+    known = set(known) if known is not None else None
     outcomes: dict[str, str] = {}
-    for case in ElementTree.parse(xml).getroot().iter("testcase"):
+    for case in document.iter("testcase"):
         parts = str(case.get("classname", "")).split(".")
-        module, classes = None, []
+        nodeid = None
         for size in range(len(parts), 0, -1):
-            candidate = "/".join(parts[:size]) + ".py"
-            if (root / candidate).exists():
-                module, classes = candidate, parts[size:]
+            module, classes = "/".join(parts[:size]) + ".py", parts[size:]
+            candidate = "::".join([module, *classes, str(case.get("name", ""))])
+            if (root is not None and (root / module).is_file()) or (known is not None and candidate in known):
+                nodeid = candidate
                 break
-        if module is None:
+        if nodeid is None:
             raise ValueError(f"JUnit XML 里的 classname 还原不出测试文件：{case.get('classname')!r}")
+        if nodeid in outcomes:
+            raise ValueError(f"JUnit XML 里同一个测试 ID 出现了不止一次：{nodeid}")
         tags = {child.tag for child in case}
         skipped = next((child for child in case if child.tag == "skipped"), None)
         skip_type = "" if skipped is None else str(skipped.get("type", ""))
         outcome = "error" if "error" in tags else "failed" if "failure" in tags else "xfailed" if "xfail" in skip_type else "skipped" if skipped is not None else "passed"
-        nodeid = "::".join([module, *classes, str(case.get("name", ""))])
         outcomes[nodeid] = outcome
         if reasons is not None and skipped is not None:
             reasons[nodeid] = str(skipped.get("message", ""))[:200]
     return outcomes
 
 
+
 def _coverage(root: Path, expected: Sequence[str], everything: Sequence[str]) -> dict[str, Any]:
-    """应收的 ID 覆盖了什么：反泄漏用例的个数；仓库里每个测试文件要么有应收用例、要么整文件都是 ``historical`` 层。"""
-    covered = {nodeid.split("::")[0] for nodeid in expected}
-    files = sorted(path.name for path in (root / "tests").glob("test_*.py"))
-    historical_only = [name for name in files if f"tests/{name}" not in covered and any(nodeid.startswith(f"tests/{name}::") for nodeid in everything)]
-    return {
-        "anti_leakage": sum(nodeid.startswith(f"{ANTI_LEAKAGE}::") for nodeid in expected), "historical_only_files": historical_only,
-        "files_without_tests": [name for name in files if f"tests/{name}" not in covered and name not in historical_only],
-    }
+    """应收的 ID 覆盖了什么（:func:`_coverage_from`，测试文件清点自当前检出）。"""
+    return _coverage_from(expected, everything, sorted(path.name for path in (root / "tests").glob("test_*.py")))
 
 
-MARK_NAMES = frozenset({"historical", "needs_rule_sources"})  # 装饰器 / pytestmark 指向这两个名字之一 = 给用例打 historical 标记
+
+MARK_NAMES = frozenset({"historical", *NEEDS_DECORATORS})  # 装饰器 / pytestmark 指向这两个名字之一 = 给用例打 historical 标记
 
 
 def _mark_name(expr: ast.AST) -> str:
@@ -387,16 +420,156 @@ def trusted_collection(root: Path, run: Runner) -> dict[str, Any]:
     }
 
 
-def critical_not_passed(expected: Sequence[str], outcomes: Mapping[str, str]) -> dict[str, Any]:
-    """必测项（:data:`CRITICAL_FILES` 里的文件）的应收 ID 里没有实际通过的：跳过 / xfail / 失败 / 错误 / 缺料都算。"""
-    ids = [nodeid for nodeid in expected if nodeid.split("::")[0] in CRITICAL_FILES]
-    return {"files": sorted({nodeid.split("::")[0] for nodeid in ids}), "n_ids": len(ids), "not_passed": [nodeid for nodeid in ids if outcomes.get(nodeid) != "passed"]}
+def critical_not_passed(
+    expected: Sequence[str], outcomes: Mapping[str, str], reasons: Mapping[str, str] | None = None, files: Sequence[str] = CRITICAL_FILES
+) -> dict[str, Any]:
+    """必测项（:data:`CRITICAL_FILES` 里的文件）的应收 ID 里没有实际通过的：跳过 / xfail / 失败 / 错误 / 缺料都算；``skipped`` 另收下其中因跳过 /
+    xfail 而没通过的 ID 与原因原文（缺料、失败、错误不在其中）。"""
+    ids = [nodeid for nodeid in expected if nodeid.split("::")[0] in files]
+    not_passed = [nodeid for nodeid in ids if outcomes.get(nodeid) != "passed"]
+    return {
+        "files": sorted({nodeid.split("::")[0] for nodeid in ids}), "n_ids": len(ids), "not_passed": not_passed,
+        "skipped": {nodeid: (reasons or {}).get(nodeid, "") for nodeid in not_passed if outcomes.get(nodeid) in ("skipped", "xfailed")},
+    }
 
 
-def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dirty: bool) -> list[str]:
-    """一份测试记录撑不撑得起 ``Gate 1 = passed``：返回全部不符项（空列表 = 撑得起）。开始 / 结束时的提交与工作树读记录，
-    消费时的提交与工作树由调用方当场查了传进来。判定只用记录里的事实（应收 ID 清单、各结果的 ID 清单、必测项清单、静态对账的结论），
-    不看记录自报的 ``eligible``。"""
+OUTCOME_NAMES = ("passed", "failed", "errors", "skipped", "xfailed")  # 与 COUNT_NAMES 同名（汇总计数里是 errors）
+LIST_OF = {"failed": "failed", "errored": "error", "skipped": "skipped", "xfailed": "xfailed"}  # 记录里的清单名 → 结果名
+CRITICAL_KEYS = ("files", "n_ids", "not_passed", "skipped")
+
+
+def recount(outcomes: Mapping[str, str]) -> dict[str, int]:
+    """逐项结果重新数出来的汇总计数（``deselected`` 只在 pytest 的汇总行里有，逐项结果里数不出来）。"""
+    counts = dict.fromkeys(COUNT_NAMES, 0)
+    for outcome in outcomes.values():
+        counts["errors" if outcome == "error" else outcome] += 1
+    return counts
+
+
+def outcome_lists(outcomes: Mapping[str, str]) -> dict[str, list[str]]:
+    return {name: sorted(nodeid for nodeid, outcome in outcomes.items() if outcome == code) for name, code in LIST_OF.items()}
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _coverage_from(expected: Sequence[str], everything: Sequence[str], files: Sequence[str]) -> dict[str, Any]:
+    covered = {nodeid.split("::")[0] for nodeid in expected}
+    historical_only = [name for name in files if f"tests/{name}" not in covered and any(nodeid.startswith(f"tests/{name}::") for nodeid in everything)]
+    return {
+        "anti_leakage": sum(nodeid.startswith(f"{ANTI_LEAKAGE}::") for nodeid in expected), "historical_only_files": historical_only,
+        "files_without_tests": [name for name in files if f"tests/{name}" not in covered and name not in historical_only],
+    }
+
+
+def _count_text(counts: Mapping[str, int]) -> str:
+    return "、".join(f"{name} {counts[name]}" for name in OUTCOME_NAMES)
+
+
+def reconciliation_problems(record: dict[str, Any], *, root: Path | None) -> list[str]:
+    """「应收 = 实跑」那一半的全量交叉对账（第三轮独立验收 §5）。逐项结果**只**从记录里留档的脱敏 JUnit XML 重算——不再拿「实跑过、又不在任何
+    非通过清单里」去推定通过；然后看记录里的每一张清单（应收 / 缺料 / 多跑 / 跳过 / xfail / 失败 / 错误 / 跳过原因 / historical / 覆盖 / 必测）、
+    计数、汇总行、各清单的 SHA-256 是不是都与重算结果相符，任何一处对不上都是不符项。给了 ``root``（检出里确实有测试树）时，另对着当前源码把
+    应收清单、静态清点与必测范围重新清点一遍。"""
+    tested = record["pytest"]
+    counts = tested["counts"]
+    problems: list[str] = []
+    expected = tested["expected_ids"]
+    if expected != sorted(set(expected)):
+        problems.append("应收 ID 清单里有重复、或没有按字典序排好")
+    if len(expected) != tested["n_expected"]:
+        problems.append(f"应收 ID 清单有 {len(expected)} 个，登记的应收个数却是 {tested['n_expected']}")
+    if tested.get("expected_sha256") != _sha256("\n".join(expected)):
+        problems.append("应收 ID 清单与登记的 SHA-256 对不上")
+    xml = tested.get("junit_xml")
+    if not xml:
+        return [*problems, "记录里没有留档的 JUnit XML（逐项结果无法独立重算）"]
+    reasons: dict[str, str] = {}
+    try:
+        outcomes = junit_outcomes(root, xml, reasons, known=[*expected, *(tested.get("extra") or [])])
+    except (ValueError, ElementTree.ParseError) as error:
+        return [*problems, f"记录里留档的 JUnit XML 读不出（逐项结果无法独立重算）：{type(error).__name__}: {error}"]
+    if tested.get("junit_sha256") != _sha256(xml):
+        problems.append("留档的 JUnit XML 与登记的 SHA-256 对不上（XML 被改过）")
+    if tested.get("outcomes") != outcomes:
+        problems.append("记录里的逐项结果清单与 JUnit XML 重算的对不上")
+    ran = sorted(outcomes)
+    if tested["n_ran"] != len(ran):
+        problems.append(f"登记的实跑个数（{tested['n_ran']}）与 JUnit XML 里的测试 ID 个数（{len(ran)}）对不上")
+    missing, extra = sorted(set(expected) - set(ran)), sorted(set(ran) - set(expected))
+    if tested["missing"] != missing:
+        problems.append("记录里的缺料清单与应收 ID、JUnit XML 里的测试 ID 对不上")
+    elif missing:
+        problems.append(f"应收 {len(expected)} 个测试里有 {len(missing)} 个没有完成（缺料）：{missing[:3]}")
+    if tested["extra"] != extra:
+        problems.append("记录里的「不在应收清单」清单与应收 ID、JUnit XML 里的测试 ID 对不上")
+    elif extra:
+        problems.append(f"实跑的测试里有 {len(extra)} 个不在应收清单里：{extra[:3]}")
+    lists = outcome_lists(outcomes)
+    for name, nodeids in lists.items():
+        if tested.get(name) != nodeids:
+            problems.append(f"记录里的 {name} 清单与 JUnit XML 重算的对不上（重算 {len(nodeids)} 个，记录 {len(tested.get(name) or [])} 个）")
+    fresh = recount(outcomes)
+    if any(counts[name] != fresh[name] for name in OUTCOME_NAMES):
+        problems.append(f"汇总行的计数（{_count_text(counts)}）与 JUnit XML 重算的逐项结果（{_count_text(fresh)}）对不上")
+    if not tested.get("summary_line"):
+        problems.append("记录里没有 pytest 的汇总行")
+    else:
+        try:
+            if parse_pytest_summary(tested["summary_line"]) != counts:
+                problems.append("登记的汇总行与计数对不上")
+        except ValueError as error:
+            problems.append(f"登记的汇总行不是汇总行：{error}")
+    wanted = {nodeid: reasons[nodeid] for nodeid in (*lists["skipped"], *lists["xfailed"]) if nodeid in reasons}
+    if tested.get("skipped_reasons") != wanted:
+        problems.append("记录里的跳过原因与 JUnit XML 里的对不上（跳过 / xfail 的每一个 ID 都要带原因原文）")
+    historical = tested.get("historical_ids")
+    everything: list[str] = []
+    if historical is None:
+        problems.append("记录里没有反选的 historical ID 清单")
+    else:
+        everything = sorted([*expected, *historical])
+        files = sorted(path.name for path in (root / "tests").glob("test_*.py")) if root is not None else []
+        coverage = _coverage_from(expected, everything, files)
+        # 消费时拿不到测试树（检出的目录结构变了）就只核「反泄漏用例数」；拿得到时连「哪些文件整文件属于 historical 层」「哪些文件没有用例」一起核
+        keys = ("anti_leakage", "historical_only_files", "files_without_tests") if root is not None else ("anti_leakage",)
+        if any(tested["coverage"].get(key) != coverage[key] for key in keys):
+            problems.append("记录里的覆盖情况与应收 / historical ID 清单（或当前检出的测试文件）对不上")
+        if tested.get("n_everything") != len(everything) or len(set(everything)) != len(everything):
+            problems.append("收集到的全部 ID 个数与应收 + historical 两张清单对不上（或两张清单有重叠）")
+        if tested.get("everything_sha256") != _sha256("\n".join(everything)):
+            problems.append("收集到的全部 ID 与登记的 SHA-256 对不上")
+    coverage = tested["coverage"]
+    if not coverage["anti_leakage"]:
+        problems.append("应收清单里没有反泄漏用例（tests/test_anti_leakage.py）")
+    if coverage["files_without_tests"]:
+        problems.append(f"这些测试文件既没有应收用例、也不属于 historical 层：{coverage['files_without_tests'][:5]}")
+    scope = tested.get("scope") or {}
+    if scope.get("ok") is not True:
+        problems.append("应收清单没有与仓库源码的静态清点对上账（scope.ok 不为 True）")
+    if root is not None and historical is not None:
+        now = static_scope(root)
+        if {key: scope.get(key) for key in ("files", "test_functions", "historical_marked")} != {
+            "files": len(now), "test_functions": sum(len(names) for names, _ in now.values()), "historical_marked": sum(len(marked) for _, marked in now.values())
+        }:
+            problems.append("记录里的静态清点与对着当前源码重新清点的结果对不上")
+        if faults := scope_problems(root, expected, everything):
+            problems.append(f"应收清单与当前源码的静态清点对不上：{'；'.join(faults[:2])}")
+    critical = critical_not_passed(expected, outcomes, reasons, critical_files(root) if root is not None else CRITICAL_FILES)
+    stored = tested.get("critical") or {}
+    if {key: stored.get(key) for key in CRITICAL_KEYS} != critical:
+        problems.append("记录里的必测项清单与应收 ID、JUnit XML 重算的逐项结果（或当前检出的必测范围）对不上")
+    if critical["not_passed"]:
+        problems.append(f"必测项里有 {len(critical['not_passed'])} 个没有实际通过（跳过 / xfail / 失败 / 缺料都不算）：{critical['not_passed'][:3]}")
+    return problems
+
+
+def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dirty: bool, root: Path | None = None, sidecar: Path | None = None) -> list[str]:
+    """一份测试记录撑不撑得起 ``Gate 1 = passed``：返回全部不符项（空列表 = 撑得起）。开始 / 结束时的提交与工作树读记录，消费时的提交与工作树
+    由调用方当场查了传进来；``root`` 给出时（检出里确实有测试树）另对着当前源码重新清点，``sidecar`` 给出时（记录旁边留档的 JUnit XML 还在）
+    另核对它与记录里内嵌的是同一份。判定只用记录里能相互对账的事实——应收 ID 清单、留档的脱敏 JUnit XML（逐项结果从这里独立重算）、各结果的
+    ID 清单、计数与汇总行、必测项清单、静态对账的结论——不看记录自报的 ``eligible``。"""
     if not isinstance(record, dict) or record.get("tool") != RECORD_TOOL or record.get("record_version") != RECORD_VERSION:
         return [f"不是 {RECORD_TOOL} 产出的第 {RECORD_VERSION} 版测试记录"]
     problems: list[str] = []
@@ -425,32 +598,13 @@ def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dir
     elif not tested.get("n_expected"):
         problems.append("应收清单为空：这份记录没有经过一次可信的收集")
     else:
-        if tested["missing"]:
-            problems.append(f"应收 {tested['n_expected']} 个测试里有 {len(tested['missing'])} 个没有完成（缺料）：{tested['missing'][:3]}")
-        if tested["extra"]:
-            problems.append(f"实跑的测试里有 {len(tested['extra'])} 个不在应收清单里：{tested['extra'][:3]}")
-        finished = sum(counts[name] for name in ("passed", "failed", "errors", "skipped", "xfailed"))
-        if len(tested["expected_ids"]) != tested["n_expected"] or finished != tested["n_ran"]:
-            problems.append(f"汇总行的计数（完成 {finished} 个）与测试 ID 清单（应收 {len(tested['expected_ids'])} / 实跑 {tested['n_ran']} 个）对不上")
-        coverage = tested["coverage"]
-        if not coverage["anti_leakage"]:
-            problems.append("应收清单里没有反泄漏用例（tests/test_anti_leakage.py）")
-        if coverage["files_without_tests"]:
-            problems.append(f"这些测试文件既没有应收用例、也不属于 historical 层：{coverage['files_without_tests'][:5]}")
-        if (tested.get("scope") or {}).get("ok") is not True:
-            problems.append("应收清单没有与仓库源码的静态清点对上账（scope.ok 不为 True）")
-        ran = (set(tested["expected_ids"]) - set(tested["missing"])) | set(tested["extra"])
-        outcomes = dict.fromkeys(ran, "passed")  # 实跑过、又不在任何非通过清单里的 = 通过
-        outcomes.update({
-            nodeid: outcome
-            for outcome, key in (("failed", "failed"), ("error", "errored"), ("skipped", "skipped"), ("xfailed", "xfailed"))
-            for nodeid in tested.get(key) or []
-        })
-        critical = critical_not_passed(tested["expected_ids"], outcomes)
-        if critical["not_passed"]:
-            problems.append(f"必测项里有 {len(critical['not_passed'])} 个没有实际通过（跳过 / xfail / 失败 / 缺料都不算）：{critical['not_passed'][:3]}")
-        if (tested.get("critical") or {}).get("not_passed") != critical["not_passed"]:
-            problems.append("记录里的必测项清单与应收 ID、各结果的清单对不上")
+        problems += reconciliation_problems(record, root=root if root is not None and (root / ANTI_LEAKAGE).is_file() else None)
+    if sidecar is not None:
+        try:
+            if sidecar.read_text(encoding="utf-8") != tested.get("junit_xml"):
+                problems.append(f"记录旁边留档的 JUnit XML（{sidecar.name}）与记录里内嵌的不是同一份")
+        except OSError as error:
+            problems.append(f"记录旁边留档的 JUnit XML（{sidecar.name}）读不出：{type(error).__name__}: {error}")
     findings = ruff_findings("\n".join(f"{line} x" for line in record["ruff"].get("findings", [])))
     verdict = ruff_verdict(findings, baseline)
     if verdict != "ok":
@@ -459,9 +613,10 @@ def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dir
 
 
 def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Runner = subprocess.run, ruff_baseline: frozenset[Finding] = RUFF_BASELINE) -> dict:
-    """在当前检出上实际跑一遍 pytest 与 Ruff，把结果连同提交哈希、应收 / 实跑的测试 ID、必测项与生效配置写成测试记录（JSON）。只登记事实，
-    不做判定——``eligible`` 与 ``ineligible_reasons`` 只是如实写下这份记录能不能用来声明 ``Gate 1 = passed``（判据见 :func:`record_problems`）。
-    pytest 子进程一律用 :func:`child_environment` 净化过的环境；应收清单只出自一次可信收集（:func:`trusted_collection`），采不到就记收集异常。"""
+    """在当前检出上实际跑一遍 pytest 与 Ruff，把结果连同提交哈希、应收 / 实跑的测试 ID、逐项结果、脱敏后的 JUnit XML（内嵌进记录，另在记录旁边
+    留一份 ``*.junit.xml``）、必测项与生效配置写成测试记录（JSON）。只登记事实，不做判定——``eligible`` 与 ``ineligible_reasons`` 只是如实写下这份
+    记录能不能用来声明 ``Gate 1 = passed``（判据见 :func:`record_problems`）。pytest 子进程一律用 :func:`child_environment` 净化过的环境；
+    应收清单只出自一次可信的收集（:func:`trusted_collection`），采不到就记收集异常。"""
     head, dirty = git_head(root), git_dirty(root)
     kind, diagnostic = classify_command(pytest_args)
     _env, facts = child_environment(root)
@@ -485,8 +640,10 @@ def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Run
         except (OSError, subprocess.SubprocessError) as error:
             code, output = None, f"{type(error).__name__}: {error}"
         skip_reasons: dict[str, str] = {}
-        try:  # JUnit XML 还在临时目录里的时候就把实跑的测试 ID 与结果读出来
-            outcomes = junit_outcomes(root, xml, skip_reasons) if xml.exists() else {}
+        junit = ""
+        try:  # JUnit XML 还在临时目录里的时候就读出来并脱敏：逐项结果从脱敏后的文本读，消费端重算用的是同一份字节
+            junit = desensitise(xml.read_text(encoding="utf-8"), root) if xml.exists() else ""
+            outcomes = junit_outcomes(root, junit, skip_reasons) if junit else {}
             outcome_error = ""
         except (OSError, ValueError, ElementTree.ParseError) as error:
             outcomes, outcome_error = {}, f"实跑结果（JUnit XML）读不出：{type(error).__name__}: {error}"
@@ -494,17 +651,23 @@ def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Run
         counts, summary_error = parse_pytest_summary(output), ""
     except ValueError as error:
         counts, summary_error = dict.fromkeys(COUNT_NAMES, 0), str(error)
+    lines = [line.strip().strip("=").strip() for line in output.splitlines() if line.strip()]
     ran, expected = sorted(outcomes), list(collected.get("expected") or [])
+    historical_ids = sorted(set(collected.get("everything") or []) - set(expected))
+    everything = sorted([*expected, *historical_ids])
+    files = critical_files(root)
     record["pytest"].update(
-        exit_code=code, counts=counts, summary_error=summary_error or outcome_error, tail=output.splitlines()[-3:],
+        exit_code=code, counts=counts, summary_error=summary_error or outcome_error, summary_line=lines[-1] if lines else "", tail=output.splitlines()[-3:],
         n_expected=len(expected), n_ran=len(ran), missing=sorted(set(expected) - set(ran)), extra=sorted(set(ran) - set(expected)),
         skipped=[nodeid for nodeid in ran if outcomes[nodeid] == "skipped"],
-        skipped_reasons={nodeid: skip_reasons[nodeid] for nodeid in ran if outcomes[nodeid] == "skipped"},
+        skipped_reasons={nodeid: skip_reasons[nodeid] for nodeid in ran if outcomes[nodeid] in ("skipped", "xfailed") and nodeid in skip_reasons},
         xfailed=[nodeid for nodeid in ran if outcomes[nodeid] == "xfailed"], failed=[nodeid for nodeid in ran if outcomes[nodeid] == "failed"],
         errored=[nodeid for nodeid in ran if outcomes[nodeid] == "error"],
+        outcomes=dict(sorted(outcomes.items())), junit_xml=junit, junit_sha256=_sha256(junit) if junit else None,
         coverage=collected.get("coverage") or {}, scope=collected.get("scope") or {"ok": False},
-        critical=critical_not_passed(expected, outcomes), expected_ids=expected,
-        expected_sha256=hashlib.sha256("\n".join(expected).encode("utf-8")).hexdigest(),
+        historical_ids=historical_ids, n_everything=len(everything), everything_sha256=_sha256("\n".join(everything)),
+        critical=critical_not_passed(expected, outcomes, skip_reasons, files), expected_ids=expected,
+        expected_sha256=_sha256("\n".join(expected)),
     )
     record.update(head_end=git_head(root), dirty_end=git_dirty(root))
     try:
@@ -514,12 +677,13 @@ def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Run
                           "findings": [f"{p}:{line}:{col}: {code}" for p, line, col, code in findings]}
     except (OSError, ValueError) as error:  # uvx 不在 PATH 上等：Ruff 没有跑，不能当作通过
         record["ruff"] = {"status": "unavailable", "exit_code": None, "findings": [], "error": f"{type(error).__name__}: {error}"}
-    ineligible = record_problems(record, baseline=ruff_baseline, head=record["head_end"], dirty=record["dirty_end"])
+    ineligible = record_problems(record, baseline=ruff_baseline, head=record["head_end"], dirty=record["dirty_end"], root=root if (root / ANTI_LEAKAGE).is_file() else None)
     record.update(eligible=not ineligible, ineligible_reasons=ineligible)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    if junit:  # 留档：与记录里内嵌的是同一份字节，验收方可以拿它独立重算
+        path.with_suffix(".junit.xml").write_text(junit, encoding="utf-8", newline="\n")
     return record
-
 
 def _pytest_version() -> str:
     import pytest
@@ -528,13 +692,17 @@ def _pytest_version() -> str:
 
 
 def load_test_record(root: Path, path: Path, *, ruff_baseline: frozenset[Finding] = RUFF_BASELINE) -> dict:
-    """``--gate-1 passed`` 的依据核验：记录必须由本入口产出、是官方范围、应收 = 实跑且出自可信收集、必测项逐 ID 实际通过、退出码为零且无失败 /
-    错误、提交与工作树在开始 / 结束 / 消费三个时点都对得上、Ruff 恰好只有锁定目录既有的告警。任何一项不符都拒绝（退出码 2），并说清楚缺的是什么。"""
+    """``--gate-1 passed`` 的依据核验：记录必须由本入口产出、是官方范围、应收 = 实跑且出自可信收集、逐项结果与各张清单 / 计数 / 汇总行 / 必测范围
+    全部与留档的脱敏 JUnit XML 重算的结果相符（并对着当前源码重新清点）、退出码为零且无失败 / 错误、提交与工作树在开始 / 结束 / 消费三个时点都
+    对得上、Ruff 恰好只有锁定目录既有的告警。任何一项不符都拒绝（退出码 2），并说清楚缺的是什么。"""
     if not path.exists():
         refuse(f"Gate 1 = passed 需要真实测试记录：{path.as_posix()} 不在（先跑 scripts/compare_phase22.py --record-tests）")
+    sidecar = path.with_suffix(".junit.xml")
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-        problems = record_problems(record, baseline=ruff_baseline, head=git_head(root), dirty=git_dirty(root))
+        problems = record_problems(
+            record, baseline=ruff_baseline, head=git_head(root), dirty=git_dirty(root), sidecar=sidecar if sidecar.exists() else None
+        )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         problems = [f"{path.as_posix()} 不是 {RECORD_TOOL} 产出的完整测试记录（{type(error).__name__}: {error}）"]
     if problems:
@@ -551,7 +719,8 @@ def gate_note(record: dict) -> str:
         f"uv run pytest {' '.join(pytest_block['command'])} → 应收 {pytest_block['n_expected']} 个测试全部完成：{counts['passed']} passed、"
         f"0 failed、0 error" + (f"（{'、'.join(skipped)}，不计入 passed）" if skipped else "（无跳过）")
         + ("；跳过 / xfail 的原因逐条记在测试记录里" if skipped else "")
-        + f"；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；其中必测项 "
+        + f"；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML"
+        f"独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 "
         f"{pytest_block['critical']['n_ids']} 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过"
         + f"；含反泄漏用例 {coverage['anti_leakage']} 条，{len(coverage['historical_only_files'])} 个测试文件整文件属于 historical 层、不在 Gate 1 档"
         + f"；提交 {record['commit'][:12]}（开始、结束与消费时都是这个提交且工作区干净，{record['recorded_at']}）"
@@ -559,7 +728,6 @@ def gate_note(record: dict) -> str:
         + f"；Ruff 恰好只有锁定目录 src/judge/ 既有的 "
         f"{len(ruff_findings(chr(10).join(f'{line} x' for line in record['ruff']['findings'])))} 条 B905；测试记录 scripts/compare_phase22.py --record-tests 产出"
     )
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十二 千 U 永续合约执行与 AI 稳定性修复的横向对比")

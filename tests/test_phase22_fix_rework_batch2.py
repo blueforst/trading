@@ -368,5 +368,8 @@ def test_a_landing_from_before_this_fix_is_kept_and_its_coverage_is_read_from_di
     state.upsert(DATASET, [{"key": unit.key, "status": b2.STATUS_FAILED, "error": "synthetic"} for unit in units])
     with pytest.raises(b2.PublishRefused):
         b2.build_pages(root, state, units, _parse(root))
-    assert _rows(root) == {"BTC-USD.parquet": 2} and b2.publication_state(root, DATASET)["status"] == "clean"
+    assert _rows(root) == {"BTC-USD.parquet": 2}
+    # 第三轮独立验收：没有发布日志、状态库里又没有一个 ok 的单元时，正式目录无从核对——不再「目录在位就是 clean」，而是 unregistered 且不可读（缺证）
+    after = b2.publication_state(root, DATASET)
+    assert after["status"] == "unregistered" and not after["readable"] and "没有 ok 的单元" in after["problem"], after
     state.close()

@@ -234,11 +234,87 @@ RULE_SOURCE_FILES: tuple[str, ...] = ("config_snapshot.yaml", "summary.json", "d
 RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}
 
 
-def rule_source_files(root: Path, run_id: str) -> dict[str, Path]:
-    rule = root / RULE_DIR / run_id
+def rule_source_files(root: Path, run_id: str, folder: str = RULE_DIR) -> dict[str, Path]:
+    rule = root / folder / run_id
     return {"config_snapshot.yaml": rule / "config_snapshot.yaml", "summary.json": rule / "summary.json", "daily_nav.csv": root / DETAILS_DIR / run_id / "daily_nav.csv"}
 
 
+def registered_window(snapshot: Path) -> dict[str, Any]:
+    """来源核验的第一道——元数据：只读入库配置快照（纯配置，不含任何行情或指标）里登记的数据窗口，别的什么都不打开。
+
+    返回 ``{"status", "config_start", "config_end", "reason"}``：``registered``（登记齐全、右端不晚于开发窗右端 ``2026-05-31``）/ ``sealed``
+    （登记的右端越过开发窗右端：它的入库汇总与本地明细含封存期）/ ``unverifiable``（快照不在，或没有登记数据窗口）。纯规则参照的
+    :func:`rule_source_verdict` 与联合层 ``T3_GUARD`` 对照的 :func:`src.joint.compare_p12b.p14_source_verdicts` 读任何入库汇总之前都先过这同一道。"""
+    out: dict[str, Any] = {"status": "unverifiable", "config_start": None, "config_end": None, "reason": ""}
+    if not snapshot.exists():
+        return out | {"reason": f"missing_config_data：缺少入库配置快照 {snapshot.as_posix()}，来源无法核验"}
+    document = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
+    config = document.get("config") if isinstance(document, dict) else None
+    data = config.get("data") if isinstance(config, dict) else None
+    start = str(data.get("start") or "")[:10] if isinstance(data, dict) else ""
+    end = str(data.get("end") or "")[:10] if isinstance(data, dict) else ""
+    if not end:
+        return out | {"config_start": start or None, "reason": f"missing_config_data：{snapshot.as_posix()} 没有登记数据窗口，来源无法核验"}
+    if date.fromisoformat(end) > DEV_END_DATE:
+        return out | {"status": "sealed", "config_start": start or None, "config_end": end,
+                      "reason": f"登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：入库汇总与本地明细含封存期，不读取"}
+    return out | {"status": "registered", "config_start": start or None, "config_end": end}
+
+
+def rule_source_verdict(root: Path, run_id: str, *, folder: str = RULE_DIR, identity: bool = True) -> dict[str, Any]:
+    """打开一场纯规则实验的任何入库汇总 / 本地逐日净值**之前**的来源核验（阶段二十二-FIX P0-2 → 返工 05；全仓库唯一允许读纯规则入库产物的例外留在本模块）。
+
+    依次过三道，任何一道不过都不打开 ``summary.json`` 与 ``daily_nav.csv``：
+
+    1. ``missing_config_data``：只读 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里登记的数据右端 ``data.end``（:func:`registered_window`，
+       与联合层 ``T3_GUARD`` 对照共用的同一道）。快照缺失或没有登记数据窗口即 ``unverifiable``；严格不晚于开发窗右端 ``2026-05-31`` 才继续，
+       更晚即 ``sealed``；
+    2. ``blocked_source``：这一场必须在 :data:`RULE_DEV_SOURCES` 里登记为可信的开发期专用来源，且三件文件的大小与 SHA-256 与登记逐一相同。
+       先比大小（``stat``，不读内容）：没登记（``blocked_because = unregistered``）、大小不符或文件不在（``identity_size``）的，汇总与净值
+       **一个字节都不读**；大小都相符才读字节算 SHA-256（``file_identity``：读了字节、没有解析），不符即 ``identity_digest``；
+    3. 过了前两道才是 ``within_dev_window``——随后 :func:`load_rule_run` 打开内容，再核汇总登记的右端与逐日净值的完整日期向量。
+
+    ``folder`` 是这场实验的入库目录（缺省 ``reports/portfolio``）；``identity=False`` 只过第一道元数据核验（联合层的运行没有逐日净值，登记册
+    也不收它们——联合层 ``T3_GUARD`` 对照用它）。判词里的 ``reads`` 如实记下三件文件各自被碰到的程度（返工复验 E）：``parsed``（解析了内容）/
+    ``bytes``（读了字节算摘要、没有解析）/ ``stat``（只查了大小，没有打开）/ ``None``（没有碰）。「没有打开」只在真没打开时说。
+    """
+    files = rule_source_files(root, run_id, folder)
+    reads: dict[str, str | None] = dict.fromkeys(RULE_SOURCE_FILES)
+    out: dict[str, Any] = {"run_id": run_id, "config_start": None, "config_end": None, "status": "unverifiable", "reads": reads, "blocked_because": None}
+    window = registered_window(files["config_snapshot.yaml"])
+    if window["status"] == "unverifiable":
+        return {**out, "config_start": window["config_start"], "reason": window["reason"]}
+    reads["config_snapshot.yaml"] = "parsed"
+    out.update(config_start=window["config_start"], config_end=window["config_end"])
+    if window["status"] == "sealed":
+        return {**out, "status": "sealed", "reason": f"{run_id} {window['reason']}"}
+    if not identity:
+        return {**out, "status": "within_dev_window", "reason": "", "basis": "registered_window"}
+    registered = _registered_source(root, run_id)
+    if registered is None:
+        return {
+            **out, "status": "blocked_source", "blocked_because": "unregistered",
+            "reason": f"blocked_source：{run_id} 没有登记为可信的开发期专用来源：没有打开它的入库汇总与本地逐日净值，连身份核对都不做",
+        }
+    sizes = {name: file_size(path) for name, path in files.items()}
+    for name in RULE_SOURCE_FILES:
+        reads[name] = reads[name] or ("stat" if sizes[name] is not None else None)
+    resized = [name for name in RULE_SOURCE_FILES if sizes[name] != (registered.get(name) or {}).get("size")]
+    if resized:
+        return {
+            **out, "status": "blocked_source", "blocked_because": "identity_size",
+            "reason": f"blocked_source：{run_id} 的文件大小与登记不符（{'、'.join(resized)} 的大小不同，或文件不在）：未打开汇总和净值文件（配置快照已解析），更没有解析",
+        }
+    actual = {name: file_identity(path) for name, path in files.items()}
+    for name in RULE_SOURCE_FILES:
+        reads[name] = reads[name] if reads[name] == "parsed" else "bytes"
+    mismatched = [name for name in RULE_SOURCE_FILES if actual[name] != registered.get(name)]
+    if mismatched:
+        return {
+            **out, "status": "blocked_source", "blocked_because": "identity_digest",
+            "reason": f"blocked_source：{run_id} 的文件身份与登记不符（{'、'.join(mismatched)} 的 SHA-256 不同——大小相符，所以读了字节算摘要，没有解析内容）：解析之前拒绝",
+        }
+    return {**out, "status": "within_dev_window", "reason": "", "identity": actual}
 def file_identity(path: Path) -> dict[str, Any] | None:
     """文件的身份：大小与 SHA-256——**打开文件、分块读字节**（每次最多 1 MiB，不把整份文件读进内存），只读字节、不解析内容；文件不在返回 ``None``。
     这一步是实打实地读取：调用它的地方必须照实说「读了字节、没有解析」，不能说成「没有打开」。"""
@@ -266,65 +342,6 @@ def _registered_source(root: Path, run_id: str) -> dict[str, dict[str, Any]] | N
     """来源核验时查身份登记的那一步。生产路径就是 :func:`_strict_rule_source`；测试夹具把 pytest 临时目录下合成树的查法换成
     「首次使用时登记」（tests/conftest.py），真实检出不受影响。"""
     return _strict_rule_source(root, run_id)
-
-
-def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
-    """打开一场纯规则实验的任何入库汇总 / 本地逐日净值**之前**的来源核验（阶段二十二-FIX P0-2 → 返工 05；全仓库唯一允许读纯规则入库产物的例外留在本模块）。
-
-    依次过三道，任何一道不过都不打开 ``summary.json`` 与 ``daily_nav.csv``：
-
-    1. ``missing_config_data``：只读 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里登记的数据右端 ``data.end``。快照缺失或没有登记数据
-       窗口即 ``unverifiable``；严格不晚于开发窗右端 ``2026-05-31`` 才继续，更晚即 ``sealed``；
-    2. ``blocked_source``：这一场必须在 :data:`RULE_DEV_SOURCES` 里登记为可信的开发期专用来源，且三件文件的大小与 SHA-256 与登记逐一相同。
-       先比大小（``stat``，不读内容）：没登记（``blocked_because = unregistered``）、大小不符或文件不在（``identity_size``）的，汇总与净值
-       **一个字节都不读**；大小都相符才读字节算 SHA-256（``file_identity``：读了字节、没有解析），不符即 ``identity_digest``；
-    3. 过了前两道才是 ``within_dev_window``——随后 :func:`load_rule_run` 打开内容，再核汇总登记的右端与逐日净值的完整日期向量。
-
-    判词里的 ``reads`` 如实记下三件文件各自被碰到的程度（返工复验 E）：``parsed``（解析了内容）/ ``bytes``（读了字节算摘要、没有解析）/
-    ``stat``（只查了大小，没有打开）/ ``None``（没有碰）。「没有打开」只在真没打开时说。
-    """
-    files = rule_source_files(root, run_id)
-    reads: dict[str, str | None] = dict.fromkeys(RULE_SOURCE_FILES)
-    out: dict[str, Any] = {"run_id": run_id, "config_start": None, "config_end": None, "status": "unverifiable", "reads": reads, "blocked_because": None}
-    snapshot = files["config_snapshot.yaml"]
-    if not snapshot.exists():
-        return {**out, "reason": f"missing_config_data：缺少入库配置快照 {RULE_DIR}/{run_id}/config_snapshot.yaml，来源无法核验"}
-    document = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
-    reads["config_snapshot.yaml"] = "parsed"
-    config = document.get("config") if isinstance(document, dict) else None
-    data = config.get("data") if isinstance(config, dict) else None
-    start = str(data.get("start") or "")[:10] if isinstance(data, dict) else ""
-    end = str(data.get("end") or "")[:10] if isinstance(data, dict) else ""
-    if not end:
-        return {**out, "config_start": start or None, "reason": f"missing_config_data：{RULE_DIR}/{run_id}/config_snapshot.yaml 没有登记数据窗口，来源无法核验"}
-    out.update(config_start=start or None, config_end=end)
-    if date.fromisoformat(end) > DEV_END_DATE:
-        return {**out, "status": "sealed", "reason": f"{run_id} 登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：它的入库汇总与本地逐日净值含封存期，不读取"}
-    registered = _registered_source(root, run_id)
-    if registered is None:
-        return {
-            **out, "status": "blocked_source", "blocked_because": "unregistered",
-            "reason": f"blocked_source：{run_id} 没有登记为可信的开发期专用来源：没有打开它的入库汇总与本地逐日净值，连身份核对都不做",
-        }
-    sizes = {name: file_size(path) for name, path in files.items()}
-    for name in RULE_SOURCE_FILES:
-        reads[name] = reads[name] or ("stat" if sizes[name] is not None else None)
-    resized = [name for name in RULE_SOURCE_FILES if sizes[name] != (registered.get(name) or {}).get("size")]
-    if resized:
-        return {
-            **out, "status": "blocked_source", "blocked_because": "identity_size",
-            "reason": f"blocked_source：{run_id} 的文件大小与登记不符（{'、'.join(resized)} 的大小不同，或文件不在）：没有打开任何文件，更没有解析",
-        }
-    actual = {name: file_identity(path) for name, path in files.items()}
-    for name in RULE_SOURCE_FILES:
-        reads[name] = reads[name] if reads[name] == "parsed" else "bytes"
-    mismatched = [name for name in RULE_SOURCE_FILES if actual[name] != registered.get(name)]
-    if mismatched:
-        return {
-            **out, "status": "blocked_source", "blocked_because": "identity_digest",
-            "reason": f"blocked_source：{run_id} 的文件身份与登记不符（{'、'.join(mismatched)} 的 SHA-256 不同——大小相符，所以读了字节算摘要，没有解析内容）：解析之前拒绝",
-        }
-    return {**out, "status": "within_dev_window", "reason": "", "identity": actual}
 
 
 def load_rule_run(run: RuleRun, root: Path) -> dict[str, Any]:

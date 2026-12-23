@@ -107,3 +107,40 @@ def needs_rule_sources(*run_ids: str):
         return pytest.mark.historical(pytest.mark.skipif(bool(sealed), reason=text)(obj))
 
     return decorate
+
+
+def p14_source_refusal(root: Path | str = REPO_ROOT) -> str:
+    """阶段十四 ``T3_GUARD`` 对照六个来源里没有通过核验的（逐个写明判词与原因；空串 = 全部通过）。与生产入口
+    ``src.joint.compare_p12b.build_p14_t3_guard_comparison`` 用的是同一个函数（``p14_source_verdicts``）：只解析配置快照，
+    入库汇总与本地账本一个都不打开。"""
+    from src.joint import compare_p12b as cb
+
+    return cb.p14_refusal(cb.p14_source_verdicts(root))
+
+
+def needs_p14_sources():
+    """阶段十四 ``T3_GUARD`` 对照真实归档复现用例的装饰器（阶段二十二-FIX 第三轮独立验收）：打 ``historical`` 标记（日常档与 Gate 1 档都不选它）；
+    六个来源里有一个没有通过核验（登记的数据右端越过 ``2026-05-31``、无法核验、没有登记在册或文件身份不符）即 skip 并写明判词——skip 不计入
+    passed，在验收记录里如实列为「未验证」。适用范围：只有在六场都是合规开发窗产物的检出上才会真正运行。"""
+    text = "T3_GUARD 对照的来源没有通过核验，按封存红线不读取：" + p14_source_refusal()
+    return lambda obj: pytest.mark.historical(pytest.mark.skipif(bool(text), reason=text)(obj))
+
+
+def report_window_verdict(folder: str, root: Path | str = REPO_ROOT) -> str:
+    """一个入库运行目录（仓内相对路径，如 ``reports/indep_ai/p9_ai_b1_ridge``）的元数据判词：只解析它自己的 ``config_snapshot.yaml``
+    （:func:`src.indep_ai.compare_p9.registered_window`），汇总 / 报告 / 本地明细一个都不打开。返回空串 = 登记的数据右端不晚于 ``2026-05-31``。"""
+    from src.indep_ai import compare_p9 as c9
+
+    window = c9.registered_window(Path(root) / folder / "config_snapshot.yaml")
+    return "" if window["status"] == "registered" else f"{folder}（{window['status']}：{window['reason']}）"
+
+
+def needs_dev_window_reports(*folders: str):
+    """真实归档复现用例的装饰器（阶段二十二-FIX 第三轮独立验收）：这些入库运行目录（仓内相对路径）是它的正式来源——打 ``historical`` 标记
+    （日常档与 Gate 1 档都不选它）；只要有一个来源没有通过元数据核验（没有配置快照、没有登记数据窗口、或登记的数据右端越过 ``2026-05-31``），
+    用例即 skip 并写明是哪一个目录、什么判词——skip 不计入 passed，在验收记录里如实列为「未验证（缺合规来源）」。只做元数据核验，不对真实文件
+    做任何实时切片。适用范围：只有在这些目录都是合规开发窗产物的检出上才会真正运行；本机入库的阶段四 ~ 十二产物登记到 ``2026-11-30``，
+    这类用例在这里一律不读取。"""
+    refusals = [verdict for verdict in (report_window_verdict(folder) for folder in folders) if verdict]
+    text = "入库产物的来源没有通过元数据核验，按封存红线不读取：" + "；".join(refusals)
+    return lambda obj: pytest.mark.historical(pytest.mark.skipif(bool(refusals), reason=text)(obj))

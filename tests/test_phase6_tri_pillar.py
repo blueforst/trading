@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import needs_dev_window_reports
 
 from scripts.compare_phase6 import main as compare_cli
 from scripts.run_phase6_tri_pillar import main as tri_cli
@@ -827,8 +828,11 @@ def test_comparison_rejects_smoke_missing_or_inconsistent_summaries(tmp_path):
     assert compare_p6.load_health(tmp_path) is None
 
 
+@needs_dev_window_reports(*(f"{run.folder}/{run.run_id}" for run in compare_p6.RUNS))
 def test_comparison_reads_the_committed_summaries_and_the_cli_writes_the_report(tmp_path, capsys):
-    """七场实验已落盘的正式汇总：窗口一致、取数完整、表格排版无误；命令行只读汇总并写出对比报告。"""
+    """历史档 · 真实归档复现：七场实验已落盘的正式汇总让同一个对比模块窗口一致、取数完整、表格排版无误，命令行只读汇总并写出对比报告。
+    适用范围：七场入库运行的配置快照都登记在开发窗内的检出上才运行——本机登记到 2026-11-30（含封存期），按 ``needs_dev_window_reports`` 的
+    元数据核验 skip、不读取；读取 / 排版 / 落盘与拒绝路径另有合成汇总上的用例（``write_fake_summaries``，见上；第三轮独立验收 §4）。"""
     report = compare_p6.build_comparison(REPO_ROOT, gate_1="passed", gate_1_note="单元测试")
     assert [run["code"] for run in report["runs"]] == ["C1", "Y1", "P1", "O1", "O2", "T1", "T2"]
     assert len({(run["window"]["oos_start"], run["window"]["oos_end"], run["window"]["n_days"]) for run in report["runs"]}) == 1

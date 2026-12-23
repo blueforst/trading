@@ -15,7 +15,10 @@
     uv run python scripts/compare_phase14_t3_guard.py
     uv run python scripts/compare_phase14_t3_guard.py --root <仓库根目录>   # 测试时指向临时目录
 
-退出码：报告写完即为 0（缺少某场汇总或本地账本、或整窗核对对不上时直接报错）。
+来源核验（阶段二十二-FIX 第三轮独立验收）：打开任何入库汇总之前，六个来源逐个过同一份元数据核验（入库配置快照登记的数据右端不晚于
+2026-05-31；纯规则参照另须登记在册、文件身份相符）。有一个不通过就什么都不打开、报告不生成（已入库的报告不改写），逐个打印判词、退出码 2。
+
+退出码：报告写完为 0；来源核验不通过为 2；缺少某场汇总或本地账本、或整窗核对对不上时直接报错。
 """
 from __future__ import annotations
 
@@ -40,6 +43,12 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     root = Path(args.root)
+    verdicts = cb.p14_source_verdicts(root)
+    for run_id, verdict in verdicts.items():
+        print(f"[{run_id}] {verdict['status']}（登记的数据右端 {verdict['config_end']}）：{verdict['reason'] or '通过'}")
+    if refusal := cb.p14_refusal(verdicts):
+        print(f"来源核验没有通过：入库汇总与本地账本一个都不打开，报告不生成（已入库的报告不改写）。{refusal}", file=sys.stderr)
+        return 2
     report = cb.build_p14_t3_guard_comparison(root)
     path = cp.write_report(report, root / cb.P14_GUARD_DIR)
     print(path)

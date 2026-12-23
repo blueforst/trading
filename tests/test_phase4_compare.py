@@ -2,11 +2,13 @@
 
 用结构与 ``pipeline.build_summary`` 一致的假汇总搭出三场 CTA，配一份路线 A 归档对比矩阵的假快照（Exp E），逐格核对
 样本外表现、成本压力测试、交易统计、多空分腿、分年度净值与逐币贡献六张表，以及 Gate 标注、Exp E 从快照照录并标 † 的
-接线、快照缺失时跳过 Exp E、命令行入口与各种拒绝条件。最后检查仓库里入库的运行汇总确实覆盖整个矩阵，假汇总与假快照
-只用了真实文件里确有的键，且入库的对比报告与这些汇总、快照的数字相符。
+接线、快照缺失时跳过 Exp E、命令行入口与各种拒绝条件。最后三条是真实归档复现（历史档）：入库的运行汇总确实覆盖整个矩阵，假汇总与假快照
+只用了真实文件里确有的键，且入库的对比报告与这些汇总、快照的数字相符——入库汇总登记到 2026-11-30、路线 A 归档快照的评估区间同样含封存期，
+来源不合规时按元数据核验 skip、不读取（第三轮独立验收 §4）。
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import subprocess
@@ -15,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from landed_paths import needs_dev_window_reports
 
 from src.config import REPO_ROOT
 from src.cta import compare as cc
@@ -467,8 +470,20 @@ def test_cli_defaults_point_at_the_committed_layout():
 # --------------------------------------------------------------------------------------
 # 入库汇总、归档快照与入库报告
 # --------------------------------------------------------------------------------------
+# 真实归档复现（第三轮独立验收 §4）：下面三条读入库的三场 CTA 汇总与路线 A 归档快照，属于历史档（``historical``，日常档与 Gate 1 档都不选）。
+# 入库汇总登记的数据右端是 2026-11-30（含封存期）：来源先过元数据核验（``needs_dev_window_reports`` 只解析各场自己的配置快照）；路线 A 归档快照
+# 没有配置快照，按它自己的规格书登记的评估区间判定。任一不合规即 skip、一个字节都不读——skip 不计入 passed，验收时列为「未验证（缺合规来源）」。
+# 排版、Gate 标注、Exp E 从快照照录并标 † 的接线与命令行入口另有合成输入上的用例（``fake_cta_summary`` + ``fake_exp_e_snapshot``，见上）。
+ROUTE_A_EVAL_END = dt.date(2026, 11, 30)  # archive/route_a_xs/docs/PHASE1_V2_SPEC.md：评估 OOS 2023-12-01 ~ 2026-11-30
+DEV_WINDOW_END = dt.date(2026, 5, 31)
+CTA_FOLDERS = tuple(f"{cc.REPORTS_DIR}/{run.run_id}" for run in cc.CTA_RUNS)
+ROUTE_A_SEALED = pytest.mark.skipif(ROUTE_A_EVAL_END > DEV_WINDOW_END, reason=f"路线 A 归档快照（{cc.EXP_E_SNAPSHOT}）的评估区间到 {ROUTE_A_EVAL_END}，含封存期，按封存红线不读取")
+
+
+@needs_dev_window_reports(*CTA_FOLDERS)
+@ROUTE_A_SEALED
 def test_committed_reports_cover_the_whole_matrix():
-    """入库的三场 CTA 汇总覆盖规格书第 4 节的矩阵，窗口与规则开关和锁定配置一致；归档快照里有 Exp E 的两个相位。"""
+    """历史档 · 入库的三场 CTA 汇总覆盖规格书第 4 节的矩阵，窗口与规则开关和锁定配置一致；归档快照里有 Exp E 的两个相位。"""
     report = committed()
     runs = report["cta_runs"]
     assert [run["run_id"] for run in runs] == [run.run_id for run in cc.CTA_RUNS]
@@ -486,8 +501,10 @@ def test_committed_reports_cover_the_whole_matrix():
     assert report["exp_e"]["snapshot_path"] == (REPO_ROOT / cc.EXP_E_SNAPSHOT).as_posix()
 
 
+@needs_dev_window_reports(*CTA_FOLDERS)
+@ROUTE_A_SEALED
 def test_fake_summaries_only_use_keys_that_real_files_write(tmp_path):
-    """假汇总各层的键都必须是真实运行汇总里确有的键，假快照的键必须是归档快照里确有的键（否则按假数据写出的排版代码会在真实文件上缺键）。"""
+    """历史档 · 假汇总各层的键都必须是真实运行汇总里确有的键，假快照的键必须是归档快照里确有的键（否则按假数据写出的排版代码会在真实文件上缺键）。"""
     real = json.loads((REPO_ROOT / cc.REPORTS_DIR / cc.CTA_RUNS[0].run_id / "summary.json").read_text(encoding="utf-8"))
     fake = fake_cta_summary(cc.CTA_RUNS[0], 0)
     assert fake.keys() <= real.keys() and fake["window"].keys() <= real["window"].keys()
@@ -520,8 +537,10 @@ def test_fake_summaries_only_use_keys_that_real_files_write(tmp_path):
     assert set(cc.PERFORMANCE_KEYS) == set(cp.PERFORMANCE_KEYS)
 
 
+@needs_dev_window_reports(*CTA_FOLDERS)
+@ROUTE_A_SEALED
 def test_committed_report_matches_the_committed_summaries():
-    """入库的阶段四对比报告覆盖规格里的全部对象，且与入库的运行汇总、归档快照的数字相符。"""
+    """历史档 · 入库的阶段四对比报告覆盖规格里的全部对象，且与入库的运行汇总、归档快照的数字相符。"""
     report = committed()
     stored = json.loads((REPO_ROOT / cc.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     assert [run["run_id"] for run in stored["cta_runs"]] == [run.run_id for run in cc.CTA_RUNS]

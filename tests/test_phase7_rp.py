@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import needs_dev_window_reports
 import yaml
 
 from scripts.compare_phase7 import main as compare_cli
@@ -1119,6 +1120,14 @@ def run_parts(run_id: str) -> tuple[str, Path, Any, Any]:
                                                                        if kind == "p5_port" else LOADERS[folder]), WRITERS[kind]
 
 
+def run_folder(run_id: str) -> str:
+    return f"reports/{run_parts(run_id)[0]}/{run_id}"
+
+
+OLD_FOLDERS = tuple(run_folder(run_id) for run_id in OLD_RUNS)
+PHASE7_FOLDERS = tuple(run_folder(run_id) for run_id in PHASE7_RUNS)
+
+
 def normalized(path: Path) -> bytes:
     """换行统一为 LF，再把任意检出目录下的仓内绝对路径归一成仓内相对路径（阶段十七-ENG 起新快照直接写相对路径）。"""
     return landed_paths.normalize_text(path.read_text(encoding="utf-8").replace("\r\n", "\n")).encode("utf-8")
@@ -1131,9 +1140,11 @@ def regenerate(run_id: str, tmp_path) -> None:
     writer(tmp_path, loader(load_config(cfg), run_id=run_id), summary, load_config(cfg))
 
 
+@needs_dev_window_reports(*OLD_FOLDERS)
 @pytest.mark.parametrize("run_id", OLD_RUNS)
 @pytest.mark.slow
 def test_phase5_and_phase6_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
+    # 历史档 · 真实归档复现：来源先过元数据核验（本机这些运行登记到 2026-11-30，skip、不读取——第三轮独立验收 §4）
     """阶段五 / 六已入库实验的三个汇总文件，用当前代码 + 已入库的 summary.json 重新生成后逐字节相同：阶段七的三个开关默认关闭，
     没有改动任何旧实验的快照、汇总与报告。"""
     regenerate(run_id, tmp_path)
@@ -1146,10 +1157,12 @@ def phase7_reports_ready() -> bool:
     return all((REPO_ROOT / "reports" / run_parts(run_id)[0] / run_id / "summary.json").exists() for run_id in PHASE7_RUNS)
 
 
+@needs_dev_window_reports(*PHASE7_FOLDERS)
 @pytest.mark.skipif(not phase7_reports_ready(), reason="阶段七的五场实验尚未运行")
 @pytest.mark.parametrize("run_id", PHASE7_RUNS)
 @pytest.mark.slow
 def test_phase7_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
+    # 历史档 · 真实归档复现：来源先过元数据核验（本机这些运行登记到 2026-11-30，skip、不读取——第三轮独立验收 §4）
     """阶段七已入库的汇总同样由入库的配置 + 代码 + summary.json 逐字节复现（报告没有被事后改写）。"""
     regenerate(run_id, tmp_path)
     committed = REPO_ROOT / "reports" / run_parts(run_id)[0] / run_id
@@ -1375,9 +1388,11 @@ def test_comparison_rejects_smoke_missing_or_inconsistent_inputs(tmp_path):
         compare_p7.build_comparison(tmp_path)
 
 
+@needs_dev_window_reports(*OLD_FOLDERS, *PHASE7_FOLDERS)
 @pytest.mark.skipif(not phase7_reports_ready(), reason="阶段七的五场实验尚未运行")
 @pytest.mark.slow
 def test_comparison_reads_the_committed_summaries_of_all_ten_runs(tmp_path, capsys):
+    # 历史档 · 真实归档复现：来源先过元数据核验（本机这些运行登记到 2026-11-30，skip、不读取——第三轮独立验收 §4）
     """十场实验已落盘的正式汇总：窗口一致、取数完整、受控差异恰好是规格书列出的键、表格排版无误；命令行只读汇总并写出对比报告。"""
     report = compare_p7.build_comparison(REPO_ROOT, gate_1="passed", gate_1_note="单元测试")
     assert [run["code"] for run in report["runs"]] == [run.code for run in compare_p7.RUNS]
@@ -1426,7 +1441,9 @@ def test_t2_supplement_reproduces_the_oi_leg_history_that_t2_stored():
 
 
 @pytest.mark.skipif(not (Y1_DIR / "hourly_ledger.csv").exists(), reason="本地没有 Y1 的逐小时明细")
+@needs_dev_window_reports(run_folder("p5_carry_y1_baseline"))
 def test_y1_supplement_tallies_the_committed_trade_count():
+    """历史档 · 本地明细与入库汇总的交叉核对（来源先过元数据核验；本机 Y1 登记到 2026-11-30，skip、不读取——第三轮独立验收 §4）。"""
     detail = compare_p7.y1_yearly_detail(Y1_DIR)
     assert [entry["year"] for entry in detail] == [2023, 2024, 2025, 2026]
     assert [entry["n_hours"] for entry in detail] == [744, 8784, 8760, 8016]

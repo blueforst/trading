@@ -21,8 +21,9 @@ from src.config import REPO_ROOT
 
 OFFICIAL = ["-m", "not historical", "-n", "3", "--dist", "loadgroup", "-q"]
 ANTI = [f"tests/test_anti_leakage.py::test_leak_{index}" for index in range(5)]
-IDS = ANTI + [f"tests/test_mod{index // 50}.py::test_{index % 50}" for index in range(2060)] + ["tests/test_historical_only.py::test_skip"]  # 5 + 2060 + 1 = 2066
+IDS = sorted(ANTI + [f"tests/test_mod{index // 50}.py::test_{index % 50}" for index in range(2060)] + ["tests/test_historical_only.py::test_skip"])  # 5 + 2060 + 1 = 2066，按字典序
 COUNTS = {"passed": 2065, "failed": 0, "errors": 0, "skipped": 1, "xfailed": 0, "xpassed": 0, "deselected": 0}
+SKIPPED, REASON = "tests/test_historical_only.py::test_skip", "optional material missing"
 VALID: dict[str, Any] = {
     "tool": entry.RECORD_TOOL, "record_version": entry.RECORD_VERSION, "kind": "official", "diagnostic_reasons": [],
     "commit": "0123456789abcdef0123456789abcdef01234567", "head_end": "0123456789abcdef0123456789abcdef01234567", "dirty": False, "dirty_end": False,
@@ -32,19 +33,58 @@ VALID: dict[str, Any] = {
         "repo_env": {}, "locale_env": {"PYTHONUTF8": "1"},
     },
     "pytest": {
-        "command": OFFICIAL, "exit_code": 0, "counts": COUNTS, "summary_error": "", "tail": [], "n_expected": len(IDS), "n_ran": len(IDS),
-        "missing": [], "extra": [], "skipped": [IDS[-1]], "skipped_reasons": {IDS[-1]: "optional material missing"}, "xfailed": [], "failed": [], "errored": [],
+        "command": OFFICIAL, "exit_code": 0, "counts": COUNTS, "summary_error": "", "tail": [],
+        "summary_line": "1 skipped, 2065 passed in 2204.26s (0:36:44)",
+        "n_expected": len(IDS), "n_ran": len(IDS), "missing": [], "extra": [], "skipped": [SKIPPED], "xfailed": [], "failed": [], "errored": [],
         "coverage": {"anti_leakage": 5, "historical_only_files": ["test_historical_only.py"], "files_without_tests": []},
         "scope": {"ok": True, "files": 44, "test_functions": 2066, "historical_marked": 0},
-        "critical": {"files": ["tests/test_anti_leakage.py"], "n_ids": 5, "not_passed": []}, "expected_ids": IDS, "expected_sha256": "0" * 64,
+        "critical": {"files": ["tests/test_anti_leakage.py"], "n_ids": 5, "not_passed": [], "skipped": {}},
+        "expected_ids": IDS, "historical_ids": [], "n_everything": len(IDS),
     },
     "ruff": {"status": "ok", "exit_code": 1, "findings": [f"{path}:{line}:{col}: {code}" for path, line, col, code in sorted(entry.RUFF_BASELINE)]},
     "eligible": True, "ineligible_reasons": [],
 }
 HEAD = VALID["commit"]
+KIND = {"skipped": "pytest.skip", "xfailed": "pytest.xfail"}
 
 
-def _record(tmp_path: Path, **changes: Any) -> Path:
+def fake_junit(outcomes: dict[str, str]) -> str:
+    """按逐项结果拼一份 JUnit XML（记录器那边是从 pytest 写出的 XML 读出逐项结果；这里反过来给一份自洽的记录造 XML）。"""
+    rows = []
+    for nodeid, outcome in outcomes.items():
+        parts = nodeid.split("::")
+        head = f'    <testcase classname="{".".join([parts[0][:-3].replace("/", "."), *parts[1:-1]])}" name="{parts[-1]}" time="0.010"'
+        if outcome == "passed":
+            rows.append(head + " />")
+        elif outcome in KIND:
+            rows.append(head + f'><skipped type="{KIND[outcome]}" message="{REASON}" /></testcase>')
+        else:
+            rows.append(head + '><failure message="assert 1 + 1 == 3">assert 1 + 1 == 3</failure></testcase>')
+    return '<?xml version="1.0" encoding="utf-8"?>\n<testsuites name="pytest tests">\n  <testsuite name="pytest" errors="0" failures="0" skipped="1" tests="1">\n' + "\n".join(rows) + "\n  </testsuite>\n</testsuites>\n"
+
+
+def _derive(tested: dict[str, Any]) -> None:
+    """以记录里的各结果清单为准，重算逐项结果、脱敏 JUnit XML、跳过原因与两份 SHA-256（清单改了，派生字段跟着改）。"""
+    outcomes = {nodeid: "passed" for nodeid in tested["expected_ids"]}
+    for name, outcome in (("skipped", "skipped"), ("xfailed", "xfailed"), ("failed", "failed"), ("errored", "error")):
+        for nodeid in tested[name]:
+            outcomes[nodeid] = outcome
+    tested["outcomes"] = dict(sorted(outcomes.items()))
+    tested["junit_xml"] = fake_junit(outcomes)
+    tested["junit_sha256"] = entry._sha256(tested["junit_xml"])
+    tested["skipped_reasons"] = {nodeid: REASON for nodeid in (*tested["skipped"], *tested["xfailed"])}
+    everything = sorted([*tested["expected_ids"], *tested["historical_ids"]])
+    tested["n_everything"] = len(everything)
+    tested["everything_sha256"] = entry._sha256("\n".join(everything))
+
+
+_derive(VALID["pytest"])
+VALID["pytest"]["expected_sha256"] = entry._sha256("\n".join(IDS))
+
+
+def _record(tmp_path: Path, *, derive: bool = True, **changes: Any) -> Path:
+    """一份自洽的测试记录；``changes`` 改的是记录里的字段。``derive`` 为真时各结果清单改了、派生字段（逐项结果 / JUnit XML / 跳过原因）跟着重算——
+    被拒绝的原因是「判定」；为假时只改写下来的字段——被拒绝的原因是「与 JUnit XML 重算的对不上」（篡改记录的反例）。"""
     record = json.loads(json.dumps(VALID))
     for key, value in changes.items():
         parts = key.split(".")
@@ -52,6 +92,8 @@ def _record(tmp_path: Path, **changes: Any) -> Path:
         for part in parts[:-1]:
             node = node[part]
         node[parts[-1]] = value
+    if derive:
+        _derive(record["pytest"])
     path = tmp_path / "gate1.json"
     path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     return path
@@ -63,6 +105,10 @@ def _refused(argv: list[str], capsys: pytest.CaptureFixture[str], *pieces: str) 
     assert stopped.value.code == 2
     err = capsys.readouterr().err
     assert all(piece in err for piece in pieces), err
+
+
+def _accepted(argv: list[str]) -> None:
+    assert entry.main(argv) == 0  # 消费端的拒绝一律是退出码 2
 
 
 @pytest.fixture

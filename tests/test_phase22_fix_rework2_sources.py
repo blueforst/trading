@@ -75,7 +75,12 @@ def test_e_a_source_blocked_by_registration_or_size_is_never_opened_not_even_for
         "config_snapshot.yaml": "parsed", "summary.json": "stat", "daily_nav.csv": None if case == "净值不在" else "stat",
     }
     assert verdict["reads"] == looked and verdict["config_end"] == "2026-05-31"  # 判词自己的记账必须与账上一致
-    assert "没有打开" in verdict["reason"] and "读了字节" not in verdict["reason"]
+    assert "读了字节" not in verdict["reason"]
+    if case == "未登记":
+        assert "没有打开" in verdict["reason"]  # 没登记：汇总与净值确实一个都没打开
+    # 第三轮独立验收（E 项文案）：大小不符时配置快照已经解析过，所以不说「没有打开任何文件」，只说「未打开汇总和净值文件」
+    else:
+        assert "未打开汇总和净值文件" in verdict["reason"] and "没有打开" not in verdict["reason"]
     with pytest.raises(F.ec.SealedSourceError, match="blocked_source"):
         c9.load_rule_run(F.RULE_RUN, tmp_path)
 
