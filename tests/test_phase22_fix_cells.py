@@ -67,7 +67,7 @@ def test_a_failed_markdown_render_leaves_a_recoverable_cell(tmp_path: Path, monk
         patched.setattr(ce, "cell_markdown", _raise)
         with pytest.raises(ValueError, match="Markdown 渲染抛错"):
             ce.write_cell(tmp_path, summary, {}, SNAPSHOT)
-    assert sorted(path.name for path in runs.iterdir()) == ["summary.json"]  # 复查单的反例：目录里只剩汇总
+    assert sorted(path.name for path in runs.iterdir()) == ["_source.json", "summary.json"]  # 复查单的反例：目录里只剩汇总（和它的生成依据）
     assert not (runs / ce.COMPLETE_MARK).exists()
     assert ce.cell_state(runs) == {"state": ce.STATE_RECOVERABLE, "missing": ["summary.md", "config_snapshot.yaml"], "marker": None}
     with pytest.raises(FileExistsError, match="recoverable.*recover_cell"):  # 再写一遍仍然拒绝覆盖
@@ -99,7 +99,7 @@ def test_a_cell_whose_artifacts_changed_after_sealing_is_not_overwritten(tmp_pat
     assert ce.cell_state(runs) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
     (runs / "summary.md").write_text("落盘之后被改过\n", encoding="utf-8")
     state = ce.cell_state(runs)
-    assert state == {"state": ce.STATE_INCOMPLETE, "missing": [], "marker": "三件套与完成标记对不上（落盘之后被改过）"}
+    assert state == {"state": ce.STATE_INCOMPLETE, "missing": [], "marker": "summary.md 与完成标记对不上（落盘之后被改过）：隔离"}
     with pytest.raises(ValueError, match="不是 recoverable"):
         ce.recover_cell(tmp_path, matrix, runs)
     action, reason = runner.land_or_recover(tmp_path, matrix, _cell(matrix, summary), None, log=_quiet)
@@ -129,15 +129,15 @@ def test_the_completion_marker_is_written_last_and_only_after_the_artifacts_are_
     monkeypatch.setattr(ce, "_seal_cell", seal)
     runs = tmp_path / ce.RUNS_DIR / summary["cell"]
     ce.write_cell(tmp_path, summary, {}, SNAPSHOT)
-    assert seen == [sorted(ce.CELL_ARTIFACTS)]  # 三件套先落盘，完成标记最后
-    assert sorted(path.name for path in runs.iterdir()) == sorted((*ce.CELL_ARTIFACTS, ce.COMPLETE_MARK))
+    assert seen == [sorted((*ce.CELL_ARTIFACTS, ce.SOURCE_MARK))]  # 源结果、生成依据、两件派生文件先落盘，完成标记最后
+    assert sorted(path.name for path in runs.iterdir()) == sorted((*ce.CELL_ARTIFACTS, ce.COMPLETE_MARK, ce.SOURCE_MARK))
     assert ce.cell_state(runs)["state"] == ce.STATE_COMPLETED
 
     other_root = tmp_path / "other"
     other = other_root / ce.RUNS_DIR / summary["cell"]
     with pytest.raises(ValueError, match="config_snapshot.yaml：不是配置快照"):  # 空快照不成器：不写完成标记
         ce.write_cell(other_root, summary, {}, "")
-    assert seen[-1] == sorted(ce.CELL_ARTIFACTS) and sorted(path.name for path in other.iterdir()) == sorted(ce.CELL_ARTIFACTS)
+    assert seen[-1] == sorted((*ce.CELL_ARTIFACTS, ce.SOURCE_MARK)) and sorted(path.name for path in other.iterdir()) == sorted((*ce.CELL_ARTIFACTS, ce.SOURCE_MARK))
     assert ce.cell_state(other) == {"state": ce.STATE_RECOVERABLE, "missing": ["config_snapshot.yaml：不是配置快照"], "marker": None}
     _copy_config(other_root, matrix, summary)
     ce.recover_cell(other_root, matrix, other)  # 只补渲染缺的那一件：重做成器的快照

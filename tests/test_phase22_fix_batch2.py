@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from src.data_ext import batch2 as b2
@@ -116,7 +117,7 @@ def test_a_successful_rebuild_swaps_the_whole_directory(tmp_path: Path) -> None:
 
 
 def test_a_rebuild_with_the_wrong_file_count_gives_up_the_swap(tmp_path: Path) -> None:
-    """文件数与预期不一致：放弃切换，上一版保留，临时目录清掉。"""
+    """文件集合与预期不一致：放弃发布，上一版保留，暂存清掉。"""
     world = b2.smoke_world(tmp_path / "world")
     root = tmp_path / "batch2"
     state = StateStore(b2.state_path(root))
@@ -124,22 +125,30 @@ def test_a_rebuild_with_the_wrong_file_count_gives_up_the_swap(tmp_path: Path) -
     b2.ingest_coinbase(_client(b2.smoke_fetch(world)), state, root, units, _settings())
     target = b2.dataset_dir(root, b2.DATASET_OF["coinbase"])
     before = {path.name: path.read_bytes() for path in target.glob("*.parquet")}
-    with pytest.raises(RuntimeError, match="预期 99 个.*放弃切换"):
-        with b2._rebuild_into(target, 99) as staging:
-            (staging / "data.parquet").write_bytes(b"x")
+    def write(staging: Path) -> tuple[int, None, None]:
+        b2.write_parquet_atomic(pl.DataFrame({"a": [1]}), staging / "data.parquet")
+        return 1, None, None
+
+    with pytest.raises(RuntimeError, match="预期 99 个.*放弃发布"):
+        b2._rebuild(root, b2.DATASET_OF["coinbase"], {f"{index}.parquet" for index in range(99)}, write)
     assert {path.name: path.read_bytes() for path in target.glob("*.parquet")} == before
-    assert not list(root.glob(f"{b2.DATASET_OF['coinbase']}.*"))
+    assert not list(root.glob(f"{b2.DATASET_OF['coinbase']}.*")) and not list(b2.staging_area(root, b2.DATASET_OF["coinbase"]).glob("build-*"))
 
 
 def test_check_raw_reports_only_the_damaged_ok_units(tmp_path: Path) -> None:
-    """只读核对（``ingest_batch2.py --check-raw``）：完好的 ok 单元不报；丢失 / 截短各自报出原因；状态表一个字节不改。"""
+    """只读核对（``ingest_batch2.py --check-raw``）：完好的 ok 单元不报；丢失 / 截短各自报出原因；状态库一个字节不改。"""
     state, root, units, client, _ = _premium_world(tmp_path)
     b2.ingest_premium(client, state, root, units, _settings())
-    assert b2.check_raw(root, units) == []
+    path = b2.state_path(root)
+    before = {name: path.with_name(path.name + name).read_bytes() for name in ("", "-wal") if path.with_name(path.name + name).exists()}
+    assert b2.check_raw(root, units, b2.read_snapshot(path)).problems == ()  # 连接还开着：登记都在 WAL 里，照样读得到
     known = state.ok_keys("binance_um_premium_1h")
     ok = [unit for unit in units if known[unit.key]["status"] == b2.STATUS_OK]
     (root / ok[0].raw_rel).unlink()
     blob = b"PK\x03\x04 tampered: another length"
     (root / ok[1].raw_rel).write_bytes(blob)
-    assert b2.check_raw(root, units) == [(ok[0].key, "原始文件不在"), (ok[1].key, f"大小 {len(blob)} 与登记的 {known[ok[1].key]['size']} 不符")]
-    assert state.ok_keys("binance_um_premium_1h") == known and b2.check_raw(root, []) == []
+    check = b2.check_raw(root, units, b2.read_snapshot(path))
+    assert check.problems == ((ok[0].key, "原始文件不在"), (ok[1].key, f"大小 {len(blob)} 与登记的 {known[ok[1].key]['size']} 不符"))
+    assert check.exit_code == 1 and not check.healthy
+    assert state.ok_keys("binance_um_premium_1h") == known
+    assert {name: path.with_name(path.name + name).read_bytes() for name in before if path.with_name(path.name + name).exists()} == before

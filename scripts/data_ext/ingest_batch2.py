@@ -6,11 +6,17 @@
     uv run python scripts/data_ext/ingest_batch2.py --proxy http://127.0.0.1:7897   # 正式采集：四个源（断点续传）
     uv run python scripts/data_ext/ingest_batch2.py --sources premium               # 只跑归档源（data.binance.vision 直连即可）
     uv run python scripts/data_ext/ingest_batch2.py --sources coinbase defillama deribit --proxy http://127.0.0.1:7897
-    uv run python scripts/data_ext/ingest_batch2.py --sources premium --verify-checksums   # 只核对：重新取 .CHECKSUM 比对并补记 checksum_verified
+    uv run python scripts/data_ext/ingest_batch2.py --sources premium --verify-checksums   # 联网核对：重新取 .CHECKSUM 比对并补记 checksum_verified（会写状态表 / 汇总 / 清单）
+    uv run python scripts/data_ext/ingest_batch2.py --sources premium coinbase --check-raw  # 只读核对：原盘上不新建、不改写任何文件（退出码 0 健康 / 1 不符 / 3 缺证）
 * 源 1（premiumIndexKlines）的标的清单来自开发面板 ``outputs/p13a_dev_panels/panel``（``--panel-dir``，只读），经 Batch 1 的标的注册表
   （``--registry``，默认 ``<data_ext 根>/binance/_manifest/symbols.parquet``）映射成归档目录名；只拉面板里出现过的 (标的, 自然月)。
 * 本机直连 Coinbase / Deribit 不通（WinError 10051），三个 REST 源需要 ``--proxy``；归档源沿用 ``configs/data_ext.yaml`` 的网络设置。
 * 断点续传：中断后原命令重跑只补状态不是 ``ok`` / ``missing`` 的单元；长表每次从原始快照整体重建。
+* 发布（Phase 22-FIX 返工 02）：重建先写独立暂存目录 ``_staging/<dataset>/``，逐文件行数盖住上一版的成功范围才带发布日志
+  （``_publish/<dataset>.json``）两次改名切换到正式目录；补取失败、覆盖缩减时不发布，上一版原样保留，重建结果留在 ``_staging/<dataset>/refused-*``。
+  发布中断后，下一次采集或任何读回先按日志恢复，读到的只能是完整的一版。
+* ``--check-raw``（Phase 22-FIX 返工 01）：状态库连 ``-wal`` 一起复制到临时副本再读，不在原库上开连接；库不在、核对 0 项、计划与
+  状态库 / 清单 / 汇总对不上、上次发布未完成，一律记缺证并退出码 3，不输出健康。
 * 封存线（``2026-06-01 00:00 UTC``）之后的数据不落盘（DefiLlama 的整表响应在内存里按日期截断后才写）。
 """
 from __future__ import annotations
@@ -27,10 +33,10 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.data_ext.batch2 import (  # noqa: E402
-    BATCH2_DIR, COMPLETE, DATASET_OF, SOURCES, SMOKE_DIR, STATUS_OK, INGESTORS, IngestSettings, SealBreach, StateStore, batch2_root, check_raw,
-    coinbase_units, defillama_unit, deribit_units, dev_panel_pairs, export_manifests, load_symbol_map, make_batch2_client, manifest_dir, premium_units,
+    BATCH2_DIR, COMPLETE, DATASET_OF, SOURCES, SMOKE_DIR, INGESTORS, IngestSettings, SealBreach, StateStore, batch2_root,
+    export_manifests, make_batch2_client, manifest_dir, plan_units,
     run_smoke, state_path,
-    summary_path, verify_premium_checksums, write_ingest_summary,
+    summary_path, verify_premium_checksums, write_ingest_summary, check_raw_cli,
 )
 from src.data_ext.cli import Log, base_parser, describe, fail, make_config  # noqa: E402
 
@@ -44,15 +50,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke-test", action="store_true", help="离线冒烟：合成面板 + mock 响应，零外网请求，只写 outputs/_p22a_smoke/")
     parser.add_argument("--panel-dir", default="outputs/p13a_dev_panels/panel", help="开发面板（只读；源 1 的标的清单）")
     parser.add_argument("--registry", default=None, help="Batch 1 标的注册表 symbols.parquet（默认 <data_ext 根>/binance/_manifest/）")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--verify-checksums", action="store_true",
-        help="只核对（只对 --sources premium 生效）：对已 ok 的归档逐个重新取桶里的 .CHECKSUM 与状态表里的 sha256 比对，一致的补记 checksum_verified；"
-             "不下载、不重建、不改任何落盘数据；有不一致或取不到 .CHECKSUM 时退出码 1",
+        help="联网核对（只对 --sources premium 生效）：对已 ok 的归档逐个重新取桶里的 .CHECKSUM 与状态表里的 sha256 比对，一致的补记 checksum_verified；"
+             "不下载、不重建；注意它会写盘（状态表、汇总与逐单元清单）",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--check-raw", action="store_true",
-        help="只读核对：对状态为 ok 的每个采集单元核验原始文件还在、大小与 SHA-256 都与状态表登记的一致（不联网、不下载、不改任何落盘数据）；"
-             "有不符的退出码 1",
+        help="只读核对：对状态为 ok 的每个采集单元核验原始文件还在、大小与 SHA-256 都与状态表登记的一致；不联网、不下载、不写日志、不建库、"
+             "不导清单，原盘上不新建或改写任何文件。退出码 0 = 全部健康，1 = 核验出不符，3 = 缺证（状态库不在 / 核对 0 项 / 计划与记录对不上 / 上次发布未完成）",
     )
     args = parser.parse_args(argv)
     cfg = make_config(args)
@@ -64,36 +71,22 @@ def main(argv: list[str] | None = None) -> int:
                   f"{summary['n_rows']} 行，{summary['first']} ~ {summary['last']}）")
         print(f"[smoke] 通过：计划 → 下载 → 封存断言 → 落盘 → 读回 → 续跑全链路跑通，只写 {SMOKE_DIR}/")
         return 0
-
     root = batch2_root(cfg.root)
+    registry = Path(args.registry) if args.registry else cfg.manifest_dir / "symbols.parquet"
+    if args.check_raw:  # 只读核对（阶段二十二-FIX 返工 01）：在建日志、建状态库、迁移表结构之前就分流
+        _, code = check_raw_cli(cfg, args.sources, panel_dir=_ROOT / args.panel_dir, registry=registry)
+        return code
+
     log = Log(root / "_logs" / "ingest_batch2.log")
     describe(cfg, log)
     log(f"[batch2] root={root.as_posix()} sources={args.sources}")
-    registry = Path(args.registry) if args.registry else cfg.manifest_dir / "symbols.parquet"
     client, state = make_batch2_client(cfg), StateStore(state_path(root))
     settings = IngestSettings(workers=cfg.workers, min_free_gb=cfg.min_free_gb, min_free_frac=cfg.min_free_frac, log=log)
     summaries: dict[str, dict] = {}
-    incomplete, verify_bad, raw_bad = False, False, False
+    incomplete, verify_bad = False, False
     for source in args.sources:
-        if source == "premium":
-            pairs = dev_panel_pairs(_ROOT / args.panel_dir)
-            units = premium_units(pairs, load_symbol_map(registry, {symbol for symbol, _ in pairs}))
-        elif source == "coinbase":
-            units = coinbase_units()
-        elif source == "deribit":
-            units = deribit_units()
-        else:
-            units = [defillama_unit()]  # 单次请求、零分页：恰好一个采集单元
-        if args.check_raw:  # 只读核对（阶段二十二-FIX P1-3）：不联网、不下载、不改任何落盘数据
-            problems = check_raw(root, units)
-            known = state.ok_keys(units[0].dataset) if units else {}
-            settled = sum(1 for record in known.values() if record.get("status") == STATUS_OK)
-            log(f"[{source}] 原始文件核对：状态为 ok 的单元 {settled} 个，原始文件丢失 / 大小或 SHA-256 与状态表不符 {len(problems)} 个")
-            for key, problem in problems[:10]:
-                log(f"[{source}] {key}：{problem}")
-            raw_bad = raw_bad or bool(problems)
-            continue
-        if args.verify_checksums:  # 只核对：不下载、不重建
+        units = plan_units(source, panel_dir=_ROOT / args.panel_dir, registry=registry)
+        if args.verify_checksums:  # 联网核对：不下载、不重建
             if source == "premium":
                 outcome = verify_premium_checksums(client, state, units, workers=cfg.workers, log=log)
                 verify_bad = verify_bad or outcome["n_mismatched"] > 0 or outcome["n_unavailable"] > 0
@@ -120,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     total = write_ingest_summary(root, summaries, proxy_used=bool(cfg.proxy))
     log(f"[batch2] 逐单元清单：{export_manifests(root, state)}（{manifest_dir(root).as_posix()}/<source>.parquet）")
     log(f"[batch2] 汇总 {summary_path(root).as_posix()}：complete={total['complete']}（{BATCH2_DIR}/ 下四类源）")
-    return 1 if incomplete or verify_bad or raw_bad else 0
+    return 1 if incomplete or verify_bad else 0
 
 
 if __name__ == "__main__":

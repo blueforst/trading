@@ -226,7 +226,7 @@ def test_write_cell_lands_three_files_and_refuses_to_overwrite(tmp_path):
     details = {"ledger_g1": pl.DataFrame({"equity": [1.0, 1.1]}), "fills_g1": pl.DataFrame(schema=bt.FILL_SCHEMA)}
     snapshot = yaml.safe_dump({"cell": {"cell": summary["cell"]}, "resolved": {"trading": {"initial_equity": 1000.0}}})
     runs = ce.write_cell(tmp_path, summary, details, snapshot)
-    assert sorted(path.name for path in runs.iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]  # 三件套 + 最后写的完成标记
+    assert sorted(path.name for path in runs.iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]  # 三件套 + 最后写的完成标记
     assert ce.cell_state(runs) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
     assert json.loads((runs / "summary.json").read_text(encoding="utf-8"))["cell"] == "p22_a_g3f3_k1000_u5"
     assert yaml.safe_load((runs / "config_snapshot.yaml").read_text(encoding="utf-8"))["resolved"]["trading"]["initial_equity"] == 1000.0
@@ -269,7 +269,7 @@ def test_smoke_runs_every_a_path_cell_on_the_synthetic_world(matrix, tmp_path):
     strict = json.loads((runs / "p22_a_g3f3_k1000_u5_strict" / "summary.json").read_text(encoding="utf-8"))
     assert strict["rules"]["reduce_exempt"] is False and strict["rules"]["min_notional_strict"] is True
     for cell_id in landed:
-        assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+        assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
         assert ce.cell_state(runs / cell_id) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
         assert (fake / ce.DETAIL_DIR / cell_id / "fills_g1.csv").exists()
     with pytest.raises(FileExistsError, match="每格只跑一次"):
@@ -315,7 +315,7 @@ def test_smoke_runs_every_p0c_cell_on_the_synthetic_world(matrix, path, n_cells,
             assert level["phase22c"] == {"resize_fraction": 0.5} and set(block["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
         assert summaries["p22_d_g3f3_k1000_u5"]["constrained"] and summaries["p22_d_g3f3_k1000_u5"]["rules"]["resize_fraction"] == 0.5
     for summary in summaries.values():
-        assert sorted(path_.name for path_ in (runs / summary["cell"]).iterdir()) == ["_complete.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+        assert sorted(path_.name for path_ in (runs / summary["cell"]).iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
         assert ce.cell_state(runs / summary["cell"])["state"] == ce.STATE_COMPLETED
         assert (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g1.csv").exists() or (fake / ce.DETAIL_DIR / summary["cell"] / "fills_g9.csv").exists()
     with pytest.raises(FileExistsError, match="每格只跑一次"):  # 已经落盘的格拒绝覆盖

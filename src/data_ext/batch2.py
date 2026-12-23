@@ -14,19 +14,19 @@
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import io
 import json
 import os
 import shutil
+import sqlite3
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs, urlencode
 
 import polars as pl
@@ -37,7 +37,7 @@ from .config import DataExtConfig
 from .http import HttpClient, HttpError, Response
 from .ingest import DiskLow, check_disk, sha256_hex
 from .parsers import ArchiveError, csv_member, parse_kline_csv
-from .state import StateStore
+from .state import StateBusy, StateMissing, StateSnapshot, StateStore, read_snapshot
 from .util import count_files, dir_size_bytes, write_bytes_atomic, write_json_atomic, write_parquet_atomic
 from .vision import CDN_ORIGIN
 
@@ -54,6 +54,7 @@ DATASET_OF: dict[str, str] = {
     "premium": "binance_um_premium_1h", "coinbase": "coinbase_spot_1h",
     "defillama": "defillama_stablecoins_1d", "deribit": "deribit_dvol_1h",
 }
+SOURCE_OF: dict[str, str] = {dataset: source for source, dataset in DATASET_OF.items()}
 STATUS_OK, STATUS_MISSING, STATUS_FAILED = "ok", "missing", "failed"
 SETTLED = (STATUS_OK, STATUS_MISSING)  # 已了结的单元：续跑时不再请求
 # 采集状态（六选一，沿用数据扩展底座报告的既定词汇）
@@ -548,11 +549,13 @@ def _wait_for_disk(
 def download_units(
     state: StateStore, root: Path, units: list[Unit], handler: Handler, *, workers: int, min_free_gb: float = 100.0,
     min_free_frac: float = 0.20, log: Callable[[str], None] = print, sleeper: Callable[[float], None] = time.sleep, commit_every: int = 200,
+    report: dict[str, Any] | None = None,
 ) -> tuple[list[UnitResult], int]:
     """下载一组单元里状态还不是 ``ok`` / ``missing`` 的那些：原始快照原子落盘，结果每 ``commit_every`` 个写一次状态表。
 
     单元失败（重试耗尽、内容不合规、缺 ``.CHECKSUM``）记 ``failed`` 并继续其余单元；:class:`SealBreach` 在整组结束时抛出
-    （登记的停止条件；触发的那一个单元不落盘）。数据盘剩余低于暂停线时每 60 秒复查一次。返回 ``(本轮结果, 续跑跳过的个数)``。"""
+    （登记的停止条件；触发的那一个单元不落盘）。数据盘剩余低于暂停线时每 60 秒复查一次。返回 ``(本轮结果, 续跑跳过的个数)``；
+    给了 ``report`` 时另记 ``raw_refetch``（状态为 ok 但原始文件丢失 / 损坏而重取的单元键，阶段二十二-FIX 返工 02）。"""
     if not units:
         return [], 0
     dataset = units[0].dataset
@@ -566,6 +569,8 @@ def download_units(
             todo.append(unit)
         elif record.get("status") not in SETTLED:  # failed / 未下载的照常处理；真实无归档（missing）如实保留、不再请求
             todo.append(unit)
+    if report is not None:
+        report["raw_refetch"] = [line.split("（", 1)[0] for line in broken]
     skipped = len(units) - len(todo)
     log(f"[{dataset}] 单元 {len(units)} 个：已了结 {skipped}，待处理 {len(todo)}")
     if broken:
@@ -673,46 +678,427 @@ def _raw_intact(root: Path, record: Mapping[str, Any], unit: Unit) -> str | None
     return None if hasher.hexdigest() == digest else "SHA-256 与登记的不同"
 
 
-def check_raw(root: Path, units: list[Unit]) -> list[tuple[str, str]]:
-    """只读核对（阶段二十二-FIX P1-3；``scripts/data_ext/ingest_batch2.py --check-raw``）：状态为 ``ok`` 的单元逐个核验原始文件
-    （:func:`_raw_intact`），返回 ``(单元键, 不符原因)``。不联网、不下载、不改任何落盘数据。"""
+@dataclass(frozen=True)
+class RawCheck:
+    """一个源的只读核对结果（全部只描述，阶段二十二-FIX 返工 01）。
+
+    ``problems`` 是逐个核验出来的不符（原始文件丢失 / 大小或 SHA-256 与登记的不同）；``evidence`` 是缺证——状态库不在、预期非空却核对
+    0 项、计划与状态库 / 清单 / 汇总对不上、上一次发布没有完成。``healthy`` 只在确有单元被逐个核验、且两类都为空时成立；
+    退出码：0 健康、1 核验出不符、3 缺证。"""
+
+    source: str
+    dataset: str
+    n_planned: int
+    n_checked: int
+    problems: tuple[tuple[str, str], ...]
+    evidence: tuple[str, ...]
+    counts: dict[str, int]
+    state_identity: dict[str, dict[str, int | str]]
+
+    @property
+    def healthy(self) -> bool:
+        return self.n_checked > 0 and not self.problems and not self.evidence
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.problems else (3 if self.evidence else 0)
+
+
+def _missing_check(source: str, n_planned: int, reason: str, identity: Mapping[str, Any] | None = None) -> RawCheck:
+    return RawCheck(source, DATASET_OF[source], n_planned, 0, (), (reason,), {}, dict(identity or {}))
+
+
+def check_raw(
+    root: Path, units: list[Unit], snapshot: StateSnapshot, *, source: str = "", summary: Mapping[str, Any] | None = None,
+) -> RawCheck:
+    """只读核对一个源（阶段二十二-FIX P1-3 → 返工 01；``scripts/data_ext/ingest_batch2.py --check-raw``）。
+
+    全程只读：状态取自 :func:`src.data_ext.state.read_snapshot` 的快照（不在原库上打开任何连接），不联网、不下载、不写日志、不导清单。
+    逐个核验状态为 ``ok`` 的单元原始文件（:func:`_raw_intact`），并把计划、状态库、逐单元清单、汇总与正式目录交叉核对；
+    任何一处对不上都是缺证，不能报健康。``summary`` 传 ``None`` 表示汇总读不出 / 不在；``source`` 只在 ``units`` 为空时用来标注。"""
     if not units:
-        return []
-    known = StateStore(state_path(root)).ok_keys(units[0].dataset)
-    return [
-        (unit.key, problem) for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK
-        and (problem := _raw_intact(root, known[unit.key], unit)) is not None
-    ]
+        return _missing_check(source or "premium", 0, "计划为空：没有任何单元可核对", snapshot.identity)
+    dataset = units[0].dataset
+    source = SOURCE_OF[dataset]
+    known = snapshot.records.get(dataset, {})
+    planned, recorded = {unit.key for unit in units}, set(known)
+    counts = unit_counts(units, known)
+    evidence: list[str] = []
+    unrecorded = sorted(planned - recorded)
+    if unrecorded:
+        evidence.append(f"计划与记录不符：{len(unrecorded)} 个计划单元在状态库里没有记录（如 {unrecorded[0]}）")
+    if stale := sorted(recorded - planned):
+        evidence.append(f"计划与记录不符：状态库里有 {len(stale)} 个记录不在计划内（如 {stale[0]}）")
+    ok_units = [unit for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK]
+    if not ok_units:
+        evidence.append(
+            f"预期非空却核对 0 项：{len(units)} 个计划单元里状态为 ok 的是 0 个"
+            f"（missing {counts['n_missing']} / failed {counts['n_failed']} / 未登记 {len(unrecorded)}）"
+        )
+    problems = tuple((unit.key, problem) for unit in ok_units if (problem := _raw_intact(root, known[unit.key], unit)) is not None)
+    manifest = manifest_dir(root) / f"{source}.parquet"
+    if not manifest.exists():
+        evidence.append(f"缺证：逐单元清单 _manifest/{source}.parquet 不在")
+    elif (n_manifest := int(pl.read_parquet(manifest, columns=["key"]).height)) != len(recorded):
+        evidence.append(f"计划与记录不符：逐单元清单 {n_manifest} 条，状态库 {len(recorded)} 条")
+    entry = ((summary or {}).get("sources") or {}).get(source)
+    if summary is None:
+        evidence.append(f"缺证：汇总 {summary_path(root).as_posix()} 读不出或不在")
+    elif entry is None:
+        evidence.append(f"汇总与状态库不符：汇总里没有 {source} 的登记")
+    else:
+        if entry.get("n_ok") != counts["n_ok"] or entry.get("n_units") != len(units):
+            evidence.append(
+                f"汇总与状态库不符：汇总登记 {entry.get('n_units')} 个单元 / ok {entry.get('n_ok')}，计划 {len(units)} 个 / 状态库 ok {counts['n_ok']}"
+            )
+        landed = count_files(dataset_dir(root, dataset), ".parquet")
+        if entry.get("parquet_files") is not None and int(entry["parquet_files"]) != landed:
+            evidence.append(f"汇总与状态库不符：汇总登记 {entry['parquet_files']} 个 Parquet，正式目录里有 {landed} 个")
+    publication = publication_state(root, dataset)
+    if publication["status"] != "clean":
+        evidence.append(f"上一次发布没有完成：{publication['detail']}（只读核对不修复；下一次采集或读回时按发布日志恢复）")
+    return RawCheck(source, dataset, len(units), len(ok_units), problems, tuple(evidence), counts, snapshot.identity)
 
 
-@contextlib.contextmanager
-def _rebuild_into(target: Path, expected_files: int) -> Iterator[Path]:
-    """阶段二十二-FIX P1-3：重建写到同级的临时目录，全部写完、文件数与预期一致之后再原子切换到正式目录。
+def plan_units(source: str, *, panel_dir: Path, registry: Path) -> list[Unit]:
+    """一个源的采集计划（采集与只读核对共用同一份： premium 读开发面板与标的注册表，coinbase / deribit 按登记窗口分页，defillama 一个单元）。"""
+    if source == "premium":
+        pairs = dev_panel_pairs(panel_dir)
+        return premium_units(pairs, load_symbol_map(registry, {symbol for symbol, _ in pairs}))
+    if source == "coinbase":
+        return coinbase_units()
+    if source == "deribit":
+        return deribit_units()
+    return [defillama_unit()]  # 单次请求、零分页：恰好一个采集单元
 
-    写的过程中抛错（分页解析失败、掉盘 …）或文件数不对时删掉临时目录、原样抛出，上一版数据始终完整可读；切换的瞬间上一版先改名
-    挪开、新版本改名就位，再把旧版删掉（新版本就位失败就把旧版换回去）。"""
-    building = target.with_name(f"{target.name}.building-{os.getpid()}")
-    shutil.rmtree(building, ignore_errors=True)
-    building.mkdir(parents=True)
+
+def check_raw_cli(cfg: DataExtConfig, sources: Iterable[str], *, panel_dir: Path, registry: Path, out: Callable[[str], None] = print) -> tuple[list[RawCheck], int]:
+    """``--check-raw`` 的全部流程（阶段二十二-FIX 返工 01）：在建日志目录、建状态库、迁移表结构**之前**就分流的只读路径。
+
+    原盘上不新建、不改写任何文件：状态库经 :func:`src.data_ext.state.read_snapshot` 复制到临时副本后读取（``-wal`` 里掉盘后留下的记录同样读得到），
+    汇总与清单只读。库不在、库是空的、预期非空却核对 0 项、计划与状态库 / 清单 / 汇总对不上、上次发布没完成，一律记缺证并给非零退出码
+    （0 = 全部健康，1 = 核验出不符，3 = 缺证），绝不输出健康。返回 ``(逐源结果, 退出码)``。"""
+    root = batch2_root(cfg.root)
+    out(f"[check-raw] root={root.as_posix()} sources={list(sources)}（只读：不联网、不下载、不写日志、不建库、不导清单、不改任何落盘文件）")
+    out(f"[check-raw] panel_dir={panel_dir.as_posix()} registry={registry.as_posix()}")
+    path = summary_path(root)
+    summary: dict[str, Any] | None = None
+    if path.exists():
+        try:
+            summary = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            out(f"[check-raw] 汇总读不出（{error}）：按缺证处理")
+            summary = None
+    snapshot, missing = None, ""
     try:
-        yield building
-        written = sum(1 for _ in building.rglob("*.parquet"))
-        if written != expected_files:
-            raise RuntimeError(f"重建 {target.name} 写出 {written} 个 Parquet，预期 {expected_files} 个：放弃切换，保留上一版")
-    except BaseException:
-        shutil.rmtree(building, ignore_errors=True)
-        raise
-    retired = target.with_name(f"{target.name}.retired-{os.getpid()}")
-    shutil.rmtree(retired, ignore_errors=True)
+        snapshot = read_snapshot(state_path(root))
+        identity = ", ".join(f"{name} {part['size']} 字节 sha256 {str(part['sha256'])[:12]}" for name, part in snapshot.identity.items())
+        out(f"[check-raw] 状态库快照（临时副本）：{identity}；登记 {sum(len(part) for part in snapshot.records.values())} 条")
+    except (StateMissing, StateBusy) as error:
+        missing = f"缺证：{error}"
+    except sqlite3.DatabaseError as error:
+        missing = f"缺证：状态库打不开（{type(error).__name__}: {error}）"
+    if missing:
+        out(f"[check-raw] {missing}")
+    checks: list[RawCheck] = []
+    for source in sources:
+        try:
+            units = plan_units(source, panel_dir=panel_dir, registry=registry)
+        except (OSError, KeyError, ValueError) as error:  # 开发面板 / 注册表不在：计划建不出来，同样是缺证
+            checks.append(_missing_check(source, 0, f"缺证：{source} 的计划建不出来（{type(error).__name__}: {str(error)[:120]}）", snapshot.identity if snapshot else None))
+            continue
+        if snapshot is None:
+            checks.append(_missing_check(source, len(units), missing))
+            continue
+        checks.append(check_raw(root, units, snapshot, summary=summary))
+    for check in checks:
+        out(
+            f"[{check.source}] 计划 {check.n_planned} 个单元：状态为 ok 且逐个核验 {check.n_checked} 个，"
+            f"原始文件丢失 / 大小或 SHA-256 与状态表不符 {len(check.problems)} 个，缺证 {len(check.evidence)} 条"
+        )
+        for key, problem in check.problems[:10]:
+            out(f"[{check.source}] {key}：{problem}")
+        for line in check.evidence[:10]:
+            out(f"[{check.source}] {line}")
+    code = max((check.exit_code for check in checks), default=3)
+    verdict = {0: "通过", 1: "未通过（核验出不符）", 3: "缺证（不能判定健康）"}[code]
+    out(f"[check-raw] 结论：{verdict}；原盘上没有新建或改写任何文件（退出码 {code}）")
+    return checks, code
+
+
+# --------------------------------------------------------------------------------------
+# 重建 → 发布（阶段二十二-FIX 返工 02：独立暂存、覆盖不缩减、带日志的两次改名与启动恢复）
+# --------------------------------------------------------------------------------------
+PUBLISH_DIR, STAGING_DIR = "_publish", "_staging"
+PUBLISH_FORMAT = 1
+JOURNAL_STATES = ("prepared", "switching", "committed")
+
+
+class PublishRefused(RuntimeError):
+    """重建结果不发布：它覆盖的范围比上一版小。上一版原样保留，重建结果移进 ``_staging/<dataset>/refused-*`` 留查；
+    ``info`` 记原因、新旧逐文件行数与暂存位置。"""
+
+    def __init__(self, message: str, info: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.info = info
+
+
+def publish_journal(root: Path, dataset: str) -> Path:
+    """发布日志 ``_publish/<dataset>.json``：发布期间记每一步（``prepared`` → ``switching`` → ``committed``），完成后留作当前版本的登记。"""
+    return root / PUBLISH_DIR / f"{dataset}.json"
+
+
+def staging_area(root: Path, dataset: str) -> Path:
+    """暂存区 ``_staging/<dataset>/``：重建在这里写（``build-*``），被拒绝的重建留在这里（``refused-*``），切换期间旧版暂放在这里（``retired-*``）。"""
+    return root / STAGING_DIR / dataset
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+RENAME_ATTEMPTS, RENAME_PAUSE_SEC = 5, 0.2
+
+
+def _rename_dir(source: Path, target: Path) -> None:
+    """目录改名（同一卷内原子）。Windows 上刚写完的目录可能被杀毒 / 索引器短暂占用（``WinError 5``），稍等重试几次；目标已存在时不覆盖、直接报错。"""
     if target.exists():
-        os.replace(target, retired)
+        raise FileExistsError(f"{target.as_posix()} 已经存在：目录切换不覆盖已有目录")
+    for attempt in range(RENAME_ATTEMPTS):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == RENAME_ATTEMPTS - 1:
+                raise
+            time.sleep(RENAME_PAUSE_SEC * (attempt + 1))
+
+
+def _build_stamp() -> str:
+    """暂存目录名的时间戳：进程号 + 微秒，同一秒内的多次重建也不重名。"""
+    return f"{os.getpid()}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
+
+
+def _sizes(folder: Path) -> dict[str, int]:
+    """目录下全部 Parquet 的 相对路径 → 文件大小（判「哪一版还完整在位」用）。"""
+    return {path.relative_to(folder).as_posix(): path.stat().st_size for path in sorted(folder.rglob("*.parquet"))}
+
+
+def _rows(folder: Path) -> dict[str, int]:
+    """目录下全部 Parquet 的 相对路径 → 行数（只读元数据；覆盖范围的度量）。"""
+    return {path.relative_to(folder).as_posix(): int(pl.scan_parquet(path).select(pl.len()).collect().item()) for path in sorted(folder.rglob("*.parquet"))}
+
+
+def _readable_rows(folder: Path) -> tuple[dict[str, int], list[str]]:
+    """正式目录的逐文件行数，读不出来的文件（坏文件 / 不是 Parquet 的杂物）跳过并列出：它们不是「上一版好数据」，不受覆盖不缩减的保护。"""
+    rows: dict[str, int] = {}
+    unreadable: list[str] = []
+    for path in sorted(folder.rglob("*.parquet")):
+        try:
+            rows[path.relative_to(folder).as_posix()] = int(pl.scan_parquet(path).select(pl.len()).collect().item())
+        except Exception:  # noqa: BLE001 - polars 对坏文件抛哪一种异常由它决定，这里只关心「读不出来」
+            unreadable.append(path.relative_to(folder).as_posix())
+    return rows, unreadable
+
+
+def _intact(folder: Path, sizes: Any) -> bool:
+    return isinstance(sizes, dict) and folder.exists() and _sizes(folder) == sizes
+
+
+def _current_rows(root: Path, dataset: str) -> dict[str, int]:
+    """上一版成功覆盖的范围：正式目录当前在位的逐文件行数（没有目录 = 空范围）。有发布日志且正式目录与日志的登记逐文件一致时直接取日志；
+    返工之前落的盘没有日志，就读目录本身。"""
+    target = dataset_dir(root, dataset)
+    if not target.exists():
+        return {}
+    sizes = _sizes(target)
+    journal = publish_journal(root, dataset)
+    if journal.exists():
+        try:
+            record = json.loads(journal.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = {}
+        if record.get("state") == "committed" and record.get("new") == sizes:
+            return dict(record.get("new_rows") or {})
+    return _readable_rows(target)[0]
+
+
+def _write_journal(path: Path, record: Mapping[str, Any]) -> None:
+    """发布日志原子写并落盘（先写临时文件、fsync、再改名）：改名之前日志必须已经在盘上。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("wb") as handle:
+        handle.write((json.dumps(record, ensure_ascii=False, indent=1, default=str) + "\n").encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def publication_state(root: Path, dataset: str) -> dict[str, Any]:
+    """只读判断一个源的发布状态（不修复）：``clean`` = 正式目录完整在位、没有中断的发布；其余给出 ``detail``。"""
+    journal, target, area = publish_journal(root, dataset), dataset_dir(root, dataset), staging_area(root, dataset)
+    leftovers = sorted(path.name for path in area.glob("retired-*")) if area.exists() else []
+    if not journal.exists():
+        if leftovers:
+            return {"status": "interrupted", "detail": f"没有发布日志，但暂存区留着旧版目录 {leftovers[:3]}", "leftovers": leftovers}
+        return {"status": "clean", "detail": "", "leftovers": []}
     try:
-        os.replace(building, target)
-    except BaseException:
+        record = json.loads(journal.read_text(encoding="utf-8"))
+        state, new = record["state"], record.get("new")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {"status": "unreadable", "detail": f"发布日志读不出（{type(error).__name__}: {error}）", "leftovers": leftovers}
+    if state == "committed" and _intact(target, new):
+        if not leftovers:
+            return {"status": "clean", "detail": "", "leftovers": []}
+        return {"status": "interrupted", "detail": f"已提交，但旧版目录 {leftovers[:3]} 还没清掉", "leftovers": leftovers}
+    if state == "committed" and target.exists() and not leftovers:
+        return {"status": "modified", "detail": "正式目录与发布日志登记的当前版本不一致（发布之后被外部增删或改写）", "leftovers": []}
+    return {
+        "status": "interrupted", "leftovers": leftovers,
+        "detail": f"发布停在 {state}：正式目录{'在位' if target.exists() else '不在'}，暂存 {record.get('staging')}，旧版 {record.get('retired')}",
+    }
+
+
+def recover_publication(root: Path, dataset: str, *, log: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """把一次中断的发布收尾（启动时调用：采集该源之前、任何读回之前）。按发布日志回到「完整的上一版」或「完整的新版本」：
+    ``prepared``（一次改名都没发生）丢弃暂存；``switching`` 的三种断点各有判定；``committed`` 清掉旧版目录。日志判不出断在哪一步时
+    不动任何目录、抛错（交人工检查）。返回 ``{"action": …}``。"""
+    journal, area = publish_journal(root, dataset), staging_area(root, dataset)
+    tell = log or (lambda message: None)
+    if not journal.exists():
+        for leftover in sorted(area.glob("retired-*")) if area.exists() else []:
+            shutil.rmtree(leftover, ignore_errors=True)
+            tell(f"[publish] {dataset}：清掉上次没删尽的旧版目录 {leftover.name}")
+        return {"action": "none"}
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8"))
+        state, old, new = record["state"], record["old"], record["new"]
+        target, staging, retired = (root / record[key] for key in ("target", "staging", "retired"))
+        if state not in JOURNAL_STATES or not isinstance(new, dict) or not isinstance(record, dict):
+            raise ValueError(f"状态 {state!r} 或 new 段不成形")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"{dataset} 的发布日志读不出或不完整（{error}）：不动任何目录，请人工检查 {journal.as_posix()}") from error
+
+    def done(action: str, *, drop_journal: bool = False) -> dict[str, Any]:
         if retired.exists():
-            os.replace(retired, target)  # 新版本没能就位：把上一版换回去
+            shutil.rmtree(retired, ignore_errors=True)
+        if drop_journal:
+            journal.unlink(missing_ok=True)
+        tell(f"[publish] {dataset}：{action}")
+        return {"action": action}
+
+    if state == "prepared":
+        shutil.rmtree(staging, ignore_errors=True)
+        return done("丢弃还没发布的暂存，上一版（或「还没有版本」）原样在位", drop_journal=True)
+    if state == "switching":
+        if _intact(target, old) or (old is None and not target.exists()):
+            shutil.rmtree(staging, ignore_errors=True)
+            return done("切换还没开始：丢弃暂存，上一版原样在位", drop_journal=True)
+        if not target.exists() and _intact(retired, old):
+            _rename_dir(retired, target)
+            shutil.rmtree(staging, ignore_errors=True)
+            return done("切换中断在两次改名之间：把上一版换回去", drop_journal=True)
+        if _intact(target, new):
+            shutil.rmtree(staging, ignore_errors=True)
+            record.update(state="committed", recovered_at=_now())
+            _write_journal(journal, record)
+            return done("第二次改名其实已经完成：按已提交收尾，新版在位")
+    elif state == "committed":
+        if _intact(target, new):
+            return done("发布已提交：清掉旧版目录")
+        if not target.exists() and _intact(retired, old):
+            _rename_dir(retired, target)
+            return done("已提交的正式目录不在：把旧版换回去", drop_journal=True)
+        if target.exists() and not retired.exists():  # 发布早已完成，正式目录是之后被外部改动的：不是中断，留给下一次重建按「上一版」处理
+            tell(f"[publish] {dataset}：正式目录与发布日志登记的当前版本不一致（发布之后被外部改动）")
+            return {"action": "modified_outside_publish"}
+    raise RuntimeError(f"{dataset} 的发布中断在哪一步判不出（日志状态 {state}）：不动任何目录，请人工检查 {journal.as_posix()}")
+
+
+def _rebuild(root: Path, dataset: str, expected: set[str], write: Callable[[Path], tuple[int, Any, Any]]) -> dict[str, Any]:
+    """在独立暂存目录里整体重建一个源（``write(staging)`` 返回 ``(行数, 最早, 最晚)``），写完核对文件集合，再经 :func:`_publish` 切换到正式目录。
+
+    写的过程中抛错（分页解析失败、掉盘 …）或文件集合与预期不符时删掉暂存、原样抛出——上一版始终完整在位。返回摘要用的落盘信息。"""
+    recover_publication(root, dataset)
+    area, stamp = staging_area(root, dataset), _build_stamp()
+    for stale in sorted(area.glob("build-*")) if area.exists() else []:  # 上次崩溃留下的半截（没有发布日志可循）
+        shutil.rmtree(stale, ignore_errors=True)
+    staging = area / f"build-{stamp}"
+    staging.mkdir(parents=True)
+    try:
+        n_rows, first, last = write(staging)
+        written = set(_sizes(staging))
+        if written != expected:
+            raise RuntimeError(
+                f"重建 {dataset} 写出 {len(written)} 个 Parquet、预期 {len(expected)} 个"
+                f"（缺 {sorted(expected - written)[:3]}、多 {sorted(written - expected)[:3]}）：放弃发布，上一版原样保留"
+            )
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
         raise
-    shutil.rmtree(retired, ignore_errors=True)
+    return _publish(root, dataset, staging, expected, n_rows=n_rows, first=first, last=last, stamp=stamp)
+
+
+def _publish(
+    root: Path, dataset: str, staging: Path, expected: set[str], *, n_rows: int, first: Any, last: Any, stamp: str,
+) -> dict[str, Any]:
+    """把暂存里的新版本切换到正式目录。先核对待发布数据：逐文件行数必须盖住上一版的成功范围（只增不减），否则 :class:`PublishRefused`、
+    上一版原样保留、新版本移进暂存区留查。通过后带发布日志地两次改名（正式 → ``retired-*``、暂存 → 正式），任何时刻中断都能由
+    :func:`recover_publication` 回到完整的一版；两次改名之间正式目录短暂不在，读回与下一次采集都先恢复再读。"""
+    target, journal = dataset_dir(root, dataset), publish_journal(root, dataset)
+    new_rows, old_rows = _rows(staging), _current_rows(root, dataset)
+    publication: dict[str, Any] = {
+        "published": True, "kept_previous": False, "reason": "", "staged": None, "rows": new_rows, "previous_rows": old_rows,
+        "n_rows": int(n_rows), "first": None if first is None else str(first), "last": None if last is None else str(last),
+    }
+    shrunk = {rel: [old, new_rows.get(rel)] for rel, old in old_rows.items() if new_rows.get(rel) is None or new_rows[rel] < old}
+    if shrunk:
+        refused = staging.with_name(f"refused-{stamp}")
+        _rename_dir(staging, refused)
+        publication.update(published=False, kept_previous=True, reason="coverage_shrink", staged=refused.relative_to(root).as_posix(), shrunk=shrunk)
+        write_json_atomic(publication, refused.with_suffix(".json"))
+        head = next(iter(shrunk))
+        raise PublishRefused(
+            f"重建 {dataset} 的覆盖比上一版小（{len(shrunk)} 个文件，如 {head}：{shrunk[head][0]} → {shrunk[head][1]} 行）："
+            f"不发布，上一版原样保留，重建结果留在 {publication['staged']}", publication,
+        )
+    if not expected and not target.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+        publication.update(published=False, reason="nothing_to_publish")
+    else:
+        retired = staging_area(root, dataset) / f"retired-{stamp}"
+        record: dict[str, Any] = {
+            "format": PUBLISH_FORMAT, "dataset": dataset, "state": "prepared",
+            "target": target.relative_to(root).as_posix(), "staging": staging.relative_to(root).as_posix(), "retired": retired.relative_to(root).as_posix(),
+            "old": _sizes(target) if target.exists() else None, "new": _sizes(staging), "old_rows": old_rows, "new_rows": new_rows,
+            "n_rows": publication["n_rows"], "first": publication["first"], "last": publication["last"], "built_at": _now(),
+        }
+        _write_journal(journal, record)
+        record["state"] = "switching"
+        _write_journal(journal, record)
+        try:
+            if target.exists():
+                _rename_dir(target, retired)
+            _rename_dir(staging, target)
+        except BaseException:
+            if not target.exists() and retired.exists():
+                _rename_dir(retired, target)  # 新版本没能就位：把上一版换回去
+            shutil.rmtree(staging, ignore_errors=True)
+            journal.unlink(missing_ok=True)
+            raise
+        record.update(state="committed", published_at=_now())
+        _write_journal(journal, record)
+        shutil.rmtree(retired, ignore_errors=True)
+        publication["published_at"] = record["published_at"]
+    return {
+        "n_rows": publication["n_rows"], "first": publication["first"], "last": publication["last"],
+        "parquet_files": len(new_rows) if publication["published"] else count_files(target, ".parquet"),
+        "parquet_bytes": dir_size_bytes(target), "publication": publication,
+    }
+
+
+def _premium_part(period: str) -> str:
+    return f"year={period[:4]}/month={period[5:]}/data.parquet"
 
 
 def build_premium(root: Path, state: StateStore, units: list[Unit]) -> dict[str, Any]:
@@ -720,20 +1106,19 @@ def build_premium(root: Path, state: StateStore, units: list[Unit]) -> dict[str,
     by_period: dict[str, list[Unit]] = {}
     for unit in _ok_units(state, units):
         by_period.setdefault(unit.period, []).append(unit)
-    target = dataset_dir(root, DATASET_OF["premium"])
-    if not by_period:
-        shutil.rmtree(target, ignore_errors=True)
-        return landing_summary(target, n_rows=0)
-    rows, first, last = 0, None, None
-    with _rebuild_into(target, len(by_period)) as staging:
+
+    def write(staging: Path) -> tuple[int, Any, Any]:
+        rows, first, last = 0, None, None
         for period, members in sorted(by_period.items()):
             frame = pl.concat([parse_premium_zip((root / unit.raw_rel).read_bytes(), unit.symbol, period) for unit in members], how="vertical")
             frame = frame.sort(["open_time", "symbol"])
             assert_before_seal(frame["open_time"], what=f"溢价指数 {period} 分区")
-            write_parquet_atomic(frame, staging / f"year={period[:4]}" / f"month={period[5:]}" / "data.parquet")
+            write_parquet_atomic(frame, staging / _premium_part(period))
             rows += frame.height
             first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
-    return landing_summary(target, n_rows=rows, first=first, last=last)
+        return rows, first, last
+
+    return _rebuild(root, DATASET_OF["premium"], {_premium_part(period) for period in by_period}, write)
 
 
 def build_pages(root: Path, state: StateStore, units: list[Unit], parse: Callable[[Unit], pl.DataFrame]) -> dict[str, Any]:
@@ -742,12 +1127,9 @@ def build_pages(root: Path, state: StateStore, units: list[Unit], parse: Callabl
     groups: dict[str, list[Unit]] = {}
     for unit in _ok_units(state, units):
         groups.setdefault(unit.symbol, []).append(unit)
-    target = dataset_dir(root, dataset)
-    if not groups:
-        shutil.rmtree(target, ignore_errors=True)
-        return landing_summary(target, n_rows=0)
-    rows, first, last = 0, None, None
-    with _rebuild_into(target, len(groups)) as staging:
+
+    def write(staging: Path) -> tuple[int, Any, Any]:
+        rows, first, last = 0, None, None
         for label, members in sorted(groups.items()):
             frame = pl.concat([parse(unit) for unit in members], how="vertical")
             frame = frame.unique(subset=["open_time"], keep="last", maintain_order=True).sort("open_time")
@@ -755,7 +1137,9 @@ def build_pages(root: Path, state: StateStore, units: list[Unit], parse: Callabl
             write_parquet_atomic(frame, staging / f"{label}.parquet")
             rows += frame.height
             first, last = _extend(first, frame["open_time"].min(), min), _extend(last, frame["open_time"].max(), max)
-    return landing_summary(target, n_rows=rows, first=first, last=last)
+        return rows, first, last
+
+    return _rebuild(root, dataset, {f"{label}.parquet" for label in groups}, write)
 
 
 def build_defillama(root: Path, state: StateStore) -> dict[str, Any]:
@@ -766,21 +1150,29 @@ def build_defillama(root: Path, state: StateStore) -> dict[str, Any]:
     if not files:
         raise FileNotFoundError(f"状态为 ok 的 DefiLlama 快照不在 {raw_dir(root, DATASET_OF['defillama']).as_posix()}")
     frame = parse_defillama(files[-1].read_bytes())
-    target = dataset_dir(root, DATASET_OF["defillama"])
-    with _rebuild_into(target, 1) as staging:
-        write_parquet_atomic(frame, staging / "data.parquet")
-    return landing_summary(target, n_rows=frame.height, first=frame["snap_date"].min(), last=frame["snap_date"].max())
+    return _rebuild(
+        root, DATASET_OF["defillama"], {"data.parquet"},
+        lambda staging: (write_parquet_atomic(frame, staging / "data.parquet"), frame.height, frame["snap_date"].min(), frame["snap_date"].max())[1:],
+    )
 
 
-def source_summary(source: str, units: list[Unit], state: StateStore, root: Path, landing: dict[str, Any]) -> dict[str, Any]:
+def source_summary(
+    source: str, units: list[Unit], state: StateStore, root: Path, landing: Mapping[str, Any], *, download: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """一个源的采集摘要。阶段二十二-FIX 返工 02 另记 ``partial_download``（状态不是「已完整下载并验证」）、``download_retry_failed``
+    （状态为 ok 的单元原始文件受损后重取仍失败的个数与键）与 ``publication``（这一版是否发布、是否因覆盖缩减而保留了上一版）。"""
     known = state.ok_keys(DATASET_OF[source])
     errors = [{"key": unit.key, "error": known[unit.key].get("error")} for unit in units if known.get(unit.key, {}).get("status") == STATUS_FAILED]
+    status = source_status(unit_counts(units, known))
+    failed = sorted((download or {}).get("download_retry_failed", []))
     return {
-        "dataset": DATASET_OF[source], "status": source_status(unit_counts(units, known)), **unit_counts(units, known),
+        "dataset": DATASET_OF[source], "status": status, **unit_counts(units, known),
         "n_checksum_verified": sum(1 for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK and known[unit.key].get("checksum_verified")),
         **landing,
+        "partial_download": status != COMPLETE,
+        "download_retry_failed": len(failed), "download_retry_failed_keys": failed[:20], "raw_refetch": int((download or {}).get("n_raw_refetch", 0)),
         "raw_bytes": dir_size_bytes(raw_dir(root, DATASET_OF[source])), "n_errors": len(errors), "errors": errors[:20],
-        "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "built_at": _now(),
     }
 
 
@@ -810,23 +1202,46 @@ def make_batch2_client(cfg: DataExtConfig) -> HttpClient:
     return _set_gates(client, cfg)
 
 
-def _download(state: StateStore, root: Path, units: list[Unit], handler: Handler, workers: int, settings: IngestSettings) -> None:
-    download_units(
+def _download(state: StateStore, root: Path, units: list[Unit], handler: Handler, workers: int, settings: IngestSettings) -> dict[str, Any]:
+    """下载并返回续跑信息（阶段二十二-FIX 返工 02）：状态为 ok 但原始文件受损而重取的单元（``raw_refetch``）里，这一轮仍然失败的那些
+    （``download_retry_failed``）——它们的行只存在于上一版里，重建时不得把上一版换掉。"""
+    report: dict[str, Any] = {}
+    results, skipped = download_units(
         state, root, units, handler, workers=workers, min_free_gb=settings.min_free_gb, min_free_frac=settings.min_free_frac,
-        log=settings.log, sleeper=settings.sleeper,
+        log=settings.log, sleeper=settings.sleeper, report=report,
     )
+    refetch = set(report.get("raw_refetch", []))
+    failed = sorted(refetch & {result.key for result in results if result.status == STATUS_FAILED})
+    return {"n_raw_refetch": len(refetch), "download_retry_failed": failed, "skipped": skipped}
+
+
+def _finish(
+    source: str, units: list[Unit], state: StateStore, root: Path, build: Callable[[], dict[str, Any]], download: Mapping[str, Any],
+) -> dict[str, Any]:
+    """重建并发布；覆盖比上一版小（:class:`PublishRefused`）时不发布，摘要如实登记「已部分下载 / 保留了上一版」。"""
+    dataset = DATASET_OF[source]
+    try:
+        landing = build()
+    except PublishRefused as refused:
+        landing = {
+            **landing_summary(dataset_dir(root, dataset), n_rows=sum(refused.info["previous_rows"].values())),
+            "publication": dict(refused.info),
+        }
+    return source_summary(source, units, state, root, landing, download=download)
 
 
 def ingest_premium(client: HttpClient, state: StateStore, root: Path, units: list[Unit], settings: IngestSettings) -> dict[str, Any]:
-    _download(state, root, units, premium_handler(client), settings.workers, settings)
-    return source_summary("premium", units, state, root, build_premium(root, state, units))
+    download = _download(state, root, units, premium_handler(client), settings.workers, settings)
+    return _finish("premium", units, state, root, lambda: build_premium(root, state, units), download)
 
 
 def _ingest_pages(
     source: str, client: HttpClient, state: StateStore, root: Path, units: list[Unit], settings: IngestSettings, parse: Callable[[Unit, bytes], pl.DataFrame],
 ) -> dict[str, Any]:
-    _download(state, root, units, page_handler(client, source, parse), 1, settings)
-    return source_summary(source, units, state, root, build_pages(root, state, units, lambda unit: parse(unit, (root / unit.raw_rel).read_bytes())))
+    download = _download(state, root, units, page_handler(client, source, parse), 1, settings)
+    return _finish(
+        source, units, state, root, lambda: build_pages(root, state, units, lambda unit: parse(unit, (root / unit.raw_rel).read_bytes())), download
+    )
 
 
 def ingest_coinbase(client: HttpClient, state: StateStore, root: Path, units: list[Unit], settings: IngestSettings) -> dict[str, Any]:
@@ -839,8 +1254,16 @@ def ingest_deribit(client: HttpClient, state: StateStore, root: Path, units: lis
 
 def ingest_defillama(client: HttpClient, state: StateStore, root: Path, units: list[Unit], settings: IngestSettings) -> dict[str, Any]:
     units = units or [defillama_unit()]
-    _download(state, root, units, defillama_handler(client), 1, settings)
-    return source_summary("defillama", units, state, root, build_defillama(root, state))
+    download = _download(state, root, units, defillama_handler(client), 1, settings)
+    if state.ok_keys(DATASET_OF["defillama"]).get("all", {}).get("status") != STATUS_OK:  # 重取失败：上一版原样保留，如实登记
+        target = dataset_dir(root, DATASET_OF["defillama"])
+        rows = _current_rows(root, DATASET_OF["defillama"])
+        landing = {
+            **landing_summary(target, n_rows=sum(rows.values())),
+            "publication": {"published": False, "kept_previous": True, "reason": "no_ok_snapshot", "staged": None, "rows": {}, "previous_rows": rows},
+        }
+        return source_summary("defillama", units, state, root, landing, download=download)
+    return _finish("defillama", units, state, root, lambda: build_defillama(root, state), download)
 
 
 INGESTORS: dict[str, Callable[[HttpClient, StateStore, Path, list[Unit], IngestSettings], dict[str, Any]]] = {
@@ -882,6 +1305,9 @@ def export_manifests(root: Path, state: StateStore) -> dict[str, int]:
 # 只读读回
 # --------------------------------------------------------------------------------------
 def landing_files(root: Path, dataset: str) -> list[Path]:
+    """正式目录下的全部 Parquet。读之前先把中断的发布收尾（:func:`recover_publication`，只在发布日志显示上次没切换完时才动手）：
+    读到的只能是完整的一版。"""
+    recover_publication(root, dataset)
     pattern = "year=*/month=*/*.parquet" if dataset == DATASET_OF["premium"] else "*.parquet"
     return sorted(dataset_dir(root, dataset).glob(pattern))
 

@@ -57,19 +57,21 @@ def landed(root: Path, cell: ce.Cell) -> bool:
 
 
 def land_or_recover(root: Path, matrix: dict, cell: ce.Cell, worlds, *, log) -> tuple[str, str]:
-    """一格的处置（阶段二十二-FIX P1-3 的状态机，docs/PHASE22FIX_TASK_SPEC.md）：返回 ``(动作, 原因)``。
+    """一格的处置（阶段二十二-FIX P1-3 的状态机 → 返工 03）：返回 ``(动作, 原因)``。
 
-    * ``completed``：跳过；``recoverable``（汇总在、报告或快照缺）：从已落盘的汇总恢复渲染，**不重跑实验**；
-    * 三件套与完成标记对不上：不覆盖，交研发团队裁定；
-    * ``incomplete`` / ``missing`` 且预测来源已入库：跑一遍并落盘（落盘时三件套齐全才写完成标记）。
+    * ``completed``：跳过；``recoverable``（源结果与登记一致、只缺派生文件）：从验证过的汇总恢复渲染，**不重跑实验**；
+    * ``incomplete``：源结果缺 / 不成器、与登记对不上（落盘之后被改过）、标记读不出、没有标记也不在历史产物清单里——只要目录里留有
+      汇总或任何标记，一律不覆盖、不重跑，隔离并交研发团队裁定；
+    * 目录里什么都没有、预测来源已入库：跑一遍并落盘（先记生成依据，三件套齐全才写完成标记）。
     """
-    state = ce.cell_state(root / ce.RUNS_DIR / cell.id)
+    runs = root / ce.RUNS_DIR / cell.id
+    state = ce.cell_state(runs)
     if state["state"] == ce.STATE_COMPLETED:
         return "skipped", "已落盘（完成）"
     if state["state"] == ce.STATE_RECOVERABLE:
-        ce.recover_cell(root, matrix, root / ce.RUNS_DIR / cell.id)
+        ce.recover_cell(root, matrix, runs)
         return "recovered", ("缺 " + "、".join(state["missing"])) if state["missing"] else str(state["marker"])
-    if (root / ce.RUNS_DIR / cell.id / "summary.json").exists():
+    if any((runs / name).exists() for name in ("summary.json", ce.COMPLETE_MARK, ce.SOURCE_MARK)):
         return "skipped", f"{state['state']}（{state.get('marker')}）：不覆盖，须研发团队确认后先移走旧结果"
     if worlds is None or not worlds.ready(cell.obj):
         return "skipped", "预测来源尚未入库"
@@ -81,7 +83,7 @@ def show(root: Path, cells: list[ce.Cell]) -> None:
     for cell in cells:
         kind = "受限" if cell.constrained else ("核对" if cell.identity else "连续")
         state = ce.cell_state(root / ce.RUNS_DIR / cell.id)
-        label = '已落盘' if state['state'] == ce.STATE_COMPLETED else state['state'] + (f"（缺 {'、'.join(state['missing'])}）" if state['missing'] else '')
+        label = "已落盘" if state["state"] == ce.STATE_COMPLETED else state["state"] + (f"（{state['marker']}）" if state["marker"] else f"（缺 {'、'.join(state['missing'])}）")
         print(f"{cell.id:34s} 路径 {cell.path}  {cell.obj:12s} {kind}  {label}")
     print(f"共 {len(cells)} 格，已完成 {sum(ce.cell_state(root / ce.RUNS_DIR / cell.id)['state'] == ce.STATE_COMPLETED for cell in cells)} 格")
 

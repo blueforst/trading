@@ -44,6 +44,7 @@ LOCAL_ROOT = "outputs"  # 本地明细根目录（不入库）；下面的路径
 DETAIL_DIR = f"{LOCAL_ROOT}/p22_cells"
 CELL_ARTIFACTS: tuple[str, ...] = ("summary.json", "summary.md", "config_snapshot.yaml")  # 一格落盘的三件套
 COMPLETE_MARK = "_complete.json"  # 完成标记：三件套全部写完并逐项校验通过之后最后原子写入（记三件套的 SHA-256 与大小）
+SOURCE_MARK = "_source.json"  # 生成依据（返工 03）：实验结果 summary.json 落盘的那一刻记下它的 SHA-256，先于任何派生文件
 STATE_MISSING, STATE_INCOMPLETE, STATE_RECOVERABLE, STATE_COMPLETED = "missing", "incomplete", "recoverable", "completed"
 CONTRACT_KEYS: tuple[str, ...] = ("initial_equity", "min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
 RESIDUAL_EPS = 1e-9  # 残仓名义严格小于门槛才算残仓（恰好等于门槛可以下单）
@@ -609,16 +610,42 @@ def cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[str, A
     return yaml.safe_dump({"cell": cell, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
 
 
+def _digest(path: Path) -> dict[str, Any]:
+    blob = path.read_bytes()
+    return {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
+
+
 def _digests(runs: Path) -> dict[str, dict[str, Any]]:
-    return {
-        name: {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
-        for name in CELL_ARTIFACTS if (runs / name).exists() for blob in ((runs / name).read_bytes(),)
-    }
+    return {name: _digest(runs / name) for name in CELL_ARTIFACTS if (runs / name).exists()}
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """原子写文本并落盘（先写临时文件、fsync、再改名）：掉盘只会留下「没有」或「完整」的文件。"""
+    tmp = path.with_name(path.name + ".writing")
+    with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def _legacy_registry() -> dict[str, dict[str, dict[str, Any]]]:
+    """已入库 78 格的历史产物清单（``phase22_landed_cells.json``，随代码入库）：格 → 三件套的 SHA-256 与大小。"""
+    path = Path(__file__).with_name("phase22_landed_cells.json")
+    return json.loads(path.read_text(encoding="utf-8"))["cells"]
+
+
+def _read_mark(path: Path, key: str) -> Any:
+    """读一份标记里的 ``key`` 段；读不出、不成形一律抛 :class:`ValueError`。"""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or key not in record:
+        raise ValueError(f"缺 {key} 段")
+    return record[key]
 
 
 def _artifact_problems(runs: Path) -> list[str]:
     """三件套里缺失或不成器的那些（阶段二十二-FIX P1-3）：汇总要能解析成带格代号的一格汇总、报告非空、配置快照能解析成映射。
-    返回 ``名称`` 或 ``名称：原因``（空列表 = 三件套齐全成器）。"""
+    返回 ``名称`` 或 ``名称：原因``（空列表 = 三件套齐全成器）。坏 YAML（截断的快照）同样记成不成器，不向外抛。"""
     out: list[str] = []
     for name in CELL_ARTIFACTS:
         path = runs / name
@@ -630,64 +657,100 @@ def _artifact_problems(runs: Path) -> list[str]:
                 summary = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(summary, dict) or not str(summary.get("cell") or ""):
                     raise ValueError("不是一格汇总")
+                if str(summary["cell"]) != runs.name:
+                    raise ValueError(f"格代号 {summary['cell']!r} 与目录名 {runs.name!r} 不同")
             elif name == "summary.md":
                 if not path.read_text(encoding="utf-8").strip():
                     raise ValueError("报告是空的")
             elif not isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict):
                 raise ValueError("不是配置快照")
-        except (OSError, ValueError) as error:
-            out.append(f"{name}：{error}")
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            out.append(f"{name}：{str(error).splitlines()[0][:120] if isinstance(error, yaml.YAMLError) else error}")
     return out
 
 
-def _seal_cell(runs: Path) -> Path:
-    """三件套逐项校验之后原子写入完成标记（阶段二十二-FIX P1-3）：标记落盘才算 ``completed``。"""
-    problems = _artifact_problems(runs)
-    if problems:
-        raise ValueError(f"{runs.as_posix()} 的入库产物不成器，不写完成标记：" + "；".join(problems))
-    mark = runs / COMPLETE_MARK
-    tmp = mark.with_name(mark.name + ".writing")
-    tmp.write_text(
-        json.dumps({"artifacts": _digests(runs), "sealed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8", newline="\n",
-    )
-    os.replace(tmp, mark)
-    return runs
+def _quarantined(problems: list[str], marker: str) -> dict[str, Any]:
+    """证据不足或落盘之后被改过：不动、不覆盖，交研发团队裁定。"""
+    return {"state": STATE_INCOMPLETE, "missing": problems, "marker": f"{marker}：隔离"}
 
 
 def cell_state(runs: Path) -> dict[str, Any]:
-    """一格的落盘状态（阶段二十二-FIX P1-3 的状态机）。
+    """一格的落盘状态（阶段二十二-FIX P1-3 的状态机 → 返工 03：先验源结果，再谈恢复）。
 
-    * ``completed``：完成标记在、三件套的 SHA-256 与大小都与标记一致；本轮之前落盘的格没有标记，三件套齐全成器同样算已完成
-      （``marker`` 记 ``legacy``，不补写、不动入库产物）。
-    * ``recoverable``：``summary.json`` 在且成器，报告或配置快照缺 / 不成器（或完成标记读不出）——正式实验的结果已经落盘，
-      只差渲染，:func:`recover_cell` 不重跑实验就能补齐。
-    * ``incomplete``：没有成器的汇总（只有明细 / 半截），或者三件套与完成标记对不上（落盘之后被改过：不覆盖，交研发团队裁定）。
+    源结果 = 实验写出的 ``summary.json``。``write_cell`` 在它落盘的那一刻先把它的 SHA-256 记进 ``_source.json``（生成依据），再渲染
+    报告与配置快照这两件派生文件，最后写 ``_complete.json``（完成标记，记三件套的摘要）。
+
+    * ``completed``：完成标记在、三件套的摘要都与标记一致（``marker`` = ``sealed``）；返工之前入库的 78 格没有标记，只有逐件与
+      :data:`_legacy_registry` 登记的摘要相同才算完成（``marker`` = ``legacy``，不补写、不动入库产物）。
+    * ``recoverable``：源结果与登记（完成标记或生成依据）一致，只差派生文件——报告或配置快照缺 / 不成器：:func:`recover_cell`
+      从**验证过的**源结果重新渲染，不重跑实验，也不碰 ``summary.json``。
+    * ``incomplete``：源结果缺 / 不成器；或源结果与登记对不上（落盘之后被改过）；或派生文件成器但摘要与完成标记不同；或标记读不出；
+      或既没有标记也不在历史产物清单里（``missing_marker``）。一律隔离：不覆盖、不恢复。
     * ``missing``：目录都不在。
     """
     if not runs.exists():
         return {"state": STATE_MISSING, "missing": list(CELL_ARTIFACTS), "marker": None}
     problems = _artifact_problems(runs)
+    source_problems = [problem for problem in problems if problem.startswith("summary.json")]
+    if source_problems:
+        return _quarantined(problems, "源结果 summary.json 缺失或不成器")
+    source = _digest(runs / "summary.json")
+    complete, written = runs / COMPLETE_MARK, runs / SOURCE_MARK
+    derived = [problem for problem in problems if not problem.startswith("summary.json")]
+    if complete.exists():  # 有完成标记：先核对仍存的源结果与原登记是否一致
+        try:
+            recorded = _read_mark(complete, "artifacts")
+            if not isinstance(recorded, dict) or set(recorded) != set(CELL_ARTIFACTS):
+                raise ValueError("产物清单不完整")
+        except (OSError, ValueError) as error:
+            return _quarantined(problems, f"完成标记读不出（{error}）")
+        if recorded["summary.json"] != source:
+            return _quarantined(problems, "源结果与完成标记对不上（落盘之后被改过）")
+        changed = [
+            name for name in CELL_ARTIFACTS[1:]
+            if (runs / name).exists() and not any(problem.startswith(name) for problem in derived) and recorded[name] != _digest(runs / name)
+        ]
+        if changed:
+            return _quarantined(problems, f"{'、'.join(changed)} 与完成标记对不上（落盘之后被改过）")
+        if derived:
+            return {"state": STATE_RECOVERABLE, "missing": derived, "marker": None}
+        return {"state": STATE_COMPLETED, "missing": [], "marker": "sealed"}
+    if written.exists():  # 只有生成依据（首次写入在渲染派生文件时中断）
+        try:
+            recorded = _read_mark(written, "source")
+        except (OSError, ValueError) as error:
+            return _quarantined(problems, f"生成依据读不出（{error}）")
+        if recorded != source:
+            return _quarantined(problems, "源结果与生成依据对不上（落盘之后被改过）")
+        return {"state": STATE_RECOVERABLE, "missing": derived, "marker": None}
+    legacy = _legacy_registry().get(runs.name)
+    if legacy is None:
+        return _quarantined(problems, "missing_marker：没有完成标记，也不在历史产物清单里")
+    if legacy != _digests(runs):
+        return _quarantined(problems, "与历史产物清单登记的摘要对不上（落盘之后被改过）")
+    return {"state": STATE_COMPLETED, "missing": [], "marker": "legacy"}
+
+
+def _seal_cell(runs: Path) -> Path:
+    """三件套逐项校验之后原子写入完成标记（阶段二十二-FIX P1-3）：标记落盘才算 ``completed``。生成依据在的话，源结果必须仍与它一致。"""
+    problems = _artifact_problems(runs)
     if problems:
-        if (runs / "summary.json").exists() and not any(problem.startswith("summary.json") for problem in problems):
-            return {"state": STATE_RECOVERABLE, "missing": problems, "marker": None}
-        return {"state": STATE_INCOMPLETE, "missing": problems, "marker": None}
-    mark = runs / COMPLETE_MARK
-    if not mark.exists():
-        return {"state": STATE_COMPLETED, "missing": [], "marker": "legacy"}
-    try:
-        recorded = json.loads(mark.read_text(encoding="utf-8"))["artifacts"]
-    except (OSError, ValueError, KeyError) as error:
-        return {"state": STATE_RECOVERABLE, "missing": [], "marker": f"完成标记读不出（{error}）"}
-    if recorded != _digests(runs):
-        return {"state": STATE_INCOMPLETE, "missing": [], "marker": "三件套与完成标记对不上（落盘之后被改过）"}
-    return {"state": STATE_COMPLETED, "missing": [], "marker": "sealed"}
+        raise ValueError(f"{runs.as_posix()} 的入库产物不成器，不写完成标记：" + "；".join(problems))
+    source = _digest(runs / "summary.json")
+    if (runs / SOURCE_MARK).exists() and _read_mark(runs / SOURCE_MARK, "source") != source:
+        raise ValueError(f"{runs.as_posix()} 的源结果与生成依据对不上（落盘之后被改过）：不写完成标记")
+    _write_atomic(
+        runs / COMPLETE_MARK,
+        json.dumps({"artifacts": _digests(runs), "source": source, "sealed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1) + "\n",
+    )
+    return runs
 
 
 def recover_cell(root: Path, matrix: Mapping[str, Any], runs: Path) -> Path:
-    """从已经落盘的 ``summary.json`` 恢复渲染缺 / 不成器的报告与配置快照，再补完成标记——不重跑正式实验（阶段二十二-FIX P1-3）。
+    """从**验证过的** ``summary.json`` 恢复渲染缺 / 不成器的报告与配置快照，再补完成标记——不重跑正式实验（阶段二十二-FIX P1-3 → 返工 03）。
 
-    只有 ``recoverable`` 的格可以恢复：Markdown 渲染抛错之后目录里只剩汇总的格，重跑又拒绝覆盖，此前只能人工处理。"""
+    只有 ``recoverable`` 的格可以恢复：:func:`cell_state` 已经确认源结果与登记一致。重复恢复是幂等的：只补缺的那几件，已有的派生文件
+    与 ``summary.json`` 一个字节不动。"""
     state = cell_state(runs)
     if state["state"] != STATE_RECOVERABLE:
         raise ValueError(f"{runs} 的状态是 {state['state']}（{state.get('marker')}），不是 {STATE_RECOVERABLE}：不能恢复")
@@ -700,13 +763,14 @@ def recover_cell(root: Path, matrix: Mapping[str, Any], runs: Path) -> Path:
 
 
 def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """入库汇总三件套写 ``reports/.../runs/<格>/``（已经落盘的格拒绝覆盖）；逐单明细写 ``outputs/p22_cells/<格>/``。
+    """入库汇总三件套写 ``reports/.../runs/<格>/``（已经落盘或留下任何标记的格拒绝覆盖）；逐单明细写 ``outputs/p22_cells/<格>/``。
 
-    三件套全部写完并逐项校验通过之后才原子写入完成标记（:func:`_seal_cell`）：渲染中途抛错时目录里只有汇总，状态是
-    ``recoverable``，:func:`recover_cell` 不重跑实验就能补齐。"""
+    落盘顺序：``summary.json``（源结果）→ ``_source.json``（生成依据，记源结果的摘要）→ 报告与配置快照（派生文件）→ ``_complete.json``
+    （完成标记）。渲染中途抛错时目录里有源结果与生成依据，状态是 ``recoverable``，:func:`recover_cell` 不重跑实验就能补齐；
+    源结果落盘之后被改过的格，任何恢复与再写入都拒绝。"""
     runs = root / RUNS_DIR / str(summary["cell"])
     state = cell_state(runs)
-    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or (runs / "summary.json").exists():
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
         raise FileExistsError(
             f"{runs} 已经落盘（{state['state']}）：每格只跑一次；{STATE_RECOVERABLE} 的格用 recover_cell 只补渲染，"
             "确需重做须研发团队确认后先移走旧结果"
@@ -716,7 +780,14 @@ def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.
     for name, frame in details.items():
         frame.write_csv(detail / f"{name}.csv")
     runs.mkdir(parents=True, exist_ok=True)
-    (runs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n", encoding="utf-8", newline="\n")
+    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(
+        runs / SOURCE_MARK,
+        json.dumps(
+            {"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+            ensure_ascii=False, indent=1,
+        ) + "\n",
+    )
     (runs / "summary.md").write_text(cell_markdown(summary), encoding="utf-8", newline="\n")
     (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
     return _seal_cell(runs)
