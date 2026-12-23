@@ -183,7 +183,8 @@ def test_c_static_scope_counts_test_functions_and_historical_marks_from_the_sour
 
 
 def test_c_the_critical_files_exist_and_start_with_the_anti_leakage_suite() -> None:
+    scope = entry.static_scope(entry._ROOT)  # 全仓静态清点只做一次（约 2 ~ 3 秒）：不在循环里对每个必测文件重做一遍
     for name in entry.CRITICAL_FILES:
-        assert (entry._ROOT / name).is_file() and entry.static_scope(entry._ROOT)[name][0], name
+        assert (entry._ROOT / name).is_file() and scope[name][0], name
     assert entry.CRITICAL_FILES[0] == entry.ANTI_LEAKAGE and len(set(entry.CRITICAL_FILES)) == len(entry.CRITICAL_FILES)
     assert "tests/test_phase15b_mlp_5m.py" not in entry.CRITICAL_FILES  # 没装 torch 的环境里会整文件跳过：不是必测项

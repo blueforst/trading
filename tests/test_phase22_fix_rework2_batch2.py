@@ -329,7 +329,8 @@ def test_b_check_raw_refuses_a_manifest_that_no_longer_matches_the_state(tmp_pat
 
 
 def test_b_check_raw_never_calls_a_plan_with_unresolved_failures_healthy(tmp_path: Path) -> None:
-    """复验 B.2 的原例（缩成 3 页）：一轮里有 1 个 failed 单元，按正式顺序写汇总、导清单——只读核对不得报通过。"""
+    """复验 B.2 的原例（正式计划 346 页 × 每页一行——入口只按正式计划核对）：一轮里有 1 个 failed 单元，按正式顺序写汇总、导清单——只读核对
+    不得报通过。"""
     units = b2.coinbase_units()  # 入口按正式计划（346 页 × 每页一根）核对
     pages = _Rows({unit.url: [int(unit.start.timestamp())] for unit in units})
     pages.fail = {units[2].url}
