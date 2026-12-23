@@ -199,7 +199,8 @@ WEIGHTED_MODELS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST, tr.BLEND)  # 分层样
 PHASE15_RUN_KEYS: tuple[str, ...] = ("fold_cache",)  # 阶段十五-B 新增的 run 键（缺省 False = 不写按折完成标记、不续跑）
 PHASE15_DIAGNOSTIC_KEYS: tuple[str, ...] = ("training_curves",)  # 阶段十五-B 新增的 diagnostics 键（缺省 False = 不记同口径训练曲线）
 FOLD_CACHE_DIR = "fold_cache"  # outputs/<run_id>/fold_cache/：按 (种子, 折) 的完成标记
-FOLD_CACHE_FORMAT = 2  # 按折完成标记的文件内格式（阶段二十二-FIX P0-3）：2 = 带文件内元数据；没有元数据的旧标记不再续用
+FOLD_CACHE_FORMAT = 3  # 按折完成标记的文件内格式：2 = 带文件内元数据（P0-3）；3 = 另带主预测 / 对照预测 / 逐折训练登记的哈希（返工 11）
+RETIRED_FORMATS: tuple[int, ...] = (2,)  # 已知的旧格式（没有内容哈希）：不报错，移到 legacy_unknown/ 保留、不再续用
 LEGACY_CACHE_DIR = "legacy_unknown"  # fold_cache/legacy_unknown/：旧版来源不明的标记单独保留，禁止静默续接
 STALE_CACHE_DIR = "stale"  # fold_cache/stale/：输入指纹不同的标记（参数改过的另一个实验）移到这里
 PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：p12a_ / p13a_ / p13a2_ 这类带字母、数字后缀的阶段名都认
@@ -1336,6 +1337,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变
         for key in bt.PHASE22_TRADING_KEYS:
             rules.pop(key, None)
+    if not params.rules.execution_watch:  # 阶段二十二-FIX 返工 08 的事后敞口观测：关闭时不计入，指纹逐位不变
+        rules.pop("execution_watch", None)
     if params.rules.phase_budget is None:  # 阶段二十二 P0-C 的两个键：关闭时不计入，指纹逐位不变
         rules.pop("phase_budget", None)
     if params.rules.resize_fraction is None:
@@ -1378,14 +1381,29 @@ def _rows_digest(rows: np.ndarray) -> str:
     return hashlib.blake2b(np.ascontiguousarray(rows, dtype=np.int64).tobytes(), digest_size=16).hexdigest()
 
 
+def _float_digest(values: Any) -> str:
+    """预测数组的 BLAKE2b（32 位十六进制）：按 float64 的字节算，npz 里存的就是这些字节（写与读算出的哈希逐位相同）。"""
+    return hashlib.blake2b(np.ascontiguousarray(values, dtype=np.float64).tobytes(), digest_size=16).hexdigest()
+
+
+def _text_digest(text: str) -> str:
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=16).hexdigest()
+
+
 def fold_marker_problems(
     meta: Any, rows: Any, pred: Any, alt: Any, *, seed: int, fold: int, fingerprint: str,
     expected: np.ndarray | None = None, window: tuple[datetime, datetime] | None = None, alt_required: bool = False,
+    row: Any = None, stored_fingerprint: Any = None,
 ) -> list[str]:
-    """按折完成标记的强校验（阶段二十二-FIX P0-3）：文件内元数据与数组逐项核对，返回全部不符项（空列表 = 通过）。
+    """按折完成标记的强校验（阶段二十二-FIX P0-3 → 返工 11）：文件内元数据与数组逐项核对，返回全部不符项（空列表 = 通过）。
+    写入前（:meth:`FoldCache.store`）与读回时（:meth:`FoldCache.load` / :meth:`FoldCache.load_alt` 共用的
+    :meth:`FoldCache._validated`）走的是这同一套校验。
 
     ``expected`` / ``window`` 给出时另与当前样本表对照：第 ``fold`` 折测试段的样本表行号与首末决策时点。校验不只看文件名——
     把 seed 42 fold 0 的标记复制成 seed 1042 fold 1 的名字，元数据里的种子与折号对不上，一律拒绝。
+    返工 11 另核对三样内容的哈希：主预测（换成别的同样长度的有限数组、打乱顺序、整体缩放都算被改过）、并行选轮对照预测
+    （同上）与逐折训练登记（``row``：最佳轮、拟合行数这些登记项被改过）；文件里另存的那份输入指纹也要与元数据一致。
+    行号这一折的测试段对照当前样本表，所以命中标记读回的行号与 ``--reuse-preds`` 重放时按当前样本表算出的测试段行号必然相同。
     """
     if not isinstance(meta, dict):
         return ["文件内没有元数据（旧版来源不明的标记）"]
@@ -1396,6 +1414,8 @@ def fold_marker_problems(
         problems.append(f"文件名是 seed {seed} fold {fold}，元数据登记的是 seed {meta.get('seed')} fold {meta.get('fold')}（放错了位置）")
     if meta.get("fingerprint") != fingerprint:
         problems.append("输入指纹不同")
+    if stored_fingerprint is not None and str(stored_fingerprint) != fingerprint:
+        problems.append("文件里另存的输入指纹与元数据不符")
     rows, pred = np.asarray(rows), np.asarray(pred)
     if rows.dtype != np.int64 or rows.ndim != 1:
         problems.append(f"行号数组不是一维 int64（{rows.dtype.str} {rows.shape}）")
@@ -1405,13 +1425,19 @@ def fold_marker_problems(
         problems.append(f"预测长度 {pred.size} 与行号数 {rows.size} / 元数据登记的 {meta.get('n_pred')} 不符")
     if pred.dtype != np.float64 or not bool(np.isfinite(pred).all()):
         problems.append("预测不全是有限的 float64")
+    if meta.get("pred_hash") != _float_digest(pred):
+        problems.append("主预测被改过、换过或顺序被打乱（哈希与元数据不符）")
     has_alt = alt is not None
     if has_alt != bool(meta.get("has_alt")):
         problems.append("并行选轮对照预测的有无与元数据不符")
     if has_alt and (np.asarray(alt).shape != (rows.size,) or np.asarray(alt).dtype != np.float64 or not bool(np.isfinite(np.asarray(alt)).all())):
         problems.append("并行选轮对照预测不是与行号等长的有限 float64")
+    if has_alt and meta.get("alt_hash") != _float_digest(alt):
+        problems.append("并行选轮对照预测被改过、换过或顺序被打乱（哈希与元数据不符）")
     if alt_required and not (has_alt and meta.get("alt_selection")):
         problems.append("本次运行并行选轮，标记里没有并行选轮产出的对照预测")
+    if row is not None and meta.get("row_hash") != _text_digest(str(row)):
+        problems.append("逐折训练登记被改过（哈希与元数据不符）")
     if rows.size:
         if expected is not None and not np.array_equal(rows, expected):
             problems.append("行号与当前样本表这一折的测试段不一致（样本 / 切分变过，或不是这一折）")
@@ -1427,11 +1453,13 @@ class FoldCache:
     """按 ``(种子, 折)`` 落盘的完成标记（阶段十五-B 任务书 0.3：支持断点续跑）。
 
     ``outputs/<run_id>/fold_cache/seed<种子>_fold<折>.npz`` 里是测试段样本外预测、逐折训练登记、本次运行的输入指纹，以及文件内
-    元数据（格式 2，阶段二十二-FIX P0-3）：种子、折号、测试段首末决策时点与首末行号、行号哈希与长度、预测长度、是否带并行选轮
-    对照预测。读回时逐项强校验（:func:`fold_marker_problems`）并与当前样本表这一折的测试段行号对照，任何一项不符即报错拒绝续用
-    （放错位置、被改过、损坏或半截），不静默重训。两类标记不报错但也不再续用，移到单独的子目录保留并登记原因：输入指纹不同的
-    （另一个实验 / 参数改过 → ``stale/``）与旧版来源不明、没有元数据的（→ ``legacy_unknown/``）。文件先写临时名再原子改名，
-    最终名字下只会出现完整的标记。
+    元数据（格式 3）：种子、折号、测试段首末决策时点与首末行号、行号哈希与长度、预测长度、是否带并行选轮对照预测，以及
+    **主预测 / 对照预测 / 逐折训练登记三样内容的哈希**（阶段二十二-FIX 返工 11）。写入前与读回时走同一套校验
+    （:func:`fold_marker_problems`）并与当前样本表这一折的测试段行号对照，任何一项不符即报错拒绝——写入前不合法的标记不落盘，
+    读回时放错位置、被改过（含预测被换成同样长度的别的有限数组、顺序被打乱）、损坏或半截一律拒绝续用，不静默重训。
+    ``load`` 与 ``load_alt`` 读的是同一份强校验后的内容。两类标记不报错但也不再续用，移到单独的子目录保留并登记原因：输入指纹
+    不同的（另一个实验 / 参数改过 → ``stale/``）、旧版来源不明没有元数据的与旧格式 2 没有内容哈希的（→ ``legacy_unknown/``）。
+    文件先写临时名再原子改名，最终名字下只会出现完整的标记。
     """
 
     folder: Path
@@ -1473,8 +1501,9 @@ class FoldCache:
         os.replace(source, target)
         self.retired.append(f"{source.name} → {sub}/{target.name}：{reason}")
 
-    def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
-        """读回 ``(种子, 折)`` 的完成标记：没有 / 已移走返回 None；放错位置、被改过、损坏一律报错拒绝。"""
+    def _validated(self, seed: int, fold: int) -> dict[str, Any] | None:
+        """读回 ``(种子, 折)`` 的完成标记并强校验——``load`` 与 ``load_alt`` 共用的唯一读口（返工 11）：没有 / 已移走返回 None；
+        放错位置、被改过、损坏一律报错拒绝。指纹不同的移到 ``stale/``；没有元数据或旧格式（没有内容哈希）的移到 ``legacy_unknown/``。"""
         data = self._read(seed, fold)
         if data is None:
             return None
@@ -1493,54 +1522,71 @@ class FoldCache:
         if not isinstance(meta, dict) or meta.get("fingerprint") != self.fingerprint:
             self._retire(seed, fold, meta if isinstance(meta, dict) else {}, STALE_CACHE_DIR, f"输入指纹不同（标记来自另一个实验或参数改过：{str(meta.get('fingerprint') if isinstance(meta, dict) else '?')[:8]} ≠ 本次 {self.fingerprint[:8]}）")
             return None
+        if isinstance(meta, dict) and meta.get("format") in RETIRED_FORMATS:
+            self._retire(seed, fold, meta, LEGACY_CACHE_DIR, f"旧格式 {meta.get('format')} 的标记（没有主预测 / 对照预测 / 逐折训练登记的哈希，无法核验内容没被换过）")
+            return None
         problems = fold_marker_problems(
             meta, data.get("rows"), data.get("pred"), data.get("pred_alt"), seed=seed, fold=fold, fingerprint=self.fingerprint,
             expected=self.expected[fold] if len(self.expected) > fold else None,
             window=self.windows[fold] if len(self.windows) > fold else None, alt_required=self.alt_required,
+            row=data.get("row"), stored_fingerprint=data.get("fingerprint"),
         )
         if problems:
             raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 未通过完整性校验，拒绝续用：" + "；".join(problems) + "；请把它移出后重跑")
+        return data
+
+    def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
+        """读回 ``(种子, 折)`` 的完成标记：没有 / 已移走返回 None；放错位置、被改过、损坏一律报错拒绝。"""
+        data = self._validated(seed, fold)
+        if data is None:
+            return None
         return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))
 
-    def store(self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any], *, pred_alt: np.ndarray | None = None) -> None:
+    def store(
+        self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any], *, pred_alt: np.ndarray | None = None
+    ) -> None:
+        """写出一个完成标记。写入前先过与读回时同一套校验（返工 11）：主预测 / 对照预测不全、行号不是当前样本表这一折的测试段，
+        一律拒绝落盘——最终名字下不会出现不合法的标记。"""
         self.folder.mkdir(parents=True, exist_ok=True)
         final = self.path(seed, fold)
         tmp = final.with_name(final.name + ".writing")
         rows = np.asarray(rows, dtype=np.int64)
         window = self.windows[fold] if len(self.windows) > fold else (None, None)
-        meta = {  # 文件内元数据（阶段二十二-FIX P0-3）：读回时逐项强校验
+        text = json.dumps(rp.jsonable(row), ensure_ascii=False)
+        meta: dict[str, Any] = {  # 文件内元数据（阶段二十二-FIX P0-3 → 返工 11）：读回时逐项强校验
             "format": FOLD_CACHE_FORMAT, "seed": int(seed), "fold": int(fold), "fingerprint": self.fingerprint,
             "test_start": None if window[0] is None else window[0].isoformat(), "test_end": None if window[1] is None else window[1].isoformat(),
             "rows_first": None if rows.size == 0 else int(rows[0]), "rows_last": None if rows.size == 0 else int(rows[-1]),
             "n_rows": int(rows.size), "rows_hash": _rows_digest(rows), "n_pred": int(np.asarray(pred).size),
             "has_alt": pred_alt is not None, "alt_selection": bool(self.alt_required),
+            "pred_hash": _float_digest(pred),  # 返工 11：三样内容的哈希——主预测、对照预测、逐折训练登记
+            "alt_hash": None if pred_alt is None else _float_digest(pred_alt), "row_hash": _text_digest(text),
         }
+        pred = np.asarray(pred, dtype=np.float64)
         payload: dict[str, Any] = {
-            "rows": rows, "pred": np.asarray(pred, dtype=np.float64),
-            "row": np.array(json.dumps(rp.jsonable(row), ensure_ascii=False)), "fingerprint": np.array(self.fingerprint),
+            "rows": rows, "pred": pred, "row": np.array(text), "fingerprint": np.array(self.fingerprint),
             "meta": np.array(json.dumps(meta, ensure_ascii=False)),
         }
         if pred_alt is not None:  # 阶段十九 P1-B：并行选轮对照的逐折测试预测（与主选轮预测同存一份，指纹一致才读）
             payload["pred_alt"] = np.asarray(pred_alt, dtype=np.float64)
+        problems = fold_marker_problems(  # 写入前校验（alt_required 由调用方按本次运行另行把关）
+            meta, payload["rows"], payload["pred"], payload.get("pred_alt"), seed=seed, fold=fold, fingerprint=self.fingerprint,
+            expected=self.expected[fold] if len(self.expected) > fold else None, window=window if window != (None, None) else None,
+            row=payload["row"], stored_fingerprint=payload["fingerprint"],
+        )
+        if problems:
+            raise ValueError(f"按折完成标记 {final.as_posix()} 写入前校验不通过，拒绝落盘：" + "；".join(problems))
         np.savez(tmp, **payload)
         os.replace(tmp.with_name(tmp.name + ".npz"), final)
 
     def load_alt(self, seed: int, fold: int) -> np.ndarray | None:
-        """阶段十九 P1-B：读回并存进同一完成标记的并行选轮对照预测；指纹不同 / 没有这个键 / 旧格式都返回 None；对照预测与行号不等长、
-        含非有限值或文件损坏则报错拒绝续用。"""
-        data = self._read(seed, fold)
-        if data is None or "meta" not in data or "pred_alt" not in data:
+        """阶段十九 P1-B：读回并存进同一完成标记的并行选轮对照预测。与 :meth:`load` 走同一套强校验（返工 11：主预测、行号、
+        对照预测、训练登记任何一样被改过都拒绝，不再只看长度与有限性）；没有 / 已移走 / 这个标记没有对照预测返回 None。"""
+        data = self._validated(seed, fold)
+        if data is None or "pred_alt" not in data:
             return None
-        try:
-            meta = json.loads(str(data["meta"]))
-        except ValueError:
-            return None
-        if not isinstance(meta, dict) or meta.get("fingerprint") != self.fingerprint:
-            return None
-        alt = np.array(data["pred_alt"], dtype=np.float64)
-        if alt.shape != np.asarray(data.get("rows")).shape or not bool(np.isfinite(alt).all()):  # 与行号等长（一维）、全部有限
-            raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 的并行选轮对照预测不完整（长度不符或有非有限值），拒绝续用")
-        return alt
+        return np.array(data["pred_alt"], dtype=np.float64)
+
 
 
 def seed_predictions(
@@ -2445,6 +2491,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in bt.PHASE22C_TRADING_KEYS:  # 阶段二十二 P0-C 的新键同理（六时点组合账户 / 部分调仓）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
+    for key in bt.P22FIX_TRADING_KEYS:  # 阶段二十二-FIX 返工 08 的新键同理（事后敞口观测）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:

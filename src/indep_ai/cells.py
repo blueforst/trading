@@ -315,27 +315,35 @@ def position_rows(dense: bt.DensePanel, fills: pl.DataFrame, start_hour: int, en
     return out
 
 
-def exposure_watch_stats(watch: pl.DataFrame | None) -> dict[str, Any]:
-    """阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（:meth:`ex.DiscreteExecution.fill_hour` 的逐小时观测，全部只描述）。
+def exposure_watch_stats(watch: pl.DataFrame | None, coverage: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """结算之后全账户仍超限的小时（:meth:`ex.DiscreteExecution.fill_hour` 的逐小时观测；阶段二十二-FIX P1-1 → 返工 08，全部只描述）。
 
     成交之后复核只看本小时的新开成交：只减仓的单被最小名义拒掉、旧仓本来就在限外、缺线冻结这些情形下敞口实实在在超了限，
-    ``n_post_fill_infeasible`` 却仍是 0——这里如实数出来：超限小时数（净 / 总）、最长连续小时数、最大越限幅度（USDT）与原因分布。"""
-    if watch is None or watch.height == 0:
-        return {"hours": 0, "hours_net": 0, "hours_gross": 0, "longest_hours": 0, "max_excess": 0.0, "max_abs_net": 0.0, "max_gross": 0.0, "by_reason": {}}
+    ``n_post_fill_infeasible`` 却仍是 0——这里如实数出来：超限小时数（净 / 总）、最长连续小时数、最大越限幅度（USDT）与原因分布。
+
+    返工 08：没有观测过（这条回放没有开事后敞口观测）时各项记 ``None``、``observed`` 为 False——「0 超限小时」只能在真的量过之后说。
+    ``coverage`` 是窗口内的小时数 / 实际量过的 / 没量的；只有全覆盖（没量的小时为 0）``complete`` 才是 True。"""
+    if watch is None:
+        return {"observed": False, "complete": False, "coverage": None, "hours": None, "hours_net": None, "hours_gross": None, "longest_hours": None,
+                "max_excess": None, "max_abs_net": None, "max_gross": None, "by_reason": None}
     reasons: dict[str, int] = {}
     for row in watch["reasons"]:  # 明细表里的原因是以分号并起的字符串（ex.watch_frame）
         for reason in str(row).split(";"):
             reasons[reason] = reasons.get(reason, 0) + 1
+    covered = dict(coverage) if coverage else None
     return {
+        "observed": True, "complete": bool(covered) and int(covered.get("hours_skipped", 1)) == 0, "coverage": covered,
         "hours": int(watch.height), "hours_net": int(watch["over_net"].sum()), "hours_gross": int(watch["over_gross"].sum()),
-        "longest_hours": int(watch["hours"].max()), "max_excess": float(max(watch["excess_net"].max(), watch["excess_gross"].max())),
-        "max_abs_net": float(watch["net"].abs().max()), "max_gross": float(watch["gross"].max()), "by_reason": dict(sorted(reasons.items())),
+        "longest_hours": int(watch["hours"].max()) if watch.height else 0, "max_excess": float(max(watch["excess_net"].max(), watch["excess_gross"].max())) if watch.height else 0.0,
+        "max_abs_net": float(watch["net"].abs().max()) if watch.height else 0.0, "max_gross": float(watch["gross"].max()) if watch.height else 0.0,
+        "by_reason": dict(sorted(reasons.items())),
     }
 
 
 def execution_stats(
     dense: bt.DensePanel, ledger: pl.DataFrame, fills: pl.DataFrame, events: pl.DataFrame, counts: Mapping[str, float], *,
     min_notional: float, margin_simulated: bool, start_hour: int, end_hour: int, watch: pl.DataFrame | None = None,
+    coverage: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """一条账本的受限成交统计（登记 3.3 节「连续 vs 受限配对」要报的量；全部只描述）。"""
     stale = int((fills["kind"] == bt.STALE_CLOSE).sum()) if fills.height else 0  # 缺线强平不是订单：不计入请求口径
@@ -377,7 +385,7 @@ def execution_stats(
         "margin_rejected": int(counts["n_rejected_margin"]) if margin_simulated else None,
         "residual": {"hours": int(small.sum()), "episodes": episodes, "max_run_hours": int(max(runs, default=0)), "max_notional": biggest},
         "effective": {"gross_mean": float(np.mean(gross / equity)), "gross_p10_p50_p90": _percentiles(gross / equity), "abs_net_mean": float(np.mean(np.abs(net) / equity))},
-        "exposure_watch": exposure_watch_stats(watch),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（本轮之前落盘的格没有这个键）
+        "exposure_watch": exposure_watch_stats(watch, coverage),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（本轮之前落盘的格没有这个键；返工 08 另带覆盖）
     }
 
 
@@ -385,13 +393,18 @@ def execution_stats(
 # 运行一个格
 # --------------------------------------------------------------------------------------
 def run_cell(
-    root: Path, matrix: Mapping[str, Any], cell: Cell, worlds: Worlds, *, log: Callable[[str], None] = print
+    root: Path, matrix: Mapping[str, Any], cell: Cell, worlds: Worlds, *, execution_watch: bool = False, log: Callable[[str], None] = print
 ) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
-    """按登记重放一个格（每格只跑一次）：返回 (入库汇总, 逐单明细)。受限格与核对格只做基准档，连续数量格做全部成本档 + 六个单相位。"""
+    """按登记重放一个格（每格只跑一次）：返回 (入库汇总, 逐单明细)。受限格与核对格只做基准档，连续数量格做全部成本档 + 六个单相位。
+
+    ``execution_watch``（阶段二十二-FIX 返工 08，只读审计用）：连续数量格也打开全账户事后敞口观测（``trading.execution_watch``），
+    汇总里多一个 ``execution_watch`` 块、成交与账本一个数都不变；缺省关闭，汇总与登记落盘时逐字节相同。"""
     started = time.perf_counter()
     params = object_params(root, matrix, cell.obj)
     world = worlds.world(params)
     rules = cell_rules(object_rules(root, matrix, cell.obj), cell, matrix)
+    if execution_watch:
+        rules = dataclasses.replace(rules, execution_watch=True)
     base_tag = params.cost.base_tag
     single = cell.constrained or cell.identity
     nine = cell.path == "C"
@@ -413,7 +426,7 @@ def run_cell(
         "cost": {"base_tag": base_tag, "fee_one_way": params.cost.levels[base_tag].fee_one_way, "levels": list(levels)},
         "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
         "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
-        "prediction_sha256": worlds.prediction_sha[cell.obj], "rules": dataclasses.asdict(rules), "groups": {}, "execution": {},
+        "prediction_sha256": worlds.prediction_sha[cell.obj], "rules": _rules_dict(rules), "groups": {}, "execution": {},
         "path_switch": {"phase_budget": list(rules.phase_budget) if rules.phase_budget is not None else None, "resize_fraction": rules.resize_fraction},
     }
     details: dict[str, pl.DataFrame] = {}
@@ -434,8 +447,12 @@ def run_cell(
             summary["execution"][group] = execution_stats(
                 world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][base_tag]["execution"],
                 min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
-                watch=replayed.get("execution_watch"),
+                watch=replayed.get("execution_watch"), coverage=replayed.get("execution_watch_coverage"),
             )
+        elif "execution_watch" in replayed:  # 阶段二十二-FIX 返工 08：连续数量格的事后敞口观测（trading.execution_watch 打开时才有；只观测）
+            summary.setdefault("execution_watch", {})[group] = exposure_watch_stats(replayed["execution_watch"], replayed.get("execution_watch_coverage"))
+            if replayed["execution_watch"].height:
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
         log(f"  {group}: 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}，成交 {replayed['fills'].height} 笔")
     if nine:  # C：两级平均的差与留一组的三个八种子集成（基准档各重放一次，只作敏感性，不代替正式三组验收）
         summary["nine_seed"] = {
@@ -457,6 +474,14 @@ def run_cell(
         summary["identity_check"] = identity_check(matrix, summary, worlds)
     summary["elapsed_sec"] = time.perf_counter() - started
     return summary, details
+
+
+def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
+    """汇总里的 ``rules``：返工 08 的观测开关关闭时不登记（与登记落盘时逐字节相同），打开时才出现。"""
+    out = dataclasses.asdict(rules)
+    if not rules.execution_watch:
+        out.pop("execution_watch")
+    return out
 
 
 def identity_check(matrix: Mapping[str, Any], summary: Mapping[str, Any], worlds: Worlds) -> dict[str, Any]:

@@ -189,7 +189,8 @@ def test_parallel_selection_requires_the_alternate_predictions(tree_world: ai.Wo
 
 
 def test_a_marker_with_alternate_predictions_reads_them_back_bit_identically(tree_world: ai.World, template: tuple[ai.AiParams, Path, dict[str, Any]], tmp_path: Path) -> None:
-    """带并行选轮对照预测的标记：读回逐位相同；对照预测长度不对 / 不是一维 / 含 NaN 时两个读取口都拒绝（阶段十九 P1-B 的续跑走这条路）。"""
+    """带并行选轮对照预测的标记：读回逐位相同；对照预测长度不对 / 不是一维 / 含 NaN 时写入前就被拒绝（阶段二十二-FIX 返工 11：写入前与读回
+    同一套校验，不合法的标记根本不落盘，文件里仍是上一份合法的标记；两个读取口读的都是强校验后的同一份内容）。"""
     params, root = _copy(template, tmp_path)
     cache = _cache(root, tree_world, params)
     rows, pred, row = cache.load(42, 0)
@@ -198,11 +199,9 @@ def test_a_marker_with_alternate_predictions_reads_them_back_bit_identically(tre
     assert json.loads(str(cache._read(42, 0)["meta"]))["has_alt"] is True
     assert cache.load(42, 0)[0].shape == rows.shape and np.array_equal(cache.load_alt(42, 0), alt)
     for bad in (alt[:-1], alt.reshape(-1, 1), np.full(rows.size, np.nan)):
-        cache.store(42, 0, rows, pred, row, pred_alt=bad)
-        with pytest.raises(ValueError, match="并行选轮"):
-            cache.load(42, 0)
-        with pytest.raises(ValueError, match="并行选轮对照预测不完整"):
-            cache.load_alt(42, 0)
+        with pytest.raises(ValueError, match="并行选轮对照预测不是"):
+            cache.store(42, 0, rows, pred, row, pred_alt=bad)
+        assert np.array_equal(cache.load_alt(42, 0), alt) and not list(cache.folder.glob("*.writing*"))  # 没有落盘、没有半截的临时文件
 
 
 def test_a_corrupt_marker_file_is_refused_not_silently_retrained(tree_world: ai.World, template: tuple[ai.AiParams, Path, dict[str, Any]], tmp_path: Path) -> None:

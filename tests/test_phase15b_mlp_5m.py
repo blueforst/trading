@@ -56,7 +56,10 @@ try:
 
     CUDA_AVAILABLE = torch.cuda.is_available()
 except ImportError:  # 没装 indep_ai extra 时与 CUDA 相关的用例跳过
+    torch = None
     CUDA_AVAILABLE = False
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 quiet, flat_config = T10.quiet, T10.flat_config
@@ -119,6 +122,7 @@ def test_mlp_input_width_is_read_from_the_data_and_param_counts_match_the_spec()
         _fit((np.zeros((10, 2, 28)), np.zeros(10), None, np.arange(5), np.arange(5, 8), np.arange(8, 10)), mlp.MLP_SINGLE)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_unestimatable_columns_are_zeroed_for_every_row_and_reported():
     x, main, aux, fit, val, test = _mlp_data(width=34, seed=7)
     x[fit, 30] = np.nan  # 第 30 列在拟合段整列缺失，验证 / 测试段却有值
@@ -145,6 +149,7 @@ def test_unestimatable_columns_are_zeroed_for_every_row_and_reported():
     assert first.info["all_nan_feature_names"] != [] and _fit(_mlp_data(width=34, seed=7), feature_names=[f"f{i}" for i in range(34)]).info["all_nan_columns"] == []
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_same_basis_curves_are_recorded_in_eval_mode_without_touching_training():
     parts = _mlp_data(seed=9)
     plain = _fit(parts, curves=False)
@@ -470,6 +475,7 @@ def test_removing_the_2350_slot_masks_the_2355_difference(tmp_path: Path):
     assert masks[0, 0, 285] == 1 and masks[0, 0, 0] == 0 and masks[0, 0, 1] == 1  # 23:45 → 23:40 照常；窗口首槽仍屏蔽
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_minute_inputs_and_predictions_ignore_the_future(tmp_path: Path):
     grid, _ = _loaded(_day_metrics(), tmp_path / "grid")
     t = 48
@@ -697,6 +703,7 @@ def _dual_fit(parts, seed: int = 11, params: dict[str, Any] | None = None, **fla
     return dual.fit_predict_dual(*parts, spec, seed, label_clip=0.25, table_clip=5.0, **flags)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_dual_tcn_param_count_matches_trainable_tensors_and_the_locked_range():
     import torch
 
@@ -710,6 +717,7 @@ def test_dual_tcn_param_count_matches_trainable_tensors_and_the_locked_range():
             dual.DualParams(**bad)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_dual_tcn_minute_branch_is_hard_zero_when_the_window_is_fully_masked():
     import torch
 

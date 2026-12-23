@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -79,6 +80,7 @@ EXECUTION_WATCH_SCHEMA: dict[str, pl.DataType] = {  # 事后敞口观测的逐�
 }
 NOTIONAL_EPS = 1e-12  # 目标与现状无差的指令不产生成交（与连续路径同一阈值）
 STEP_EPS = 1e-9  # 步长取整的浮点保护：恰好落在步长整数倍上的数量不被舍掉一步
+CLOSE_SNAP_REL = 64 * sys.float_info.epsilon  # 只减仓腿的全平封顶：取整结果与持仓只差这个相对量级的浮点噪声时直接取持仓量（阶段二十二-FIX 返工 09）
 
 
 def watch_frame(watch: list[dict[str, Any]]) -> pl.DataFrame:
@@ -147,6 +149,7 @@ class DiscreteExecution:
         self.events: list[tuple] = []
         self.watch: list[dict[str, Any]] = []  # 阶段二十二-FIX P1-1：结算之后仍超限的那些小时的观测行（全部成交与拒单之后）
         self._over_hours = 0  # 连续超限的小时数
+        self.coverage = {"hours_total": 0, "hours_observed": 0, "hours_skipped": 0}  # 阶段二十二-FIX 返工 08：观测覆盖（窗口内的小时数 / 量过的 / 因权益不为正没量的）
         self._hour = {"reduce_rejected": 0, "frozen": 0, "infeasible": 0}  # 本小时的上下文：被拒的只减仓腿 / 缺线顺延的指令 / 复核压不回去
         self.notes: list[tuple[float, str | None]] = []  # 与成交明细逐行对齐：(请求的数量变动, 执行标记)；回测器直接入账的成交记 (NaN, None)
 
@@ -196,7 +199,13 @@ class DiscreteExecution:
             self.counts["n_exec_orders"] += 1
             leg = dict(j=j, order=order, symbol=symbol_of(j), price=price, current=current, target=target, validation=validation_price(j))
             if reduce_qty != 0.0:  # 只减仓：离零取整但不超过持仓（残仓保持对齐、只会多减不会少减）；反手的平旧部分随开新一起处理
-                leg["close_qty"] = math.copysign(min(abs(round_step(reduce_qty, rules.qty_step, toward_zero=False)), abs(current)), reduce_qty)
+                rounded, held = abs(round_step(reduce_qty, rules.qty_step, toward_zero=False)), abs(current)
+                close = min(rounded, held)
+                if rules.qty_step is not None and abs(rounded - held) <= CLOSE_SNAP_REL * held:
+                    # 有步长时全平的封顶要封得干净：步长整数倍 × 步长的浮点误差可能让取整结果比持仓小几个 ulp（留下 1e-15 的残仓，被当成仍持仓）。
+                    # 没有步长（只按最小名义过滤的受限格）时取整就是原数量，这里一个字节都不动——已落盘的受限格逐位不变
+                    close = held
+                leg["close_qty"] = math.copysign(close, reduce_qty)
                 leg["close_req"] = reduce_qty
             if new_qty != 0.0:  # 新增风险：向零取整（反手的开新部分同样），单测里可以只成交一部分
                 rounded = round_step(new_qty, rules.qty_step, toward_zero=True)
@@ -230,6 +239,15 @@ class DiscreteExecution:
         self._observe_exposure(i, now, positions, equity_dec, mark_of, len(opened), before_over=before is not None and self.over(*before))
         return fills
 
+    def observe_hour(
+        self, i: int, now: Any, positions: Mapping[int, Any], equity: float, mark_of: Callable[[int], float], *, opened: int, deferred: int,
+        before: tuple[float, float] | None,
+    ) -> None:
+        """连续数量路径上的同一时点观测（阶段二十二-FIX 返工 08）：本小时全部成交之后、资金费结算与盯市之前，权益分母与离散路径的
+        成交之后复核相同；连续路径没有被拒的只减仓、也没有压不回去的复核，原因只有旧仓超限 / 缺线顺延 / 没有新开成交。"""
+        self._hour = {"reduce_rejected": 0, "frozen": int(deferred), "infeasible": 0}
+        self._observe_exposure(i, now, positions, equity, mark_of, opened, before_over=before is not None and self.over(*before))
+
     def _observe_exposure(
         self, i: int, now: Any, positions: Mapping[int, Any], equity: float, mark_of: Callable[[int], float], opened: int, *, before_over: bool,
     ) -> None:
@@ -239,8 +257,11 @@ class DiscreteExecution:
         旧仓本来就在限外、缺线冻结」这些情形下敞口实实在在超了限，``n_post_fill_infeasible`` 却还是 0。这里每一小时独立地量一次
         实际净敞口与总敞口，超限时记一行：越限幅度、连续第几个小时、以及本小时能解释它的原因。回到限内即重新计数。"""
         rules = self.rules
+        self.coverage["hours_total"] += 1
         if equity <= 0.0:
+            self.coverage["hours_skipped"] += 1
             return
+        self.coverage["hours_observed"] += 1
         net, gross = self.exposure(positions, equity, mark_of)
         over_net = rules.net_cap is not None and abs(net) > rules.net_cap + rules.tol
         over_gross = gross > rules.gross_cap + rules.tol
@@ -259,6 +280,8 @@ class DiscreteExecution:
             reasons.append("cut_infeasible")  # 新开成交之后等比减仓也压不回去
         if opened == 0:
             reasons.append("no_new_fill")  # 本小时没有任何新开成交
+        if not reasons:
+            reasons.append("new_fill_over")  # 结算之前没超、也没有被拒 / 冻结 / 压不回去的指令：是本小时的新开成交把敞口推过了限（连续数量路径没有成交之后复核）
         excess_net = (abs(net) - float(rules.net_cap)) * equity if over_net else 0.0
         excess_gross = (gross - rules.gross_cap) * equity if over_gross else 0.0
         self.watch.append({
@@ -432,6 +455,7 @@ BUDGET_COUNT_KEYS: tuple[str, ...] = (
 BUDGET_IDENTITY_REL_TOL = 1e-12  # 「各子策略数量之和 = 真实持仓」的相对容差（尺度 = 该合约累计成交数量）
 BUDGET_SHARE_TOL = 1e-9  # 回分比例的浮点保护：恰好落在 [0, 1] 边界上的比例不被判成越界
 ALLOCATION_TAIL = 1e-9  # 子仓合计与账户实仓的差额不超过 max(1, |实仓|) × 这个数时只是连续数量的浮点尾数，不收口
+BUDGET_ROUNDING_NOISE = 1e-12  # 离散数量路径上分摊算术本身的浮点尾数上限（相对 max(1, |实仓|)）：不超过它的收口不记作取整差额
 
 
 class _Sub:
@@ -454,42 +478,75 @@ def split_sub_change(current: float, target: float) -> tuple[float, float]:
     return (reducing, 0.0) if abs(target) <= abs(current) else (0.0, reducing)
 
 
-def allocate_sub_positions(before: Sequence[float], intended: Sequence[float], executed: float) -> list[float]:
+def allocate_sub_positions(
+    before: Sequence[float], intended: Sequence[float], executed: float, *, step: float | None = None, ledger: Mapping[str, Any] | None = None,
+) -> list[float]:
     """把实际成交后的账户持仓 ``executed`` 回分给各子策略：各子策略的指令本来把持仓带到 ``intended``。合并后的目标恰好就是账户实际
     成交到的持仓时各子策略各得其目标（相反订单在内部抵消时两个子持仓互相转移、账户净持仓不变）；账户只成交到 ``executed`` 时差额
     先从新增风险的部分按幅度等比扣（只减仓部分按比例全额成交），新增风险扣光了还不够（不豁免模式下减仓也被拒）再按比例扣减仓部分。
-    返回的子持仓之和与 ``executed`` 只差浮点尾数。"""
+
+    ``step``（阶段二十二-FIX 返工 09）：离散数量路径上执行器``qty_step`` 的取整差额是**真实的数量**（新增风险向零取整少成交最多一步、
+    只减仓离零取整多成交最多一步），不是比例越界、也不是浮点尾数——两个分支的比例容差都按步长放宽（减仓只差一步取整就视为全额成交，
+    账户层面的净额订单可能被当作新增风险向零取整），分摊之后由 :func:`_close_allocation` 把剩余差额确定性地归到一个子仓，各子仓之和
+    回到账户实仓。连续数量路径（``step`` 为 None）保持原来的轨迹：容差与尾差规则逐位不变。
+    ``ledger`` 给出时记下真实取整差额的收口次数与最大差额（只作登记；分摊算术的浮点尾数不记）。"""
     if math.fsum(intended) == executed:  # 精确相等才算「各得其目标」：没有成交的指令不能让子持仓凭空变动
         return list(intended)
     reducing = [split_sub_change(old, new)[0] for old, new in zip(before, intended, strict=True)]
     opening = [split_sub_change(old, new)[1] for old, new in zip(before, intended, strict=True)]
     total_reduce, total_open = math.fsum(reducing), math.fsum(opening)
+    moves = [new - old for old, new in zip(before, intended, strict=True)]
     if total_open != 0.0:
         share = (executed - math.fsum(before) - total_reduce) / total_open
-        if -BUDGET_SHARE_TOL <= share <= 1.0 + BUDGET_SHARE_TOL:
+        tolerance = BUDGET_SHARE_TOL if step is None else max(BUDGET_SHARE_TOL, 2.0 * float(step) / abs(total_open))
+        if -tolerance <= share <= 1.0 + tolerance:
             share = min(max(share, 0.0), 1.0)
-            return _close_allocation([old + cut + share * add for old, cut, add in zip(before, reducing, opening, strict=True)], executed)
+            return _close_allocation([old + cut + share * add for old, cut, add in zip(before, reducing, opening, strict=True)], executed, step=step, moves=moves, ledger=ledger)
     if total_reduce != 0.0:  # 新增风险全部没成交、减仓也只成交了一部分
-        share = min(max((executed - math.fsum(before)) / total_reduce, 0.0), 1.0)
-        return _close_allocation([old + share * cut for old, cut in zip(before, reducing, strict=True)], executed)
+        share = (executed - math.fsum(before)) / total_reduce
+        if step is not None and abs(share - 1.0) <= max(BUDGET_SHARE_TOL, 2.0 * float(step) / abs(total_reduce)):
+            share = 1.0  # 离散数量：减仓只差执行器的一步取整（账户层面的净额订单可能被当作新增风险向零取整）——视为全额成交、差额交给收口，平掉的子仓里不留灰尘
+        else:
+            share = min(max(share, 0.0), 1.0)
+        return _close_allocation([old + share * cut for old, cut in zip(before, reducing, strict=True)], executed, step=step, moves=moves, ledger=ledger)
+    if step is not None:  # 离散数量：增减两部分的合计都是 0 而账户实仓却变了——只剩执行器的取整差额，按各子仓的目标各得其位再收口
+        return _close_allocation(list(intended), executed, step=step, moves=moves, ledger=ledger)
     return list(before)
 
 
-def _close_allocation(after: list[float], executed: float) -> list[float]:
-    """阶段二十二-FIX P1-2：把分摊结果收口到账户实仓——只减仓离零取整多减了数量时，多减的部分按各子仓剩余数量等比例缩放分摊
-    （不翻转任何子仓的符号），收口之后各子仓之和**严格等于** ``executed``（浮点尾差落在最大的那个子仓上）。
+def _close_allocation(
+    after: list[float], executed: float, *, step: float | None = None, moves: Sequence[float] | None = None, ledger: Mapping[str, Any] | None = None,
+) -> list[float]:
+    """把分摊结果收口到账户实仓——各子仓之和**严格等于** ``executed``。
 
-    子仓合计与账户实仓只差浮点尾数（连续数量下 :func:`allocate_sub_positions` 的回分比例带来的尾差）时原样返回、不动分摊：
+    连续数量（``step`` 为 None；阶段二十二-FIX P1-2）：只减仓离零取整多减了数量时，多减的部分按各子仓剩余数量等比例缩放分摊
+    （不翻转任何子仓的符号），浮点尾差落在最大的那个子仓上。子仓合计与账户实仓只差浮点尾数（回分比例带来的尾差）时原样返回、不动分摊：
     2026-12-23 实测一笔 B 路径的回放里 71,944 次分摊的差额最大只有 2.8e-14，若按「严格相等」逐次缩放，第 16 位有效数字的扰动会
-    经子仓的当前仓位传进之后的指令数量（首个分歧是一笔 ``exit`` 的末位），整条成交路径随之改变。"""
+    经子仓的当前仓位传进之后的指令数量（首个分歧是一笔 ``exit`` 的末位），整条成交路径随之改变。
+
+    离散数量（返工 09，``step`` 给出）：子仓合计与账户实仓的差额就是执行器的取整差额（≤ 1 个步长的真实数量），**必须**收口——差额整个
+    归到「结算之后仍有持仓、这一笔动得最多」的那个子仓（并列取数量最大的，再并列取下标最小的；刚平掉的子仓保持恰好平掉），其余子仓
+    一个数都不动；再落不下的浮点尾差也归它。"""
     left = math.fsum(after)
-    if abs(executed - left) <= ALLOCATION_TAIL * max(1.0, abs(executed)):
-        return after
-    if left != 0.0 and executed * left >= 0.0:
-        after = [value * (executed / left) for value in after]
+    difference = executed - left
+    holder: int | None = None
+    if step is None:
+        if abs(difference) <= ALLOCATION_TAIL * max(1.0, abs(executed)):
+            return after
+        if left != 0.0 and executed * left >= 0.0:
+            after = [value * (executed / left) for value in after]
+    elif difference != 0.0:
+        weights = [0.0] * len(after) if moves is None else [abs(value) for value in moves]
+        # 落点：结算之后仍有持仓的子仓优先（刚平掉的子仓保持恰好平掉，不留下灰尘），其中这一笔动得最多的，并列取数量最大的、下标最小的
+        holder = max(range(len(after)), key=lambda k: (after[k] != 0.0, weights[k], abs(after[k]), -k))
+        after = list(after)
+        after[holder] += difference
+        if ledger is not None and abs(difference) > BUDGET_ROUNDING_NOISE * max(1.0, abs(executed)):  # 只有真实的取整差额才算一次收口，浮点尾差不记
+            ledger["n_budget_rounding_closes"] = ledger.get("n_budget_rounding_closes", 0) + 1
+            ledger["budget_rounding_remainder_max"] = max(ledger.get("budget_rounding_remainder_max", 0.0), abs(difference))
     residual = executed - math.fsum(after)
     if residual != 0.0 and any(value != 0.0 for value in after):
-        biggest = max(range(len(after)), key=lambda k: abs(after[k]))
+        biggest = holder if holder is not None and after[holder] != 0.0 else max(range(len(after)), key=lambda k: abs(after[k]))
         after[biggest] += residual
         if math.fsum(after) != executed:
             after[biggest] += executed - math.fsum(after)
@@ -810,6 +867,9 @@ def run_budget(
         rules.min_notional, rules.qty_step, rules.margin_rate, not rules.min_notional_strict, rules.min_notional_strict, rules.net_exposure_cap,
         rules.max_gross_leverage,
     ))
+    watch = discrete if discrete is not None else (  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（与 A 同一时点、同一决策权益）
+        DiscreteExecution(ExecRules(0.0, None, None, True, False, rules.net_exposure_cap, rules.max_gross_leverage)) if rules.execution_watch else None
+    )
     last_equity = rules.initial_equity  # 上一小时末的权益（顺延指令在非决策小时成交时复核用）
     start_index = dense.hour_index(start)
     traded_scale: dict[int, float] = {}  # 逐合约累计成交数量（数量守恒断言的容差尺度）
@@ -869,7 +929,10 @@ def run_budget(
     def attribute(j: int, before: Sequence[float], intended: Sequence[float], executed: float, price: float, rate: float) -> None:
         """成交之后把账户持仓回分给各子策略，并逐子策略记归因（只作登记，不进账本）：已实现价格损益按各自的平均成本、外部成交的手续费
         按子持仓变动的幅度等比分摊（相反订单在内部抵消的部分没有外部成交费）。"""
-        after = allocate_sub_positions(before, intended, executed)
+        after = allocate_sub_positions(
+            before, intended, executed, step=rules.qty_step if discrete is not None else None,  # 返工 09：离散数量的取整差额是真实的数量
+            ledger=budget if discrete is not None and rules.qty_step is not None else None,
+        )
         fee = abs(executed - math.fsum(before)) * price * rate
         total = math.fsum(abs(new - old) for old, new in zip(before, after, strict=True))
         for m, (old, new) in enumerate(zip(before, after, strict=True)):
@@ -945,6 +1008,10 @@ def run_budget(
         ready: list[tuple[int, Any]] = []
         allocations: list[tuple[int, list[float], list[float]]] = []  # 离散路径：成交之后回分用 (合约, 成交前子持仓, 各子策略的目标)
         frozen_here = 0  # 这一小时因缺线顺延的指令腿数（交给离散成交引擎做事后敞口观测的原因登记）
+        opened_here = 0  # 阶段二十二-FIX 返工 08：这一小时带新增风险的成交笔数（连续数量路径上的观测用）
+        equity_now = equity_dec if decided is not None else last_equity  # 与 A 同一决策权益（顺延指令在非决策小时成交时取上一小时末的权益）
+        mark = lambda j, hour=i: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price  # noqa: E731
+        before_exposure = watch.exposure(positions, equity_now, mark) if watch is not None and equity_now > 0.0 else None  # 不叫 before：下面逐合约的子持仓用了这个名字
         for j in touched:
             if not dense.valid[j, i]:
                 counts["n_deferred"] += sum(1 for sub in subs if j in sub.pending) + int(j in account_orders)
@@ -988,6 +1055,8 @@ def run_budget(
                     budget["internal_offset_notional"] += offset
             if discrete is None:  # 连续数量账本：开盘按「目标名义 ÷ 开盘价」一步到位
                 if abs((merged - pos.qty) * price) > 1e-12:  # 目标与现状无差的指令不产生成交
+                    if watch is not None and split_order(pos.qty, merged)[1] != 0.0:
+                        opened_here += 1  # 这一笔带新增风险（与 A 的 opened 同一口径）
                     book(pos, j, kind, price, merged, cost.fee_one_way, "open", weight, flows)
                     counts["n_fills"] += 1
                 attribute(j, before, intended, pos.qty, price, cost.fee_one_way)
@@ -1006,6 +1075,8 @@ def run_budget(
             counts["n_fills"] += len(fill_rows) - filled
             for j, before, intended in allocations:
                 attribute(j, before, intended, positions[j].qty, float(dense.open[j, i]), cost.fee_one_way)
+        if watch is not None and discrete is None:  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（与离散路径 fill_hour 末尾同一时点）
+            watch.observe_hour(i, now, positions, equity_now, mark, opened=opened_here, deferred=frozen_here, before=before_exposure)
         if exposure is not None and decided is not None:  # 真实成交后组合——同一小时开盘成交之后，按开盘价（缺线的沿用最后有效价）、同一决策权益
             opened = {
                 j: (float(dense.open[j, i]) if dense.valid[j, i] else pos.last_price)
@@ -1149,4 +1220,6 @@ def run_budget(
         max_mtm_leverage=max_mtm,
         trace=pl.DataFrame(trace_rows, schema=bt.TRACE_SCHEMA, orient="row"),
         funding_filter=funding_filter, exposure=exposure, review=review, execution=execution, budget=budget,
+        watch_rows=None if watch is None or discrete is not None else list(watch.watch),  # 阶段二十二-FIX 返工 08（开关关闭时两项都是 None）
+        watch_coverage=None if watch is None or not rules.execution_watch else dict(watch.coverage),
     )
