@@ -108,7 +108,9 @@ def declared_cost_aware(schedule: Any) -> dict[str, Any]:
 
 
 def check_purge(purge_hours: int, horizon: int | None) -> None:
-    """隔离带必须盖住标签跨度：``purge_hours >= max(H, 24)``（辅助标签的最晚右端仍是 24h）。"""
+    """隔离带必须盖住标签跨度：``purge_hours >= max(H, 24)``（辅助标签的最晚右端仍是 24h）。恰好等于跨度时，旧口径分界时点上的样本
+    其标签正落在下一段的首根 K 线上——``legacy`` 保持历史口径不动，``strict_v2`` 由 :func:`split_rows` 把它丢掉（返工 06 的两组对照：
+    恰好相等 / 留余量）。"""
     if horizon is not None and int(purge_hours) < max(int(horizon), ds.LABEL_WINDOW_HOURS):
         raise ValueError(
             f"folds.purge_hours = {purge_hours} 盖不住 {horizon}h 的主标签：隔离带须 >= max(H, 24) = {max(int(horizon), ds.LABEL_WINDOW_HOURS)}（登记用 76）"
@@ -137,6 +139,15 @@ def horizon_table(dense: Any, table: Any, horizon: int) -> Any:
     )
 
 
+def label_reach(schedule: Any, hold_hours: int) -> int:
+    """一份样本的标签与有效性判定所依赖的最晚 K 线距决策时点的小时数（阶段二十二-FIX 返工 06）：主标签的实际跨度
+    （``label_horizon_hours``，没配就是 ``hold_hours``）、全部辅助头的最晚右端（``AUX_LABEL_HORIZONS``，≤ 24h）与 24h 主标签窗口取大。
+    ``strict_v2`` 的两处分界与决策线 D1 校准的因果截止都按它算——标签 ``open[t + H] / open[t] - 1 - Σ f`` 的数值与是否有效都取决于
+    ``t + H`` 那一根 K 线（无效 K 线的开盘价是 NaN），辅助头最晚到 ``t + 24h``。"""
+    horizon = 0 if schedule is None else int(schedule.label_horizon_hours or 0)
+    return max(horizon, int(hold_hours), ds.LABEL_WINDOW_HOURS, *ds.AUX_LABEL_HORIZONS.values())
+
+
 def _strict_rows(table: Any, rows: np.ndarray, next_start: Any, horizon: int) -> np.ndarray:
     """严格边界：只留 ``hour_idx + horizon < next_start`` 的样本——标签（含辅助头）所依赖的最后一根 K 线 ``t + H`` 严格早于下一段首根 K 线。"""
     limit = int((next_start - table.start) / ds.HOUR) - int(horizon) - 1
@@ -147,7 +158,9 @@ def split_rows(table: Any, codes: np.ndarray, fold: Any, schedule: Any, hold_hou
     """一折的 ``(fit, val, test)`` 行下标——阶段二十二-FIX P0-1 的带版本边界切分（不动锁定的 ``dataset.py``）。
 
     ``legacy``（缺省，或根本没有训练安排）：就是 :func:`src.indep_ai.dataset.split_indices`，逐位不变。``strict_v2``：拟合 / 验证段另丢掉
-    标签（主标签跨度 ``hold_hours`` 与全部辅助头的最晚右端 24h 取大）所依赖的最后一根 K 线 ``t + H`` 不严格早于下一段首根 K 线的样本——
+    标签所依赖的最后一根 K 线 ``t + H`` 不严格早于下一段首根 K 线的样本——跨度 ``H`` 是 :func:`label_reach`：主标签的**实际**跨度
+    （``label_horizon_hours`` 打开时是 H 而不是 ``hold_hours``；返工 06 之前按 ``max(hold_hours, 24)`` 算，H = 72 的配置仍留着 72h 标签落到
+    下一段里的样本）与全部辅助头的最晚右端 24h 取大——
     旧口径把验证末时点定在测试起点前 24h 且包含末时点，这一时点的标签恰好用到测试首小时的开盘价，而该 K 线是否有效又取决于它整小时的
     成交额；拟合末端对验证起点是同一结构。测试段照旧收全部入窗样本（预测只看 ``t`` 之前的 K 线）。全部训练入口（标准小批量、树模型与
     时间块的成本感知路径）都经这里取行，标准化统计量、折内标签缩放与早停验证段随之只依赖本段。
@@ -155,8 +168,8 @@ def split_rows(table: Any, codes: np.ndarray, fold: Any, schedule: Any, hold_hou
     fit, val, test = ds.split_indices(table, codes, int(fold.index))
     if schedule is None or schedule.boundary_version == BOUNDARY_LEGACY:
         return fit, val, test
-    horizon = max(int(hold_hours), ds.LABEL_WINDOW_HOURS)
-    return _strict_rows(table, fit, fold.val_start, horizon), _strict_rows(table, val, fold.test_start, horizon), test
+    reach = label_reach(schedule, hold_hours)
+    return _strict_rows(table, fit, fold.val_start, reach), _strict_rows(table, val, fold.test_start, reach), test
 
 
 def label_coverage(table: Any, fit: np.ndarray, val: np.ndarray, test: np.ndarray) -> dict[str, Any]:
@@ -211,5 +224,6 @@ def validate(
 
 __all__ = [
     "COST_AWARE_KEY", "HORIZONS", "MODEL_KEYS", "RULE_TEXT", "SAMPLE_ORDERS", "SAMPLE_SHUFFLE", "SAMPLE_TIME", "SCALE_BASE_HOURS", "TrainSchedule",
-    "batch_order", "check_purge", "chunk_order", "declared", "declared_cost_aware", "horizon_table", "label_coverage", "parse", "strip", "validate",
+    "batch_order", "check_purge", "chunk_order", "declared", "declared_cost_aware", "horizon_table", "label_coverage", "label_reach", "parse", "strip",
+    "validate",
 ]

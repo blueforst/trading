@@ -26,6 +26,7 @@ import polars as pl
 import yaml
 
 from ..config import DEV_SEALED_FROM
+from ..judge import metrics as mt
 from . import cells as ce
 from . import compare_p19 as c19
 from . import compare_p20 as c20
@@ -68,6 +69,15 @@ MAIN_CAPITAL = 1000.0
 CONTRACT_CAP, CONTRACT_SINGLE, CONTRACT_NET_CAP = 1.0, 0.15, 0.2
 IDENTITY_CELL = "p22_a_g3f3_k1000_cont"  # 连续数量、1,000 U 的收益率不变核对格
 N_REPLAY_CELLS = 78
+N_GROUPS = 3  # 登记的集成组数（docs/phase22_matrix.yaml 的 groups：三个互斥种子组，组名 g1 ~ g3）
+NINE_GROUP = "g9"  # C 路径：九份单种子预测平均成的一条账本
+# 返工 07（数据与模型边界）——进入报告的每一份汇总先过两道：
+#   * 来源可信 ``current_reports``：格的落盘状态必须是 completed（完成标记 ``sealed``，或与随代码入库的历史产物清单逐件相同的 ``legacy``），
+#     否则一个字节都不读（:func:`load_cells`）；入库运行的汇总由 Gate 1 记录的「消费时工作区干净」保证与提交逐字节相同；
+#   * 内容自洽：集成组与成本档的期望来自登记矩阵与模块常数、实际集合逐一相同（``drop_group``）；日收益与日期一对一（``trailing_zero``）；
+#     基准档的排名指标由日收益重算、与入库登记逐项相同（``fake_sharpe``）。
+METRIC_TOL = 1e-9  # 日收益重算的指标与入库登记的最大绝对差（入库与重算出自同一裁判层公式时实测为 0）
+RECOMPUTED: tuple[str, ...] = ("ann_return", "ann_vol", "sharpe", "sortino", "max_drawdown", "calmar", "win_rate")  # performance_metrics 里能由日收益重算的指标
 
 # 入库运行（代码 → run_id）：A 路径连续数量的两条对象与 P1 的三场
 # （R0 = 骨架 p21_g03_f03 的训练结果；R1 = 六时点交易项那一场训练在 db03 档的评估；R2 = 同一场训练的并行选轮检查点在 db03 档的评估）
@@ -169,6 +179,9 @@ P22_CAVEATS: tuple[str, ...] = (
     "执行档与全部风险预算（目标总敞口 1×、单币 15%、净敞口 20%）在全部格里与登记逐项核对。",
     "⑩ 防空仓清单（平均总敞口、持仓小时占比、最长空仓、按成交前权益折算的换手）读各格基准档的本地账本 / 成交明细（不入库），读前与入库汇总核对；"
     "本机没有这些明细时整段记缺失，不猜数。",
+    "⑪ 输入的两道核验（返工 07）：格的落盘状态必须是 completed（完成标记，或与随代码入库的历史产物清单逐件相同）才读；集成组与成本档的期望来自登记矩阵、"
+    "实际集合逐一相同；日收益与日期一对一；基准档的净夏普 / 年化收益 / 年化波动 / 最大回撤 / 索提诺 / 卡玛 / 胜率 / 总收益 / 天数由日收益按锁定裁判层公式重算，"
+    "与入库登记逐项相同（容差 1e-9，实测逐位相同）。非基准档的指标与换手读入库登记（另由本地成交明细交叉核对），不重算。",
 )
 
 _summary = c20._summary
@@ -202,10 +215,52 @@ def constrained_cells(matrix: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def expected_groups(matrix: Mapping[str, Any], *, nine: bool = False) -> list[str]:
+    """登记的集成组名（返工 07）：C 路径是一条九种子账本（``g9``），其余是格清单 ``groups`` 登记的三个互斥种子组 ``g1 ~ g3``。"""
+    if nine:
+        return [NINE_GROUP]
+    if len(matrix["groups"]) != N_GROUPS:
+        raise ValueError(f"格清单 {ce.MATRIX_PATH} 登记了 {len(matrix['groups'])} 个集成组，与对比模块登记的 {N_GROUPS} 个不一致")
+    return [f"g{k}" for k in range(1, N_GROUPS + 1)]
+
+
+def check_groups(label: str, actual: Sequence[Any], expected: Sequence[str]) -> None:
+    """``drop_group``：集成组的实际集合必须与登记逐一相同（顺序也相同）——少一组、多一组或换名都会改变跨组中位数与排序。"""
+    got = [str(group) for group in actual]
+    if got != [str(group) for group in expected]:
+        raise ValueError(f"drop_group：{label} 的集成组 {got} 不是登记的 {list(expected)}（少一组会改变跨组中位数与排序）")
+
+
+def check_cost_tiers(label: str, cost: Mapping[str, Any], expected: Sequence[str]) -> None:
+    """成本档的实际集合必须与登记逐一相同，基准档是登记的 :data:`BASE_TAG`。"""
+    got, base = [str(tag) for tag in cost["levels"]], str(cost["base_tag"])
+    if got != [str(tag) for tag in expected] or base != BASE_TAG:
+        raise ValueError(f"{label} 的成本档 {got} / 基准档 {base} 不是登记的 {list(expected)} / {BASE_TAG}")
+
+
+def cell_markers(root: Path, matrix: Mapping[str, Any]) -> dict[str, str]:
+    """78 格的落盘标记（格 → ``sealed`` / ``legacy``）：任何一格不是 completed 即拒绝（``current_reports``），不读它的汇总。"""
+    markers: dict[str, str] = {}
+    for cell in ce.all_cells(matrix):
+        state = ce.cell_state(root / RUNS_DIR / cell.id)
+        if state["state"] == ce.STATE_MISSING:
+            raise FileNotFoundError(f"current_reports：缺格 {cell.id}（落盘状态 missing），不是 {ce.STATE_COMPLETED}：不读取它的汇总")
+        if state["state"] != ce.STATE_COMPLETED:
+            raise ValueError(
+                f"current_reports：格 {cell.id} 的落盘状态是 {state['state']}（{state['marker']}），不是 {ce.STATE_COMPLETED}：不读取它的汇总"
+            )
+        markers[cell.id] = str(state["marker"])
+    return markers
+
+
 def load_cells(root: Path) -> dict[str, dict[str, Any]]:
-    """78 个格的入库汇总（格 → ``summary.json``）；缺任何一格即报错。"""
+    """78 个格的入库汇总（格 → ``summary.json``）；缺任何一格即报错。读任何一格之前先核落盘状态（返工 07，:func:`cell_markers`）：
+    完成标记在且三件套与标记逐件相同（``sealed``），或与随代码入库的历史产物清单逐件相同（``legacy``）——未完成 / 落盘后被改过 /
+    来源不明的格一个字节都不读。"""
+    matrix = ce.load_matrix(root)
+    cell_markers(root, matrix)
     cells: dict[str, dict[str, Any]] = {}
-    for cell in ce.all_cells(ce.load_matrix(root)):
+    for cell in ce.all_cells(matrix):
         summary = ec._read_summary(root / RUNS_DIR / cell.id / "summary.json")
         if str(summary.get("cell")) != cell.id:
             raise ValueError(f"{cell.id} 的汇总 cell 是 {summary.get('cell')!r}")
@@ -230,6 +285,10 @@ def _check_daily_series(label: str, dates: Sequence[Any], returns: Sequence[Any]
     """一条日收益序列的严格核验（任何一项不符直接报错），返回末日：起止日期严格是 ``2021-03-01 ~ 2026-05-31``、恰好 1,918 天、与开发验证窗的
     日历逐日相同（无重复、无缺口、不乱序）、全部有限，且逐日复利与该档入库的总收益一致。"""
     days = [str(day)[:10] for day in dates]
+    if len(returns) != len(days):  # 返工 07：日期与日收益一对一——尾部多出 / 缺少的 0 不许靠 zip 截断混过去
+        raise ValueError(
+            f"trailing_zero：{label} 的日收益 {len(returns)} 个与日期 {len(days)} 个不是一对一（尾部多出 / 缺少 {abs(len(returns) - len(days))} 个）"
+        )
     if len(days) != DEV_DAYS:
         raise ValueError(f"{label} 的日收益天数 {len(days)} 不是开发验证窗的 {DEV_DAYS} 天")
     try:
@@ -251,6 +310,31 @@ def _check_daily_series(label: str, dates: Sequence[Any], returns: Sequence[Any]
     if ec._blank(total_return) or abs(compounded - float(total_return)) > COMPOUND_TOL:
         raise ValueError(f"{label} 的日收益复利总收益 {compounded!r} 与入库的 {total_return!r} 对不上")
     return days[-1]
+
+
+def recomputed_metrics(returns: Sequence[Any]) -> dict[str, Any]:
+    """由日收益重算基准档的绩效（返工 07）：年化收益 / 波动 / 净夏普 / 索提诺 / 最大回撤 / 卡玛 / 胜率走锁定裁判层 ``performance_metrics``
+    （365 天年化），总收益 = 逐日复利，天数 = 序列长度。"""
+    values = np.asarray([float(value) for value in returns], dtype=float)
+    base = mt.performance_metrics(values, 365.0)
+    return {key: float(base[key]) for key in RECOMPUTED} | {"total_return": float(np.prod(1.0 + values) - 1.0), "n_days": int(values.size)}
+
+
+def verify_series_metrics(label: str, block: Mapping[str, Any]) -> dict[str, Any]:
+    """``fake_sharpe``（返工 07）：入库登记的指标必须与 ``block["daily_returns"]`` 重算逐项相同（容差 :data:`METRIC_TOL`）——排名用的净夏普不再
+    只信汇总里的数字。只核对能由日收益重算的那些（小时级回撤 / 最差月份 / BTC 敞口另有所依）；``block`` 是带 ``metrics`` 的档，或 P0 重放那种
+    平铺标量的档。返回重算值。"""
+    metrics = block.get("metrics")
+    recorded: Mapping[str, Any] = block if metrics is None else metrics
+    again = recomputed_metrics(block["daily_returns"])
+    for key, value in again.items():
+        if key not in recorded:
+            continue
+        have = recorded[key]
+        missing = have is None or (isinstance(have, float) and math.isnan(have))
+        if (missing and not math.isnan(value)) or (not missing and (not isinstance(have, (int, float)) or abs(float(have) - value) > METRIC_TOL)):
+            raise ValueError(f"fake_sharpe：{label} 入库的 {key} {have!r} 与日收益重算的 {value!r} 对不上")
+    return again
 
 
 def _seal_record(label: str, right_edge: Any, series: Sequence[tuple[str, Sequence[Any], Sequence[Any], Any]]) -> dict[str, Any]:
@@ -314,8 +398,10 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
         raise ValueError(f"{cell_id} 的执行档与登记的 {tier} 不同")
     single = cell.constrained or cell.identity
     tags = [BASE_TAG] if single else list(LEVEL_TAGS)
-    if [str(tag) for tag in summary["cost"]["levels"]] != tags or str(summary["cost"]["base_tag"]) != BASE_TAG:
-        raise ValueError(f"{cell_id} 的成本档 {summary['cost']['levels']} 不是登记的 {tags}")
+    check_groups(f"格 {cell_id}", summary["groups"], expected_groups(matrix, nine=cell.path == "C"))
+    check_cost_tiers(cell_id, summary["cost"], tags)
+    if float(summary["cost"]["fee_one_way"]) != float(matrix["constrained_cost_level"]):
+        raise ValueError(f"{cell_id} 的基准档手续费 {summary['cost']['fee_one_way']} 与格清单登记的 {matrix['constrained_cost_level']} 不同")
     identity = max(_identity_error(block["levels"][tag], f"{cell_id} 的 {group} / {tag} 档", capital) for group, block in summary["groups"].items() for tag in tags)
     if (cell.constrained or cell.identity) and (float(rules["initial_equity"]) != capital or capital != float(cell.capital)):
         raise ValueError(f"{cell_id} 的资金档 {capital} 与规则里的初始权益 / 登记不一致")
@@ -343,7 +429,7 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
         entry = matrix["objects"][cell.obj]
         training = str(entry.get("training") or entry["predictions"])
         nine = summary.get("nine_seed") or {}
-        if sorted(summary["groups"]) != ["g9"] or nine.get("n_markers") != 9 * c9.P13_N_FOLDS or nine.get("fingerprint") != ce.TRAINING_FINGERPRINTS[training]:
+        if nine.get("n_markers") != 9 * c9.P13_N_FOLDS or nine.get("fingerprint") != ce.TRAINING_FINGERPRINTS[training]:
             raise ValueError(f"{cell_id}（C）不是一条九种子账本，或按折完成标记的个数 / 输入指纹与登记不符：{nine.get('n_markers')} / {nine.get('fingerprint')}")
         if source != training or not str(nine.get("group_check", "")).startswith("逐位复现") or sorted(summary["prediction_sha256"]) != ["g9"]:
             raise ValueError(f"{cell_id}（C）的九份预测没有从登记的源训练 {training} 逐位复现已入库的组级预测")
@@ -365,6 +451,8 @@ def _check_cell(root: Path, cell: ce.Cell, summary: Mapping[str, Any], matrix: M
         [(f"格 {cell_id} 的 {group} 组 {tag} 档", block["daily_dates"], block["daily_returns"], block["metrics"].get("total_return"))
          for group, by_tag in summary["groups"].items() for tag in tags for block in (by_tag["levels"][tag],)],
     ))
+    for group, by_tag in summary["groups"].items():  # 返工 07：排名用的基准档指标由日收益重算
+        verify_series_metrics(f"格 {cell_id} 的 {group} 组基准档", by_tag["levels"][BASE_TAG])
     if cell.identity:
         checks = summary.get("identity_check") or {}
         if sorted(checks) != sorted(summary["groups"]):
@@ -405,15 +493,24 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
     比例、C 的一条账本与重建链）、同一对象各路径的预测指纹一致、恒等式、资金档与风险预算、收益率不变核对；入库运行的窗口 / 封存 / 折日历 /
     复用来源 / 训练开关；最小名义 / 资金档相同的受限格是同一情景，逐组日收益逐位相同。每份输入的逐组逐档日收益另做严格核验（起止 / 1,918 天 / 日历 /
     有限 / 复利一致）并留封存核验记录（``seal_records``），``sealed`` 由 :func:`seal_verdict` 在报告装配时按实际核验结果产出。"""
-    got = (list(matrix["phases"]), float(matrix["resize_fraction"]), [float(value) for value in matrix["capital"]], [float(value) for value in matrix["min_notional"]])
-    if got != (list(PHASES), RESIZE_FRACTION, list(CAPITALS), list(MIN_NOTIONALS)) or str(matrix["identity_cell"]["id"]) != IDENTITY_CELL:
-        raise ValueError(f"格清单 docs/phase22_matrix.yaml 与对比模块登记的常数不一致：{got} / {matrix['identity_cell']['id']}")
+    got = (
+        list(matrix["phases"]), float(matrix["resize_fraction"]), [float(value) for value in matrix["capital"]], [float(value) for value in matrix["min_notional"]],
+        len(matrix["groups"]), float(matrix["constrained_cost_level"]),
+    )
+    if (
+        got != (list(PHASES), RESIZE_FRACTION, list(CAPITALS), list(MIN_NOTIONALS), N_GROUPS, float(str(BASE_TAG).rstrip("%")) / 100.0)
+        or str(matrix["identity_cell"]["id"]) != IDENTITY_CELL
+    ):
+        raise ValueError(f"格清单 {ce.MATRIX_PATH} 与对比模块登记的常数不一致：{got} / {matrix['identity_cell']['id']}")
     registered = {cell.id: cell for cell in ce.all_cells(matrix)}
     if set(cells) != set(registered):
         raise FileNotFoundError(f"格不是登记的 {len(registered)} 个：缺 {sorted(set(registered) - set(cells))}，多 {sorted(set(cells) - set(registered))}")
+    markers = cell_markers(root, matrix)  # 返工 07：来源可信（load_cells 读之前已核过一次，这里留记录）
+    groups_expected = expected_groups(matrix)
     shares: dict[str, tuple[Any, ...]] = {}
     seals: list[dict[str, Any]] = []
     identity_max = 0.0
+    n_verified = 0
     for cell_id, cell in registered.items():
         identity_max = max(identity_max, _check_cell(root, cell, cells[cell_id], matrix, shares, seals))
     if identity_max > IDENTITY_TOL:
@@ -426,7 +523,12 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
             raise ValueError(f"{run_id} 的窗口不是登记的 21 折开发验证窗")
         if datetime.fromisoformat(str(window["panel_end"])) >= DEV_SEALED_FROM:
             raise ValueError(f"{run_id} 的面板右端 {window['panel_end']} 越过了封存起点")
+        check_groups(f"入库运行 {run_id}", summary["seeds"], groups_expected)  # 返工 07：集成组与成本档的期望来自登记
+        check_cost_tiers(f"入库运行 {run_id}", {"levels": summary["cost"]["order"], "base_tag": summary["cost"]["base_tag"]}, LEVEL_TAGS)
         tags = [str(tag) for tag in summary["cost"]["order"]]
+        for group in summary["seeds"]:
+            verify_series_metrics(f"{run_id} 的 {group} 组基准档", summary["runs"][group]["levels"][BASE_TAG])
+            n_verified += 1
         identity = max(_identity_error(summary["runs"][g]["levels"][t], f"{run_id} 的 {g} / {t} 档") for g in summary["seeds"] for t in tags)
         if identity > IDENTITY_TOL:
             raise ValueError(f"{run_id} 的账务恒等式最大误差 {identity:.3e} 超过 {IDENTITY_TOL:.0e}")
@@ -454,10 +556,15 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
         or not str(reused.get("dir", "")).startswith(f"{c9.DETAILS_DIR}/{LANDED['R1-db03']}")
     ):
         raise ValueError(f"{LANDED['R2-db03']} 没有复用 {LANDED['R1-db03']} 的并行选轮预测：{reused}")
+    n_verified += sum(len(cells[cell_id]["groups"]) for cell_id in registered)
     return {
         "n_cells": len(cells), "identity_max": identity_max, "window": dict(cells[IDENTITY_CELL]["window"]), "seal_records": seals,
         "identity_check": cells[IDENTITY_CELL].get("identity_check") or {},
         "equivalent": equivalent,  # 最小名义 / 资金档相同的受限格（同一情景的两次独立落盘）
+        "trust": {  # 返工 07 的记录：来源可信（格的落盘标记）、期望的集成组与成本档、重算过指标的序列条数
+            "current_reports": {"sealed": sum(1 for marker in markers.values() if marker == "sealed"), "legacy": sum(1 for marker in markers.values() if marker == "legacy")},
+            "groups": groups_expected, "cost_tiers": list(LEVEL_TAGS), "base_tag": BASE_TAG, "series_verified": int(n_verified), "metric_tol": METRIC_TOL,
+        },
     }
 
 
@@ -824,18 +931,30 @@ def build_p22_report(
     replay_data = c20.load_p0_replay(root) if replay is None else replay
     registered_summary = _summary(root, REGISTERED_RUN)
     seals = list(checked["seal_records"])
+    groups_expected = expected_groups(matrix)
+    n_verified = int(checked["trust"]["series_verified"])
     for run_id in REF_RUNS.values():  # P0 重放只有基准档的逐组日收益
         aggregate = replay_data["runs"][run_id]["aggregate"]
+        check_groups(f"P0 重放 {run_id}", aggregate["groups"], groups_expected)
+        check_cost_tiers(f"P0 重放 {run_id}", {"levels": aggregate["levels"], "base_tag": BASE_TAG}, LEVEL_TAGS)
         seals.append(_seal_record(
             f"P0 重放 {run_id}", replay_data["runs"][run_id]["window"]["oos_end"],
             [(f"{run_id} 的 {group} 组基准档", aggregate["per_group"][group]["daily_dates"], aggregate["per_group"][group]["daily_returns"],
               aggregate["per_group"][group]["levels"][BASE_TAG]["total_return"]) for group in aggregate["groups"]],
         ))
+        for group in aggregate["groups"]:
+            verify_series_metrics(f"P0 重放 {run_id} 的 {group} 组基准档", {**aggregate["per_group"][group]["levels"][BASE_TAG], "daily_returns": aggregate["per_group"][group]["daily_returns"]})
+            n_verified += 1
+    check_groups(f"正式参照 {REGISTERED_RUN}", registered_summary["seeds"], groups_expected)
+    check_cost_tiers(f"正式参照 {REGISTERED_RUN}", {"levels": registered_summary["cost"]["order"], "base_tag": registered_summary["cost"]["base_tag"]}, LEVEL_TAGS)
     seals.append(_seal_record(
         f"正式参照 {REGISTERED_RUN}", registered_summary["window"]["panel_end"],
         [(f"{REGISTERED_RUN} 的 {group} 组 {tag} 档", block["daily_dates"], block["daily_returns"], block["metrics"].get("total_return"))
          for group in registered_summary["seeds"] for tag in registered_summary["cost"]["order"] for block in (registered_summary["runs"][group]["levels"][tag],)],
     ))
+    for group in registered_summary["seeds"]:
+        verify_series_metrics(f"{REGISTERED_RUN} 的 {group} 组基准档", registered_summary["runs"][group]["levels"][BASE_TAG])
+        n_verified += 1
     seal = seal_verdict(seals, expected=len(cells) + len(LANDED) + len(REF_RUNS) + 1)
     settings = {key: int(value) if key != "confidence" else float(value) for key, value in (BOOT if boot is None else boot).items()}
     views: dict[str, dict[str, Any]] = {code: cell_view(cells[cell_id]) for code, cell_id in CONTINUOUS.items()}
@@ -892,6 +1011,7 @@ def build_p22_report(
         "constrained": constrained, "phase_floor_target": PHASE_FLOOR_TARGET,
         "identity": {"cell": identity["cell"], "reference": identity["reference"], "checks": checked["identity_check"]},
         "equivalent_cells": checked["equivalent"],
+        "input_trust": {**checked["trust"], "series_verified": n_verified},
         "main_contrasts": {name: dict(weights) for name, weights in MAIN_CONTRASTS.items()},
         "diagnostic_contrasts": {name: dict(weights) for name, weights in DIAGNOSTIC_CONTRASTS.items()},
         "bootstrap": contrasts, "constrained_bootstrap": constrained_contrasts,

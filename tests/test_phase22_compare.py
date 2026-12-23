@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from datetime import UTC, datetime, timedelta
 from collections.abc import Sequence
@@ -41,6 +42,7 @@ from src.indep_ai import cells as ce
 from src.indep_ai import compare_p22 as cp
 from src.indep_ai import dsr
 from src.indep_ai import pipeline as ai
+from src.judge import metrics as mt
 
 GROUPS, TAG, FACTORS = T20C.GROUPS, T20C.TAG, T20C.FACTORS
 N_DAYS, DATES, RECENT_DAYS = T20C.N_DAYS, T20C.DATES, T20C.RECENT_DAYS
@@ -292,6 +294,7 @@ def _write_cell(root: Path, cell: ce.Cell) -> dict[str, Any]:
         "note": "fixture", "config": {"run": {"name": "fixture"}},
         "resolved": {"folds": dict(CALENDAR), "data": {"end": "2026-05-31 23:00:00", "sealed_from": "2026-06-01 00:00:00"}},
     }, sort_keys=False), encoding="utf-8")
+    (folder / "summary.md").write_text("# fixture\n", encoding="utf-8")
     return summary
 
 
@@ -407,10 +410,31 @@ def _fixture_tree(root: Path) -> None:
     (root / cp.OUT_DIR).mkdir(parents=True, exist_ok=True)
     (root / cp.OUT_DIR / f"{cp.P0A_REPORT}.json").write_text(json.dumps(_p0a_document()), encoding="utf-8")
     _normalise_daily(root)
+    _seal_cells(root)
 
 
 def _compounded(values: Sequence[float]) -> float:
     return float(np.prod(1.0 + np.asarray(values, dtype=float)) - 1.0)
+
+
+def _resync(block: dict[str, Any], returns: Sequence[float]) -> None:
+    """把一个档的登记指标改成这条日收益序列按锁定裁判层公式的重算值（与真实流水线同构：指标由序列算出来，不是手填的）。"""
+    base = mt.performance_metrics(np.asarray(returns, dtype=float), 365)
+    if "metrics" in block:
+        block["metrics"].update({key: float(base[key]) for key in cp.RECOMPUTED}, total_return=_compounded(returns), n_days=len(returns))
+    else:  # Phase 19 P0 重放的紧凑结构：档里只有平铺的标量
+        block.update({key: float(base[key]) for key in ("sharpe", "ann_return", "ann_vol", "max_drawdown")}, total_return=_compounded(returns))
+
+
+def _seal_cells(root: Path) -> None:
+    """合成树里的格按真实落盘顺序走完最后一步：三件套写完之后写完成标记（``cells._seal_cell``），状态才是 completed。"""
+    for cell in ce.all_cells(MATRIX):
+        ce._seal_cell(root / cp.RUNS_DIR / cell.id)
+
+
+def _reseal(root: Path, cell_id: str) -> None:
+    """改过一格的产物之后重写完成标记——模拟「落盘时就是这样」的可信来源，内容核验要在这之后才轮得到；只验标记本身的用例不重打。"""
+    ce._seal_cell(root / cp.RUNS_DIR / cell_id)
 
 
 def _normalise_daily(root: Path) -> None:
@@ -431,6 +455,7 @@ def _normalise_daily(root: Path) -> None:
                         block["metrics"]["total_return"] = _compounded(returns)
                     else:  # Phase 19 P0 重放的紧凑结构：档里没有 metrics，日收益挂在 per_group 这一层
                         block["total_return"] = _compounded(returns)
+                _resync(levels[TAG], returns)  # 返工 07：基准档的排名指标由这条序列重算后才核对——合成树的基准档指标同样由序列算出
                 touched = True
             touched = any([walk(value) for value in node.values()]) or touched  # 列表先行：any 短路会漏掉后面的兄弟节点
         elif isinstance(node, list):
@@ -557,11 +582,23 @@ def test_equivalent_cells_pair_the_same_scenario_and_refuse_a_mismatch() -> None
 # ======================================================================================
 # 四、合成入库树上的整份报告、拒绝路径、入口与落盘复现
 # ======================================================================================
+def _fingerprint(root: Path) -> dict[str, str]:
+    """基准树的逐文件指纹（路径 → SHA-256）：模块结束时核对它一个字节都没被改过。"""
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+_DISK: dict[str, Any] = {"baseline_bytes": 0, "baseline_files": 0, "overlays": []}  # 临时盘占用记录：基准树的表观大小，与每一份覆盖层硬链接了多少文件
+
+
 @pytest.fixture(scope="module")
 def landed_p22(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, Any]]:
     root = tmp_path_factory.mktemp("p22_tree")
     _fixture_tree(root)
-    return root, cp.build_p22_report(root, created_at=FIXED, gate_1="passed", gate_1_note="fixture 通过", boot=SMALL_BOOT)
+    files = [path for path in root.rglob("*") if path.is_file()]
+    _DISK.update(baseline_bytes=sum(path.stat().st_size for path in files), baseline_files=len(files), overlays=[])
+    before = _fingerprint(root)
+    yield root, cp.build_p22_report(root, created_at=FIXED, gate_1="passed", gate_1_note="fixture 通过", boot=SMALL_BOOT)
+    assert _fingerprint(root) == before, "基准树被某个用例原地改写了（覆盖层的硬链接被截断写入会改到基准）：改写必须走 _replace_file"
 
 
 def _rebuild(root: Path, **kwargs: Any) -> dict[str, Any]:
@@ -570,24 +607,53 @@ def _rebuild(root: Path, **kwargs: Any) -> dict[str, Any]:
     return cp.build_p22_report(root, **kwargs)
 
 
+def _replace_file(path: Path, write: Any) -> None:
+    """在覆盖层里改写一个文件的唯一办法：写临时文件再改名——替换的只是本层的目录项。硬链接过的文件绝不原地截断写入（那会改到基准树）。"""
+    tmp = path.with_name(path.name + ".editing")
+    write(tmp)
+    os.replace(tmp, path)
+
+
 def _copy_tree(root: Path, tmp_path: Path) -> Path:
-    return Path(shutil.copytree(root, tmp_path / f"broken{len(list(tmp_path.iterdir()))}"))
+    """基准树的私有覆盖层（阶段二十二-FIX 返工 10）：目录是真的、文件是硬链接——零数据拷贝，删除 / 复制目录只动本层。
+    复验时每份坏树都是整棵复制（45 份约 3.44 GB，小盘上直接写满）；文件系统不支持硬链接时才退回复制。"""
+    copied = tmp_path / f"broken{len(list(tmp_path.iterdir()))}"
+    copied.mkdir()
+    linked = 0
+    for source in sorted(root.rglob("*")):
+        target = copied / source.relative_to(root)
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        try:
+            os.link(source, target)
+            linked += 1
+        except OSError:
+            shutil.copy2(source, target)
+    _DISK["overlays"].append((linked, sum(1 for path in copied.rglob("*") if path.is_file())))
+    return copied
 
 
 def _edit(path: Path, change: Any) -> None:
     document = json.loads(path.read_text(encoding="utf-8"))
     change(document)
-    path.write_text(json.dumps(document), encoding="utf-8")
+    _replace_file(path, lambda tmp: tmp.write_text(json.dumps(document), encoding="utf-8"))
 
 
 def _edit_yaml(path: Path, change: Any) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     change(document)
-    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    _replace_file(path, lambda tmp: tmp.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8"))
 
 
 def _edit_cell(root: Path, cell_id: str, change: Any) -> None:
     _edit(root / cp.RUNS_DIR / cell_id / "summary.json", change)
+    _reseal(root, cell_id)
+
+
+def _edit_cell_snapshot(root: Path, cell_id: str, change: Any) -> None:
+    _edit_yaml(root / cp.RUNS_DIR / cell_id / "config_snapshot.yaml", change)
+    _reseal(root, cell_id)
 
 
 def _edit_run(root: Path, run_id: str, change: Any) -> None:
@@ -720,8 +786,8 @@ def _rows_between(markdown: str, start: str, end: str, prefix: str = "| p22_") -
 
 def _tamper_fills(root: Path) -> None:
     path = root / ce.DETAIL_DIR / "p22_b_g3f3" / "fills_g1.csv"
-    frame = pl.read_csv(path)
-    frame.with_columns((pl.col("notional") * 1.01).alias("notional")).write_csv(path)
+    frame = pl.read_csv(path).with_columns((pl.col("notional") * 1.01).alias("notional"))
+    _replace_file(path, frame.write_csv)
 
 
 # 每一种篡改 → (改法, 应当抛出的异常, 报错原文里必须出现的片段)
@@ -743,25 +809,21 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
     "sha": (lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["prediction_sha256"].update(g1="ff" * 16)), ValueError, "指纹或来源不一致"),
     "identity_error": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
     "twin_returns": (
-        # 交换两天的日收益：复利总收益不变（否则先被逐组逐档的复利核验拒绝），只有「同一情景逐位相同」这一道会拒绝它
+        # 交换两天的日收益：复利总收益、净夏普、年化波动都不变（否则先被逐组逐档的复利 / 指标重算核验拒绝），只有「同一情景逐位相同」
+        # 这一道会拒绝它（最大回撤随次序变，所以指标按交换后的序列重算、重新打标记）
         lambda root: _edit_cell(
             root, "p22_d_t2_k2000_u10",
-            lambda s: s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(
-                slice(5, 7), list(reversed(s["groups"]["g3"]["levels"][TAG]["daily_returns"][5:7])),
+            lambda s: (
+                s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(slice(5, 7), list(reversed(s["groups"]["g3"]["levels"][TAG]["daily_returns"][5:7]))),
+                _resync(s["groups"]["g3"]["levels"][TAG], s["groups"]["g3"]["levels"][TAG]["daily_returns"]),
             ),
         ),
         ValueError, "同一情景",
     ),
-    "snapshot_capital": (
-        lambda root: _edit_yaml(root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义",
-    ),
-    "snapshot_calendar": (
-        lambda root: _edit_yaml(root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml", lambda d: d["resolved"]["folds"].update(test_months=2)),
-        ValueError, "折日历",
-    ),
+    "snapshot_capital": (lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义"),
+    "snapshot_calendar": (lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["resolved"]["folds"].update(test_months=2)), ValueError, "折日历"),
     "snapshot_sealed": (
-        lambda root: _edit_yaml(root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml", lambda d: d["resolved"]["data"].update(sealed_from="2026-07-01 00:00:00")),
-        ValueError, "封存起点",
+        lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["resolved"]["data"].update(sealed_from="2026-07-01 00:00:00")), ValueError, "封存起点",
     ),
     "matrix": (lambda root: _edit_yaml(root / ce.MATRIX_PATH, lambda d: d.update(phases=[0, 12])), ValueError, "格清单"),
     "reused_alt": (lambda root: _edit_run(root, "p22_r2_six", lambda s: s.update(reused_alt=False)), ValueError, "--reuse-alt"),
@@ -848,7 +910,89 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
     "r1_identity_missing": (
         lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差",
     ),
+    # 返工 07（数据与模型边界）：集成组与成本档的期望来自登记矩阵（格与入库运行同样核验）、日收益与日期一对一、基准档指标由日收益重算
+    "drop_group_cell": (lambda root: _edit_cell(root, "p22_b_t2", lambda s: s["groups"].pop("g3")), ValueError, "drop_group"),
+    "drop_group_run": (lambda root: _edit_run(root, "p22_r1_six", lambda s: (s["seeds"].pop(1), s["runs"].pop("g2"))), ValueError, "drop_group"),
+    "cost_tier_run": (
+        lambda root: _edit_run(root, "p22_r1_six", lambda s: (s["cost"]["order"].pop(), [s["runs"][g]["levels"].pop("maker") for g in s["seeds"]])), ValueError, "成本档",
+    ),
+    "trailing_zero_cell": (
+        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].append(0.0)), ValueError, "trailing_zero",
+    ),
+    "fake_sharpe_cell": (
+        lambda root: _edit_cell(
+            root, "p22_b_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["metrics"].update(sharpe=s["groups"]["g2"]["levels"][TAG]["metrics"]["sharpe"] + 0.1),
+        ),
+        ValueError, "fake_sharpe",
+    ),
+    "fake_sharpe_run": (
+        lambda root: _edit_run(root, "p22_r2_six", lambda s: s["runs"]["g3"]["levels"][TAG]["metrics"].update(ann_vol=0.123)), ValueError, "fake_sharpe",
+    ),
 }
+
+# 落盘状态不是 completed 的格（不重打标记）：一个字节都不读（``current_reports``）→ (改法, 报错里必须出现的落盘状态原因)
+UNTRUSTED: dict[str, tuple[Any, str]] = {
+    "marker_missing": (lambda root: (root / cp.RUNS_DIR / "p22_b_t2" / ce.COMPLETE_MARK).unlink(), "历史产物清单"),
+    "summary_edited": (
+        lambda root: _replace_file(root / cp.RUNS_DIR / "p22_b_t2" / "summary.json", lambda tmp: tmp.write_bytes((root / cp.RUNS_DIR / "p22_b_t2" / "summary.json").read_bytes() + b" ")),
+        "落盘之后被改过",
+    ),
+    "report_missing": (lambda root: (root / cp.RUNS_DIR / "p22_b_t2" / "summary.md").unlink(), "recoverable"),
+    "marker_garbage": (
+        lambda root: _replace_file(root / cp.RUNS_DIR / "p22_b_t2" / ce.COMPLETE_MARK, lambda tmp: tmp.write_text("{", encoding="utf-8")), "完成标记读不出",
+    ),
+    "snapshot_swapped": (
+        lambda root: _replace_file(
+            root / cp.RUNS_DIR / "p22_b_t2" / "config_snapshot.yaml",
+            lambda tmp: tmp.write_bytes((root / cp.RUNS_DIR / "p22_b_g3f3" / "config_snapshot.yaml").read_bytes()),
+        ),
+        "与完成标记对不上",
+    ),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(UNTRUSTED))
+def test_report_reads_no_cell_whose_landing_state_is_not_completed(landed_p22: tuple[Path, dict[str, Any]], tmp_path: Path, name: str) -> None:
+    """``current_reports``：没有完成标记又不在历史产物清单里、落盘之后被改过、只差派生文件、标记读不出、派生文件被换——状态都不是 completed，不读。"""
+    root, built = landed_p22
+    copied = _copy_tree(root, tmp_path)
+    mutate, why = UNTRUSTED[name]
+    mutate(copied)
+    for attempt in (lambda: cp.load_cells(copied), lambda: _rebuild(copied)):
+        with pytest.raises(ValueError, match="current_reports") as refused:
+            attempt()
+        assert why in str(refused.value) and f"{ce.STATE_COMPLETED}：不读取" in str(refused.value)
+    assert built["data"]["n_cells"] == 78 and built["data"]["input_trust"]["current_reports"] == {"sealed": 78, "legacy": 0}
+
+
+def test_input_trust_helpers_take_the_expected_sets_from_the_registry_and_recompute_metrics_from_the_series() -> None:
+    assert cp.expected_groups(MATRIX) == ["g1", "g2", "g3"] and cp.expected_groups(MATRIX, nine=True) == ["g9"]
+    with pytest.raises(ValueError, match="集成组"):
+        cp.expected_groups({**MATRIX, "groups": MATRIX["groups"][:2]})
+    cp.check_groups("一场", ["g1", "g2", "g3"], cp.expected_groups(MATRIX))
+    for actual in (["g1", "g2"], ["g1", "g2", "g3", "g4"], ["g3", "g2", "g1"], ["g1", "g1", "g3"], []):  # 少一组 / 多一组 / 换序 / 重名 / 全丢
+        with pytest.raises(ValueError, match="drop_group"):
+            cp.check_groups("一场", actual, cp.expected_groups(MATRIX))
+    cp.check_cost_tiers("一场", {"levels": list(FACTORS), "base_tag": TAG}, list(FACTORS))
+    for cost in ({"levels": [TAG], "base_tag": TAG}, {"levels": list(FACTORS)[:-1], "base_tag": TAG}, {"levels": list(FACTORS), "base_tag": "maker"}):
+        with pytest.raises(ValueError, match="成本档"):
+            cp.check_cost_tiers("一场", cost, list(FACTORS))
+    values = T20C._tuned(np.random.default_rng(7).normal(0.0, 0.01, 400), 1.25)
+    metrics = {**T20C._level(1.25, 1.0, 0.8, 0.4, 0.3)["metrics"], "total_return": _compounded(values), "n_days": 400}  # 手填的年化波动 0.1 / 最大回撤
+    with pytest.raises(ValueError, match="fake_sharpe.*ann_return"):  # 手填的年化收益 ret / 5.25 与序列的复利年化不同（年化波动 / 最大回撤同理）
+        cp.verify_series_metrics("一场的 g1 组基准档", {"metrics": metrics, "daily_returns": values})
+    again = cp.recomputed_metrics(values)
+    assert again["sharpe"] == pytest.approx(1.25, abs=1e-9) and again["n_days"] == 400 and set(again) == {*cp.RECOMPUTED, "total_return", "n_days"}
+    metrics.update(again)
+    assert cp.verify_series_metrics("一场的 g1 组基准档", {"metrics": metrics, "daily_returns": values}) == again
+    for key, value in (("sharpe", 9.9), ("max_drawdown", -0.5), ("total_return", 0.0), ("n_days", 399), ("win_rate", None)):
+        with pytest.raises(ValueError, match=f"fake_sharpe.*{key}"):
+            cp.verify_series_metrics("一场的 g1 组基准档", {"metrics": {**metrics, key: value}, "daily_returns": values})
+    flat = {"sharpe": again["sharpe"], "total_return": again["total_return"], "max_drawdown": again["max_drawdown"], "net": 0.8}  # P0 重放的平铺结构
+    assert cp.verify_series_metrics("重放", {**flat, "daily_returns": values}) == again
+    with pytest.raises(ValueError, match="fake_sharpe"):
+        cp.verify_series_metrics("重放", {**flat, "sharpe": 1.0, "daily_returns": values})
 
 
 def test_identity_error_must_be_registered_finite_and_non_negative() -> None:
@@ -874,9 +1018,34 @@ def test_report_refuses_missing_tampered_or_unregistered_inputs(landed_p22: tupl
     assert built["data"]["n_cells"] == 78 and built["data"]["gate_1"] == "passed"  # 被拒绝的调用不碰上一份报告
 
 
+@pytest.mark.slow
+def test_report_records_how_its_inputs_were_trusted(landed_p22: tuple[Path, dict[str, Any]]) -> None:
+    root, built = landed_p22
+    trust = built["data"]["input_trust"]
+    assert trust["current_reports"] == {"sealed": 78, "legacy": 0} and trust["groups"] == ["g1", "g2", "g3"] and trust["cost_tiers"] == list(FACTORS)
+    assert trust["base_tag"] == TAG and trust["metric_tol"] == 1e-9
+    assert trust["series_verified"] == sum(len(summary["groups"]) for summary in cp.load_cells(root).values()) + 3 * (len(cp.LANDED) + len(cp.REF_RUNS) + 1)
+
+
+@pytest.mark.slow
 def test_report_refuses_an_unknown_gate_1(landed_p22: tuple[Path, dict[str, Any]]) -> None:
     with pytest.raises(ValueError, match="gate_1"):
         cp.build_p22_report(landed_p22[0], gate_1="maybe")
+
+
+@pytest.mark.slow
+def test_a_broken_tree_is_an_overlay_of_hardlinks_not_a_copy(landed_p22: tuple[Path, dict[str, Any]], tmp_path: Path) -> None:
+    """临时盘占用（返工 10）：基准树只建一次；每份坏树是硬链接覆盖层，不复制数据；在覆盖层里改写不会改到基准。"""
+    root, _ = landed_p22
+    baseline = _fingerprint(root)
+    copied = _copy_tree(root, tmp_path)
+    assert _fingerprint(copied) == baseline
+    linked, files = _DISK["overlays"][-1]
+    assert files == _DISK["baseline_files"] and linked in (0, files)  # 同一个文件系统上要么全部硬链接，要么（不支持硬链接时）全部复制
+    name = f"{cp.RUNS_DIR}/p22_b_g3f3/summary.json"
+    _edit_cell(copied, "p22_b_g3f3", lambda s: s["window"].update(end="2026-06-30T23:00:00+00:00"))
+    assert _fingerprint(root) == baseline and _fingerprint(copied)[name] != baseline[name]  # 改写只落在覆盖层
+    print(f"\n[overlay] 基准树 {_DISK['baseline_bytes'] / 2**20:.1f} MiB / {_DISK['baseline_files']} 个文件；这份覆盖层硬链接 {linked} 个、复制 {files - linked} 个")
 
 
 @pytest.mark.slow
@@ -890,6 +1059,7 @@ def test_compare_phase22_cli_writes_the_report_under_the_registered_folder(
     record = tmp_path / "gate1.json"
     record.write_text(json.dumps(GATE1_RECORD), encoding="utf-8")
     monkeypatch.setattr(entry22, "git_head", lambda folder: GATE1_RECORD["commit"])
+    monkeypatch.setattr(entry22, "git_dirty", lambda folder: False)  # 消费记录时的第三个时点：工作区干净
     monkeypatch.setattr(entry22, "gate_note", lambda item: "fixture 通过")
     with pytest.raises(SystemExit) as stopped:
         cli22(["--root", str(copied), "--gate-1", "passed"])

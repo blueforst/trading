@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -285,6 +286,49 @@ def _gpu_turn(request: pytest.FixtureRequest):
     if _CURRENT["stray"]:
         _CURRENT["stray"] = False
         pytest.fail(f"用例在 gpu 分组之外初始化了 CUDA：把 {_CURRENT['file']!r} 加进 tests/conftest.py 的 GPU_TEST_FILES", pytrace=False)
+
+
+# --------------------------------------------------------------------------------------
+# 合成入库树里的纯规则参照（阶段二十二-FIX 返工 05）
+#
+# compare_p9.rule_source_verdict 只认登记在册的可信开发期专用来源：三件文件（配置快照 / 入库汇总 / 本地逐日净值）的大小与 SHA-256 与登记
+# 逐一相同，才打开内容。pytest 临时目录下由测试自己拼出来的参照在这里登记：session 级 autouse 夹具把查登记册的那一步换成「合成树首次被核验时
+# 记下当时的身份」——之后文件被改过照样拒绝。真实检出不走这条路；要验严格路径的用例用 strict_rule_sources 换回只查登记册的实现。
+# 夹具是 session 级的：模块级夹具（比如 test_phase22_compare 的 landed_p22）在任何一个用例的函数级夹具之前就会装配，那时也要认合成树。
+# --------------------------------------------------------------------------------------
+_RULE_SOURCES = "src.indep_ai.compare_p9"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fixture_rule_sources(request: pytest.FixtureRequest) -> Iterator[None]:
+    module = sys.modules.get(_RULE_SOURCES)  # 用例模块在收集期就导入了 compare_p9；没有导入的会话（比如只跑纯规则用例）什么都不用做
+    if module is None:
+        yield
+        return
+    base = Path(request.config._tmp_path_factory.getbasetemp()).resolve()  # type: ignore[attr-defined]
+    cache: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+
+    def lookup(root: Path, run_id: str) -> dict[str, dict[str, Any]] | None:
+        resolved = Path(root).resolve()
+        if not resolved.is_relative_to(base) or run_id in module.RULE_DEV_SOURCES:
+            return module._strict_rule_source(resolved, run_id)
+        return cache.setdefault((resolved.as_posix(), run_id), {name: module.file_identity(path) for name, path in module.rule_source_files(resolved, run_id).items()})
+
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr(module, "_registered_source", lookup)
+    registry: dict[str, dict[str, dict[str, Any]]] = {}
+    patcher.setattr(module, "RULE_DEV_SOURCES", registry)
+    request.addfinalizer(patcher.undo)
+    yield
+
+
+@pytest.fixture
+def strict_rule_sources(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """换回只查登记册的严格实现（合成树不自动登记）；用例里用 ``c9.RULE_DEV_SOURCES[run_id] = …`` 登记可信来源，用例结束登记册清空。"""
+    module = sys.modules[_RULE_SOURCES]
+    monkeypatch.setattr(module, "_registered_source", module._strict_rule_source)
+    yield module
+    module.RULE_DEV_SOURCES.clear()
 
 
 @pytest.fixture(scope="session")

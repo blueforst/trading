@@ -68,7 +68,10 @@ def test_eval_common_is_the_isolated_common_base_and_compare_p9_re_exports_it():
         assert getattr(c9, name, None) is getattr(ec, name), name  # 既有导入路径 compare_p9.<名字> 指向同一个对象
     assert sorted(package.__all__) == sorted(name[:-3] for name in T9.INDEP_MODULES if name != "__init__.py")  # 模块集合锁与包的 __all__ 同步
     lines = len((REPO_ROOT / "src" / "indep_ai" / "compare_p9.py").read_text(encoding="utf-8").splitlines())
-    assert lines <= 6727 - 400  # 规格书修复 3：compare_p9.py 的行数显著下降（公共底座抽出去了）
+    # 规格书修复 3：compare_p9.py 的行数显著下降（公共底座抽出去了）。阶段二十二-FIX 返工 05 另加 40 行的额度：纯规则来源的可信登记
+    # （文件身份 + 登记册 + 完整日期向量之前的来源核验）只能住在 compare_p9——全仓库唯一允许出现纯规则入库 / 本地明细路径的例外模块，
+    # 挪去任何别的模块都会撞 AST 隔离锁；它们是这一道例外的加固，不是往 compare_p9 里追加阶段逻辑。
+    assert lines <= 6727 - 400 + 40
 
 
 FUNCTION_LABELS = [  # p14_promotion / p15_promotion / p16_promotion 原先逐项手写的六条文案（换手一条带「21 折」前缀，与登记表 P14_CHECKS 差一个前缀）

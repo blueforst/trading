@@ -38,6 +38,7 @@ AI 六组的日收益序列就在各自的入库汇总里（基准档 ``daily_re
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -222,37 +223,86 @@ def config_diff(root: Path, base: RuleRun, other: RuleRun) -> dict[str, Any]:
     return {"changed": changed, "only_one_side": sorted(key for key in left.keys() ^ right.keys() if key != RUN_INFO_KEY)}
 
 
-def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
-    """打开一场纯规则实验的任何入库汇总 / 本地逐日净值**之前**的来源核验（阶段二十二-FIX P0-2；全仓库唯一允许读纯规则入库产物的例外留在本模块）：只读它的 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里
-    登记的数据右端 ``data.end``。严格不晚于开发窗右端 ``2026-05-31`` 才是 ``within_dev_window``；更晚即 ``sealed``；快照缺失或没有登记数据
-    窗口即 ``unverifiable``——后两种都不打开 ``summary.json`` 与 ``daily_nav.csv``。"""
-    path = root / RULE_DIR / run_id / "config_snapshot.yaml"
+RULE_SOURCE_FILES: tuple[str, ...] = ("config_snapshot.yaml", "summary.json", "daily_nav.csv")  # 一场纯规则实验的三个文件：前两件在入库目录，逐日净值在本地明细目录
+# 可信的开发期专用来源登记册（阶段二十二-FIX 返工 05）：``run_id → {文件名: {"sha256": …, "size": …}}``。只有「确认只读到 ``2026-05-31`` 的专用运行」
+# 落盘之后、经研发团队确认、把三件文件的大小与 SHA-256 写进这里（随代码评审入库）的那一场，才是可信来源；登记册缺省是空的——本机唯一的 T3 产物
+# ``p9_ctrl_t3_acct_svol`` 登记到 2026-11-30，含封存期，按封存红线不读。没有登记、或文件身份与登记不符的来源，在打开 ``summary.json`` /
+# ``daily_nav.csv`` 的任何字节之前就拒绝（``blocked_source``），不靠对可疑文件扫一遍日期来证明安全。
+RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def rule_source_files(root: Path, run_id: str) -> dict[str, Path]:
+    rule = root / RULE_DIR / run_id
+    return {"config_snapshot.yaml": rule / "config_snapshot.yaml", "summary.json": rule / "summary.json", "daily_nav.csv": root / DETAILS_DIR / run_id / "daily_nav.csv"}
+
+
+def file_identity(path: Path) -> dict[str, Any] | None:
+    """文件的身份：大小与 SHA-256（只读字节、不解析内容）；文件不在返回 ``None``。"""
     if not path.exists():
-        return {"run_id": run_id, "status": "unverifiable", "config_start": None, "config_end": None, "reason": f"缺少入库配置快照 {RULE_DIR}/{run_id}/config_snapshot.yaml，来源无法核验"}
-    document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data = (document.get("config") or {}).get("data") if isinstance(document, dict) else None
-    start, end = str(data.get("start") or "")[:10], str(data.get("end") or "")[:10] if data else ""
+        return None
+    blob = path.read_bytes()
+    return {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
+
+
+def _strict_rule_source(root: Path, run_id: str) -> dict[str, dict[str, Any]] | None:
+    """只查登记册：这一场纯规则实验的身份登记；没登记返回 ``None``。"""
+    return RULE_DEV_SOURCES.get(run_id)
+
+
+def _registered_source(root: Path, run_id: str) -> dict[str, dict[str, Any]] | None:
+    """来源核验时查身份登记的那一步。生产路径就是 :func:`_strict_rule_source`；测试夹具把 pytest 临时目录下合成树的查法换成
+    「首次使用时登记」（tests/conftest.py），真实检出不受影响。"""
+    return _strict_rule_source(root, run_id)
+
+
+def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
+    """打开一场纯规则实验的任何入库汇总 / 本地逐日净值**之前**的来源核验（阶段二十二-FIX P0-2 → 返工 05；全仓库唯一允许读纯规则入库产物的例外留在本模块）。
+
+    依次过三道，任何一道不过都不打开 ``summary.json`` 与 ``daily_nav.csv``：
+
+    1. ``missing_config_data``：只读 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里登记的数据右端 ``data.end``。快照缺失或没有登记数据
+       窗口即 ``unverifiable``；严格不晚于开发窗右端 ``2026-05-31`` 才继续，更晚即 ``sealed``；
+    2. ``blocked_source``：这一场必须在 :data:`RULE_DEV_SOURCES` 里登记为可信的开发期专用来源，且三件文件的大小与 SHA-256 与登记逐一相同
+       （身份核对只读字节、不解析；文件不在算不符）。没登记、文件被改过 / 换过，都在这里拒绝；
+    3. 过了前两道才是 ``within_dev_window``——随后 :func:`load_rule_run` 打开内容，再核汇总登记的右端与逐日净值的完整日期向量。
+    """
+    files = rule_source_files(root, run_id)
+    out: dict[str, Any] = {"run_id": run_id, "config_start": None, "config_end": None, "status": "unverifiable"}
+    snapshot = files["config_snapshot.yaml"]
+    if not snapshot.exists():
+        return {**out, "reason": f"missing_config_data：缺少入库配置快照 {RULE_DIR}/{run_id}/config_snapshot.yaml，来源无法核验"}
+    document = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
+    config = document.get("config") if isinstance(document, dict) else None
+    data = config.get("data") if isinstance(config, dict) else None
+    start = str(data.get("start") or "")[:10] if isinstance(data, dict) else ""
+    end = str(data.get("end") or "")[:10] if isinstance(data, dict) else ""
     if not end:
-        return {"run_id": run_id, "status": "unverifiable", "config_start": start or None, "config_end": None, "reason": f"{RULE_DIR}/{run_id}/config_snapshot.yaml 没有登记数据窗口，来源无法核验"}
+        return {**out, "config_start": start or None, "reason": f"missing_config_data：{RULE_DIR}/{run_id}/config_snapshot.yaml 没有登记数据窗口，来源无法核验"}
+    out.update(config_start=start or None, config_end=end)
     if date.fromisoformat(end) > DEV_END_DATE:
-        return {
-            "run_id": run_id, "status": "sealed", "config_start": start, "config_end": end,
-            "reason": f"{run_id} 登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：它的入库汇总与本地逐日净值含封存期，不读取",
-        }
-    return {"run_id": run_id, "status": "within_dev_window", "config_start": start, "config_end": end, "reason": ""}
+        return {**out, "status": "sealed", "reason": f"{run_id} 登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：它的入库汇总与本地逐日净值含封存期，不读取"}
+    registered = _registered_source(root, run_id)
+    if registered is None:
+        return {**out, "status": "blocked_source", "reason": f"blocked_source：{run_id} 没有登记为可信的开发期专用来源，不打开它的入库汇总与本地逐日净值"}
+    actual = {name: file_identity(path) for name, path in files.items()}
+    mismatched = [name for name in RULE_SOURCE_FILES if actual[name] != registered.get(name)]
+    if mismatched:
+        return {**out, "status": "blocked_source", "reason": f"blocked_source：{run_id} 的文件身份与登记不符（{'、'.join(mismatched)} 的大小或 SHA-256 不同，或文件不在）：打开之前拒绝"}
+    return {**out, "status": "within_dev_window", "reason": "", "identity": actual}
 
 
 def load_rule_run(run: RuleRun, root: Path) -> dict[str, Any]:
     """一场纯规则实验：入库汇总里的基准档指标、5 档成本、支柱损益 / 风险贡献与分年度净值，外加本地补算的最差自然月。
 
-    打开任何文件之前先做来源核验（:func:`rule_source_verdict`，只读入库配置快照登记的数据窗口）：登记右端越过
-    ``2026-05-31`` 或无法核验即抛 :class:`SealedSourceError`——跨窗旧汇总与全窗逐日净值一个字节都不读；读入汇总后再核一次它登记的右端。"""
+    打开任何文件之前先做来源核验（:func:`rule_source_verdict`）：登记右端越过 ``2026-05-31``、无法核验、或不是登记在册且身份相符的可信来源，
+    即抛 :class:`SealedSourceError`（``code`` 是证据代号）——跨窗旧汇总与全窗逐日净值一个字节都不读；读入汇总后再核一次它登记的右端，
+    逐日净值另核完整日期向量。"""
     verdict = rule_source_verdict(root, run.run_id)
     if verdict["status"] != "within_dev_window":
-        raise SealedSourceError(f"{run.run_id} 不是开发窗内的产物（{verdict['reason']}）：不打开它的入库汇总与本地逐日净值")
+        raise SealedSourceError(f"{run.run_id} 不是开发窗内的产物（{verdict['reason']}）：不打开它的入库汇总与本地逐日净值", code=verdict["status"])
     summary = _read_summary(root / RULE_DIR / run.run_id / "summary.json")
     if str(summary["window"]["oos_end"])[:10] > DEV_END_DATE.isoformat():
-        raise SealedSourceError(f"{run.run_id} 的入库汇总登记的右端 {summary['window']['oos_end']} 越过开发窗右端：不使用")
+        raise SealedSourceError(f"{run.run_id} 的入库汇总登记的右端 {summary['window']['oos_end']} 越过开发窗右端：不使用", code="late_last_date")
     recorded = (summary.get("vol_parity") or {}).get("s_vol_source")
     if recorded is not None and recorded != run.vol_source:
         raise ValueError(f"{run.run_id} 入库汇总里的 s_vol_source 是 {recorded}，与 2×2 表登记的 {run.vol_source} 不符")
@@ -286,6 +336,9 @@ T3_MISSING_EVIDENCE = "T3 相关性缺证（无合规开发窗产物）"
 T3_UNAVAILABLE_LABELS: dict[str, str] = {
     "sealed": "来源登记的数据窗口越过开发窗右端 2026-05-31（含封存期）：按封存红线不读取",
     "unverifiable": "来源的登记窗口无法核验：不读取",
+    "blocked_source": "来源没有登记为可信的开发期专用来源，或文件身份（大小 / SHA-256）与登记不符：打开内容之前即拒绝",
+    "late_last_date": "来源在开发窗内，但逐日净值的最后一个日期越过开发窗右端：不读取",
+    "middle_date": "来源在开发窗内，但逐日净值的中段夹着越过开发窗右端的日期：不读取（严禁事后取日期交集）",
     "missing": "来源在开发窗内，但本地逐日净值不在本机",
 }
 
@@ -293,9 +346,11 @@ T3_UNAVAILABLE_LABELS: dict[str, str] = {
 def rule_reference(root: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """T3_ASVOL 作为相关性参照的 (:func:`load_rule_run` 的读数, 证据状态)——阶段十三 ~ 十八的横向对比共用（阶段十九起另有同一判据的封装）。
 
-    任何读取之前先核验来源（:func:`rule_source_verdict` 只读入库配置快照登记的数据窗口）：登记右端越过 ``2026-05-31``、无法核验、入库汇总 /
-    本地文件的物理边界越过封存起点，都返回 ``(None, 证据)``，证据的 ``label`` 是「T3 相关性缺证（无合规开发窗产物）」——严禁从跨窗文件
-    现切一段充当合规输入，依赖它的门禁只能暂停判定。本地逐日净值不在本机时读数照给（``daily`` 为 None，同样缺证）。"""
+    任何读取之前先核验来源（:func:`rule_source_verdict`）：登记右端越过 ``2026-05-31``、无法核验（``missing_config_data``）、没有登记为可信的
+    开发期专用来源或文件身份与登记不符（``blocked_source``），都返回 ``(None, 证据)``；过了身份核对之后，入库汇总登记的右端或逐日净值完整
+    日期向量里的任何一天越过开发窗右端（``late_last_date`` / ``middle_date``）同样如此。证据的 ``label`` 是「T3 相关性缺证（无合规开发窗产物）」
+    ——严禁从跨窗文件现切一段充当合规输入，依赖它的门禁只能暂停判定，报告其余部分照常。本地逐日净值不在本机时读数照给（``daily`` 为 None，
+    同样缺证）。"""
     rule_runs = {run.code: run for run in RULE_RUNS}
     if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
         raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
@@ -304,8 +359,8 @@ def rule_reference(root: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         return None, {"status": verdict["status"], "reason": verdict["reason"], "label": T3_MISSING_EVIDENCE, "source": None}
     try:
         t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
-    except SealedSourceError as error:  # 登记在开发窗内，入库汇总或本地文件的物理边界却越过了封存起点
-        return None, {"status": "sealed", "reason": str(error), "label": T3_MISSING_EVIDENCE, "source": None}
+    except SealedSourceError as error:  # 身份核对通过的来源，内容里却有越过开发窗右端的日期（末日 / 中段）或汇总登记的右端越界
+        return None, {"status": error.code or "sealed", "reason": str(error), "label": T3_MISSING_EVIDENCE, "source": None}
     if t3["daily"] is None:
         return t3, {"status": "missing", "reason": T3_UNAVAILABLE_LABELS["missing"], "label": T3_MISSING_EVIDENCE, "source": None}
     return t3, {"status": "ok", "reason": "", "label": None, "source": t3["daily_source"]}

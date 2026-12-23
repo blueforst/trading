@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -121,7 +122,7 @@ def test_a_cross_window_daily_nav_is_refused_by_its_physical_boundary_and_never_
     with pytest.raises(ec.SealedSourceError, match="物理时间边界"):
         c9.load_rule_run({item.code: item for item in c9.RULE_RUNS}[c9.P13_RULE_ANCHOR], tmp_path)
     series, evidence = c19.rule_reference(tmp_path)
-    assert series is None and evidence["status"] == "sealed" and evidence["label"] == "T3 相关性缺证（无合规开发窗产物）"
+    assert series is None and evidence["status"] == "late_last_date" and evidence["label"] == "T3 相关性缺证（无合规开发窗产物）"
 
 
 def test_an_in_window_rule_product_is_read_and_cross_checked_as_before(tmp_path: Path) -> None:
@@ -282,3 +283,208 @@ def test_sealed_is_computed_from_actual_records_never_hard_coded() -> None:
         cp._seal_record("越界的一份", "2026-11-30T23:00:00+00:00", [("g1 基准档", days, values, total)])
     with pytest.raises(ValueError, match="漏检"):
         cp._seal_record("没有序列的一份", "2026-05-31T23:00:00+00:00", [])
+
+
+# ======================================================================================
+# 返工批 3 · 05：纯规则参照只认登记在册的可信来源；过了身份核对还要核完整日期向量
+# ======================================================================================
+RULE_RUN = {item.code: item for item in c9.RULE_RUNS}[c9.P13_RULE_ANCHOR]
+
+
+def _refuse(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError(FORBIDDEN)
+
+
+def _in_window_tree(root: Path, *, nav_end: date = DEV_END) -> Path:
+    """配置快照、入库汇总、本地逐日净值都止于开发窗内的合成来源；返回逐日净值文件。"""
+    _rule_tree(root, config_end="2026-05-31 23:00:00", summary_end=DEV_END, nav_end=nav_end)
+    return root / c9.DETAILS_DIR / SEALED_RUN / "daily_nav.csv"
+
+
+def _register(root: Path) -> dict[str, dict[str, Any]]:
+    """按生产路径的登记格式把一份合成来源记进登记册（三件文件的大小与 SHA-256）。"""
+    entry = {name: c9.file_identity(path) for name, path in c9.rule_source_files(root, SEALED_RUN).items()}
+    c9.RULE_DEV_SOURCES[SEALED_RUN] = entry
+    return entry
+
+
+def _load_summary(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_an_in_window_source_nobody_registered_is_blocked_before_any_content_is_opened(strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """登记在开发窗内不等于可信：没有登记进 RULE_DEV_SOURCES 的来源连身份核对都不做，汇总与净值一个字节都不读；
+    缺证只阻断依赖它的判断（相关性没有序列、不记通过），报告的其余部分照常。"""
+    _in_window_tree(tmp_path)
+    monkeypatch.setattr(c9, "_read_summary", _refuse)
+    monkeypatch.setattr(ec.pl, "read_csv", _refuse)
+    monkeypatch.setattr(c9, "file_identity", _refuse)
+    verdict = c9.rule_source_verdict(tmp_path, SEALED_RUN)
+    assert verdict["status"] == "blocked_source" and verdict["config_end"] == "2026-05-31" and "没有登记为可信的开发期专用来源" in verdict["reason"]
+    with pytest.raises(ec.SealedSourceError, match="blocked_source") as refused:
+        c9.load_rule_run(RULE_RUN, tmp_path)
+    assert refused.value.code == "blocked_source"
+    series, evidence = c19.rule_reference(tmp_path)
+    assert series is None and evidence == {"status": "blocked_source", "reason": verdict["reason"], "label": c9.T3_MISSING_EVIDENCE, "source": None}
+    correlation = c9._t3_correlation({}, None, evidence)
+    assert correlation["segments"][c9.P13_RULE_SEGMENT] is None and correlation["complete"] is False and correlation["evidence"] == evidence
+    note = c9._t3_note(correlation)
+    assert c9.T3_MISSING_EVIDENCE in note and "暂停判定、不记通过" in note and "blocked_source" in note
+
+
+@pytest.mark.parametrize("name", c9.RULE_SOURCE_FILES)
+@pytest.mark.parametrize("mode", ["改写", "删除"])
+def test_a_registered_source_whose_files_no_longer_match_the_registration_is_blocked_before_anything_is_opened(
+    strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, mode: str
+) -> None:
+    """三件文件里的任何一件被改过一个字节、或不在了：打开之前就拒绝（配置快照照样只读登记窗口，不因此放行；改写的汇总与净值一个字节都不读）。
+    配置快照本身被改过也是拒绝；快照不在则连登记窗口都无从核验，记 ``unverifiable``（``missing_config_data`` 的口径）。"""
+    _in_window_tree(tmp_path)
+    registered = _register(tmp_path)
+    path = c9.rule_source_files(tmp_path, SEALED_RUN)[name]
+    if mode == "改写":
+        path.write_bytes(path.read_bytes() + b" ")
+    else:
+        path.unlink()
+    monkeypatch.setattr(c9, "_read_summary", _refuse)
+    monkeypatch.setattr(ec.pl, "read_csv", _refuse)
+    verdict = c9.rule_source_verdict(tmp_path, SEALED_RUN)
+    assert registered[name] is not None and registered[name] != c9.file_identity(path)
+    expected = "unverifiable" if name == "config_snapshot.yaml" and mode == "删除" else "blocked_source"
+    assert verdict["status"] == expected and "identity" not in verdict
+    with pytest.raises(ec.SealedSourceError, match="missing_config_data" if expected == "unverifiable" else expected) as refused:
+        c9.load_rule_run(RULE_RUN, tmp_path)
+    assert refused.value.code == expected
+    assert c19.rule_reference(tmp_path) == (None, {"status": expected, "reason": verdict["reason"], "label": c9.T3_MISSING_EVIDENCE, "source": None})
+
+
+@pytest.mark.parametrize(
+    "document", [None, {}, [], {"config": None}, {"config": []}, {"config": {"data": []}}, {"config": {"data": {"start": "2022-11-01"}}}],
+    ids=["快照缺失", "空文档", "列表文档", "config 为空", "config 是列表", "data 是列表", "没有登记右端"],
+)
+def test_a_snapshot_without_a_registered_data_window_is_unverifiable_and_never_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, document: Any
+) -> None:
+    """``missing_config_data``：快照缺失、没有数据窗口、或结构不是预期的字典——一律记缺证，不抛 AttributeError、不打开任何内容。"""
+    rule = tmp_path / c9.RULE_DIR / SEALED_RUN
+    rule.mkdir(parents=True)
+    if document is not None:
+        (rule / "config_snapshot.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setattr(c9, "_read_summary", _refuse)
+    monkeypatch.setattr(ec.pl, "read_csv", _refuse)
+    verdict = c9.rule_source_verdict(tmp_path, SEALED_RUN)
+    assert verdict["status"] == "unverifiable" and verdict["config_end"] is None and verdict["reason"].startswith("missing_config_data：")
+    series, evidence = c19.rule_reference(tmp_path)
+    assert series is None and evidence["status"] == "unverifiable" and evidence["label"] == c9.T3_MISSING_EVIDENCE
+    with pytest.raises(ec.SealedSourceError, match="missing_config_data"):
+        c9.load_rule_run(RULE_RUN, tmp_path)
+
+
+def test_a_registered_nav_file_with_a_sealed_date_in_its_middle_is_refused_and_never_sliced(strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """复验探针：913 天净值保持首末日期、行数、期末净值与配置不变，只把中段的 2025-03-01 换成 2026-06-01——首末两行的边界核验看不出来。
+    即便身份登记的就是这份坏文件（登记错了），完整日期向量也要拒绝它：净值数值一个都不解析，更不许事后取日期交集。"""
+    path = _in_window_tree(tmp_path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    hit = [index for index, row in enumerate(lines) if row.startswith("2025-03-01,")]
+    assert len(hit) == 1 and len(lines) == 914 and lines[1].startswith("2023-12-01,") and lines[-1].startswith("2026-05-31,")
+    lines[hit[0]] = "2026-06-01," + lines[hit[0]].split(",", 1)[1]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert ec.csv_date_bounds(path) == ("2023-12-01", "2026-05-31")  # 旧的「只看首末两行」核验对这份文件无话可说
+    _register(tmp_path)
+    monkeypatch.setattr(c9, "_read_summary", _load_summary)
+    real_read = ec.pl.read_csv
+    reads: list[Any] = []
+
+    def dates_only(source: Any, **kwargs: Any) -> Any:
+        reads.append(kwargs.get("columns"))
+        assert kwargs.get("columns") == ["date"], "中段夹着窗外日期的文件：净值列不允许解析"
+        return real_read(source, **kwargs)
+
+    monkeypatch.setattr(ec.pl, "read_csv", dates_only)
+    series, evidence = c19.rule_reference(tmp_path)
+    assert series is None and evidence["status"] == "middle_date" and evidence["label"] == c9.T3_MISSING_EVIDENCE
+    assert "2026-06-01" in evidence["reason"] and "严禁事后取日期交集" in evidence["reason"]
+    assert reads == [["date"]]
+
+
+def test_a_registered_nav_file_whose_last_row_is_sealed_is_refused_before_any_value_is_parsed(strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _rule_tree(tmp_path, config_end="2026-05-31 23:00:00", summary_end=DEV_END, nav_end=date(2026, 6, 1))
+    _register(tmp_path)
+    monkeypatch.setattr(c9, "_read_summary", _load_summary)
+    monkeypatch.setattr(ec.pl, "read_csv", _refuse)
+    series, evidence = c19.rule_reference(tmp_path)
+    assert series is None and evidence["status"] == "late_last_date" and evidence["label"] == c9.T3_MISSING_EVIDENCE and "物理时间边界" in evidence["reason"]
+    assert {"blocked_source", "middle_date", "late_last_date", "unverifiable", "sealed"} <= c9.T3_UNAVAILABLE_LABELS.keys()
+
+
+_DAYS = [(date(2024, 1, 1) + timedelta(days=k)).isoformat() for k in range(40)]  # 2024-01-01 ~ 2024-02-09，逐日连续
+_FLAT = [1.0] * 40
+
+
+@pytest.mark.parametrize(
+    ("dates", "nav", "code", "dates_code"),
+    [
+        (_DAYS, _FLAT, "", ""),
+        ([*_DAYS[:-1], "2026-06-01"], _FLAT, "late_last_date", "late_last_date"),
+        ([*_DAYS[:20], "2026-06-01", *_DAYS[21:]], _FLAT, "middle_date", "middle_date"),
+        (_DAYS[:-1], _FLAT, "dates", ""),  # 长度不一致（日期向量本身没问题）
+        ([], [], "dates", "dates"),
+        ([*_DAYS[:10], *_DAYS[11:]], _FLAT[:-1], "dates", "dates"),  # 缺一天
+        ([*_DAYS[:10], _DAYS[9], *_DAYS[10:]], _FLAT + [1.0], "dates", "dates"),  # 重复一天
+        ([*_DAYS[:20][::-1], *_DAYS[20:]], _FLAT, "dates", "dates"),  # 乱序
+        ([_DAYS[0], "not-a-date", *_DAYS[2:]], _FLAT, "dates", "dates"),
+        (_DAYS, [*_FLAT[:-1], 0.0], "nav", ""),
+        (_DAYS, [*_FLAT[:-1], -1.0], "nav", ""),
+        (_DAYS, [*_FLAT[:-1], float("nan")], "nav", ""),
+        (_DAYS, [*_FLAT[:-1], float("inf")], "nav", ""),
+    ],
+    ids=["正常", "末日越界", "中段越界", "长度不一致", "为空", "缺一天", "重复一天", "乱序", "日期无法识别", "零净值", "负净值", "NaN", "inf"],
+)
+def test_daily_nav_problems_names_the_first_problem_in_the_date_vector_then_the_values(dates: list[str], nav: list[float], code: str, dates_code: str) -> None:
+    verdict = ec.daily_nav_problems(dates, nav, DEV_END)
+    assert verdict["ok"] == (code == "") and verdict["code"] == code, verdict
+    if not code:
+        assert verdict["n_days"] == 40 and verdict["first"] == "2024-01-01" and verdict["last"] == "2024-02-09"
+    else:
+        assert verdict["reason"]
+    dates_verdict = ec.date_vector_problems(dates, DEV_END)  # 只看日期列的那一步：越界代号先于一切数值问题，长度与净值问题留给下一步
+    assert dates_verdict["ok"] == (dates_code == "") and dates_verdict["code"] == dates_code
+
+
+@pytest.mark.parametrize(
+    "break_it", [lambda lines: lines.pop(200), lambda lines: lines.__setitem__(200, lines[200].split(",")[0] + ",0.0"), lambda lines: lines.__delitem__(slice(-6, -1))],
+    ids=["缺一天", "净值不为正", "末尾少五行（与汇总的天数对不上）"],
+)
+def test_a_registered_source_with_broken_integrity_fails_loud_instead_of_degrading_to_missing_evidence(
+    strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, break_it: Any
+) -> None:
+    """身份与登记相符的来源内容却是坏的：是登记错了（工程缺陷），要当场报错，不能悄悄降级成缺证。"""
+    path = _in_window_tree(tmp_path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    break_it(lines)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _register(tmp_path)
+    monkeypatch.setattr(c9, "_read_summary", _load_summary)
+    with pytest.raises(ValueError, match="不连续|不为正|对不上"):
+        c19.rule_reference(tmp_path)
+
+
+def test_automatic_registration_only_covers_pytest_temp_trees_and_freezes_at_first_use(tmp_path: Path) -> None:
+    """合成树的自动登记（tests/conftest.py）只覆盖 pytest 临时目录：首次核验之后文件变了照样拒绝；临时目录之外的树（比如真实检出）从不自动登记。"""
+    _in_window_tree(tmp_path)
+    series, evidence = c19.rule_reference(tmp_path)
+    assert evidence["status"] == "ok" and series is not None and len(series["returns"]) == 912
+    summary = tmp_path / c9.RULE_DIR / SEALED_RUN / "summary.json"
+    summary.write_text(summary.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert c19.rule_reference(tmp_path)[1]["status"] == "blocked_source"
+    with tempfile.TemporaryDirectory() as outside:
+        other = Path(outside)
+        _in_window_tree(other)
+        verdict = c9.rule_source_verdict(other, SEALED_RUN)
+        assert verdict["status"] == "blocked_source" and c19.rule_reference(other)[0] is None
+
+
+def test_the_production_registry_is_empty_until_a_dev_window_run_is_registered() -> None:
+    """登记册随代码入库、缺省是空的：本机唯一的 T3 产物登记到 2026-11-30（含封存期），没有一场可以放进来。"""
+    source = Path(c9.__file__).read_text(encoding="utf-8")
+    assert "RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}" in source and not c9.RULE_DEV_SOURCES

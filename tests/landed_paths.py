@@ -67,6 +67,7 @@ def write_rule_source(root: Path, run_id: str, *, end: str = "2026-05-31 23:00:0
 
     阶段二十二-FIX P0-2 起 ``compare_p9.load_rule_run`` 在读任何汇总 / 本地逐日净值之前先核验来源（:func:`src.indep_ai.compare_p9.rule_source_verdict`
     只认这份快照登记的数据窗口）：没有它、或登记的右端越过 2026-05-31，一律按封存红线拒绝读取。合成树里的 T3_ASVOL 本来就止于开发窗内。
+    返工 05 起另要求来源登记在册且文件身份相符：pytest 临时目录下的合成树由 ``tests/conftest.py`` 的 autouse 夹具在首次核验时登记，真实检出从不自动登记。
     """
     folder = root / "reports/portfolio" / run_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -81,8 +82,8 @@ T3_ONLY = ("p9_ctrl_t3_acct_svol",)
 
 
 def rule_sources_within_dev_window(*run_ids: str) -> bool:
-    """这些纯规则实验的入库配置快照登记的数据右端是否都不晚于 2026-05-31（与 ``compare_p9.rule_source_verdict`` 同一判据；只读配置快照，
-    不打开任何汇总或逐日净值）。"""
+    """这些纯规则实验是否是可读的可信开发期来源（``compare_p9.rule_source_verdict`` 的判据：快照登记的数据右端不晚于 2026-05-31，且登记在册、
+    文件身份相符；只读配置快照与文件字节，不打开任何汇总或逐日净值的内容）。"""
     from src.indep_ai import compare_p9 as c9
 
     return all(c9.rule_source_verdict(REPO_ROOT, run_id)["status"] == "within_dev_window" for run_id in run_ids)

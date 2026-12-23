@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from itertools import combinations
 from pathlib import Path
@@ -134,7 +135,51 @@ DEV_END_DATE = DEV_SEALED_FROM.date() - timedelta(days=1)  # 开发与内部验�
 
 
 class SealedSourceError(RuntimeError):
-    """来源的登记窗口或物理时间边界越过了封存起点 ``2026-06-01``：按封存红线拒绝打开，入库汇总与逐日净值一个字节都不读。"""
+    """来源的登记窗口或内容越过了开发窗右端 ``2026-05-31``（封存起点 ``2026-06-01`` 之前一天）：按封存红线拒绝使用。
+    ``code`` 是证据代号：``late_last_date``（末日越界）/ ``middle_date``（中段夹着窗外日期）/ ``sealed``（登记窗口越界）。"""
+
+    def __init__(self, message: str, *, code: str = "sealed") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+SEALED_DATE_CODES: tuple[str, ...] = ("late_last_date", "middle_date")  # 日期向量越过开发窗右端的两种证据代号
+
+
+def date_vector_problems(dates: Sequence[str], dev_end: date) -> dict[str, Any]:
+    """逐日净值完整日期向量的核验（阶段二十二-FIX 返工 05；只看日期列，不碰任何净值数值）：返回 ``{"ok": bool, "code": …, "reason": …, …}``。
+
+    * ``late_last_date`` / ``middle_date``：最后一个日期、或中段任何一个日期晚于 ``dev_end``——事后取日期交集也消不掉前一日净值带来的污染，一律拒绝；
+    * ``dates``：日期非空、可识别且严格逐日连续（无重复、无缺口、不乱序）。"""
+    if not dates:
+        return {"ok": False, "code": "dates", "reason": "逐日净值没有日期"}
+    try:
+        parsed = [date.fromisoformat(str(day)) for day in dates]
+    except ValueError as error:
+        return {"ok": False, "code": "dates", "reason": f"逐日净值的日期列无法识别：{error}"}
+    n = len(parsed)
+    if parsed[-1] > dev_end:
+        return {"ok": False, "code": "late_last_date", "reason": f"late_last_date：逐日净值的最后一个日期 {dates[-1]} 越过开发窗右端 {dev_end}：拒绝读取"}
+    outside = [day for day in parsed[:-1] if day > dev_end]
+    if outside:
+        return {"ok": False, "code": "middle_date", "reason": f"middle_date：逐日净值的中段有 {len(outside)} 个日期越过开发窗右端 {dev_end}（如 {outside[0]}）：拒绝读取，严禁事后取日期交集"}
+    gaps = [index for index in range(1, n) if (parsed[index] - parsed[index - 1]).days != 1]
+    if gaps:
+        return {"ok": False, "code": "dates", "reason": f"逐日净值的日期不连续 / 重复 / 乱序（第 {gaps[0]} 个：{dates[gaps[0] - 1]} → {dates[gaps[0]]}）"}
+    return {"ok": True, "code": "", "reason": "", "n_days": n, "first": str(dates[0]), "last": str(dates[-1])}
+
+
+def daily_nav_problems(dates: Sequence[str], nav: np.ndarray, dev_end: date) -> dict[str, Any]:
+    """:func:`date_vector_problems` 加上净值本身（阶段二十二-FIX 返工 05）：净值与日期等长、全部有限且为正；样本数与首末日期随 ``ok`` 一起返回。"""
+    verdict = date_vector_problems(dates, dev_end)
+    if not verdict["ok"]:
+        return verdict
+    if len(nav) != verdict["n_days"]:
+        return {"ok": False, "code": "dates", "reason": f"逐日净值的日期 {verdict['n_days']} 个、净值 {len(nav)} 个：长度不一致"}
+    values = np.asarray(nav, dtype=float)
+    if not np.isfinite(values).all() or (values <= 0).any():
+        return {"ok": False, "code": "nav", "reason": "逐日净值里有非有限或不为正的值"}
+    return verdict
 
 
 def csv_date_bounds(path: Path) -> tuple[str, str]:
@@ -177,14 +222,24 @@ def _daily_nav(path: Path, summary: dict[str, Any]) -> dict[str, Any] | None:
         return None
     first, last = csv_date_bounds(path)
     if date.fromisoformat(first) > DEV_END_DATE or date.fromisoformat(last) > DEV_END_DATE:
-        raise SealedSourceError(f"{path.as_posix()} 的物理时间边界 {first} ~ {last} 越过开发窗右端 {DEV_END_DATE}：拒绝读取（封存红线）")
+        raise SealedSourceError(f"{path.as_posix()} 的物理时间边界 {first} ~ {last} 越过开发窗右端 {DEV_END_DATE}：拒绝读取（封存红线）", code="late_last_date")
+    # 返工 05：完整日期向量，不只看首末两行。先只读日期列——中段夹着窗外日期的文件（首末两行都看不出来）在这里拒绝，净值数值一个都不解析。
+    dates = [str(day) for day in pl.read_csv(path, columns=["date"])["date"].to_list()]
+    verdict = date_vector_problems(dates, DEV_END_DATE)
+    if not verdict["ok"]:
+        if verdict["code"] in SEALED_DATE_CODES:
+            raise SealedSourceError(f"{path.as_posix()}：{verdict['reason']}", code=verdict["code"])
+        raise ValueError(f"{path.as_posix()} {verdict['reason']}，不能用作参照")
     frame = pl.read_csv(path, columns=["date", NAV_COLUMN])
     nav = frame[NAV_COLUMN].to_numpy().astype(float)
+    verdict = daily_nav_problems(dates, nav, DEV_END_DATE)
+    if not verdict["ok"]:
+        raise ValueError(f"{path.as_posix()} {verdict['reason']}，不能用作参照")
     metrics, window = summary["metrics"], summary["window"]
     end = 1.0 + float(metrics["total_return"])
     if len(nav) != int(window["n_days"]) or abs(float(nav[-1]) - end) > 1e-9:
         raise ValueError(f"{path.as_posix()} 与入库汇总对不上（天数 {len(nav)} vs {window['n_days']}；期末净值 {nav[-1]!r} vs {end!r}）")
-    return {"dates": [str(day) for day in frame["date"].to_list()], "nav": nav}
+    return {"dates": dates, "nav": nav}
 
 
 # --------------------------------------------------------------------------------------

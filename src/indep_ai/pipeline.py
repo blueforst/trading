@@ -1624,14 +1624,28 @@ def _demean_by_hour(hour_idx: np.ndarray, values: np.ndarray, *, min_members: in
     return out
 
 
+def calibration_cutoff(params: AiParams) -> tuple[bool, int]:
+    """决策线 D1 校准的因果截止口径（阶段二十二-FIX 返工 06）：``model.params.boundary_version: strict_v2`` 打开时严格
+    ``t + H < T_test(k)``，H 是 :func:`src.indep_ai.train_schedule.label_reach`（主标签的实际跨度）；否则是历史口径
+    ``t + hold_hours <= T_test(k)``（逐位不变）。返回 ``(是否严格, H)``。"""
+    schedule = getattr(params, "train_schedule", None)  # 旧测试的轻量参数对象没有这个属性 → 关闭
+    strict = schedule is not None and schedule.boundary_version == ts.BOUNDARY_STRICT_V2
+    return strict, ts.label_reach(schedule, params.window.hold_hours)
+
+
 def calibrate_fold_betas(
     table: SampleTable, folds: Sequence[Any], member: dict[str, Any], calibration: bt.Calibration, *, hold_hours: int = 24,
-    hours: Sequence[int] = bt.PHASE_HOURS,
+    hours: Sequence[int] = bt.PHASE_HOURS, horizon_hours: int = 24, strict: bool = False,
 ) -> tuple[dict[tuple[int, int], float], dict[str, Any]]:
     """阶段十四-G2 · 决策线 D1 的折前因果校准斜率（docs/PHASE14_G2_SPEC.md 3.1）。
 
     对第 k 折，只用**更早测试折**（``fold_ids < k``）的样本外预测与真实 24H 含资金费标签，且只取与当前决策同一 UTC 小时
-    （主回测 00:00；6 相位回放各自的小时）的有效截面；严格因果截止 ``t + hold_hours <= T_test(k)``（绝不读取落在第 k 折内的价格或资金费）。
+    （主回测 00:00；6 相位回放各自的小时）的有效截面；因果截止 ``t + hold_hours <= T_test(k)``（绝不读取落在第 k 折内的价格或资金费）。
+
+    ``strict``（阶段二十二-FIX 返工 06，``strict_v2`` 打开时由 :func:`calibration_cutoff` 给出）：截止改为严格 ``t + horizon_hours < T_test(k)``。
+    历史口径的 ``<=`` 恰好放进了 ``t + H == T_test(k)`` 的那个决策时点——它的标签用到第 k 折首小时那根 K 线的开盘价，是否有效又取决于那整
+    小时的成交额；主标签换成 H 小时时同理要按实际跨度截止。严格截止下每个 (折, 小时) 另记 ``fitted`` 与 ``fallback``（冷启动不足即
+    ``"cold_start"``、``beta = 1.0``），``info["cutoff"]`` 记 ``d1_calibration`` 登记与被截止挡在外面的样本数。关闭时登记字典逐键不变。
 
     逐决策时点等权：``s`` 是该时点内横截面去均值的预测，``y_res`` 是同截面去均值的真实 24H 含资金费收益::
 
@@ -1660,18 +1674,27 @@ def calibrate_fold_betas(
     ts_fold = np.full(n_ts, -1, dtype=np.int64)
     ts_fold[inverse] = fold_ids
     hour_of_day = ((table.start.hour + unique_hours) % 24).astype(np.int64)
+    reach = int(horizon_hours)
     betas: dict[tuple[int, int], float] = {}
     by_hour: dict[str, Any] = {}
+    excluded_rows = 0
     for h in hours:
         per_fold: list[dict[str, Any]] = []
         cov: list[int] = []
         for k, fold in enumerate(folds):
             cutoff = int((fold.test_start - table.start).total_seconds() // 3600)
-            sel = good & (hour_of_day == int(h)) & (ts_fold < k) & (unique_hours + int(hold_hours) <= cutoff)
+            earlier = good & (hour_of_day == int(h)) & (ts_fold < k)
+            if strict:  # 已知信息截止：t + H < T_test(k)，标签与它的有效性所依赖的最后一根 K 线严格早于第 k 折的首根 K 线
+                sel = earlier & (unique_hours + reach < cutoff)
+                outside = earlier & (unique_hours + reach >= cutoff)
+            else:
+                sel = earlier & (unique_hours + int(hold_hours) <= cutoff)
+                outside = np.zeros_like(sel)
             # 同一自然日只会有一个 h 点的决策时点；days 直接取自然日数为防万一按唯一 (day) 数
             days = int(np.unique(unique_hours[sel] // 24).size) if sel.any() else 0
             samples = int(n_valid[sel].sum())
-            if days >= calibration.min_days and samples >= calibration.min_samples:
+            fitted = days >= calibration.min_days and samples >= calibration.min_samples
+            if fitted:
                 numer = float(num_ts[sel].mean())
                 denom = float(den_ts[sel].mean())
                 beta = float(np.clip(numer / (denom + bt.CALIBRATION_EPS), calibration.beta_min, calibration.beta_max))
@@ -1679,7 +1702,11 @@ def calibrate_fold_betas(
             else:
                 beta = 1.0
             betas[(int(k), int(h))] = beta
-            per_fold.append({"fold": int(k), "beta": beta, "n_days": days, "n_samples": samples})
+            entry: dict[str, Any] = {"fold": int(k), "beta": beta, "n_days": days, "n_samples": samples}
+            if strict:  # 冷启动不足时显式回退；被截止挡在外面的截面（历史口径会收的）另记数量
+                entry.update(fitted=fitted, fallback="" if fitted else "cold_start", n_cutoff_rows=int(n_valid[outside].sum()))
+                excluded_rows += entry["n_cutoff_rows"]
+            per_fold.append(entry)
         by_hour[str(int(h))] = {"folds": per_fold, "coverage_folds": cov}
     info = {
         "enabled": True, "params": dataclasses.asdict(calibration), "hours": [int(h) for h in hours],
@@ -1687,7 +1714,23 @@ def calibrate_fold_betas(
         "coverage": {key: len(block["coverage_folds"]) for key, block in by_hour.items()},
         "n_folds": len(folds),
     }
+    if strict:
+        info["cutoff"] = {
+            "code": "d1_calibration", "boundary_version": ts.BOUNDARY_STRICT_V2, "rule": f"t + {reach}h < T_test(k)", "horizon_hours": reach,
+            "n_cutoff_rows": int(excluded_rows),
+        }
     return betas, info
+
+
+def calibration_for(params: AiParams, table: SampleTable, folds: Sequence[Any], member: dict[str, Any]) -> tuple[dict[tuple[int, int], float] | None, dict[str, Any] | None]:
+    """D1 没开返回 ``(None, None)``；开了按 :func:`calibration_cutoff` 的口径校准（``strict_v2`` → 严格截止 + 主标签的实际跨度）。"""
+    if params.rules.calibration is None:
+        return None, None
+    strict, reach = calibration_cutoff(params)
+    return calibrate_fold_betas(
+        table, folds, member, params.rules.calibration, hold_hours=params.window.hold_hours, hours=bt.PHASE_HOURS,
+        horizon_hours=reach if strict else int(params.window.hold_hours), strict=strict,
+    )
 
 
 def evaluate_predictions(
@@ -1703,10 +1746,8 @@ def evaluate_predictions(
     table, base_tag = world.table, params.cost.base_tag
     preds = bt.Predictions(table.hour_idx[member["rows"]], table.symbol_idx[member["rows"]], member["pred"], table.sigma_day[member["rows"]])
     betas, calibration_info = (None, None)
-    if params.rules.calibration is not None:  # 阶段十四-G2 的 D1：折前因果线性校准的斜率（按折 × UTC 小时）
-        betas, calibration_info = calibrate_fold_betas(
-            table, world.folds, member, params.rules.calibration, hold_hours=params.window.hold_hours, hours=bt.PHASE_HOURS
-        )
+    if params.rules.calibration is not None:  # 阶段十四-G2 的 D1：折前因果线性校准的斜率（按折 × UTC 小时；返工 06：strict_v2 下严格截止）
+        betas, calibration_info = calibration_for(params, table, world.folds, member)
     replayed = bt.replay(
         world.dense, world.universe.pools, preds, params.rules, params.cost.levels, base_tag=base_tag, start=world.oos_start,
         end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
@@ -3254,7 +3295,7 @@ __all__ = [
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
     "is_phase13", "is_phase13a2",
-    "REUSE_MANIFEST_KEYS", "STAGE_P14", "calibrate_fold_betas",
+    "REUSE_MANIFEST_KEYS", "STAGE_P14", "calibrate_fold_betas", "calibration_cutoff", "calibration_for",
     "load_params", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
     "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions", "seed_slices",
     "parallel_seeds",

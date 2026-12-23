@@ -215,3 +215,33 @@ def test_test_first_hour_never_reaches_validation_loss_or_early_stopping(name: s
     assert _same_samples(base, test_a[pick_a], other, test_b[pick_b]) and pick_a.size
     assert np.array_equal(base.table.tab[test_a[pick_a]], other.table.tab[test_b[pick_b]], equal_nan=True)
     assert np.array_equal(pred_a[pick_a], pred_b[pick_b]) and (model_a is None or model_b is None or True)
+
+
+# ======================================================================================
+# 五、返工 06：H = 72 的主标签 + 隔离带恰好等于跨度——只扰动测试首小时，验证损失与早停选轮完全不变
+# ======================================================================================
+@pytest.mark.slow
+@pytest.mark.parametrize("strict", (True, False))
+def test_with_a_72h_label_and_the_purge_equal_to_it_the_test_first_hour_stays_out_of_validation(strict: bool) -> None:
+    """反例：strict_v2 曾按 ``max(hold_hours, 24)`` 算跨度，H = 72 时验证段末端 72h 标签落到测试段里的样本照留——验证损失随测试首小时变。"""
+    cfg = _cfg(NET, strict=strict)
+    cfg["folds"]["purge_hours"], cfg["model"]["params"]["label_horizon_hours"] = 72, 72
+    params = ai.smoke_params(ai.load_params(cfg))
+    base = ai.with_label_horizon(ai.build_world(params, smoke=True, panel=_panel(None, "clean")), params)
+    fold = len(base.folds) - 1
+    test_start = base.folds[fold].test_start
+    leak = _hour_of(base, test_start) - 72  # 旧口径验证段的最后一个决策时点：它的 72h 标签正落在测试首小时那根 K 线上
+    val = ds_split(base, fold)[1]
+    leaking = val[(base.table.hour_idx[val] == leak) & np.isfinite(base.table.y_fit[val])]
+    assert leaking.size
+    victim = base.table.symbols[int(base.table.symbol_idx[leaking[0]])]
+    other = ai.with_label_horizon(ai.build_world(params, smoke=True, panel=_panel(test_start, "open", None).with_columns(  # 全部合约开盘价 × 1.5，再把一个合约的成交额置 0
+        pl.when((pl.col("timestamp") == test_start) & (pl.col("symbol") == victim)).then(0.0).otherwise(pl.col("quote_volume")).alias("quote_volume")
+    )), params)
+    _, _, row_a, _ = ai.fit_fold(base, params, fold, 42, importance=True)
+    _, _, row_b, _ = ai.fit_fold(other, params, fold, 42, importance=True)
+    same = (row_a["n_fit"], row_a["n_val"], row_a["best_epoch"], row_a["val_loss"]) == (row_b["n_fit"], row_b["n_val"], row_b["best_epoch"], row_b["val_loss"])
+    if strict:
+        assert same and row_a["train_schedule"][ts.BOUNDARY_KEY] == "strict_v2", (row_a, row_b)
+    else:  # 旧口径：验证样本数或验证损失至少一样变了（反例）
+        assert not same or row_a["n_val"] != row_b["n_val"], (row_a, row_b)
