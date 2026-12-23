@@ -257,12 +257,14 @@ def cell_markers(root: Path, matrix: Mapping[str, Any]) -> dict[str, str]:
     return markers
 
 
-def load_cells(root: Path) -> dict[str, dict[str, Any]]:
+def load_cells(root: Path, *, markers: Mapping[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """78 个格的入库汇总（格 → ``summary.json``）；缺任何一格即报错。读任何一格之前先核落盘状态（返工 07，:func:`cell_markers`）：
     完成标记在且三件套与标记逐件相同（``sealed``），或与随代码入库的历史产物清单逐件相同（``legacy``）——未完成 / 落盘后被改过 /
-    来源不明的格一个字节都不读。"""
+    来源不明的格一个字节都不读。``markers`` 是调用方**刚刚**核过一遍的落盘标记（:func:`build_p22_report` 同一次装配里不再把 78 × 3 个文件
+    重新哈希一遍）；没给就自己核。"""
     matrix = ce.load_matrix(root)
-    cell_markers(root, matrix)
+    if markers is None:
+        cell_markers(root, matrix)
     cells: dict[str, dict[str, Any]] = {}
     for cell in ce.all_cells(matrix):
         summary = ec._read_summary(root / RUNS_DIR / cell.id / "summary.json")
@@ -546,7 +548,10 @@ def check_run_series(run_id: str, summary: Mapping[str, Any], groups_expected: S
     return identity, seal, verified
 
 
-def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Mapping[str, Any], landed: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def check_inputs(
+    root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Mapping[str, Any], landed: Mapping[str, Mapping[str, Any]], *,
+    markers: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """登记核对（任何一项不符直接报错）：格清单与模块常数逐项相同、78 格齐全、窗口 / 折数 / 封存 / 折日历、阶段标注、路径开关（B 的六时点、D 的
     比例、C 的一条账本与重建链）、同一对象各路径的预测指纹一致、恒等式、资金档与风险预算、收益率不变核对；入库运行的窗口 / 封存 / 折日历 /
     复用来源 / 训练开关；最小名义 / 资金档相同的受限格是同一情景，逐组日收益逐位相同。每份输入的逐组逐档日收益另做严格核验（起止 / 1,918 天 / 日历 /
@@ -563,7 +568,8 @@ def check_inputs(root: Path, cells: Mapping[str, Mapping[str, Any]], matrix: Map
     registered = {cell.id: cell for cell in ce.all_cells(matrix)}
     if set(cells) != set(registered):
         raise FileNotFoundError(f"格不是登记的 {len(registered)} 个：缺 {sorted(set(registered) - set(cells))}，多 {sorted(set(cells) - set(registered))}")
-    markers = cell_markers(root, matrix)  # 返工 07：来源可信（load_cells 读之前已核过一次，这里留记录）
+    if markers is None:  # 返工 07：来源可信（load_cells 读之前已核过一次，这里留记录）；调用方刚核过就不重复哈希
+        markers = cell_markers(root, matrix)
     groups_expected = expected_groups(matrix)
     shares: dict[str, tuple[Any, ...]] = {}
     seals: list[dict[str, Any]] = []
@@ -972,9 +978,10 @@ def build_p22_report(
     root = Path(c9.REPO_ROOT if root is None else root)
     created = (created_at or datetime.now(UTC)).isoformat()
     matrix = ce.load_matrix(root)
-    cells = load_cells(root)
+    markers = cell_markers(root, matrix)  # 落盘状态只核一次：读汇总之前，随后交给 check_inputs 留记录
+    cells = load_cells(root, markers=markers)
     landed = {code: _summary(root, run_id) for code, run_id in LANDED.items()}
-    checked = check_inputs(root, cells, matrix, landed)
+    checked = check_inputs(root, cells, matrix, landed, markers=markers)
     replay_data = c20.load_p0_replay(root) if replay is None else replay
     registered_summary = _summary(root, REGISTERED_RUN)
     seals = list(checked["seal_records"])

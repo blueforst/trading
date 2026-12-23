@@ -23,13 +23,17 @@ from src.data.synthetic import make_synthetic_panel
 # AGENTS.md 的安排：PyTorch 的训练与冒烟跑在 RTX 3060 6G 上，训练期间不要在这张卡上并发别的任务。pytest-xdist 的每个 worker 是独立
 # 进程，各有各的 CUDA 上下文，而 torch 的缓存分配器只向显卡申请、几乎不归还：2026-12-22 实测 6 个 worker 同时在显卡上训练把卡占满
 # （5,912 / 6,144 MiB）。2026-12-23 逐用例记录（``PYTEST_GPU_MEM_LOG``）查清了三层原因，并行运行时相应做三件事——
-# 1. 会初始化 CUDA 的测试文件（``GPU_TEST_FILES``）全部归入同一个 xdist 分组 ``gpu``：并行必须用 ``--dist loadgroup``，同一组的用例
-#    只由一个 worker 执行，整次运行只有一个 CUDA 上下文（其他 worker 分摊纯规则 / 对比 / 只读用例）。分组名是 worker 进程自己在收集
-#    结束时从用例的 ``xdist_group`` 标记算出来的，而 worker 里的 ``numprocesses`` 被 xdist 置成 None——给用例打标记的条件必须同时认
-#    主进程的 ``-n`` 与 worker 的 ``workerinput``，否则 worker 报上去的分组名全是空、``loadgroup`` 退化成逐条平均分配。
+# 1. 会用显卡的用例（``CUDA_TESTS``：文件名 → 测试函数名）归入同一个 xdist 分组 ``gpu``：并行必须用 ``--dist loadgroup``，同一组的
+#    用例只由一个 worker 执行，整次运行只有一个 CUDA 上下文（其他 worker 分摊纯规则 / 对比 / 只读用例）。分组名是 worker 进程自己在
+#    收集结束时从用例的 ``xdist_group`` 标记算出来的，而 worker 里的 ``numprocesses`` 被 xdist 置成 None——给用例打标记的条件必须
+#    同时认主进程的 ``-n`` 与 worker 的 ``workerinput``，否则 worker 报上去的分组名全是空、``loadgroup`` 退化成逐条平均分配。
+#    登记粒度是测试函数（``originalname``：同一函数的各个参数化用例同进同出）。2026-12-24 按逐用例体检（``PYTEST_CUDA_USE_LOG``，见
+#    :func:`_cuda_use_note`）登记：原先按文件登记的 21 个文件 703 个用例里，只有 73 个（约 570 秒）在这条用例的区间里（上一条用例结束
+#    到这一条结束，含夹具准备）真的让 CUDA 分配器成交过分配，其余 630 个（约 727 秒）是纯配置 / 数组 / 路径类，留在分组里只会串在
+#    关键路径上（docs/PHASE22FIX_REWORK2_RECORD.md）。起过子进程的用例一律留在分组里：子进程里的显卡使用，本进程的分配器计数器看不到。
 # 2. gpu 分组的用例在 worker 里整条持有一把跨进程的独占锁（夹具开头拿、收尾最后放）：同一台机器上另一次并行的运行、分组之外
-#    第一次初始化 CUDA 的进程，同一时刻也只有一个在显卡上训练。分组之外的用例初始化了 CUDA 时收尾报错并点名文件
-#    （``GPU_TEST_FILES`` 漏登记）。
+#    第一次初始化 CUDA 的进程，同一时刻也只有一个在显卡上训练。分组之外的用例用了显卡——本进程第一次初始化，或在已经初始化的上下文
+#    里成交过分配（收尾时逐用例比对分配器计数）——收尾报错并点名用例（``CUDA_TESTS`` 漏登记）。
 # 3. 用过大块显存的用例（峰值已分配 ≥ ``GPU_HEAVY_BYTES``）结束后先做垃圾回收、再把分配器留下的空闲保留段还给显卡：一条阶段十
 #    冒烟用例峰值已分配 750 MB、保留 2,168 MB，此前 worker 会带着这 2.3 GB 跑完整个会话。峰值一直在空闲水位（CUDA 上下文本身
 #    约 65 MB）的用例不回收——2026-12-23 实测 593 个用过显卡的用例里 583 个属于这一类，逐用例 ``gc.collect()`` 只是白付时间。
@@ -37,20 +41,121 @@ from src.data.synthetic import make_synthetic_panel
 # 诊断开关 ``PYTEST_GPU_MEM_LOG``（见 :func:`_gpu_memory_note`）每个用过显卡的用例要多花约 2 秒，只用于查显存；计时与登记
 # 测试记录时不要打开（2026-12-23 实测：打开时 Gate 1 档多出约 20 分钟）。
 # --------------------------------------------------------------------------------------
-GPU_TEST_FILES: frozenset[str] = frozenset({  # 文件名：这些文件里的用例会训练 torch 模型或把张量送上显卡
-    "test_phase4_meta_ai.py", "test_phase9_indep_ai.py", "test_phase10_ai_r15.py", "test_phase11_dual_audit.py",
-    "test_phase12a_quad_and_tcn.py", "test_phase13a_ai_upgrade.py", "test_phase13a2_precision_upgrade.py", "test_phase14_g2.py",
-    "test_phase15b_mlp_5m.py", "test_phase16_cost_aware.py", "test_phase16_cost_training.py", "test_phase17_eng_fix.py",
-    "test_phase18_exposure_audit.py", "test_phase18_order_review.py", "test_phase18_train_schedule.py", "test_phase19_p0.py",
-    "test_phase19_p1b.py", "test_phase20_c2_turnover.py", "test_phase21_grad_balance.py", "test_phase22_training.py",
-    "test_phase22_fix_boundary.py",
-})
+CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模型、把张量送上显卡或起子进程跑训练的测试函数名
+    "test_phase4_meta_ai.py": frozenset({
+        "test_cli_smoke_test_reports_the_replay",
+        "test_cli_smoke_test_runs_the_whole_file_interface_under_ten_seconds",
+        "test_importing_one_branch_never_loads_the_other",
+    }),
+    "test_phase9_indep_ai.py": frozenset({
+        "test_importing_indep_ai_loads_neither_another_branch_nor_a_heavy_dependency",
+        "test_the_other_five_models_smoke_run_end_to_end",
+    }),
+    "test_phase10_ai_r15.py": frozenset({
+        "test_indep_ai_is_still_the_nine_locked_modules_and_the_phase10_comparison_lives_in_compare_p9",
+    }),
+    "test_phase11_dual_audit.py": frozenset({
+        "test_ai_entry_scripts_touch_only_the_shared_base_and_indep_ai",
+        "test_the_phase10_locked_configs_smoke_bit_identically_and_carry_no_phase11_key",
+        "test_the_r_n3_smoke_records_fold_training_losses_and_labels_the_phase",
+        "test_the_rule_audit_entry_script_stays_inside_the_portfolio_layer_and_never_touches_the_ai_line",
+    }),
+    "test_phase13a_ai_upgrade.py": frozenset({
+        "test_the_p13_compare_script_touches_only_the_shared_base_and_indep_ai",
+        "test_the_panel_export_script_stays_inside_the_joint_layer_and_never_touches_the_ai_line",
+    }),
+    "test_phase13a2_precision_upgrade.py": frozenset({
+        "test_the_p13a2_compare_script_touches_only_the_shared_base_and_indep_ai",
+    }),
+    "test_phase14_g2.py": frozenset({
+        "test_compare_phase14_script_stays_in_indep_ai_and_prints_key_lines",
+        "test_mlp_smoke_configs_run_and_register_their_switches",
+    }),
+    "test_phase15b_mlp_5m.py": frozenset({
+        "test_aux_labels_are_computed_once_and_match_the_per_seed_recomputation",
+        "test_batch1_configs_smoke_with_curves_and_unestimatable_register",
+        "test_batch2_configs_smoke_end_to_end",
+        "test_compare_phase15b_script_stays_in_indep_ai_and_prints_key_lines",
+        "test_dual_tcn_cuda_path_uses_amp_and_pinned_batches_and_restores_the_process_flags",
+        "test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint",
+        "test_grid_export_smoke_and_cli_write_only_under_the_given_output",
+        "test_old_configs_keep_their_summary_and_snapshot_shape",
+        "test_views_differ_only_through_the_minute_branch",
+    }),
+    "test_phase16_cost_training.py": frozenset({
+        "test_c0_seq_skips_the_replay_while_c1_replays_exactly_once_per_chunk",
+        "test_c2_with_a_zero_fee_coefficient_is_bitwise_c2_gross_in_the_trainer",
+        "test_fit_fold_registers_the_cost_aware_diagnostics_and_the_fold_cache_round_trips_them",
+        "test_seal_assertion_refuses_a_chunk_reaching_into_validation",
+        "test_trainer_is_deterministic_and_replays_only_the_fit_segment",
+    }),
+    "test_phase17_eng_fix.py": frozenset({
+        "test_c0_seq_fast_path_skips_the_replay_inputs_and_matches_the_full_replay_with_zero_coefficients",
+    }),
+    "test_phase18_order_review.py": frozenset({
+        "test_compatibility_mode_keeps_the_task_brief_failures",
+        "test_pipeline_smoke_with_order_review_registers_the_block",
+        "test_replay_reports_day_phase_sensitivity_and_the_pipeline_carries_it",
+    }),
+    "test_phase18_train_schedule.py": frozenset({
+        "test_batch_equivalence_diagnostic_smoke",
+        "test_pipeline_smoke_registers_the_train_schedule",
+        "test_sample_order_and_chunk_shuffle_in_the_trainers",
+    }),
+    "test_phase19_p0.py": frozenset({
+        "test_grad_terms_are_registered_only_when_slope_fixed_is_on",
+    }),
+    "test_phase19_p1b.py": frozenset({
+        "test_cs_loss_fit_registers_diagnostics_and_alt_predictions",
+        "test_default_off_path_reproduces_the_phase16_golden_digests",
+        "test_fit_fold_registers_cs_loss_and_seed_predictions_writes_alt_predictions",
+        "test_smoke_pipeline_records_cs_loss_summary_and_alt_predictions",
+    }),
+    "test_phase20_c2_turnover.py": frozenset({
+        "test_cost_aware_trading_terms_still_refuse_the_calendar_and_the_weak_filter",
+        "test_cost_aware_training_runs_under_the_p0_execution_rules_and_registers_them",
+        "test_pipeline_smoke_with_the_weak_filter_registers_the_block_and_saves_events",
+        "test_stage2_training_config_smoke_trains_under_the_p0_execution_rules",
+    }),
+    "test_phase21_grad_balance.py": frozenset({
+        "test_a_failing_worker_reraises_in_the_main_process",
+        "test_a_worker_process_matches_the_main_process_fold_for_fold",
+        "test_workers_two_on_the_single_model_and_blend_paths",
+        "test_workers_two_reproduces_the_single_process_loop_bit_for_bit",
+    }),
+    "test_phase22_fix_boundary.py": frozenset({
+        "test_test_first_hour_never_reaches_validation_loss_or_early_stopping",
+        "test_with_a_72h_label_and_the_purge_equal_to_it_the_test_first_hour_stays_out_of_validation",
+    }),
+    "test_phase22_training.py": frozenset({
+        "test_degenerate_single_phase_training_is_bitwise_the_current_path",
+        "test_six_phase_training_replays_each_phase_per_chunk_and_keeps_a_parallel_checkpoint",
+        "test_smoke_pipeline_writes_alt_predictions_and_reuse_alt_reads_them",
+    }),
+}
+GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"
+# 重的模块级夹具 → 用到它的用例所在的 xdist 分组名（见 pytest_collection_modifyitems）
+HEAVY_MODULE_FIXTURES: dict[str, str] = {"landed_p22": "p22_landed_tree"}  # tests/test_phase22_compare.py：阶段二十二对比的合成基准树
 GPU_LOCK_NAME = "crypto_xs_quant_gpu.lock"  # 系统临时目录：所有 worker、worktree 与并行的另一次运行共用同一把锁
 GPU_RELEASE_BYTES = 32 * 2**20  # 用例结束后空闲的保留段超过这个数才回收
 GPU_HEAVY_BYTES = 256 * 2**20  # 用例的峰值已分配到这个数才算用过显卡的大块内存：只有这类用例结束后才做完整的垃圾回收
 _TURN: dict[str, Any] = {"handle": None}
-_CURRENT: dict[str, Any] = {"file": None, "stray": False}  # 正在跑的用例所在文件；它是否在 gpu 分组之外初始化了 CUDA
+_CURRENT: dict[str, Any] = {"file": None, "grouped": False}  # 正在跑（或刚跑完）的用例：所在文件、是否在 gpu 分组里
+_LAST: dict[str, Any] = {"alloc": 0, "init": False, "started": False}  # 上一条用例结束时本进程的分配器成交次数与 CUDA 初始化状态：下一条用例的区间从这里起算
+
+
+def _in_gpu_group(item: Any) -> bool:
+    """用例是否登记为用显卡：文件名 + 测试函数名（``originalname`` 不带参数化后缀，同一函数的各个参数化用例同进同出）。"""
+    registered = CUDA_TESTS.get(os.path.basename(str(item.path)), frozenset())
+    return getattr(item, "originalname", item.name) in registered
+
+
+def _cuda_state() -> dict[str, Any]:
+    """此刻本进程的分配器成交次数与 CUDA 初始化状态（没用过显卡 = 0 / False）。"""
+    torch = sys.modules.get("torch")
+    return {"alloc": _cuda_alloc_count(), "init": torch is not None and torch.cuda.is_initialized()}
+
 
 # 不要给 CUDA 缓存分配器设取整档位（PYTORCH_CUDA_ALLOC_CONF=roundup_power2_divisions=…）：它确实能减少碎片，但 2026-12-23 实测会改变
 # CUDA 上 TCN 冒烟的数值（阶段十 M_N2 的黄金摘要随档位变化），碰不得。减少 worker 常驻显存只靠用例结束后归还空闲的保留段
@@ -146,8 +251,7 @@ def _release_gpu() -> None:
 
 
 def _install_gpu_turn() -> None:
-    """给 ``torch.cuda._lazy_init`` 套上钩子：CUDA 在本进程的**第一次**初始化之前先排队拿锁（收集期、分组之外的用例 …），并记下
-    这次初始化是不是发生在 gpu 分组之外。
+    """给 ``torch.cuda._lazy_init`` 套上钩子：CUDA 在本进程的**第一次**初始化之前先排队拿锁（收集期、分组之外的用例 …）。
 
     钩子只在尚未初始化时拿锁。``torch.cuda`` 的统计 API（``memory_stats`` / ``memory_reserved`` …）每次都会再调一次 ``_lazy_init``，
     要是每次调用都拿锁，用例收尾里「先放锁、再统计」的顺序就会把锁悄悄拿回去、再也不放（2026-12-23 实测 GPU worker 因此几乎
@@ -159,11 +263,7 @@ def _install_gpu_turn() -> None:
     def lazy_init(*args: Any, **kwargs: Any) -> Any:
         if not torch.cuda.is_initialized() and _TURN["handle"] is None:
             _acquire_gpu()
-        before = torch.cuda.is_initialized()
-        result = original(*args, **kwargs)
-        if not before and _CURRENT["file"] is not None and _CURRENT["file"] not in GPU_TEST_FILES:
-            _CURRENT["stray"] = True  # 用例结束时的夹具收尾据此报错
-        return result
+        return original(*args, **kwargs)
 
     torch.cuda._lazy_init = lazy_init
 
@@ -214,11 +314,17 @@ def _parallel_run(config: pytest.Config) -> bool:
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     # 分组名由 worker 在收集结束时从各用例的标记算出（xdist remote.py 的 pytest_collection_finish），所以标记必须在每个进程里都打上。
     if _parallel_run(config):
-        grouped = [item for item in items if os.path.basename(str(item.path)) in GPU_TEST_FILES]
+        grouped = [item for item in items if _in_gpu_group(item)]
         for item in grouped:
             item.add_marker(pytest.mark.xdist_group(GPU_GROUP))
         if not hasattr(config, "workerinput"):
             print(f"\n[gpu] {len(grouped)} 个用例归入分组 {GPU_GROUP!r}（一个 worker、一个 CUDA 上下文）", file=sys.stderr, flush=True)
+        # 重的模块级夹具：用到它的用例归入同一个分组，夹具只建一遍（模块级夹具是每个 worker 各建一份的；2026-12-24 实测阶段二十二对比的
+        # 合成基准树在一次 Gate 1 档的运行里被 3 个 worker 各建了一遍，每遍 14 ~ 27 秒）。这些用例合起来不到两分钟，串在一个 worker 上不碰关键路径。
+        for item in items:
+            for fixture, group in HEAVY_MODULE_FIXTURES.items():
+                if fixture in getattr(item, "fixturenames", ()):
+                    item.add_marker(pytest.mark.xdist_group(group))
 
 
 def _release_cached_gpu_memory() -> None:
@@ -266,26 +372,84 @@ def _gpu_memory_note(nodeid: str) -> None:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def _cuda_alloc_count() -> int:
+    """本进程 torch 的 CUDA 分配器到此刻为止成交的分配次数（没用过显卡 = 0）。只读一个计数器，不同步设备、不回收，微秒级。"""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return 0
+    return int(torch.cuda.memory_stats().get("allocation.all.allocated", 0))
+
+
+_USE: dict[str, Any] = {"spawned": 0, "counters": False}
+# 诊断打开时给子进程计数（用例里起的子进程 / 进程池里的显卡使用，本进程的分配器计数器看不到）
+_SPAWN_SITES: tuple[tuple[str, str], ...] = (("subprocess", "Popen"), ("multiprocessing.process", "BaseProcess"))
+
+
+def _install_spawn_counters() -> None:
+    if _USE["counters"]:
+        return
+    _USE["counters"] = True
+    for module_name, class_name in _SPAWN_SITES:
+        owner = getattr(importlib.import_module(module_name), class_name)
+        original = owner.__init__ if class_name == "Popen" else owner.start
+
+        def counted(self: Any, *args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            _USE["spawned"] += 1
+            return _original(self, *args, **kwargs)
+
+        setattr(owner, "__init__" if class_name == "Popen" else "start", counted)
+
+
+def _cuda_use_note(path: str, nodeid: str, before: dict[str, Any], after: dict[str, Any]) -> None:
+    """诊断（环境变量 ``PYTEST_CUDA_USE_LOG`` 指向一个 jsonl 时才记）：每个用例结束时记一行——它是否在 gpu 分组里、从上一条用例结束到
+    这一条结束之间（**含这条用例的夹具准备**）CUDA 分配器成交了几次分配、起过几个子进程、是不是这段里本进程第一次初始化了 CUDA。用来体检 gpu
+    分组里哪些用例其实不碰显卡（纯配置 / 数组 / 路径类），可以迁出分组分给别的 worker。与 ``PYTEST_GPU_MEM_LOG`` 不同，这里每条用例只多两次
+    计数器读取（2026-12-24 实测可忽略），计时也可以开。"""
+    record = {
+        "nodeid": nodeid, "file": _CURRENT["file"], "gpu_group": _CURRENT["grouped"],
+        "initialized_here": not before["init"] and after["init"],
+        "alloc_calls": after["alloc"] - before["alloc"], "spawned": _USE["spawned"] - before["spawned"],
+    }
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 @pytest.fixture(autouse=True)
 def _gpu_turn(request: pytest.FixtureRequest):
     """并行运行的 worker 里：gpu 分组的用例整条持锁（训练期间别的进程不进显卡），其余用例不拿锁；收尾先回收空闲保留段、记显存，
-    **最后**才放锁。"""
-    _CURRENT.update(file=os.path.basename(str(request.path)), stray=False)
-    if hasattr(request.config, "workerinput") and _CURRENT["file"] in GPU_TEST_FILES:
+    **最后**才放锁。收尾再核对一次：分组之外的用例在这条用例的区间里（上一条用例结束到这一条结束，含模块级夹具的准备）用过显卡即报错。"""
+    grouped = _in_gpu_group(request.node)
+    _CURRENT.update(file=os.path.basename(str(request.path)), grouped=grouped)
+    if not _LAST["started"]:  # 本进程第一条用例：区间从现在起算，收集期不算在用例头上
+        _LAST.update(_cuda_state(), started=True)
+    if hasattr(request.config, "workerinput") and grouped:
         _acquire_gpu()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_initialized():
         torch.cuda.reset_peak_memory_stats()
+    use_log = os.environ.get("PYTEST_CUDA_USE_LOG")
+    if use_log:
+        _install_spawn_counters()
+    before = {**_LAST, "spawned": _USE["spawned"]}  # 区间起点取上一条用例结束时的状态：这条用例的模块级夹具准备发生在这之间
     yield
     try:
         if torch is not None and torch.cuda.is_initialized():
             _release_cached_gpu_memory()  # 分配器只留不还：用例之间把空闲的保留段还给显卡
             _gpu_memory_note(request.node.nodeid)
+        if use_log:
+            _cuda_use_note(use_log, request.node.nodeid, before, _cuda_state())
     finally:
         _release_gpu()  # 最后放锁：下一个要用显卡的用例（任何进程）重新排队
-    if _CURRENT["stray"]:
-        _CURRENT["stray"] = False
-        pytest.fail(f"用例在 gpu 分组之外初始化了 CUDA：把 {_CURRENT['file']!r} 加进 tests/conftest.py 的 GPU_TEST_FILES", pytrace=False)
+    after = _cuda_state()
+    used_gpu = after["alloc"] > before["alloc"] or after["init"] and not before["init"]
+    _LAST.update(alloc=after["alloc"], init=after["init"])
+    _CURRENT["grouped"] = False  # 到下一条用例的夹具准备之前不在任何用例里
+    if not grouped and used_gpu:
+        pytest.fail(
+            f"用例在 gpu 分组之外用了显卡：把 {request.node.path.name}::{getattr(request.node, 'originalname', request.node.name)} "
+            "登记进 tests/conftest.py 的 CUDA_TESTS",
+            pytrace=False,
+        )
 
 
 # --------------------------------------------------------------------------------------

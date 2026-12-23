@@ -800,151 +800,118 @@ def _tamper_fills(root: Path) -> None:
     _replace_file(path, frame.write_csv)
 
 
-# 每一种篡改 → (改法, 应当抛出的异常, 报错原文里必须出现的片段)
-REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
-    "missing_cell": (lambda root: shutil.rmtree(root / cp.RUNS_DIR / "p22_d_t2_k3000_u10"), FileNotFoundError, "缺"),
-    "extra_cell": (lambda root: shutil.copytree(root / cp.RUNS_DIR / "p22_d_t2_k3000_u10", root / cp.RUNS_DIR / "p22_extra"), FileNotFoundError, "多"),
-    "window": (lambda root: _edit_cell(root, "p22_b_g3f3", lambda s: s["window"].update(end="2026-06-30T23:00:00+00:00")), ValueError, "窗口"),
-    "capital": (lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s.update(capital=2000.0)), ValueError, "资金档"),
-    "path_switch": (lambda root: _edit_cell(root, "p22_b_g3f3", lambda s: s["path_switch"].update(phase_budget=[0, 12])), ValueError, "路径开关"),
-    "d_switch": (lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["path_switch"].update(resize_fraction=None)), ValueError, "路径开关"),
-    "a_switch": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["path_switch"].update(resize_fraction=0.5)), ValueError, "不该带路径开关"),
-    "nine_fingerprint": (lambda root: _edit_cell(root, "p22_c_t2", lambda s: s["nine_seed"].update(fingerprint="0" * 32)), ValueError, "输入指纹"),
-    "nine_markers": (lambda root: _edit_cell(root, "p22_c_g3f3", lambda s: s["nine_seed"].update(n_markers=188)), ValueError, "输入指纹"),
-    "identity_differs": (lambda root: _edit_cell(root, cp.IDENTITY_CELL, lambda s: s["identity_check"]["g2"].update(sharpe_diff=1e-3)), ValueError, "收益率变了"),
-    "risk_budget": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["rules"].update(net_exposure_cap=0.3)), ValueError, "风险预算"),
-    "weak_filter": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["rules"].update(weak_entry_filter_quantile=0.1)), ValueError, "弱信号滤网"),
-    "p0_switch": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["switches"].update(order_review_conservative=False)), ValueError, "统一 P0"),
-    "tier": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["rules"].update(entry_thresh=0.002)), ValueError, "执行档"),
-    "sha": (lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["prediction_sha256"].update(g1="ff" * 16)), ValueError, "指纹或来源不一致"),
-    "identity_error": (lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
-    "twin_returns": (
-        # 交换两天的日收益：复利总收益、净夏普、年化波动都不变（否则先被逐组逐档的复利 / 指标重算核验拒绝），只有「同一情景逐位相同」
-        # 这一道会拒绝它（最大回撤随次序变，所以指标按交换后的序列重算、重新打标记）
-        lambda root: _edit_cell(
-            root, "p22_d_t2_k2000_u10",
-            lambda s: (
-                s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(slice(5, 7), list(reversed(s["groups"]["g3"]["levels"][TAG]["daily_returns"][5:7]))),
-                _resync(s["groups"]["g3"]["levels"][TAG], s["groups"]["g3"]["levels"][TAG]["daily_returns"]),
-            ),
-        ),
-        ValueError, "同一情景",
-    ),
-    "snapshot_capital": (lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义"),
-    "snapshot_calendar": (lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["resolved"]["folds"].update(test_months=2)), ValueError, "折日历"),
-    "snapshot_sealed": (
-        lambda root: _edit_cell_snapshot(root, "p22_b_g3f3", lambda d: d["resolved"]["data"].update(sealed_from="2026-07-01 00:00:00")), ValueError, "封存起点",
-    ),
-    "matrix": (lambda root: _edit_yaml(root / ce.MATRIX_PATH, lambda d: d.update(phases=[0, 12])), ValueError, "格清单"),
-    "reused_alt": (lambda root: _edit_run(root, "p22_r2_six", lambda s: s.update(reused_alt=False)), ValueError, "--reuse-alt"),
-    "reused_dir": (lambda root: _edit_run(root, "p22_r2_six", lambda s: s.update(reused_predictions_from={"dir": "outputs/other"})), ValueError, "并行选轮预测"),
-    "r1_reuse": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s.update(reused_predictions_from={"dir": "outputs/x"})), ValueError, "预测复用"),
-    "r1_selection": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s.pop("trade_selection")), ValueError, "选轮登记"),
-    "r1_declared": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s["model"].update(trade_phases={"hours": [0]})), ValueError, "六时点交易项训练"),
-    "r1_window": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s["window"].update(oos_end="2026-06-30T23:00:00+00:00")), ValueError, "窗口"),
-    "r1_sealed": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s["window"].update(panel_end="2026-07-31T23:00:00+00:00")), ValueError, "封存起点"),
-    "r1_identity": (lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
-    "r1_snapshot": (
-        lambda root: _edit_yaml(root / cp.c9.AI_DIR / "p22_r2_six" / "config_snapshot.yaml", lambda d: d["config"]["model"]["params"].update(select_by_trade=False)),
-        ValueError, "并行选轮",
-    ),
-    "r1_calendar": (
-        lambda root: _edit_yaml(root / cp.c9.AI_DIR / "p22_r1_six" / "config_snapshot.yaml", lambda d: d["config"]["folds"].update(test_months=1)), ValueError, "折日历",
-    ),
-    "landed_calendar": (
-        lambda root: _edit_yaml(root / cp.c9.AI_DIR / cp.LANDED["G3F3-db06"] / "config_snapshot.yaml", lambda d: d["config"]["folds"].pop("test_months")),
-        ValueError, "折日历",
-    ),
-    "p0a": (lambda root: (root / cp.OUT_DIR / f"{cp.P0A_REPORT}.json").unlink(), FileNotFoundError, "P0-A"),
-    # 阶段二十二-FIX P0-2（docs/PHASE22FIX_TASK_SPEC.md）：逐组逐档日收益序列的严格核验——末日记成 2026-06-01、重复日期、缺口、乱序、
-    # NaN / Inf、复利与入库总收益不一致、天数不足；入库运行的序列同样核验
-    "daily_sealed_end": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点",
-    ),
-    "daily_duplicate": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"]["0.1500%"]["daily_dates"].__setitem__(10, cp.DEV_CALENDAR[9])),
-        ValueError, "重复日期",
-    ),
+# 每一种篡改 → (在哪一道被拒绝, 改法, 应当抛出的异常, 报错原文里必须出现的片段)。
+#
+# 返工复验 · 测试精简实验 1：把「单格 / 单场的错误」与「整份报告的接线」拆开。此前每一种篡改都建一份硬链接覆盖层、再把整份报告重建一遍
+# （56 种 × 约 5 秒 = 293 个 worker 秒，占 Gate 1 档全部用例耗时的近一成），可其中一大半检验的只是「check_inputs 逐格调用的 _check_cell /
+# 逐场调用的 check_run_series 认不认得这种错」。现在按「错误在哪一道被拒绝」分类：
+#   * "cell"      这一格的汇总被改：把改过的汇总直接交给 _check_cell（内存里改，不建覆盖层、不重建报告）；
+#   * "snapshot"  这一格的配置快照被改：同上，快照文档在内存里改（拦截 _yaml）；
+#   * "run"       入库运行的汇总被改：交给 check_inputs 逐场调用的 check_run_series；
+#   * "inputs"    要把全部输入放在一起才看得出的错误（恒等式总额、跨场声明、窗口、运行快照）：交给 check_inputs（内存里改）；
+#   * "wiring"    只能走整条链路的（缺格 / 多格、矩阵文件、本地明细、P0-A、正式参照）：硬链接覆盖层 + 整份报告重建，照旧。
+# 测试 ID 一个没变（同一个参数化函数、同一组名字）；「整份报告确实把每个从盘上读出来的汇总交给 _check_cell / check_run_series」另由
+# test_the_report_builder_hands_every_loaded_input_to_its_content_check 守住。
+# 改法：cell / snapshot / run 是 (格或运行, 对深拷贝的改动)；inputs 是 ("landed" | "snapshot" | "cell", 运行或格, 对深拷贝的改动)；wiring 是对覆盖层的改动。
+REFUSALS: dict[str, tuple[str, Any, type[Exception], str]] = {
+    "window": ("cell", ("p22_b_g3f3", lambda s: s["window"].update(end="2026-06-30T23:00:00+00:00")), ValueError, "窗口"),
+    "capital": ("cell", ("p22_a_g3f3_k1000_u5", lambda s: s.update(capital=2000.0)), ValueError, "资金档"),
+    "path_switch": ("cell", ("p22_b_g3f3", lambda s: s["path_switch"].update(phase_budget=[0, 12])), ValueError, "路径开关"),
+    "d_switch": ("cell", ("p22_d_g3f3", lambda s: s["path_switch"].update(resize_fraction=None)), ValueError, "路径开关"),
+    "a_switch": ("cell", ("p22_x_t2_x6", lambda s: s["path_switch"].update(resize_fraction=0.5)), ValueError, "不该带路径开关"),
+    "nine_fingerprint": ("cell", ("p22_c_t2", lambda s: s["nine_seed"].update(fingerprint="0" * 32)), ValueError, "输入指纹"),
+    "nine_markers": ("cell", ("p22_c_g3f3", lambda s: s["nine_seed"].update(n_markers=188)), ValueError, "输入指纹"),
+    "identity_differs": ("cell", (cp.IDENTITY_CELL, lambda s: s["identity_check"]["g2"].update(sharpe_diff=1e-3)), ValueError, "收益率变了"),
+    "risk_budget": ("cell", ("p22_x_t2_x6", lambda s: s["rules"].update(net_exposure_cap=0.3)), ValueError, "风险预算"),
+    "weak_filter": ("cell", ("p22_x_t2_x6", lambda s: s["rules"].update(weak_entry_filter_quantile=0.1)), ValueError, "弱信号滤网"),
+    "p0_switch": ("cell", ("p22_x_t2_x6", lambda s: s["switches"].update(order_review_conservative=False)), ValueError, "统一 P0"),
+    "tier": ("cell", ("p22_x_t2_x6", lambda s: s["rules"].update(entry_thresh=0.002)), ValueError, "执行档"),
+    "snapshot_capital": ("snapshot", ("p22_b_g3f3", lambda d: d["cell"].update(capital=2000.0)), ValueError, "快照格定义"),
+    "snapshot_calendar": ("snapshot", ("p22_b_g3f3", lambda d: d["resolved"]["folds"].update(test_months=2)), ValueError, "折日历"),
+    "snapshot_sealed": ("snapshot", ("p22_b_g3f3", lambda d: d["resolved"]["data"].update(sealed_from="2026-07-01 00:00:00")), ValueError, "封存起点"),
+    # 阶段二十二-FIX P0-2：逐组逐档日收益序列的严格核验——末日记成 2026-06-01、重复日期、缺口、乱序、NaN / Inf、复利与入库总收益不一致、天数不足
+    "daily_sealed_end": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点"),
+    "daily_duplicate": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"]["0.1500%"]["daily_dates"].__setitem__(10, cp.DEV_CALENDAR[9])), ValueError, "重复日期"),
     "daily_gap": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: (s["groups"]["g3"]["levels"][TAG]["daily_dates"].pop(100), s["groups"]["g3"]["levels"][TAG]["daily_returns"].pop(100))),
+        "cell", ("p22_d_g3f3", lambda s: (s["groups"]["g3"]["levels"][TAG]["daily_dates"].pop(100), s["groups"]["g3"]["levels"][TAG]["daily_returns"].pop(100))),
         ValueError, "天数",
     ),
     "daily_disorder": (
-        lambda root: _edit_cell(
-            root, "p22_d_g3f3",
-            # 交换相邻两天的日期：起止与天数都不变，只有日历的逐日核对能认出乱序
-            lambda s: s["groups"]["g1"]["levels"][TAG]["daily_dates"].__setitem__(
-                slice(200, 202), list(reversed(s["groups"]["g1"]["levels"][TAG]["daily_dates"][200:202])),
-            ),
-        ),
+        # 交换相邻两天的日期：起止与天数都不变，只有日历的逐日核对能认出乱序
+        "cell", ("p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_dates"].__setitem__(
+            slice(200, 202), list(reversed(s["groups"]["g1"]["levels"][TAG]["daily_dates"][200:202])),
+        )),
         ValueError, "乱序",
     ),
-    "daily_nan": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_returns"].__setitem__(7, float("nan"))), ValueError, "NaN / Inf",
-    ),
-    "daily_inf": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"]["maker"]["daily_returns"].__setitem__(7, float("inf"))), ValueError, "NaN / Inf",
-    ),
-    "daily_compound": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].__setitem__(3, 0.01)), ValueError, "复利总收益",
-    ),
+    "daily_nan": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["daily_returns"].__setitem__(7, float("nan"))), ValueError, "NaN / Inf"),
+    "daily_inf": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g2"]["levels"]["maker"]["daily_returns"].__setitem__(7, float("inf"))), ValueError, "NaN / Inf"),
+    "daily_compound": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].__setitem__(3, 0.01)), ValueError, "复利总收益"),
     "daily_short": (
-        lambda root: _edit_cell(
-            root, "p22_d_g3f3", lambda s: (s["groups"]["g1"]["levels"][TAG]["daily_dates"].pop(), s["groups"]["g1"]["levels"][TAG]["daily_returns"].pop()),
-        ),
+        "cell", ("p22_d_g3f3", lambda s: (s["groups"]["g1"]["levels"][TAG]["daily_dates"].pop(), s["groups"]["g1"]["levels"][TAG]["daily_returns"].pop())),
         ValueError, "天数",
     ),
-    "r1_daily_sealed_end": (
-        lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g3"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点",
-    ),
-    "details": (lambda root: _tamper_fills(root), ValueError, "成交名义之和"),
     # 阶段二十二-FIX P1-4：账务恒等式误差必须登记在册、是有限的非负实数——缺证不再当成 0 放行（入库运行同样核验）
-    "identity_missing": (
-        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差",
-    ),
+    "identity_missing": ("cell", ("p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差"),
     "identity_null": (
-        lambda root: _edit_cell(root, "p22_a_g3f3_k1000_u5", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=None)), ValueError, "没有登记账务恒等式误差",
+        "cell", ("p22_a_g3f3_k1000_u5", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=None)), ValueError, "没有登记账务恒等式误差",
     ),
-    "identity_negative": (
-        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=-1e-12)), ValueError, "为负",
-    ),
-    "identity_nan": (
-        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("nan"))), ValueError, "不是有限数",
-    ),
-    "identity_inf": (
-        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("-inf"))), ValueError, "不是有限数",
-    ),
-    "identity_string": (
-        lambda root: _edit_cell(root, "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error="1e-12")), ValueError, "不是数",
-    ),
-    "r1_identity_missing": (
-        lambda root: _edit_run(root, "p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差",
-    ),
-    # 返工 07（数据与模型边界）：集成组与成本档的期望来自登记矩阵（格与入库运行同样核验）、日收益与日期一对一、基准档指标由日收益重算
-    "drop_group_cell": (lambda root: _edit_cell(root, "p22_b_t2", lambda s: s["groups"].pop("g3")), ValueError, "drop_group"),
-    "drop_group_run": (lambda root: _edit_run(root, "p22_r1_six", lambda s: (s["seeds"].pop(1), s["runs"].pop("g2"))), ValueError, "drop_group"),
-    "cost_tier_run": (
-        lambda root: _edit_run(root, "p22_r1_six", lambda s: (s["cost"]["order"].pop(), [s["runs"][g]["levels"].pop("maker") for g in s["seeds"]])), ValueError, "成本档",
-    ),
-    "trailing_zero_cell": (
-        lambda root: _edit_cell(root, "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].append(0.0)), ValueError, "trailing_zero",
-    ),
+    "identity_negative": ("cell", ("p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=-1e-12)), ValueError, "为负"),
+    "identity_nan": ("cell", ("p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("nan"))), ValueError, "不是有限数"),
+    "identity_inf": ("cell", ("p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=float("-inf"))), ValueError, "不是有限数"),
+    "identity_string": ("cell", ("p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error="1e-12")), ValueError, "不是数"),
+    # 返工 07：集成组与成本档的期望来自登记矩阵（格与入库运行同样核验）、日收益与日期一对一、每一档的指标由日收益重算
+    "drop_group_cell": ("cell", ("p22_b_t2", lambda s: s["groups"].pop("g3")), ValueError, "drop_group"),
+    "trailing_zero_cell": ("cell", ("p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"][TAG]["daily_returns"].append(0.0)), ValueError, "trailing_zero"),
     "fake_sharpe_cell": (
-        lambda root: _edit_cell(
-            root, "p22_b_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["metrics"].update(sharpe=s["groups"]["g2"]["levels"][TAG]["metrics"]["sharpe"] + 0.1),
-        ),
+        "cell", ("p22_b_g3f3", lambda s: s["groups"]["g2"]["levels"][TAG]["metrics"].update(sharpe=s["groups"]["g2"]["levels"][TAG]["metrics"]["sharpe"] + 0.1)),
         ValueError, "fake_sharpe",
     ),
-    "fake_sharpe_run": (
-        lambda root: _edit_run(root, "p22_r2_six", lambda s: s["runs"]["g3"]["levels"][TAG]["metrics"].update(ann_vol=0.123)), ValueError, "fake_sharpe",
+    "r1_daily_sealed_end": ("run", ("p22_r1_six", lambda s: s["runs"]["g3"]["levels"][TAG]["daily_dates"].__setitem__(-1, "2026-06-01")), ValueError, "越过封存起点"),
+    "r1_identity": ("run", ("p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
+    "r1_identity_missing": ("run", ("p22_r1_six", lambda s: s["runs"]["g1"]["levels"][TAG].pop("identity_error")), ValueError, "没有登记账务恒等式误差"),
+    "drop_group_run": ("run", ("p22_r1_six", lambda s: (s["seeds"].pop(1), s["runs"].pop("g2"))), ValueError, "drop_group"),
+    "cost_tier_run": (
+        "run", ("p22_r1_six", lambda s: (s["cost"]["order"].pop(), [s["runs"][g]["levels"].pop("maker") for g in s["seeds"]])), ValueError, "成本档",
     ),
-    # 返工复验 D：每一个带日收益序列的成本档都重算展示指标（非基准档同样核验）；缺一个必需指标同样拒绝。格与入库运行那一路的接线另见
-    # test_check_inputs_recomputes_every_cost_tier_of_cells_and_landed_runs（内存里改，不重建报告）
-    "fake_sharpe_registered_tier": (
-        lambda root: _edit_run(root, cp.REGISTERED_RUN, lambda s: s["runs"]["g2"]["levels"]["0.1000%"]["metrics"].update(sharpe=9.9)), ValueError, "fake_sharpe.*0.1000% 档",
-    ),
+    "fake_sharpe_run": ("run", ("p22_r2_six", lambda s: s["runs"]["g3"]["levels"][TAG]["metrics"].update(ann_vol=0.123)), ValueError, "fake_sharpe"),
+    # 返工复验 D：每一个带日收益序列的成本档都重算展示指标（非基准档同样核验）；缺一个必需指标同样拒绝
     "missing_metric_run_tier": (
-        lambda root: _edit_run(root, cp.LANDED["T2-db06"], lambda s: s["runs"]["g1"]["levels"]["maker"]["metrics"].pop("calmar")), ValueError, "没有登记必需的指标.*calmar",
+        "run", (cp.LANDED["T2-db06"], lambda s: s["runs"]["g1"]["levels"]["maker"]["metrics"].pop("calmar")), ValueError, "没有登记必需的指标.*calmar",
+    ),
+    # 要把全部输入放在一起才看得出的错误：恒等式总额（_check_cell 只返回误差，门槛在 check_inputs）、同一对象各路径的预测指纹、跨场声明、窗口、
+    # 运行的配置快照、同一情景的两格
+    "identity_error": ("inputs", ("cell", "p22_x_t2_x6", lambda s: s["groups"]["g1"]["levels"][TAG].update(identity_error=1e-6)), ValueError, "恒等式"),
+    "sha": (  # 同一对象各路径的预测指纹要互相一致：错在「这一格与同一对象的别的格不同」，单独看这一格看不出来
+        "inputs", ("cell", "p22_a_g3f3_k1000_u5", lambda s: s["prediction_sha256"].update(g1="ff" * 16)), ValueError, "指纹或来源不一致",
+    ),
+    "reused_alt": ("inputs", ("landed", "p22_r2_six", lambda s: s.update(reused_alt=False)), ValueError, "--reuse-alt"),
+    "reused_dir": ("inputs", ("landed", "p22_r2_six", lambda s: s.update(reused_predictions_from={"dir": "outputs/other"})), ValueError, "并行选轮预测"),
+    "r1_reuse": ("inputs", ("landed", "p22_r1_six", lambda s: s.update(reused_predictions_from={"dir": "outputs/x"})), ValueError, "预测复用"),
+    "r1_selection": ("inputs", ("landed", "p22_r1_six", lambda s: s.pop("trade_selection")), ValueError, "选轮登记"),
+    "r1_declared": ("inputs", ("landed", "p22_r1_six", lambda s: s["model"].update(trade_phases={"hours": [0]})), ValueError, "六时点交易项训练"),
+    "r1_window": ("inputs", ("landed", "p22_r1_six", lambda s: s["window"].update(oos_end="2026-06-30T23:00:00+00:00")), ValueError, "窗口"),
+    "r1_sealed": ("inputs", ("landed", "p22_r1_six", lambda s: s["window"].update(panel_end="2026-07-31T23:00:00+00:00")), ValueError, "封存起点"),
+    "r1_snapshot": ("inputs", ("snapshot", "p22_r2_six", lambda d: d["config"]["model"]["params"].update(select_by_trade=False)), ValueError, "并行选轮"),
+    "r1_calendar": ("inputs", ("snapshot", "p22_r1_six", lambda d: d["config"]["folds"].update(test_months=1)), ValueError, "折日历"),
+    "landed_calendar": ("inputs", ("snapshot", cp.LANDED["G3F3-db06"], lambda d: d["config"]["folds"].pop("test_months")), ValueError, "折日历"),
+    "twin_returns": (
+        # 交换两天的日收益：复利总收益、净夏普、年化波动都不变（否则先被逐组逐档的复利 / 指标重算核验拒绝），只有「同一情景逐位相同」
+        # 这一道会拒绝它（最大回撤随次序变，所以指标按交换后的序列重算）
+        "inputs", ("cell", "p22_d_t2_k2000_u10", lambda s: (
+            s["groups"]["g3"]["levels"][TAG]["daily_returns"].__setitem__(slice(5, 7), list(reversed(s["groups"]["g3"]["levels"][TAG]["daily_returns"][5:7]))),
+            _resync(s["groups"]["g3"]["levels"][TAG], s["groups"]["g3"]["levels"][TAG]["daily_returns"]),
+        )),
+        ValueError, "同一情景",
+    ),
+    # 只能走整条链路的：落盘状态（缺格 / 多格）、矩阵文件、本地明细、P0-A、正式参照（在报告装配里核对）
+    "missing_cell": ("wiring", lambda root: shutil.rmtree(root / cp.RUNS_DIR / "p22_d_t2_k3000_u10"), FileNotFoundError, "缺"),
+    "extra_cell": ("wiring", lambda root: shutil.copytree(root / cp.RUNS_DIR / "p22_d_t2_k3000_u10", root / cp.RUNS_DIR / "p22_extra"), FileNotFoundError, "多"),
+    "matrix": ("wiring", lambda root: _edit_yaml(root / ce.MATRIX_PATH, lambda d: d.update(phases=[0, 12])), ValueError, "格清单"),
+    "p0a": ("wiring", lambda root: (root / cp.OUT_DIR / f"{cp.P0A_REPORT}.json").unlink(), FileNotFoundError, "P0-A"),
+    "details": ("wiring", lambda root: _tamper_fills(root), ValueError, "成交名义之和"),
+    "fake_sharpe_registered_tier": (
+        "wiring", lambda root: _edit_run(root, cp.REGISTERED_RUN, lambda s: s["runs"]["g2"]["levels"]["0.1000%"]["metrics"].update(sharpe=9.9)),
+        ValueError, "fake_sharpe.*0.1000% 档",
     ),
 }
 
@@ -1062,16 +1029,119 @@ def test_identity_error_must_be_registered_finite_and_non_negative() -> None:
             cp._identity_error(block, "x")
 
 
+class _Inputs:
+    """基准树上的全部输入（每个 worker 只读一次）：矩阵、登记的格、落盘标记、78 格汇总、入库运行汇总。"""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.matrix = ce.load_matrix(root)
+        self.registered = {cell.id: cell for cell in ce.all_cells(self.matrix)}
+        self.markers = cp.cell_markers(root, self.matrix)
+        self.cells = cp.load_cells(root, markers=self.markers)
+        self.landed = {code: cp._summary(root, run_id) for code, run_id in cp.LANDED.items()}
+
+
+@pytest.fixture(scope="module")
+def landed_inputs(landed_p22: tuple[Path, dict[str, Any]]) -> _Inputs:
+    return _Inputs(landed_p22[0])
+
+
+def _with_snapshot(monkeypatch: pytest.MonkeyPatch, path: Path, change: Any) -> None:
+    """在内存里改一份配置快照：拦截 ``compare_p22._yaml``，问到这份快照就返回改过的文档，其余照旧读盘。"""
+    real = cp._yaml
+    document = real(path)
+    change(document)
+    monkeypatch.setattr(cp, "_yaml", lambda asked: copy.deepcopy(document) if asked == path else real(asked))
+
+
+def _refused_in_memory(inputs: _Inputs, where: str, target: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """把一种篡改送到它该被拒绝的那一道（见 REFUSALS 上面的分类）；内存里改，不建覆盖层、不重建报告。"""
+    root = inputs.root
+    if where == "cell":
+        cell_id, change = target
+        altered = copy.deepcopy(cp.ec._read_summary(root / cp.RUNS_DIR / cell_id / "summary.json"))
+        change(altered)
+        cp._check_cell(root, inputs.registered[cell_id], altered, inputs.matrix, {}, [])
+    elif where == "snapshot":
+        cell_id, change = target
+        _with_snapshot(monkeypatch, root / cp.RUNS_DIR / cell_id / "config_snapshot.yaml", change)
+        cp._check_cell(root, inputs.registered[cell_id], cp.ec._read_summary(root / cp.RUNS_DIR / cell_id / "summary.json"), inputs.matrix, {}, [])
+    elif where == "run":
+        run_id, change = target
+        altered = copy.deepcopy(inputs.landed[next(code for code, run in cp.LANDED.items() if run == run_id)])
+        change(altered)
+        cp.check_run_series(run_id, altered, cp.expected_groups(inputs.matrix), f"入库运行 {run_id}")
+    else:
+        kind, key, change = target
+        cells, landed = inputs.cells, dict(inputs.landed)
+        if kind == "cell":
+            cells = {**cells, key: copy.deepcopy(cells[key])}
+            change(cells[key])
+        elif kind == "landed":
+            code = next(code for code, run_id in cp.LANDED.items() if run_id == key)
+            landed[code] = copy.deepcopy(landed[code])
+            change(landed[code])
+        else:
+            _with_snapshot(monkeypatch, root / cp.c9.AI_DIR / key / "config_snapshot.yaml", change)
+        cp.check_inputs(root, cells, inputs.matrix, landed, markers=inputs.markers)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("name", sorted(REFUSALS))
-def test_report_refuses_missing_tampered_or_unregistered_inputs(landed_p22: tuple[Path, dict[str, Any]], tmp_path: Path, name: str) -> None:
-    root, built = landed_p22
-    copied = _copy_tree(root, tmp_path)
-    mutate, kind, match = REFUSALS[name]
-    mutate(copied)
+def test_report_refuses_missing_tampered_or_unregistered_inputs(
+    landed_p22: tuple[Path, dict[str, Any]], landed_inputs: _Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    where, target, kind, match = REFUSALS[name]
+    if where == "wiring":
+        copied = _copy_tree(landed_p22[0], tmp_path)
+        target(copied)
+        with pytest.raises(kind, match=match):
+            _rebuild(copied)
+        assert landed_p22[1]["data"]["n_cells"] == 78 and landed_p22[1]["data"]["gate_1"] == "passed"  # 被拒绝的调用不碰上一份报告
+        return
     with pytest.raises(kind, match=match):
-        _rebuild(copied)
-    assert built["data"]["n_cells"] == 78 and built["data"]["gate_1"] == "passed"  # 被拒绝的调用不碰上一份报告
+        _refused_in_memory(landed_inputs, where, target, monkeypatch)
+
+
+@pytest.mark.slow
+def test_the_report_builder_hands_every_loaded_input_to_its_content_check(landed_p22: tuple[Path, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """实验 1 的接线保证（上面那些「直接送给 _check_cell / check_run_series」的用例靠它连回整份报告）：整份报告只调一次 check_inputs，
+    check_inputs 把 78 个格逐个、把入库运行逐场交给内容核对，交出去的正是 ``load_cells`` / ``_summary`` 从盘上读出来的那些汇总对象本身
+    （所以读进来之后被改过的汇总一定到得了 _check_cell）；落盘标记在报告装配里只核一次。"""
+    root, _ = landed_p22
+    seen: dict[str, list[Any]] = {"inputs": [], "cells": [], "runs": [], "markers": []}
+    real_inputs, real_cell, real_run, real_markers = cp.check_inputs, cp._check_cell, cp.check_run_series, cp.cell_markers
+
+    def markers_once(*args: Any) -> Any:
+        seen["markers"].append(1)
+        return real_markers(*args)
+
+    def check_inputs(root_: Path, cells: Any, matrix: Any, landed: Any, **kwargs: Any) -> Any:
+        seen["inputs"].append((cells, landed, kwargs))
+        return real_inputs(root_, cells, matrix, landed, **kwargs)
+
+    def check_cell(root_: Path, cell: Any, summary: Any, matrix: Any, shares: Any, seals: Any) -> Any:
+        seen["cells"].append((cell.id, summary))
+        return real_cell(root_, cell, summary, matrix, shares, seals)
+
+    def check_run(run_id: str, summary: Any, groups_expected: Any, label: str) -> Any:
+        seen["runs"].append((run_id, summary))
+        return real_run(run_id, summary, groups_expected, label)
+
+    monkeypatch.setattr(cp, "check_inputs", check_inputs)
+    monkeypatch.setattr(cp, "_check_cell", check_cell)
+    monkeypatch.setattr(cp, "check_run_series", check_run)
+    monkeypatch.setattr(cp, "cell_markers", markers_once)
+    _rebuild(root)
+    ((cells, landed, kwargs),) = seen["inputs"]
+    registered = sorted(cell.id for cell in ce.all_cells(ce.load_matrix(root)))
+    assert sorted(cells) == registered and sorted(cell_id for cell_id, _ in seen["cells"]) == registered
+    assert all(summary is cells[cell_id] for cell_id, summary in seen["cells"])  # 逐格核对拿到的就是 load_cells 读出来的那个对象
+    assert all(cells[key] == cp.ec._read_summary(root / cp.RUNS_DIR / key / "summary.json") for key in registered)  # …而它就是盘上的汇总
+    assert all(landed[code] == cp._summary(root, run_id) for code, run_id in cp.LANDED.items())
+    assert sorted(run_id for run_id, _ in seen["runs"]) == sorted([*cp.LANDED.values(), cp.REGISTERED_RUN])  # 入库运行五场 + 正式参照
+    assert all(summary is landed[code] for code, run_id in cp.LANDED.items() for run, summary in seen["runs"] if run == run_id)
+    assert sorted(kwargs) == ["markers"] and len(seen["markers"]) == 1  # 落盘标记只核一次，check_inputs 留记录用的是同一次的结果
 
 
 @pytest.mark.slow

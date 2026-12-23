@@ -214,7 +214,11 @@ def test_test_first_hour_never_reaches_validation_loss_or_early_stopping(name: s
     pick_b = np.flatnonzero(other.table.hour_idx[test_b] == first)
     assert _same_samples(base, test_a[pick_a], other, test_b[pick_b]) and pick_a.size
     assert np.array_equal(base.table.tab[test_a[pick_a]], other.table.tab[test_b[pick_b]], equal_nan=True)
-    assert np.array_equal(pred_a[pick_a], pred_b[pick_b]) and (model_a is None or model_b is None or True)
+    assert np.array_equal(pred_a[pick_a], pred_b[pick_b])
+    if model_a is not None:  # 树模型回传模型：两个世界在同一份拟合段上训练，逐特征 gain 占比逐值相同（此前这里写的是「… or True」，恒真）
+        assert model_b is not None and row_a["feature_importance"] == row_b["feature_importance"]
+    else:  # torch 模型不回传模型（没有 gain 占比可比）：上面已断言两个模型的预测逐位相同
+        assert model_b is None
 
 
 # ======================================================================================

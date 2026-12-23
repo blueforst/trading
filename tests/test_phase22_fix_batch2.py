@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -16,6 +17,21 @@ from src.data_ext.batch2 import StateStore
 from test_data_ext_batch2 import _client, _settings
 
 SYMBOLS = {"AAA/USDT:USDT": "AAAUSDT", "BBB/USDT:USDT": "BBBUSDT", "CCC/USDT:USDT": "CCCUSDT"}
+
+
+def _coinbase_world(tmp_path: Path) -> tuple[b2.StateStore, Path, list[b2.Unit]]:
+    """一个已经落盘的 Coinbase 冒烟落盘区：60 天 = 每个标的 5 页，共 10 个分页单元（不是官方计划的 346 个）。
+
+    下面三条重建用例断言的是「整目录切换 / 半途失败保留上一版 / 文件数不对就放弃」——与计划大小无关；此前每条都把官方计划
+    的 346 个单元逐个下载落盘（实测各 7 ~ 8 秒，占日常档总耗时的约十分之一）。计划大小有关系的用例（``--check-raw`` 的计划 / 状态库 /
+    清单三方核对）仍然用官方计划。"""
+    world = b2.smoke_world(tmp_path / "world")
+    root = tmp_path / "batch2"
+    state = StateStore(b2.state_path(root))
+    units = b2.coinbase_units(start=datetime(2020, 7, 1, tzinfo=UTC), end=datetime(2020, 8, 29, 23, tzinfo=UTC))
+    assert len(units) == 10 and len({unit.symbol for unit in units}) == 2
+    b2.ingest_coinbase(_client(b2.smoke_fetch(world)), state, root, units, _settings())
+    return state, root, units
 
 
 def _premium_world(tmp_path: Path) -> tuple[b2.StateStore, Path, list[b2.Unit], object, object]:
@@ -63,12 +79,7 @@ def test_resume_refetches_only_the_units_whose_raw_file_was_moved_or_damaged(tmp
 
 
 def test_a_rebuild_that_fails_halfway_keeps_the_previous_version_readable(tmp_path: Path) -> None:
-    world = b2.smoke_world(tmp_path / "world")
-    root = tmp_path / "batch2"
-    state = StateStore(b2.state_path(root))
-    units = b2.coinbase_units()
-    client = _client(b2.smoke_fetch(world))
-    b2.ingest_coinbase(client, state, root, units, _settings())
+    state, root, units = _coinbase_world(tmp_path)
     dataset = b2.DATASET_OF["coinbase"]
     target = b2.dataset_dir(root, dataset)
     before = {path.name: path.read_bytes() for path in target.glob("*.parquet")}
@@ -103,11 +114,7 @@ def test_a_premium_rebuild_that_hits_a_corrupt_archive_keeps_the_previous_versio
 
 
 def test_a_successful_rebuild_swaps_the_whole_directory(tmp_path: Path) -> None:
-    world = b2.smoke_world(tmp_path / "world")
-    root = tmp_path / "batch2"
-    state = StateStore(b2.state_path(root))
-    units = b2.coinbase_units()
-    b2.ingest_coinbase(_client(b2.smoke_fetch(world)), state, root, units, _settings())
+    state, root, units = _coinbase_world(tmp_path)
     dataset = b2.DATASET_OF["coinbase"]
     target = b2.dataset_dir(root, dataset)
     (target / "stale.parquet").write_bytes(b"stale")  # 旧目录里的多余文件：整目录切换之后不在了
@@ -118,11 +125,7 @@ def test_a_successful_rebuild_swaps_the_whole_directory(tmp_path: Path) -> None:
 
 def test_a_rebuild_with_the_wrong_file_count_gives_up_the_swap(tmp_path: Path) -> None:
     """文件集合与预期不一致：放弃发布，上一版保留，暂存清掉。"""
-    world = b2.smoke_world(tmp_path / "world")
-    root = tmp_path / "batch2"
-    state = StateStore(b2.state_path(root))
-    units = b2.coinbase_units()
-    b2.ingest_coinbase(_client(b2.smoke_fetch(world)), state, root, units, _settings())
+    state, root, _units = _coinbase_world(tmp_path)
     target = b2.dataset_dir(root, b2.DATASET_OF["coinbase"])
     before = {path.name: path.read_bytes() for path in target.glob("*.parquet")}
     def write(staging: Path) -> tuple[int, None, None]:
