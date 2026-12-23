@@ -1,9 +1,539 @@
 {
-  "created_at": "2026-12-22T03:41:38.737481+00:00",
+  "created_at": "2026-12-23T12:31:59.464205+00:00",
   "stage": "阶段二十二 千 U 永续合约执行与 AI 稳定性修复 · 横向对比",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -q → 2065 passed, 1 skipped；Ruff 仅锁定区既有 6 条 B905",
+  "gate_1_note": "uv run pytest -n 3 --dist loadgroup -q -p no:cacheprovider -m not historical → 应收 2329 个测试全部完成：2329 passed、0 failed、0 error（无跳过）；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 e553554b136a（开始、结束与消费时都是这个提交且工作区干净，2026-12-23T12:07:26+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase22.py --record-tests 产出",
   "sealed": true,
+  "seal_check": {
+    "sealed": true,
+    "expected_inputs": 86,
+    "checked_inputs": 86,
+    "n_series": 418,
+    "max_end": "2026-05-31",
+    "inputs": [
+      {
+        "label": "格 p22_b_g3f3",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3",
+        "right_edge": "2026-05-31",
+        "n_series": 5,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2",
+        "right_edge": "2026-05-31",
+        "n_series": 5,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_x_g3f3_x4",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_x_t2_x6",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r1_db06",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r2_db06",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_t2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g3f3_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_t2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_b_g2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_g3f3_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_c_t2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 1,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_g3f3_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k2000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k2000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k3000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_d_t2_k3000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k1000_u5_strict",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k1000_u10_strict",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r1_db06_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r1_db06_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r2_db06_k1000_u5",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_r2_db06_k1000_u10",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "格 p22_a_g3f3_k1000_cont",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "入库运行 p21_g03_f03_db06",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "入库运行 p20_t2_db06",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "入库运行 p21_g03_f03",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "入库运行 p22_r1_six",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "入库运行 p22_r2_six",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "P0 重放 p18_or_g2_0",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "P0 重放 p16_c0_seq",
+        "right_edge": "2026-05-31",
+        "n_series": 3,
+        "max_end": "2026-05-31"
+      },
+      {
+        "label": "正式参照 p13a_base",
+        "right_edge": "2026-05-31",
+        "n_series": 15,
+        "max_end": "2026-05-31"
+      }
+    ],
+    "rule_reference": {
+      "status": "sealed",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "label": "T3 相关性缺证（无合规开发窗产物）"
+    }
+  },
   "window": {
     "start": "2021-03-01T00:00:00+00:00",
     "end": "2026-05-31T23:00:00+00:00",
@@ -892,6 +1422,27 @@
       "max_abs_diff": 0.0
     }
   ],
+  "input_trust": {
+    "current_reports": {
+      "sealed": 0,
+      "legacy": 78
+    },
+    "groups": [
+      "g1",
+      "g2",
+      "g3"
+    ],
+    "cost_tiers": [
+      "0.0500%",
+      "0.0800%",
+      "0.1000%",
+      "0.1500%",
+      "maker"
+    ],
+    "base_tag": "0.0800%",
+    "series_verified": 230,
+    "metric_tol": 1e-09
+  },
   "main_contrasts": {
     "① B−A（G3F3-db06，连续数量）": {
       "B-G3F3": 1.0,
@@ -11091,9 +11642,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.07556749219272803,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11102,8 +11654,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11141,9 +11697,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.07556749219272803,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11152,8 +11709,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "seed_range"
@@ -11194,9 +11755,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.0408704651123877,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11205,8 +11767,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 6,
-          "passed": true,
+          "n_core_passed": 5,
+          "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": []
         },
         "vs_new_baseline": {
@@ -11242,9 +11808,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.0408704651123877,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11253,8 +11820,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "seed_range"
@@ -11295,9 +11866,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.12094739981039486,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11306,8 +11878,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11345,9 +11921,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.12094739981039486,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11356,8 +11933,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11398,9 +11979,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.13259654330464246,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11409,8 +11991,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11449,9 +12035,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.13259654330464246,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11460,8 +12047,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11502,9 +12093,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.059059049733830124,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11513,8 +12105,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11553,9 +12149,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.059059049733830124,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11564,8 +12161,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "seed_range"
@@ -11606,9 +12207,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.11190003960921938,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11617,8 +12219,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11656,9 +12262,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.11190003960921938,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11667,8 +12274,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11708,9 +12319,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.050910737871793336,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11719,8 +12331,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11758,9 +12374,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.050910737871793336,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11769,8 +12386,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -11810,9 +12431,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.10235742357163287,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11821,8 +12443,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 6,
-          "passed": true,
+          "n_core_passed": 5,
+          "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": []
         },
         "vs_new_baseline": {
@@ -11858,9 +12484,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.10235742357163287,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11869,8 +12496,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain"
           ]
@@ -11910,9 +12541,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.10884930533138172,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11921,8 +12553,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "seed_range"
@@ -11961,9 +12597,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.10884930533138172,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -11972,8 +12609,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "seed_range"
@@ -12014,9 +12655,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.06911461913563179,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -12025,8 +12667,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -12064,9 +12710,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.06911461913563179,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -12075,8 +12722,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 5,
+          "n_core_passed": 4,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "seed_range"
           ]
@@ -12116,9 +12767,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.06611513507156491,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -12127,8 +12779,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "recent_sharpe"
@@ -12167,9 +12823,10 @@
             },
             "corr": {
               "label": "与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20（重叠窗 与 T3_ASVOL 的重叠窗）",
-              "value": 0.06611513507156491,
+              "value": null,
               "threshold": 0.2,
-              "passed": true
+              "passed": false,
+              "suspended": true
             },
             "gate_1": {
               "label": "Gate 1、封存红线、未来扰动与账本恒等式 100% 通过",
@@ -12178,8 +12835,12 @@
               "passed": true
             }
           },
-          "n_core_passed": 4,
+          "n_core_passed": 3,
           "passed": false,
+          "pending": [
+            "corr"
+          ],
+          "n_core_judged": 5,
           "failed": [
             "sharpe_gain",
             "recent_sharpe"
@@ -12187,28 +12848,20 @@
         }
       }
     },
-    "divergence": {
-      "B-T2": {
-        "vs_registered": [],
+    "divergence": {},
+    "item_divergence": {
+      "B-G3F3": {
+        "vs_registered": [
+          "seed_range"
+        ],
         "vs_new_baseline": [
           "sharpe_gain",
           "seed_range"
         ],
         "source": "两套参照的 G2-0 净夏普 / 近期净夏普 / 极差不同（已登记 p13a_base 与同回测器的新基线 p18_or_g2_0）"
       },
-      "R1-db03": {
+      "B-T2": {
         "vs_registered": [],
-        "vs_new_baseline": [
-          "sharpe_gain"
-        ],
-        "source": "两套参照的 G2-0 净夏普 / 近期净夏普 / 极差不同（已登记 p13a_base 与同回测器的新基线 p18_or_g2_0）"
-      }
-    },
-    "item_divergence": {
-      "B-G3F3": {
-        "vs_registered": [
-          "seed_range"
-        ],
         "vs_new_baseline": [
           "sharpe_gain",
           "seed_range"
@@ -12224,14 +12877,32 @@
           "seed_range"
         ],
         "source": "两套参照的 G2-0 净夏普 / 近期净夏普 / 极差不同（已登记 p13a_base 与同回测器的新基线 p18_or_g2_0）"
+      },
+      "R1-db03": {
+        "vs_registered": [],
+        "vs_new_baseline": [
+          "sharpe_gain"
+        ],
+        "source": "两套参照的 G2-0 净夏普 / 近期净夏普 / 极差不同（已登记 p13a_base 与同回测器的新基线 p18_or_g2_0）"
       }
     },
     "review_list": {
+      "vs_registered": [],
+      "vs_new_baseline": []
+    },
+    "pending_review": {
       "vs_registered": [
         "B-T2",
         "R1-db03"
       ],
       "vs_new_baseline": []
+    },
+    "suspension": {
+      "active": true,
+      "item": "corr",
+      "label": "T3 相关性缺证（无合规开发窗产物）",
+      "status": "sealed",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取"
     },
     "single_ledger": [
       "C-G3F3",
@@ -12253,119 +12924,125 @@
     }
   },
   "correlation": {
-    "complete": true,
+    "complete": false,
     "segment": "与 T3_ASVOL 的重叠窗",
     "by_code": {
       "B-G3F3": {
         "groups": {
-          "g1": -0.05830463710805185,
-          "g2": -0.07556749219272803,
-          "g3": -0.07244873120287204
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.07244873120287204,
-        "max_abs": 0.07556749219272803,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "B-T2": {
         "groups": {
-          "g1": -0.0040935889107917,
-          "g2": -0.024013193080006448,
-          "g3": -0.0408704651123877
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.024013193080006448,
-        "max_abs": 0.0408704651123877,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "B-G2": {
         "groups": {
-          "g1": -0.11589064360923135,
-          "g2": -0.12094739981039486,
-          "g3": -0.09584197391383888
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.11589064360923135,
-        "max_abs": 0.12094739981039486,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "C-G3F3": {
         "groups": {
-          "g9": -0.13259654330464246
+          "g9": null
         },
-        "median": -0.13259654330464246,
-        "max_abs": 0.13259654330464246,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "C-T2": {
         "groups": {
-          "g9": -0.059059049733830124
+          "g9": null
         },
-        "median": -0.059059049733830124,
-        "max_abs": 0.059059049733830124,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "D-G3F3": {
         "groups": {
-          "g1": -0.06621418396936532,
-          "g2": -0.11190003960921938,
-          "g3": -0.09184092165384045
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.09184092165384045,
-        "max_abs": 0.11190003960921938,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "D-T2": {
         "groups": {
-          "g1": -0.013597876344553783,
-          "g2": -0.050910737871793336,
-          "g3": -0.03634228881732794
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.03634228881732794,
-        "max_abs": 0.050910737871793336,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "R1-db03": {
         "groups": {
-          "g1": -0.06618451213131508,
-          "g2": -0.10235742357163287,
-          "g3": -0.06737416582677941
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.06737416582677941,
-        "max_abs": 0.10235742357163287,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "R1-db06": {
         "groups": {
-          "g1": -0.0612194313518605,
-          "g2": -0.06910281395882119,
-          "g3": -0.10884930533138172
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.06910281395882119,
-        "max_abs": 0.10884930533138172,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "R2-db03": {
         "groups": {
-          "g1": -0.051477875500388987,
-          "g2": -0.06911461913563179,
-          "g3": -0.035336146798483736
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.051477875500388987,
-        "max_abs": 0.06911461913563179,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       },
       "R2-db06": {
         "groups": {
-          "g1": -0.06417819435577395,
-          "g2": -0.03418809767488447,
-          "g3": -0.06611513507156491
+          "g1": null,
+          "g2": null,
+          "g3": null
         },
-        "median": -0.06417819435577395,
-        "max_abs": 0.06611513507156491,
-        "n_days": 912
+        "median": null,
+        "max_abs": null,
+        "n_days": 0
       }
     },
+    "evidence": {
+      "status": "sealed",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "label": "T3 相关性缺证（无合规开发窗产物）",
+      "source": null
+    },
     "rule": {
-      "source": "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv",
-      "n_days": 1095
+      "source": null,
+      "n_days": 0
     }
   },
   "budget": {
@@ -29953,12 +30630,13 @@
     "② 配对 Bootstrap：10 天循环区块 × 10,000 次 × 种子 20261215 × 90% 区间；各场各集成组基准档日收益对齐同一日历，同一次抽样所有场次与集成组共享日期，先各组重算指标再取跨组中位数之差。「稳定改善 / 稳定退步 / 证据不足」沿用阶段十八 ~ 二十一的登记口径，只描述、不进任何判定；`C`（一条账本）与单组格按单序列对三组中位数配对。",
     "③ 年化单边换手：G2 第 4 项用原初始净值口径（成交名义之和 ÷ 初始净值 ÷ 年数）；受限格的账本单位是 USDT，损益与恒等式按 1,000 / 2,000 / 3,000 归一，换手已按各自的初始权益归一。按成交前权益折算的换手另列在防空仓清单。",
     "④ 第七项观察门槛（Diagnostic Gate 7）只观察、不作一票否决：试验池 = `dsr.summarize_dev_trial_pool` 的 21 折开发池全部入库运行 × 集成组；本阶段只有 `p22_r1_six`（训练）与 `p22_r2_six`（并行选轮的 db03 评估，同一场训练）落在扫描面上，78 个零训练的执行重放格不在试验池里。修正口径把 `p22_r2_six` 的三条序列折算回同一场训练；扫描口径的其余重复（历史各阶段对同一份预测的多次重放）沿用试验池自己的 N_eff 折算，本报告不改它。",
-    "⑤ 与 `T3_ASVOL` 的日收益相关性只在重叠窗（2023-12 ~ 2026-05）上计算：读它的本地逐日净值（读前与入库汇总交叉核对）。开发验证窗按 AGENTS.md 第 6 节属于开发与内部验证池，本报告所有结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）与实盘前瞻封存区（2026-12-01 起）一个字节都没有读。",
+    "⑤ 与 `T3_ASVOL` 的日收益相关性只在重叠窗（2023-12 ~ 2026-05）上计算：参照只认来源可核（入库配置快照登记的数据右端不晚于 2026-05-31）且物理止于开发窗的产物，读任何汇总 / 逐日净值之前先核验来源与物理时间边界；没有这样的产物时标「T3 相关性缺证（无合规开发窗产物）」并暂停依赖它的第 5 项判定，严禁从跨窗文件现切一段充当合规输入。开发验证窗按 AGENTS.md 第 6 节属于开发与内部验证池，本报告所有结论都只是开发期对照，不是未见样本外的证据；封存盲测集（2026-06-01 起）与实盘前瞻封存区（2026-12-01 起）一个字节都没有读。",
     "⑥ 受限格的全部常数（最小名义 5 U / 10 U、只减仓豁免 / 不豁免）都是人为压力假设：数量步长、最小数量、保证金档位与过滤器的历史生效情况本阶段都没有历史参数（`qty_step` / `margin_rate` 为空 = 未模拟），名义校验价取撮合小时之前最后一根有效收盘价（按开盘价结论不同的决策点另报 `drift_differs`）；所以「1,000 U 实际有多少订单受阻」只是情景诊断，不是真实成交验收。主检验 ②（1,000 U 历史规则完整时的受限 A − 连续 A）缺数据、本轮不执行。最小名义 / 资金档相同的两个受限格是同一情景的两次独立落盘（第 2 节逐对列出，基准档日收益逐位相同），不当成两份独立证据。",
     "⑦ B（六时点组合账户）：每个子策略只动自己的 1/n 风险预算，到期子策略的数量乘 n、权益取账户权益后进入「子账户视图」，它的目标先过与 A 同一次限仓流水线（净敞口上限 → 波动缩放 → 总名义上限，都按它那份预算；波动缩放读合并账户的日权益），再把自己的指令与其余子策略的保留仓位、未成交建腿合成合并的有效账本交订单复核（含保守复核）：账户级上限乘相位数判定，只压各道指令超出受保护基线的新增（基线 = 其余子策略的保留仓位 + 自己不退出的旧仓位；子策略自己的平仓只平掉自己的那一份）。同一合约上各子策略的指令先内部净额、只对净额做一次外部成交与计费，必要减仓是账户级指令、按子持仓数量等比回分。成交种类按合并持仓的变化记：一个子策略在别的子策略已持有的合约上开仓或加仓，账户层面是同向加仓、记成 resize（只有其余子策略都空仓时才记 open），所以 B 的 resize 笔数不是状态机的调仓笔数。B 成交明细的 `weight` 列口径不统一：同一合约只有一张子策略指令时记该指令在子账户视图里的权重（= 账户权重 × 相位数），多张指令内部净额成交时记账户单位的权重；入库汇总与本文的数字都不读这一列。净敞口上限由复核保证；总名义上限只禁止新增——其余子策略的保留仓位随价格漂移造成的小幅超出由它们各自的下一个决策点收缩，小时末的总名义 / 权益也可能超过 1×（另报）。B 不做单相位重放（只给一个相位的 B 与 A 的单相位回放逐字节相同）。",
     "⑧ 逐子策略的已实现价格损益按各自的平均成本归因、手续费与资金费按子持仓的变动幅度分摊，只作登记：各子策略的已实现价格损益之和不等于账户的已实现价格损益（内部净额在子策略之间换手时成本基准不同），账务恒等式只在账户层面断言。",
     "⑨ 逐折表按登记的切分日历（每折 3 个自然月，从 2021-03-01 起 21 折）把基准档日收益切成 21 段，每段是三个集成组的净夏普中位数 [min, max]；执行档与全部风险预算（目标总敞口 1×、单币 15%、净敞口 20%）在全部格里与登记逐项核对。",
-    "⑩ 防空仓清单（平均总敞口、持仓小时占比、最长空仓、按成交前权益折算的换手）读各格基准档的本地账本 / 成交明细（不入库），读前与入库汇总核对；本机没有这些明细时整段记缺失，不猜数。"
+    "⑩ 防空仓清单（平均总敞口、持仓小时占比、最长空仓、按成交前权益折算的换手）读各格基准档的本地账本 / 成交明细（不入库），读前与入库汇总核对；本机没有这些明细时整段记缺失，不猜数。",
+    "⑪ 输入的两道核验（返工 07）：格的落盘状态必须是 completed（完成标记，或与随代码入库的历史产物清单逐件相同）才读；集成组与成本档的期望来自登记矩阵、实际集合逐一相同；日收益与日期一对一；基准档的净夏普 / 年化收益 / 年化波动 / 最大回撤 / 索提诺 / 卡玛 / 胜率 / 总收益 / 天数由日收益按锁定裁判层公式重算，与入库登记逐项相同（容差 1e-9，实测逐位相同）。非基准档的指标与换手读入库登记（另由本地成交明细交叉核对），不重算。"
   ],
   "answers": {
     "seed": "四条对象新起段数最多的环节都是「分数过开仓门槛」——种子差异主要在分数过开仓门槛这一步被放大，不在持仓状态本身（P0-A 逐决策点对齐，不重算）：G3F3 三对组合计 3 / 3 对的判读是「分数过开仓门槛」（这一步占新起段的 66%、分歧天数的 76%、绝对权益差的 74%），组间原始预测相关 0.868 ~ 0.893、对开仓门槛跨越不同的行 16.6% ~ 18.5%，三个种子同一轮早停 1 / 63 个「组 × 折」、最佳轮极差中位 7.0 轮；三组净夏普 1.2695 / 0.9219 / 1.2199、极差 0.348；G3F3-db06 三对组合计 3 / 3 对的判读是「分数过开仓门槛」（这一步占新起段的 70%、分歧天数的 84%、绝对权益差的 73%），组间原始预测相关 0.868 ~ 0.893、对开仓门槛跨越不同的行 9.5% ~ 11.0%，三个种子同一轮早停 1 / 63 个「组 × 折」、最佳轮极差中位 7.0 轮；三组净夏普 1.4248 / 1.0466 / 1.3559、极差 0.378；T2-db06 三对组合计 3 / 3 对的判读是「分数过开仓门槛」（这一步占新起段的 73%、分歧天数的 81%、绝对权益差的 79%），组间原始预测相关 0.843 ~ 0.856、对开仓门槛跨越不同的行 14.8% ~ 15.4%，三个种子同一轮早停 0 / 63 个「组 × 折」、最佳轮极差中位 6.0 轮；三组净夏普 0.9964 / 1.2238 / 1.3989、极差 0.403；G2-0-new 三对组合计 2 / 3 对的判读是「分数过开仓门槛」（这一步占新起段的 61%、分歧天数的 62%、绝对权益差的 55%），组间原始预测相关 0.990 ~ 0.993、对开仓门槛跨越不同的行 3.3% ~ 3.9%，三个种子同一轮早停 1 / 63 个「组 × 折」、最佳轮极差中位 32.0 轮；三组净夏普 1.0647 / 1.1624 / 1.1892、极差 0.124。把九份单种子预测平均成一条账本（C）之后极差记「不适用」——p22_c_g3f3 净夏普 1.356（近 10 折 1.670、年化单边换手 35.7×），留一组的三个八种子集成 0.345 的极差、p22_c_t2 净夏普 1.271（近 10 折 1.717、年化单边换手 58.7×），留一组的三个八种子集成 0.310 的极差；C 改变的是集成方式（九份等权平均对三组各自的等权平均），没有改变单种子预测本身的离散，C 对 A 的配对增量见第 4.2 节。",
@@ -29967,15 +30645,21 @@
     "reward": "六时点交易项（R1 对 R0，都是 db03 档）：全期净夏普差 -0.028 [-0.326, +0.365]，近 10 折 -0.278 [-0.598, +0.375]，证据不足（区间跨 0）；R1 净夏普 1.192、近 10 折 1.361、极差 0.045、年化单边换手 77.6×，R0 依次 1.220 / 1.640 / 0.348 / 82.2×。并行选轮（R2 对 R1，同一场训练的检查点，db03）：全期净夏普差 +0.179 [-0.063, +0.533]，近 10 折 +0.453 [-0.022, +0.843]，证据不足（区间跨 0）；R2 净夏普 1.371、近 10 折 1.815、极差 0.365、年化单边换手 78.1×。训练登记：189 次拟合里两种选轮分歧 130 次（68.8%），Huber 选轮中位第 5.0 轮、交易项选轮中位第 6.0 轮，交易项准则在交易项选轮上的改善中位 0.0005；验证窗每相位决策样本中位 600 / 580 / 580 / 580 / 580 / 580、成交样本中位 133 / 128 / 120 / 118 / 130 / 131（00 / 04 / 08 / 12 / 16 / 20 UTC）；训练合计 12.25 小时、`--workers 3`；最佳轮中位 R0 第 5.0 轮、R1 第 5.0 轮。db06 复验档：R1 对 A -0.675 [-1.041, -0.184]、R2 对 A -0.821 [-1.207, -0.323]（都只作诊断）。"
   },
   "decisions": {
-    "keep": [
-      "B-T2",
-      "R1-db03"
-    ],
+    "keep": [],
+    "suspended": {
+      "label": "T3 相关性缺证（无合规开发窗产物）",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "pending_review": [
+        "B-T2",
+        "R1-db03"
+      ]
+    },
     "stop": [
       "R1-db06 − A（G3F3-db06）",
       "R2-db06 − A（G3F3-db06）"
     ],
     "data_needed": [
+      "来源可核（入库配置快照登记的数据右端不晚于 2026-05-31）且物理止于开发窗的 T3_ASVOL 产物——补齐之前 G2 第 5 项只能暂停判定",
       "1,000 U 历史规则完整时的受限 A − 连续 A（主检验 ②）：各合约逐时期的最小名义 / 数量步长 / 保证金档位与只减仓豁免的历史生效情况",
       "受限格的数量步长、最小数量与保证金率（本轮都未模拟）",
       "实盘前瞻封存区（2026-12-01 起）的前向观测按登记留待策略与风控定型之后"
