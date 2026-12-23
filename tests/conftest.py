@@ -57,36 +57,91 @@ _CURRENT: dict[str, Any] = {"file": None, "stray": False}  # 正在跑的用例�
 # （OSError WinError 1114），很容易误判成环境问题。
 
 
+GPU_LOCK_POLL_SEC = 0.25
+GPU_LOCK_TIMEOUT_SEC = 3600.0  # 等锁的上限（环境变量 PYTEST_GPU_LOCK_TIMEOUT_SEC 可改）：到点报错并点名持锁的进程，不在那里无声无息地等
+
+
 def _gpu_lock_path() -> Path:
     return Path(tempfile.gettempdir()) / GPU_LOCK_NAME
 
 
-def _acquire_gpu() -> None:
-    """阻塞式独占锁：别的进程正在用显卡时在这里等（msvcrt 的非阻塞锁 + 轮询）。"""
-    import msvcrt
+def _lock_byte(handle: Any) -> None:
+    """非阻塞地独占锁一个字节（锁的是文件偏移 0 的那一个字节）：Windows 用 ``msvcrt.locking``，其余平台用 ``fcntl.flock``。
+    只在真的要拿锁时才导入平台模块——没持锁的收尾路径（串行运行、不碰显卡的用例、没有 msvcrt 的 Linux）不经过这里。"""
+    if os.name == "nt":
+        import msvcrt
 
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_byte(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _gpu_lock_note_path() -> Path:
+    """持锁进程的记录文件（锁文件旁边）：Windows 的字节锁是强制锁，锁着的时候连读锁文件都会被拒，记录不能写在锁文件里。"""
+    path = _gpu_lock_path()
+    return path.with_name(path.name + ".holder")
+
+
+def _lock_holder() -> str:
+    """持锁进程留在记录文件里的那行字：等锁超时时点名用。"""
+    try:
+        return _gpu_lock_note_path().read_text(encoding="utf-8").strip() or "（持锁进程没有留字）"
+    except OSError:
+        return "（没有持锁进程的记录）"
+
+
+def _acquire_gpu() -> None:
+    """阻塞式独占锁：别的进程正在用显卡时在这里轮询等待；拿到之后把自己的进程号与时刻写在锁文件里（偏移 1 起）。
+    超过 ``GPU_LOCK_TIMEOUT_SEC`` 仍在等即抛 :class:`TimeoutError`，带上锁文件路径与持锁进程，便于定位。"""
     handle = _gpu_lock_path().open("a+b")
-    while True:
-        try:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            break
-        except OSError:
-            time.sleep(0.25)
+    try:
+        waited, limit = 0.0, float(os.environ.get("PYTEST_GPU_LOCK_TIMEOUT_SEC", GPU_LOCK_TIMEOUT_SEC))
+        while True:
+            try:
+                _lock_byte(handle)
+                break
+            except OSError:
+                if waited >= limit:
+                    raise TimeoutError(
+                        f"等显卡锁超过 {limit:.0f} 秒：{_gpu_lock_path().as_posix()} 由另一个进程持着（{_lock_holder()}）"
+                    ) from None
+                time.sleep(GPU_LOCK_POLL_SEC)
+                waited += GPU_LOCK_POLL_SEC
+        _gpu_lock_note_path().write_text(f"pid {os.getpid()} 自 {time.strftime('%Y-%m-%d %H:%M:%S')} 起持锁", encoding="utf-8")
+    except BaseException:
+        handle.close()
+        raise
     _TURN["handle"] = handle
 
 
 def _release_gpu() -> None:
-    import msvcrt
-
     handle = _TURN["handle"]
-    if handle is not None:
-        _TURN["handle"] = None
+    if handle is None:
+        return  # 没持锁（串行运行、不碰显卡的用例）：什么都不导入、什么都不做
+    _TURN["handle"] = None
+    try:
+        _unlock_byte(handle)
+    finally:
+        handle.close()
         try:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        finally:
-            handle.close()
+            _gpu_lock_note_path().unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _install_gpu_turn() -> None:
