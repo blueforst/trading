@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import subprocess
 from pathlib import Path
@@ -132,7 +133,10 @@ def test_c_the_effective_configuration_is_recorded_from_the_environment_and_the_
     assert not set(entry.SELECTION_ENV) & set(env) and env["PYTHONPATH"].split(os.pathsep)[0] == str(entry._ROOT)
     assert facts["repo_env"] == {"PYTEST_MAX_WORKERS": "5"}
     assert facts["locale_env"] == {name: os.environ[name] for name in entry.LOCALE_ENV if name in os.environ} and facts["locale_env"]["PYTHONUTF8"] == "1"
-    assert {"xdist", "xdist.looponfail", "anyio"} <= set(facts["plugins"]) and facts["addopts"] is None
+    # 已安装的 pytest 插件入口点：独立地从各个发行版的元数据里再数一遍，与记录逐个相同（不写死某一个插件——2026-12-24 在没有 torch 的 Linux 环境里
+    # anyio 不存在，写死 `anyio` 的断言在那里失败）；pytest-xdist 是开发依赖，哪种环境都装着。
+    installed = {point.name for distribution in importlib.metadata.distributions() for point in distribution.entry_points if point.group == "pytest11"}
+    assert facts["plugins"] is not None and set(facts["plugins"]) == installed and {"xdist", "xdist.looponfail"} <= installed and facts["addopts"] is None
     assert entry.child_environment(entry._ROOT)[1]["addopts"] == "-ra -p no:asyncio"
 
 
