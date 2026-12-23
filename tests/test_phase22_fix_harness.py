@@ -153,12 +153,16 @@ def test_a_test_outside_the_group_that_uses_the_gpu_fails_and_names_itself(monke
 
 
 def test_tests_sharing_a_heavy_module_fixture_join_one_group_and_the_registry_names_real_module_fixtures() -> None:
-    """返工复验 · 测试精简：用到重的模块级夹具的用例归入同一个 xdist 分组（夹具只建一遍），别的用例不受影响；登记册里的名字必须是真实存在的
-    模块级夹具（AST 核对，不收集整个测试集）。"""
+    """返工复验 · 测试精简：模块级夹具建一遍要好几秒的测试文件（``HEAVY_MODULES``）里，用到模块级夹具的用例归入同一个 xdist 分组（夹具只建一遍），
+    没用到的不受影响；gpu 分组的用例也用到同一个模块级夹具时，其余用例跟着进 gpu 分组（否则夹具还是被建两遍）；每个用例只带一个分组标记。
+    登记册里的文件必须真实存在且确有模块级夹具（AST 核对，不收集整个测试集）。"""
 
     class _Item:
-        def __init__(self, path: Path, fixtures: tuple[str, ...]) -> None:
-            self.path, self.name, self.marks, self.fixturenames = path, "test_x", [], fixtures
+        def __init__(self, path: Path, fixtures: dict[str, str], gpu: bool = False) -> None:
+            gpu_function = "test_views_differ_only_through_the_minute_branch"  # test_phase15b_mlp_5m.py 里登记为用显卡的函数
+            self.path, self.name, self.originalname, self.marks = path, "test_x", gpu_function if gpu else "test_x", []
+            self.fixturenames = tuple(fixtures)
+            self._fixtureinfo = SimpleNamespace(name2fixturedefs={name: [SimpleNamespace(scope=scope)] for name, scope in fixtures.items()})
 
         def add_marker(self, mark: Any) -> None:
             self.marks.append(mark)
@@ -169,12 +173,24 @@ def test_tests_sharing_a_heavy_module_fixture_join_one_group_and_the_registry_na
         def getoption(self, name: str, default: Any = None) -> Any:
             return None
 
-    plain = REPO_ROOT / "tests" / "test_plain.py"
-    items = [_Item(plain, ("landed_p22", "tmp_path")), _Item(plain, ("tmp_path",)), _Item(REPO_ROOT / "tests" / "test_phase22_fix.py", ())]
+    def file(name: str) -> Path:
+        return REPO_ROOT / "tests" / name
+
+    items = [
+        _Item(file("test_phase22_compare.py"), {"landed_p22": "module", "tmp_path": "function"}),  # 重的模块级夹具：归组
+        _Item(file("test_phase22_compare.py"), {"tmp_path": "function"}),  # 同一个文件里没用到模块级夹具的用例：不归组
+        _Item(file("test_plain.py"), {"landed_p22": "module", "tmp_path": "function"}),  # 没登记的文件：不归组
+        _Item(file("test_phase15b_mlp_5m.py"), {"p15_world": "module"}, gpu=True),  # gpu 分组的用例也在用 p15_world
+        _Item(file("test_phase15b_mlp_5m.py"), {"p15_world": "module", "tmp_path": "function"}),  # 跟着进 gpu 分组
+        _Item(file("test_phase15b_mlp_5m.py"), {"dual_world": "module"}),  # gpu 分组的用例没用到 dual_world：留在文件的分组里
+    ]
     conftest.pytest_collection_modifyitems(_Worker(), items)
     groups = [[mark.args for mark in item.marks if mark.name == "xdist_group"] for item in items]
-    assert groups == [[(conftest.HEAVY_MODULE_FIXTURES["landed_p22"],)], [], []]
-    found: set[str] = set()
+    assert groups == [
+        [(conftest.HEAVY_MODULES["test_phase22_compare.py"],)], [], [], [(conftest.GPU_GROUP,)], [(conftest.GPU_GROUP,)],
+        [(conftest.HEAVY_MODULES["test_phase15b_mlp_5m.py"],)],
+    ]
+    with_module_fixtures: set[str] = set()
     for path in (REPO_ROOT / "tests").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.FunctionDef) and any(
@@ -182,8 +198,8 @@ def test_tests_sharing_a_heavy_module_fixture_join_one_group_and_the_registry_na
                 and any(keyword.arg == "scope" and getattr(keyword.value, "value", None) == "module" for keyword in decorator.keywords)
                 for decorator in node.decorator_list
             ):
-                found.add(node.name)
-    assert set(conftest.HEAVY_MODULE_FIXTURES) <= found, f"登记的不是模块级夹具：{set(conftest.HEAVY_MODULE_FIXTURES) - found}"
+                with_module_fixtures.add(path.name)
+    assert set(conftest.HEAVY_MODULES) <= with_module_fixtures, f"登记的文件里没有模块级夹具：{set(conftest.HEAVY_MODULES) - with_module_fixtures}"
 
 
 # --------------------------------------------------------------------------------------

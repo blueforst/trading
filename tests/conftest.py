@@ -135,8 +135,29 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"
-# 重的模块级夹具 → 用到它的用例所在的 xdist 分组名（见 pytest_collection_modifyitems）
-HEAVY_MODULE_FIXTURES: dict[str, str] = {"landed_p22": "p22_landed_tree"}  # tests/test_phase22_compare.py：阶段二十二对比的合成基准树
+# 模块级夹具建一遍要好几秒的测试文件 → xdist 分组名（见 pytest_collection_modifyitems）。模块级夹具是每个 worker 各建一份的：一个文件里的用例分给
+# 几个 worker，夹具就被建几遍。2026-12-24 实测一次 Gate 1 档里重复的建树：test_phase12b_blind_and_risk 的 blind_smoke 2 遍（88 + 89 秒）、
+# test_phase13a2_precision_upgrade 的 smokes 2 遍（34 + 37 秒）……合计约 207 个 worker 秒。登记的文件里用到模块级夹具的用例落在同一个 worker 上；
+# 其中 gpu 分组的用例也用到同一个夹具时，其余用例跟着进 gpu 分组（否则夹具还是被建两遍）。括号里是 2026-12-24 实测的单遍秒数。
+HEAVY_MODULES: dict[str, str] = {
+    "test_phase22_compare.py": "p22_landed_tree",  # landed_p22：阶段二十二对比的合成基准树（42）
+    "test_phase12b_blind_and_risk.py": "p12b_blind_smoke",  # blind_smoke（89）
+    "test_phase13a_ai_upgrade.py": "p13a_smokes",  # p13_smokes 等（56）
+    "test_phase13a2_precision_upgrade.py": "p13a2_smokes",  # smokes（37）
+    "test_phase15b_mlp_5m.py": "p15b_worlds",  # p15_world / dual_world / landed_p15 / p15_report（16）
+    "test_phase17_compare.py": "p17_landed",  # landed_p17（14）
+    "test_phase13b_paper_runner.py": "p13b_smoke",  # smoke（14）
+    "test_phase11_dual_audit.py": "p11_smokes",  # a3_smoke / audit_smoke（14、9）
+    "test_phase18_exposure_audit.py": "p18_smoke",  # smoke / report（11）
+    "test_phase18_compare.py": "p18_landed",  # landed_p18（10）
+    "test_phase7_rp.py": "p7_worlds",  # tri_world 等（8）
+    "test_phase16_cost_aware.py": "p16_smoke",  # smoke / fabricated（7）
+    "test_phase21_grad_balance.py": "p21_landed",  # landed_p21（6）
+    "test_phase9_indep_ai.py": "p9_world",  # world / smoke（6）
+    "test_phase20_compare.py": "p20_landed",  # landed_p20（6）
+    "test_phase8_audit_micro.py": "p8_worlds",  # cta_world / oi_world（5）
+    "test_phase6_tri_pillar.py": "p6_world",  # world（4）
+}
 GPU_LOCK_NAME = "crypto_xs_quant_gpu.lock"  # 系统临时目录：所有 worker、worktree 与并行的另一次运行共用同一把锁
 GPU_RELEASE_BYTES = 32 * 2**20  # 用例结束后空闲的保留段超过这个数才回收
 GPU_HEAVY_BYTES = 256 * 2**20  # 用例的峰值已分配到这个数才算用过显卡的大块内存：只有这类用例结束后才做完整的垃圾回收
@@ -311,20 +332,47 @@ def _parallel_run(config: pytest.Config) -> bool:
     return int(config.getoption("numprocesses", default=0) or 0) > 1 or hasattr(config, "workerinput")
 
 
+def _module_fixtures(item: Any) -> frozenset[str]:
+    """用例用到的模块级夹具名（pytest.Function 以外的对象、或没有夹具定义可查：空集）。"""
+    definitions = getattr(getattr(item, "_fixtureinfo", None), "name2fixturedefs", None) or {}
+    return frozenset(
+        name for name in getattr(item, "fixturenames", ()) if name in definitions and getattr(definitions[name][-1], "scope", None) == "module"
+    )
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     # 分组名由 worker 在收集结束时从各用例的标记算出（xdist remote.py 的 pytest_collection_finish），所以标记必须在每个进程里都打上。
+    # 一个用例只能带一个 xdist_group 标记（带两个 xdist 直接报 UsageError）。
     if _parallel_run(config):
         grouped = [item for item in items if _in_gpu_group(item)]
         for item in grouped:
             item.add_marker(pytest.mark.xdist_group(GPU_GROUP))
         if not hasattr(config, "workerinput"):
             print(f"\n[gpu] {len(grouped)} 个用例归入分组 {GPU_GROUP!r}（一个 worker、一个 CUDA 上下文）", file=sys.stderr, flush=True)
-        # 重的模块级夹具：用到它的用例归入同一个分组，夹具只建一遍（模块级夹具是每个 worker 各建一份的；2026-12-24 实测阶段二十二对比的
-        # 合成基准树在一次 Gate 1 档的运行里被 3 个 worker 各建了一遍，每遍 14 ~ 27 秒）。这些用例合起来不到两分钟，串在一个 worker 上不碰关键路径。
+        # 重的模块级夹具（HEAVY_MODULES）：登记的文件里用到模块级夹具的用例归入同一个分组，夹具只建一遍。其中 gpu 分组的用例也用到某个模块级夹具时，
+        # 用到这个夹具的其余用例跟着进 gpu 分组——否则它还是会在 gpu worker 与另一个 worker 上各建一遍。
+        shared_on_gpu: dict[str, set[str]] = {}
+        for item in grouped:
+            name = os.path.basename(str(item.path))
+            if name in HEAVY_MODULES:
+                shared_on_gpu.setdefault(name, set()).update(_module_fixtures(item))
+        kept = pulled = 0
         for item in items:
-            for fixture, group in HEAVY_MODULE_FIXTURES.items():
-                if fixture in getattr(item, "fixturenames", ()):
-                    item.add_marker(pytest.mark.xdist_group(group))
+            if _in_gpu_group(item):
+                continue
+            name = os.path.basename(str(item.path))
+            used = _module_fixtures(item) if name in HEAVY_MODULES else frozenset()
+            if used:
+                follows = bool(used & shared_on_gpu.get(name, set()))
+                item.add_marker(pytest.mark.xdist_group(GPU_GROUP if follows else HEAVY_MODULES[name]))
+                kept += 1
+                pulled += follows
+        if not hasattr(config, "workerinput"):
+            print(
+                f"\n[fixtures] {kept} 个用例因重的模块级夹具归入分组（其中 {pulled} 个跟着 gpu 分组走："
+                f"{sum(len(v) for v in shared_on_gpu.values())} 个模块级夹具 gpu 分组的用例也在用）",
+                file=sys.stderr, flush=True,
+            )
 
 
 def _release_cached_gpu_memory() -> None:
