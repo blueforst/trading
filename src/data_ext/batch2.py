@@ -18,10 +18,12 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
 import zipfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -120,6 +122,14 @@ LANDING_SCHEMA: dict[str, dict[str, pl.DataType]] = {  # 按数据集名索引�
     DATASET_OF["premium"]: PREMIUM_SCHEMA, DATASET_OF["coinbase"]: COINBASE_SCHEMA,
     DATASET_OF["deribit"]: DERIBIT_SCHEMA, DATASET_OF["defillama"]: DEFILLAMA_SCHEMA,
 }
+# 每个源的实际唯一键（返工复验 B）：发布前逐文件核对「上一版有的键新版本都还在」——行数不减挡不住「补回另一页、旧页消失」。
+# 溢价按标的与分区内时间戳，分页源按标的 / 币种与时间戳，独立快照按日期。
+KEY_COLUMNS: dict[str, tuple[str, ...]] = {
+    DATASET_OF["premium"]: ("symbol", "open_time"), DATASET_OF["coinbase"]: ("product", "open_time"),
+    DATASET_OF["deribit"]: ("currency", "open_time"), DATASET_OF["defillama"]: ("snap_date",),
+}
+MANIFEST_FIELDS = ("status", "size", "sha256")  # 逐单元清单里要与状态库逐键相同的字段
+PREMIUM_KEY = re.compile(r"/([A-Z0-9_]+)/1h/\1-1h-(\d{4}-\d{2})\.zip$")  # 溢价归档的对象键 → (归档目录名, YYYY-MM)
 
 
 # --------------------------------------------------------------------------------------
@@ -683,7 +693,8 @@ class RawCheck:
     """一个源的只读核对结果（全部只描述，阶段二十二-FIX 返工 01）。
 
     ``problems`` 是逐个核验出来的不符（原始文件丢失 / 大小或 SHA-256 与登记的不同）；``evidence`` 是缺证——状态库不在、预期非空却核对
-    0 项、计划与状态库 / 清单 / 汇总对不上、上一次发布没有完成。``healthy`` 只在确有单元被逐个核验、且两类都为空时成立；
+    0 项、计划与状态库 / 清单 / 汇总对不上、清单的键集合或逐键字段与状态库不同、计划里还有失败未解的单元（``failed``；真实无归档
+    ``missing`` 是确定结果，不算）、上一次发布没有完成。``healthy`` 只在确有单元被逐个核验、且两类都为空时成立；
     退出码：0 健康、1 核验出不符、3 缺证。"""
 
     source: str
@@ -724,11 +735,18 @@ def check_raw(
     planned, recorded = {unit.key for unit in units}, set(known)
     counts = unit_counts(units, known)
     evidence: list[str] = []
+    if len(planned) != len(units):  # 返工复验 B：计划的键必须唯一，否则状态库与清单的逐键核对没有意义
+        evidence.append(f"计划里有重复键：{len(units) - len(planned)} 个")
     unrecorded = sorted(planned - recorded)
     if unrecorded:
-        evidence.append(f"计划与记录不符：{len(unrecorded)} 个计划单元在状态库里没有记录（如 {unrecorded[0]}）")
+        evidence.append(f"计划与记录不符：{len(unrecorded)} 个计划单元未下载（状态库里没有记录，如 {unrecorded[0]}）")
     if stale := sorted(recorded - planned):
         evidence.append(f"计划与记录不符：状态库里有 {len(stale)} 个记录不在计划内（如 {stale[0]}）")
+    if odd := sorted(key for key, record in known.items() if record.get("status") not in (STATUS_OK, STATUS_MISSING, STATUS_FAILED)):
+        evidence.append(f"状态库里有 {len(odd)} 条状态不是 ok / missing / failed 的记录（如 {odd[0]}：{known[odd[0]].get('status')!r}）")
+    failed_units = [unit for unit in units if known.get(unit.key, {}).get("status") == STATUS_FAILED]
+    if failed_units:  # 真实无归档（missing）是确定结果；失败（failed）是未解的——有它就不能判定全量健康
+        evidence.append(f"计划未完成：{len(failed_units)} 个单元失败未解（如 {failed_units[0].key}）——存在未解失败，不能判定全量健康")
     ok_units = [unit for unit in units if known.get(unit.key, {}).get("status") == STATUS_OK]
     if not ok_units:
         evidence.append(
@@ -739,8 +757,15 @@ def check_raw(
     manifest = manifest_dir(root) / f"{source}.parquet"
     if not manifest.exists():
         evidence.append(f"缺证：逐单元清单 _manifest/{source}.parquet 不在")
-    elif (n_manifest := int(pl.read_parquet(manifest, columns=["key"]).height)) != len(recorded):
-        evidence.append(f"计划与记录不符：逐单元清单 {n_manifest} 条，状态库 {len(recorded)} 条")
+    else:
+        try:
+            listed = pl.read_parquet(manifest)
+        except Exception:  # noqa: BLE001 - polars 对坏文件抛哪一种异常由它决定，这里只关心「读不出来」
+            listed = None
+        if listed is None:
+            evidence.append(f"缺证：逐单元清单 _manifest/{source}.parquet 读不出")
+        else:
+            evidence.extend(_manifest_problems(listed, known))
     entry = ((summary or {}).get("sources") or {}).get(source)
     if summary is None:
         evidence.append(f"缺证：汇总 {summary_path(root).as_posix()} 读不出或不在")
@@ -756,8 +781,43 @@ def check_raw(
             evidence.append(f"汇总与状态库不符：汇总登记 {entry['parquet_files']} 个 Parquet，正式目录里有 {landed} 个")
     publication = publication_state(root, dataset)
     if publication["status"] != "clean":
-        evidence.append(f"上一次发布没有完成：{publication['detail']}（只读核对不修复；下一次采集或读回时按发布日志恢复）")
+        evidence.append(
+            f"上一次发布没有完成：{publication['detail']}（只读核对不修复；下一次采集该源之前、或 --recover-publication 按发布日志恢复，读回不修复）"
+        )
     return RawCheck(source, dataset, len(units), len(ok_units), problems, tuple(evidence), counts, snapshot.identity)
+
+
+def _same(left: Any, right: Any) -> bool:
+    """清单的一个字段与状态库的同一字段是否相同（空值只与空值相同；整数列与 Python 整数按数值比）。"""
+    if left is None or right is None:
+        return left is None and right is None
+    return str(left) == str(right) if isinstance(left, str) or isinstance(right, str) else float(left) == float(right)
+
+
+def _manifest_problems(listed: pl.DataFrame, records: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """逐单元清单对状态库的逐项核对（返工复验 B）：列要齐全、键要唯一、键集合要与状态库相同、逐键的状态 / 大小 / SHA-256 要相同。
+    只比条数不够——行数不变、键全错的清单照样过得了条数核对。返回全部不符。"""
+    missing = [name for name in ("key", *MANIFEST_FIELDS) if name not in listed.columns]
+    if missing:
+        return [f"清单与状态库不符：清单缺列 {missing}"]
+    keys = [str(key) for key in listed["key"].to_list()]
+    out: list[str] = []
+    if duplicates := sorted(key for key, times in Counter(keys).items() if times > 1):
+        out.append(f"清单键重复：{len(duplicates)} 个键在清单里出现多次（如 {duplicates[0]}）")
+    listed_keys = set(keys)
+    if extra := sorted(listed_keys - set(records)):
+        out.append(f"清单与状态库不符：清单里有 {len(extra)} 个键不在状态库里（如 {extra[0]}）")
+    if absent := sorted(set(records) - listed_keys):
+        out.append(f"清单与状态库不符：状态库里有 {len(absent)} 个键不在清单里（如 {absent[0]}）")
+    rows = {str(row["key"]): row for row in listed.to_dicts()}
+    differing = [key for key in sorted(listed_keys & set(records)) if any(not _same(rows[key][name], records[key].get(name)) for name in MANIFEST_FIELDS)]
+    if differing:
+        head = differing[0]
+        fields = "、".join(f"{name} 清单 {rows[head][name]!r} / 状态库 {records[head].get(name)!r}" for name in MANIFEST_FIELDS if not _same(rows[head][name], records[head].get(name)))
+        out.append(f"清单与状态库不符：{len(differing)} 个键的逐键字段不同（如 {head}：{fields}）")
+    if len(keys) != len(records):
+        out.append(f"计划与记录不符：逐单元清单 {len(keys)} 条，状态库 {len(records)} 条")
+    return out
 
 
 def plan_units(source: str, *, panel_dir: Path, registry: Path) -> list[Unit]:
@@ -776,8 +836,9 @@ def check_raw_cli(cfg: DataExtConfig, sources: Iterable[str], *, panel_dir: Path
     """``--check-raw`` 的全部流程（阶段二十二-FIX 返工 01）：在建日志目录、建状态库、迁移表结构**之前**就分流的只读路径。
 
     原盘上不新建、不改写任何文件：状态库经 :func:`src.data_ext.state.read_snapshot` 复制到临时副本后读取（``-wal`` 里掉盘后留下的记录同样读得到），
-    汇总与清单只读。库不在、库是空的、预期非空却核对 0 项、计划与状态库 / 清单 / 汇总对不上、上次发布没完成，一律记缺证并给非零退出码
-    （0 = 全部健康，1 = 核验出不符，3 = 缺证），绝不输出健康。返回 ``(逐源结果, 退出码)``。"""
+    汇总与清单只读。库不在、库是空的、预期非空却核对 0 项、计划与状态库 / 清单 / 汇总对不上、清单的键集合或逐键字段与状态库不同、
+    计划里还有失败未解的单元、上次发布没完成，一律记缺证并给非零退出码（0 = 全部健康，1 = 核验出不符，3 = 缺证），绝不输出健康。
+    返回 ``(逐源结果, 退出码)``。"""
     root = batch2_root(cfg.root)
     out(f"[check-raw] root={root.as_posix()} sources={list(sources)}（只读：不联网、不下载、不写日志、不建库、不导清单、不改任何落盘文件）")
     out(f"[check-raw] panel_dir={panel_dir.as_posix()} registry={registry.as_posix()}")
@@ -813,7 +874,8 @@ def check_raw_cli(cfg: DataExtConfig, sources: Iterable[str], *, panel_dir: Path
         checks.append(check_raw(root, units, snapshot, summary=summary))
     for check in checks:
         out(
-            f"[{check.source}] 计划 {check.n_planned} 个单元：状态为 ok 且逐个核验 {check.n_checked} 个，"
+            f"[{check.source}] 计划 {check.n_planned} 个单元：完整 {check.n_checked - len(check.problems)} / 真实无归档 {check.counts.get('n_missing', 0)} / "
+            f"失败 {check.counts.get('n_failed', 0)} / 未下载 {check.counts.get('n_pending', check.n_planned)}；状态为 ok 且逐个核验 {check.n_checked} 个，"
             f"原始文件丢失 / 大小或 SHA-256 与状态表不符 {len(check.problems)} 个，缺证 {len(check.evidence)} 条"
         )
         for key, problem in check.problems[:10]:
@@ -827,7 +889,8 @@ def check_raw_cli(cfg: DataExtConfig, sources: Iterable[str], *, panel_dir: Path
 
 
 # --------------------------------------------------------------------------------------
-# 重建 → 发布（阶段二十二-FIX 返工 02：独立暂存、覆盖不缩减、带日志的两次改名与启动恢复）
+# 重建 → 发布（阶段二十二-FIX 返工 02：独立暂存、覆盖不缩减、带日志的两次改名与启动恢复；
+# 返工复验 A / B：读回不修复、按唯一键核对历史覆盖、恢复先验证唯一完整副本、清理是独立步骤）
 # --------------------------------------------------------------------------------------
 PUBLISH_DIR, STAGING_DIR = "_publish", "_staging"
 PUBLISH_FORMAT = 1
@@ -835,8 +898,8 @@ JOURNAL_STATES = ("prepared", "switching", "committed")
 
 
 class PublishRefused(RuntimeError):
-    """重建结果不发布：它覆盖的范围比上一版小。上一版原样保留，重建结果移进 ``_staging/<dataset>/refused-*`` 留查；
-    ``info`` 记原因、新旧逐文件行数与暂存位置。"""
+    """重建结果不发布：它覆盖的范围比上一版小（``coverage_shrink``，逐文件行数缩减），或者丢了上一版已有的键（``history_lost``，行数
+    不减也挡不住）。上一版原样保留，重建结果移进 ``_staging/<dataset>/refused-*`` 留查；``info`` 记原因、新旧逐文件行数、丢失的键与暂存位置。"""
 
     def __init__(self, message: str, info: dict[str, Any]) -> None:
         super().__init__(message)
@@ -934,91 +997,256 @@ def _write_journal(path: Path, record: Mapping[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+LEFTOVER_PREFIXES: tuple[str, ...] = ("retired-", "build-", "refused-", "damaged-")  # 暂存区里可以被显式清掉的条目
+LEFTOVER_ROLES: tuple[tuple[str, str], ...] = (
+    ("retired-", "旧版目录"), ("build-", "新版本暂存"), ("refused-", "被拒绝的重建"), ("damaged-", "挪开的正式目录"),
+)
+
+
+class PublicationInterrupted(RuntimeError):
+    """读回前的只读闸门（:func:`assert_readable`）拒绝放行：正式目录现在不是一份完整的版本——上一次发布中断、发布日志丢失 / 读不出、
+    或正式目录损坏。读取不修复、不删除任何目录；恢复是独立步骤（采集该源之前自动做，或 ``ingest_batch2.py --recover-publication``）。"""
+
+
+def _folder_facts(root: Path, folder: Path, role: str, record: Mapping[str, Any] | None) -> dict[str, Any]:
+    """一个候选目录的只读描述：角色、相对路径、Parquet 文件数、字节数、读得出的行数合计、读不出的文件，以及它与发布日志登记的哪一版逐文件相同。"""
+    rows, unreadable = _readable_rows(folder)
+    sizes = _sizes(folder)
+    matches = [name for name in ("old", "new") if record is not None and isinstance(record.get(name), dict) and record[name] == sizes]
+    return {
+        "role": role, "path": folder.relative_to(root).as_posix(), "parquet_files": len(sizes), "bytes": sum(sizes.values()),
+        "n_rows": sum(rows.values()), "unreadable": unreadable[:5], "matches": matches,
+    }
+
+
+def _candidates(root: Path, dataset: str, record: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """正式目录与暂存区里每一个可能是完整版本的目录（:func:`_folder_facts`），恢复诊断用。"""
+    target, area = dataset_dir(root, dataset), staging_area(root, dataset)
+    named = {str(record[key]): role for key, role in (("retired", "旧版目录"), ("staging", "新版本暂存")) if record is not None and record.get(key)}
+    out = [_folder_facts(root, target, "正式目录", record)] if target.exists() else []
+    for path in sorted(area.iterdir()) if area.exists() else []:
+        if path.is_dir():
+            role = named.get(path.relative_to(root).as_posix()) or next((label for prefix, label in LEFTOVER_ROLES if path.name.startswith(prefix)), "暂存")
+            out.append(_folder_facts(root, path, role, record))
+    return out
+
+
 def publication_state(root: Path, dataset: str) -> dict[str, Any]:
-    """只读判断一个源的发布状态（不修复）：``clean`` = 正式目录完整在位、没有中断的发布；其余给出 ``detail``。"""
+    """只读判断一个源的发布状态（不修复、不删除）：``clean`` = 正式目录完整在位、没有中断的发布；其余给出 ``detail``。
+
+    ``readable`` = 正式目录现在就是一份完整的版本、读回可以放行（:func:`assert_readable` 只看它）；``settled`` = 上一次发布已经收尾
+    （发布日志已提交且与正式目录逐文件相同，或者没有日志而正式目录在位），只有这时才允许显式清理暂存区；``candidates`` 逐个列出
+    正式目录与暂存区里的候选目录，恢复诊断用；``leftovers`` 是暂存区里还没清掉的旧版目录。"""
     journal, target, area = publish_journal(root, dataset), dataset_dir(root, dataset), staging_area(root, dataset)
     leftovers = sorted(path.name for path in area.glob("retired-*")) if area.exists() else []
-    if not journal.exists():
-        if leftovers:
-            return {"status": "interrupted", "detail": f"没有发布日志，但暂存区留着旧版目录 {leftovers[:3]}", "leftovers": leftovers}
-        return {"status": "clean", "detail": "", "leftovers": []}
-    try:
-        record = json.loads(journal.read_text(encoding="utf-8"))
-        state, new = record["state"], record.get("new")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        return {"status": "unreadable", "detail": f"发布日志读不出（{type(error).__name__}: {error}）", "leftovers": leftovers}
+    record: dict[str, Any] | None = None
+    if journal.exists():
+        try:
+            loaded = json.loads(journal.read_text(encoding="utf-8"))
+            state, new = loaded["state"], loaded.get("new")
+            if state not in JOURNAL_STATES or not isinstance(new, dict) or not isinstance(loaded, dict):
+                raise ValueError(f"状态 {state!r} 或 new 段不成形")
+            record = loaded
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            # 正式目录在位、暂存区没有候选：目录改名是原子的，在位的就是一份完整的版本，读回照常；日志读不出本身由只读核对记缺证
+            return {
+                "status": "unreadable", "detail": f"发布日志读不出（{type(error).__name__}: {error}）", "leftovers": leftovers,
+                "readable": target.exists() and not leftovers, "settled": False, "candidates": _candidates(root, dataset, None),
+            }
+    if record is None:
+        detail = f"没有发布日志，{'正式目录在位，' if target.exists() else '正式目录不在，'}暂存区留着旧版目录 {leftovers[:3]}" if leftovers else ""
+        return {
+            "status": "interrupted" if leftovers else "clean", "detail": detail, "leftovers": leftovers,
+            "readable": target.exists(), "settled": target.exists(), "candidates": _candidates(root, dataset, None),
+        }
+    state, old, new = record["state"], record["old"], record["new"]
+    out: dict[str, Any] = {"leftovers": leftovers, "candidates": _candidates(root, dataset, record)}
     if state == "committed" and _intact(target, new):
         if not leftovers:
-            return {"status": "clean", "detail": "", "leftovers": []}
-        return {"status": "interrupted", "detail": f"已提交，但旧版目录 {leftovers[:3]} 还没清掉", "leftovers": leftovers}
+            return {**out, "status": "clean", "detail": "", "readable": True, "settled": True}
+        return {**out, "status": "interrupted", "detail": f"已提交，但旧版目录 {leftovers[:3]} 还没清掉", "readable": True, "settled": True}
     if state == "committed" and target.exists() and not leftovers:
-        return {"status": "modified", "detail": "正式目录与发布日志登记的当前版本不一致（发布之后被外部增删或改写）", "leftovers": []}
+        return {**out, "status": "modified", "detail": "正式目录与发布日志登记的当前版本不一致（发布之后被外部增删或改写）", "readable": True, "settled": False}
     return {
-        "status": "interrupted", "leftovers": leftovers,
+        **out, "status": "interrupted", "readable": target.exists() and (_intact(target, old) or _intact(target, new)), "settled": False,
         "detail": f"发布停在 {state}：正式目录{'在位' if target.exists() else '不在'}，暂存 {record.get('staging')}，旧版 {record.get('retired')}",
     }
 
 
+def _candidates_text(candidates: list[dict[str, Any]]) -> str:
+    if not candidates:
+        return "没有找到任何候选副本"
+    parts = []
+    for item in candidates:
+        text = f"{item['role']} {item['path']}（{item['parquet_files']} 个 Parquet、{item['n_rows']} 行"
+        text += f"、{len(item['unreadable'])} 个读不出" if item["unreadable"] else ""
+        text += f"、与发布日志登记的 {' / '.join(item['matches'])} 逐文件相同" if item["matches"] else ""
+        parts.append(text + "）")
+    return "候选副本：" + "；".join(parts)
+
+
+def assert_readable(root: Path, dataset: str) -> dict[str, Any]:
+    """读回之前的只读闸门：正式目录必须是一份完整的版本才放行；否则抛 :class:`PublicationInterrupted`，不动任何目录。"""
+    state = publication_state(root, dataset)
+    if not state["readable"] and (state["status"] != "clean" or state["leftovers"]):
+        raise PublicationInterrupted(
+            f"{dataset} 的正式目录现在不是一份完整的版本（{state['status']}：{state['detail']}），读取之前先恢复。"
+            f"读取与只读核对都不修复、不删除任何目录；{_candidates_text(state['candidates'])}。"
+            "恢复是独立步骤：下一次采集该源之前自动做，或显式运行 scripts/data_ext/ingest_batch2.py --recover-publication"
+        )
+    return state
+
+
+def _partitions(dataset: str, keys: Iterable[str]) -> set[str]:
+    """一批采集单元应当落成的 Parquet 相对路径：溢价按 (归档目录名, YYYY-MM) 归到月度分区，分页源每个标的 / 币种一个文件，独立快照一个文件。"""
+    if dataset == DATASET_OF["premium"]:
+        return {_premium_part(match.group(2)) for match in map(PREMIUM_KEY.search, keys) if match}
+    if dataset == DATASET_OF["defillama"]:
+        return {"data.parquet"}
+    return {key.split("/", 1)[0] + ".parquet" for key in keys}
+
+
+def _orphan_problem(root: Path, dataset: str, folder: Path) -> str | None:
+    """没有发布日志可循的旧版目录能不能认作「完整的上一版」：每个 Parquet 都读得出，文件集合与行数合计都等于状态库里 ``ok`` 单元登记的成功范围
+    （状态库是另有一份持久记录，不随发布日志一起丢）。返回不符的原因（``None`` = 一致）。"""
+    rows, unreadable = _readable_rows(folder)
+    if unreadable:
+        return f"{len(unreadable)} 个 Parquet 读不出（如 {unreadable[0]}）"
+    if not rows:
+        return "没有 Parquet"
+    try:
+        snapshot = read_snapshot(state_path(root))
+    except (StateBusy, StateMissing, sqlite3.DatabaseError) as error:
+        return f"状态库读不出（{type(error).__name__}: {error}）"
+    ok = {key: record for key, record in snapshot.records.get(dataset, {}).items() if record.get("status") == STATUS_OK}
+    if not ok:
+        return "状态库里没有 ok 的单元"
+    if set(rows) != (expected := _partitions(dataset, ok)):
+        return f"文件集合与状态库里 ok 的单元对不上（如 {sorted(set(rows) ^ expected)[:3]}）"
+    registered = sum(int(record.get("n_rows") or 0) for record in ok.values())
+    if sum(rows.values()) != registered:
+        return f"行数合计 {sum(rows.values())} 与状态库里 ok 单元登记的 {registered} 不同"
+    return None
+
+
+def _content_digest(folder: Path) -> str:
+    """目录内容的摘要（全部 Parquet 的相对路径与 SHA-256）：判两个候选是不是同一份内容。"""
+    hasher = hashlib.sha256()
+    for path in sorted(folder.rglob("*.parquet")):
+        hasher.update(path.relative_to(folder).as_posix().encode("utf-8"))
+        hasher.update(hashlib.sha256(path.read_bytes()).digest())
+    return hasher.hexdigest()
+
+
+def _move_aside(folder: Path, area: Path, prefix: str) -> Path:
+    """把一个损坏 / 来源不明的目录原子地挪进暂存区（``<prefix>-<stamp>``），不删除。"""
+    area.mkdir(parents=True, exist_ok=True)
+    aside = area / f"{prefix}-{_build_stamp()}"
+    _rename_dir(folder, aside)
+    return aside
+
+
 def recover_publication(root: Path, dataset: str, *, log: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """把一次中断的发布收尾（启动时调用：采集该源之前、任何读回之前）。按发布日志回到「完整的上一版」或「完整的新版本」：
-    ``prepared``（一次改名都没发生）丢弃暂存；``switching`` 的三种断点各有判定；``committed`` 清掉旧版目录。日志判不出断在哪一步时
-    不动任何目录、抛错（交人工检查）。返回 ``{"action": …}``。"""
+    """把一次中断的发布收尾——只在采集该源之前（:func:`_rebuild`）或显式的恢复步骤（``ingest_batch2.py --recover-publication``）里调用；
+    读回（:func:`landing_files`）与只读核对（:func:`check_raw`）从不调用它。
+
+    每一步都先验证「唯一完整的副本」再原子改名；**不删除任何目录**——旧版目录 ``retired-*``、中断 / 被拒绝的暂存 ``build-*`` / ``refused-*``、
+    挪开的损坏正式目录 ``damaged-*`` 都留着，由 :func:`cleanup_publication` 显式清理。日志判不出断在哪一步、或完整的副本不止一份 / 一份都没有时
+    不动任何目录、抛错（交人工检查）。返回 ``{"action": …}``：
+
+    * ``none``：没有中断的发布；``orphans_kept``：正式目录在位，暂存区的旧版目录没有日志可循、不删；
+    * ``restored_orphan`` / ``restored_previous``：把验证过的上一版换回正式目录（前者没有日志，靠状态库登记的成功范围核对）；
+    * ``abandoned_build``：切换还没开始，丢弃发布登记，上一版（或「还没有版本」）原样在位；``kept_new``：第二次改名其实已经完成，按已提交收尾；
+    * ``already_published``：已提交且正式目录完整；``modified_outside_publish``：正式目录是发布之后被外部改动的，不是中断。"""
     journal, area = publish_journal(root, dataset), staging_area(root, dataset)
+    target = dataset_dir(root, dataset)
     tell = log or (lambda message: None)
     if not journal.exists():
-        for leftover in sorted(area.glob("retired-*")) if area.exists() else []:
-            shutil.rmtree(leftover, ignore_errors=True)
-            tell(f"[publish] {dataset}：清掉上次没删尽的旧版目录 {leftover.name}")
-        return {"action": "none"}
+        orphans = sorted(area.glob("retired-*")) if area.exists() else []
+        if not orphans:
+            return {"action": "none"}
+        names = [path.name for path in orphans]
+        if target.exists():
+            tell(f"[publish] {dataset}：正式目录在位，暂存区留着 {len(orphans)} 个没有发布日志的旧版目录 {names[:3]}：不删除（显式清理：--cleanup-publication）")
+            return {"action": "orphans_kept", "kept": names}
+        problems = {path.name: problem for path in orphans if (problem := _orphan_problem(root, dataset, path))}
+        if problems or len({_content_digest(path) for path in orphans}) != 1:
+            why = "；".join(f"{name}：{problem}" for name, problem in problems.items()) or "各份内容不同"
+            raise RuntimeError(
+                f"{dataset} 的正式目录不在，暂存区有 {len(orphans)} 个没有发布日志的旧版目录，确认不了唯一完整的副本（{why}）："
+                f"不动任何目录，请人工检查 {area.as_posix()}"
+            )
+        _rename_dir(orphans[0], target)
+        tell(f"[publish] {dataset}：没有发布日志、正式目录不在——{orphans[0].name} 与状态库里 ok 单元登记的成功范围一致，原子地换回正式目录（其余 {len(orphans) - 1} 份内容相同，留着）")
+        return {"action": "restored_orphan", "kept": names[1:]}
     try:
         record = json.loads(journal.read_text(encoding="utf-8"))
         state, old, new = record["state"], record["old"], record["new"]
-        target, staging, retired = (root / record[key] for key in ("target", "staging", "retired"))
+        staging, retired = (root / record[key] for key in ("staging", "retired"))
         if state not in JOURNAL_STATES or not isinstance(new, dict) or not isinstance(record, dict):
             raise ValueError(f"状态 {state!r} 或 new 段不成形")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise RuntimeError(f"{dataset} 的发布日志读不出或不完整（{error}）：不动任何目录，请人工检查 {journal.as_posix()}") from error
 
-    def done(action: str, *, drop_journal: bool = False) -> dict[str, Any]:
-        if retired.exists():
-            shutil.rmtree(retired, ignore_errors=True)
-        if drop_journal:
-            journal.unlink(missing_ok=True)
-        tell(f"[publish] {dataset}：{action}")
-        return {"action": action}
+    def restored(note: str) -> dict[str, Any]:
+        journal.unlink(missing_ok=True)
+        tell(f"[publish] {dataset}：{note}")
+        return {"action": "restored_previous"}
 
-    if state == "prepared":
-        shutil.rmtree(staging, ignore_errors=True)
-        return done("丢弃还没发布的暂存，上一版（或「还没有版本」）原样在位", drop_journal=True)
-    if state == "switching":
-        if _intact(target, old) or (old is None and not target.exists()):
-            shutil.rmtree(staging, ignore_errors=True)
-            return done("切换还没开始：丢弃暂存，上一版原样在位", drop_journal=True)
-        if not target.exists() and _intact(retired, old):
-            _rename_dir(retired, target)
-            shutil.rmtree(staging, ignore_errors=True)
-            return done("切换中断在两次改名之间：把上一版换回去", drop_journal=True)
-        if _intact(target, new):
-            shutil.rmtree(staging, ignore_errors=True)
-            record.update(state="committed", recovered_at=_now())
-            _write_journal(journal, record)
-            return done("第二次改名其实已经完成：按已提交收尾，新版在位")
-    elif state == "committed":
-        if _intact(target, new):
-            return done("发布已提交：清掉旧版目录")
-        if not target.exists() and _intact(retired, old):
-            _rename_dir(retired, target)
-            return done("已提交的正式目录不在：把旧版换回去", drop_journal=True)
-        if target.exists() and not retired.exists():  # 发布早已完成，正式目录是之后被外部改动的：不是中断，留给下一次重建按「上一版」处理
-            tell(f"[publish] {dataset}：正式目录与发布日志登记的当前版本不一致（发布之后被外部改动）")
-            return {"action": "modified_outside_publish"}
+    if state == "committed" and _intact(target, new):
+        tell(f"[publish] {dataset}：发布已提交，新版完整在位（旧版目录与暂存不删，显式清理：--cleanup-publication）")
+        return {"action": "already_published"}
+    if _intact(target, new):  # 第二次改名其实已经完成，日志还停在 switching
+        record.update(state="committed", recovered_at=_now())
+        _write_journal(journal, record)
+        tell(f"[publish] {dataset}：第二次改名其实已经完成：按已提交收尾，新版在位（旧版目录不删，显式清理：--cleanup-publication）")
+        return {"action": "kept_new"}
+    if _intact(target, old) or (old is None and not target.exists()):  # 上一版（或「还没有版本」）原样在位：一次改名都没发生
+        journal.unlink(missing_ok=True)
+        tell(f"[publish] {dataset}：切换还没开始：丢弃发布登记，上一版（或「还没有版本」）原样在位（还没发布的暂存不删，显式清理：--cleanup-publication）")
+        return {"action": "abandoned_build"}
+    if _intact(retired, old) and not target.exists():  # 切换中断在两次改名之间：旧版目录与日志登记的上一版逐文件相同
+        _rename_dir(retired, target)
+        return restored("切换中断在两次改名之间：旧版目录与发布日志登记的上一版逐文件相同，原子地换回正式目录（新版暂存不删）")
+    if _intact(retired, old) and target.exists():  # 正式目录与两版的登记都对不上（损坏 / 来源不明），旧版目录完整：挪开正式目录、换回上一版
+        aside = _move_aside(target, area, "damaged")
+        _rename_dir(retired, target)
+        return restored(f"正式目录与发布日志登记的两版都对不上：挪到 {aside.name} 留查，把验证过的上一版换回正式目录")
+    if state == "committed" and target.exists() and not retired.exists():  # 发布早已完成，正式目录是之后被外部改动的：不是中断，留给下一次重建按「上一版」处理
+        tell(f"[publish] {dataset}：正式目录与发布日志登记的当前版本不一致（发布之后被外部改动）")
+        return {"action": "modified_outside_publish"}
     raise RuntimeError(f"{dataset} 的发布中断在哪一步判不出（日志状态 {state}）：不动任何目录，请人工检查 {journal.as_posix()}")
+
+
+def cleanup_publication(root: Path, dataset: str, *, log: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """显式清理暂存区（``ingest_batch2.py --cleanup-publication``；读回与只读核对从不调用）：只在正式目录是一份验证过的完整版本、且上一次发布
+    已经收尾（:func:`publication_state` 的 ``settled``）时，删除暂存区里已经用不到的东西——旧版 ``retired-*``、中断 / 被拒绝的暂存
+    ``build-*`` / ``refused-*``（连同它的说明 ``.json``）、挪开的 ``damaged-*``。其余情形一个都不删。返回 ``{"removed": [目录名], "kept": [留下的]}``。"""
+    area, tell = staging_area(root, dataset), log or (lambda message: None)
+    state = publication_state(root, dataset)
+    entries = sorted(area.iterdir()) if area.exists() else []
+    if not state["settled"]:
+        kept = sorted(path.name for path in entries)
+        if kept:
+            tell(f"[publish] {dataset}：正式目录不是一份验证过的完整版本、或上一次发布还没收尾（{state['status']}：{state['detail']}）：暂存区不清理")
+        return {"removed": [], "kept": kept}
+    removed, kept = [], []
+    for path in entries:
+        if path.name.startswith(LEFTOVER_PREFIXES):
+            shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+            removed.append(path.name)
+        else:
+            kept.append(path.name)
+    if removed:
+        tell(f"[publish] {dataset}：清掉暂存区里用不到的 {removed}")
+    return {"removed": removed, "kept": kept}
 
 
 def _rebuild(root: Path, dataset: str, expected: set[str], write: Callable[[Path], tuple[int, Any, Any]]) -> dict[str, Any]:
     """在独立暂存目录里整体重建一个源（``write(staging)`` 返回 ``(行数, 最早, 最晚)``），写完核对文件集合，再经 :func:`_publish` 切换到正式目录。
 
-    写的过程中抛错（分页解析失败、掉盘 …）或文件集合与预期不符时删掉暂存、原样抛出——上一版始终完整在位。返回摘要用的落盘信息。"""
+    写的过程中抛错（分页解析失败、掉盘 …）或文件集合与预期不符时删掉暂存、原样抛出——上一版始终完整在位。返回摘要用的落盘信息。
+    开头先把上一次中断的发布收尾（:func:`recover_publication`：只在这里与显式恢复里做，读回从不做）。"""
     recover_publication(root, dataset)
     area, stamp = staging_area(root, dataset), _build_stamp()
     for stale in sorted(area.glob("build-*")) if area.exists() else []:  # 上次崩溃留下的半截（没有发布日志可循）
@@ -1039,29 +1267,69 @@ def _rebuild(root: Path, dataset: str, expected: set[str], write: Callable[[Path
     return _publish(root, dataset, staging, expected, n_rows=n_rows, first=first, last=last, stamp=stamp)
 
 
+def _keys(folder: Path, dataset: str) -> dict[str, pl.DataFrame]:
+    """目录下全部 Parquet 的 相对路径 → 唯一键（升序；键列见 :data:`KEY_COLUMNS`）。读不出来的文件跳过：它们不是「上一版好数据」。"""
+    names = list(KEY_COLUMNS[dataset])
+    out: dict[str, pl.DataFrame] = {}
+    for path in sorted(folder.rglob("*.parquet")):
+        try:
+            out[path.relative_to(folder).as_posix()] = pl.read_parquet(path, columns=names).unique().sort(names)
+        except Exception:  # noqa: BLE001 - polars 对坏文件抛哪一种异常由它决定，这里只关心「读不出来」
+            pass
+    return out
+
+
+def _lost_keys(dataset: str, old: dict[str, pl.DataFrame], new: dict[str, pl.DataFrame]) -> dict[str, dict[str, Any]]:
+    """上一版有、新版本没有的键，逐文件（anti-join）：``{文件: {"n_lost", "n_old", "n_new", "first_keys"}}``。"""
+    names = list(KEY_COLUMNS[dataset])
+    out: dict[str, dict[str, Any]] = {}
+    for rel, frame in old.items():
+        missing = frame.join(new[rel], on=names, how="anti") if rel in new else frame
+        if missing.height:
+            out[rel] = {
+                "n_lost": int(missing.height), "n_old": int(frame.height), "n_new": int(new[rel].height) if rel in new else 0,
+                "first_keys": [str(value) for value in missing.row(0)],
+            }
+    return out
+
+
+def _refusal_text(dataset: str, shrunk: dict[str, Any], lost: dict[str, Any], staged: str) -> str:
+    if shrunk:
+        head = next(iter(shrunk))
+        text = f"重建 {dataset} 的覆盖比上一版小（{len(shrunk)} 个文件，如 {head}：{shrunk[head][0]} → {shrunk[head][1]} 行）"
+        text += f"；另丢 {sum(item['n_lost'] for item in lost.values())} 个上一版已有的键（history_lost）" if lost else ""
+        return text + f"：不发布，上一版原样保留，重建结果留在 {staged}"
+    head = next(iter(lost))
+    return (
+        f"重建 {dataset} 行数不减、却丢了上一版已有的 {sum(item['n_lost'] for item in lost.values())} 个键（history_lost；{len(lost)} 个文件，"
+        f"如 {head}：{lost[head]['first_keys']}）：不发布，上一版原样保留，重建结果留在 {staged}"
+    )
+
+
 def _publish(
     root: Path, dataset: str, staging: Path, expected: set[str], *, n_rows: int, first: Any, last: Any, stamp: str,
 ) -> dict[str, Any]:
-    """把暂存里的新版本切换到正式目录。先核对待发布数据：逐文件行数必须盖住上一版的成功范围（只增不减），否则 :class:`PublishRefused`、
+    """把暂存里的新版本切换到正式目录。先核对待发布数据（返工复验 B）：逐文件行数必须盖住上一版的成功范围（只增不减），且上一版已有的
+    唯一键（:data:`KEY_COLUMNS`）一个都不能少——行数不减挡不住「补回另一页、旧页消失」；任何一项不过即 :class:`PublishRefused`、
     上一版原样保留、新版本移进暂存区留查。通过后带发布日志地两次改名（正式 → ``retired-*``、暂存 → 正式），任何时刻中断都能由
-    :func:`recover_publication` 回到完整的一版；两次改名之间正式目录短暂不在，读回与下一次采集都先恢复再读。"""
+    :func:`recover_publication`（采集该源之前、或显式恢复）回到完整的一版；读回自己不修复，正式目录不完整时直接拒绝（:func:`assert_readable`）。"""
     target, journal = dataset_dir(root, dataset), publish_journal(root, dataset)
     new_rows, old_rows = _rows(staging), _current_rows(root, dataset)
+    lost = _lost_keys(dataset, _keys(target, dataset) if target.exists() else {}, _keys(staging, dataset))
     publication: dict[str, Any] = {
         "published": True, "kept_previous": False, "reason": "", "staged": None, "rows": new_rows, "previous_rows": old_rows,
-        "n_rows": int(n_rows), "first": None if first is None else str(first), "last": None if last is None else str(last),
+        "n_rows": int(n_rows), "first": None if first is None else str(first), "last": None if last is None else str(last), "shrunk": {}, "lost_keys": lost,
     }
     shrunk = {rel: [old, new_rows.get(rel)] for rel, old in old_rows.items() if new_rows.get(rel) is None or new_rows[rel] < old}
-    if shrunk:
+    if shrunk or lost:
         refused = staging.with_name(f"refused-{stamp}")
         _rename_dir(staging, refused)
-        publication.update(published=False, kept_previous=True, reason="coverage_shrink", staged=refused.relative_to(root).as_posix(), shrunk=shrunk)
-        write_json_atomic(publication, refused.with_suffix(".json"))
-        head = next(iter(shrunk))
-        raise PublishRefused(
-            f"重建 {dataset} 的覆盖比上一版小（{len(shrunk)} 个文件，如 {head}：{shrunk[head][0]} → {shrunk[head][1]} 行）："
-            f"不发布，上一版原样保留，重建结果留在 {publication['staged']}", publication,
+        publication.update(
+            published=False, kept_previous=True, reason="coverage_shrink" if shrunk else "history_lost",
+            staged=refused.relative_to(root).as_posix(), shrunk=shrunk, lost_keys=lost,
         )
+        write_json_atomic(publication, refused.with_suffix(".json"))
+        raise PublishRefused(_refusal_text(dataset, shrunk, lost, publication["staged"]), publication)
     if not expected and not target.exists():
         shutil.rmtree(staging, ignore_errors=True)
         publication.update(published=False, reason="nothing_to_publish")
@@ -1260,7 +1528,7 @@ def ingest_defillama(client: HttpClient, state: StateStore, root: Path, units: l
         rows = _current_rows(root, DATASET_OF["defillama"])
         landing = {
             **landing_summary(target, n_rows=sum(rows.values())),
-            "publication": {"published": False, "kept_previous": True, "reason": "no_ok_snapshot", "staged": None, "rows": {}, "previous_rows": rows},
+            "publication": {"published": False, "kept_previous": True, "reason": "no_ok_snapshot", "staged": None, "rows": {}, "previous_rows": rows, "shrunk": {}, "lost_keys": {}},
         }
         return source_summary("defillama", units, state, root, landing, download=download)
     return _finish("defillama", units, state, root, lambda: build_defillama(root, state), download)
@@ -1305,9 +1573,9 @@ def export_manifests(root: Path, state: StateStore) -> dict[str, int]:
 # 只读读回
 # --------------------------------------------------------------------------------------
 def landing_files(root: Path, dataset: str) -> list[Path]:
-    """正式目录下的全部 Parquet。读之前先把中断的发布收尾（:func:`recover_publication`，只在发布日志显示上次没切换完时才动手）：
-    读到的只能是完整的一版。"""
-    recover_publication(root, dataset)
+    """正式目录下的全部 Parquet。读之前只过一道只读闸门（:func:`assert_readable`）：上一次发布中断、发布日志丢失 / 读不出或正式目录损坏时
+    直接拒绝、不修复也不删除——恢复是独立步骤（采集该源之前自动做，或 ``--recover-publication``）；放行时读到的只能是完整的一版。"""
+    assert_readable(root, dataset)
     pattern = "year=*/month=*/*.parquet" if dataset == DATASET_OF["premium"] else "*.parquet"
     return sorted(dataset_dir(root, dataset).glob(pattern))
 

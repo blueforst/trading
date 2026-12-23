@@ -203,9 +203,12 @@ def _world(folder: Path) -> tuple[Path, b2.StateStore, list[b2.Unit]]:
 
 
 def _restarted(root: Path, expected: dict[str, int]) -> None:
-    """「重启」：先按发布日志恢复，再读回——读到的只能是完整的一版，暂存区不留旧版目录与半截。"""
+    """「重启」：先按发布日志恢复，再读回——读到的只能是完整的一版。返工复验 A 起读回自己不修复、不删除：恢复与清理是两个独立的步骤，
+    暂存区要等显式清理之后才不留旧版目录与半截。"""
     b2.recover_publication(root, DATASET)
     assert _rows(root) == expected and b2.load_batch2(root, DATASET)["product"].n_unique() == len(expected)
+    assert b2.publication_state(root, DATASET)["readable"] is True
+    b2.cleanup_publication(root, DATASET)
     assert b2.publication_state(root, DATASET)["status"] == "clean"
     area = b2.staging_area(root, DATASET)
     assert not area.exists() or not [path for path in area.iterdir() if path.name.startswith(("retired-", "build-"))]
@@ -329,9 +332,12 @@ def test_a_publish_journal_that_cannot_place_the_crash_is_left_alone(tmp_path: P
         "state": "switching", "target": DATASET, "staging": f"{b2.STAGING_DIR}/{DATASET}/gone", "retired": f"{b2.STAGING_DIR}/{DATASET}/gone-too",
         "old": {"BTC-USD.parquet": 10}, "new": {"BTC-USD.parquet": 20},
     }))  # 三个目录都不在、哪一版都对不上：断在哪一步判不出
-    with pytest.raises(RuntimeError, match="判不出"):
-        b2.load_batch2(root, DATASET)
+    with pytest.raises(RuntimeError, match="读取之前先恢复"):
+        b2.load_batch2(root, DATASET)  # 读回不修复：只读闸门拒绝，候选副本一个都动不了
     assert b2.publication_state(root, DATASET)["status"] == "interrupted" and b2.publish_journal(root, DATASET).exists()
+    with pytest.raises(RuntimeError, match="判不出"):
+        b2.recover_publication(root, DATASET)  # 显式恢复也判不出断在哪一步：同样不动任何目录
+    assert b2.publish_journal(root, DATASET).exists()
 
 
 def test_a_build_whose_file_set_differs_from_the_plan_is_not_published(tmp_path: Path) -> None:

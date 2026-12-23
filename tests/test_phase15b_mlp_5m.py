@@ -20,6 +20,7 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -436,7 +437,11 @@ def test_grid_export_smoke_and_cli_write_only_under_the_given_output(tmp_path: P
     script = REPO_ROOT / "scripts" / "build_p15_5m_grid.py"
     landed = REPO_ROOT / "reports" / "joint" / "phase15_5m_grid" / "adapter_audit.json"
     before = landed.read_bytes() if landed.exists() else None
-    done = subprocess.run([sys.executable, script.as_posix(), "--smoke-test", "--out", (tmp_path / "cli").as_posix()], capture_output=True, text=True, encoding="utf-8")
+    # 子进程按 UTF-8 写输出：这里用 UTF-8 解码，就不随机器的本地编码（GBK）与有没有设 PYTHONUTF8 而变（返工复验：无该变量的环境里这条用例会解码失败）
+    done = subprocess.run(
+        [sys.executable, script.as_posix(), "--smoke-test", "--out", (tmp_path / "cli").as_posix()], capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "cli" / ax.GRID_SUBDIR / "year=2024" / "month=03" / ax.GRID_FILE).exists() and not (tmp_path / "cli" / "reports").exists()
     assert (landed.read_bytes() if landed.exists() else None) == before  # 冒烟不碰入库的审计

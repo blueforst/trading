@@ -5,6 +5,7 @@ pytest 结束钩子把退出码改成 3、汇总行仍是全过 → 仍被接受
 
 一份记录要能声明 ``passed``：官方范围（``-m "not historical"`` + 不改变范围的运行选项，额外筛选只能出诊断记录）、应收 = 实跑（测试 ID 逐个比对，
 含反泄漏用例）、退出码为零且无失败、提交与工作树在开始 / 结束 / 消费三个时点都对得上、Ruff 恰好只有锁定目录既有的 6 条（文件、行、列）。
+返工复验 C 起应收清单还必须出自一次可信的收集并与源码静态清点对上账、必测项逐 ID 实际通过（``tests/test_phase22_fix_rework2_gate1.py``）。
 """
 from __future__ import annotations
 
@@ -25,12 +26,17 @@ COUNTS = {"passed": 2065, "failed": 0, "errors": 0, "skipped": 1, "xfailed": 0, 
 VALID: dict[str, Any] = {
     "tool": entry.RECORD_TOOL, "record_version": entry.RECORD_VERSION, "kind": "official", "diagnostic_reasons": [],
     "commit": "0123456789abcdef0123456789abcdef01234567", "head_end": "0123456789abcdef0123456789abcdef01234567", "dirty": False, "dirty_end": False,
-    "recorded_at": "2026-12-23T04:00:00+00:00", "environment": {"python": "3.12.16", "platform": "fixture", "pytest": "9.2.0", "workers": "3"},
+    "recorded_at": "2026-12-23T04:00:00+00:00",
+    "environment": {
+        "python": "3.12.16", "platform": "fixture", "pytest": "9.2.0", "workers": "3", "sanitised": {}, "plugins": ["xdist"], "addopts": "-ra -p no:asyncio",
+        "repo_env": {}, "locale_env": {"PYTHONUTF8": "1"},
+    },
     "pytest": {
         "command": OFFICIAL, "exit_code": 0, "counts": COUNTS, "summary_error": "", "tail": [], "n_expected": len(IDS), "n_ran": len(IDS),
-        "missing": [], "extra": [], "skipped": [IDS[-1]], "xfailed": [], "failed": [], "errored": [],
-        "coverage": {"anti_leakage": 5, "historical_only_files": ["test_historical_only.py"], "files_without_tests": []}, "expected_ids": IDS,
-        "expected_sha256": "0" * 64,
+        "missing": [], "extra": [], "skipped": [IDS[-1]], "skipped_reasons": {IDS[-1]: "optional material missing"}, "xfailed": [], "failed": [], "errored": [],
+        "coverage": {"anti_leakage": 5, "historical_only_files": ["test_historical_only.py"], "files_without_tests": []},
+        "scope": {"ok": True, "files": 44, "test_functions": 2066, "historical_marked": 0},
+        "critical": {"files": ["tests/test_anti_leakage.py"], "n_ids": 5, "not_passed": []}, "expected_ids": IDS, "expected_sha256": "0" * 64,
     },
     "ruff": {"status": "ok", "exit_code": 1, "findings": [f"{path}:{line}:{col}: {code}" for path, line, col, code in sorted(entry.RUFF_BASELINE)]},
     "eligible": True, "ineligible_reasons": [],
@@ -121,6 +127,10 @@ def test_only_the_exact_ruff_baseline_passes() -> None:
         ({"pytest.counts": dict(COUNTS, failed=1, passed=2064)}, "失败 / 错误"), ({"pytest.counts": dict(COUNTS, errors=2, passed=2063)}, "失败 / 错误"),
         ({"pytest.counts": dict(COUNTS, passed=0, skipped=2066)}, "没有通过项"), ({"pytest.summary_error": "末行不是汇总行"}, "末行不是汇总行"),
         ({"pytest.collection_error": "collect-only 崩了"}, "应收测试清单没有采到"),
+        ({"pytest.scope.ok": False}, "对上账"),
+        ({"pytest.n_expected": 0, "pytest.expected_ids": [], "pytest.n_ran": 0, "pytest.missing": IDS, "pytest.skipped": [], "pytest.counts": dict(COUNTS, passed=0, skipped=0)}, "应收清单为空"),
+        ({"pytest.skipped": [ANTI[0], IDS[-1]], "pytest.counts": dict(COUNTS, passed=2064, skipped=2)}, "必测项里有 1 个没有实际通过"),
+        ({"pytest.critical.not_passed": [ANTI[0]]}, "必测项清单与应收 ID"),
         ({"pytest.missing": IDS[:2], "pytest.n_ran": len(IDS) - 2}, "缺料"), ({"pytest.extra": ["tests/test_new.py::x"], "pytest.n_ran": len(IDS) + 1}, "不在应收清单"),
         ({"pytest.coverage.anti_leakage": 0}, "没有反泄漏用例"), ({"pytest.coverage.files_without_tests": ["test_orphan.py"]}, "test_orphan.py"),
         ({"pytest.counts": dict(COUNTS, passed=2000)}, "对不上"), ({"pytest.expected_ids": IDS[:-1]}, "对不上"),
@@ -159,6 +169,7 @@ def test_a_valid_record_drives_the_gate_and_writes_the_evidence_into_the_note(
     note = seen["gate_1_note"]
     assert "应收 2066 个测试全部完成：2065 passed、0 failed、0 error（1 skipped，不计入 passed）" in note
     assert "含反泄漏用例 5 条，1 个测试文件整文件属于 historical 层" in note and HEAD[:12] in note and "开始、结束与消费时都是这个提交" in note
+    assert "必测项 5 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过" in note and "出自一次带标记的可信收集" in note
     assert "uv run pytest -m not historical -n 3 --dist loadgroup -q" in note and "既有的 6 条 B905" in note
     assert entry.main(["--root", str(tmp_path), "--gate-1", "unknown", "--gate-1-note", "没跑"]) == 0 and seen["gate_1"] == "unknown" and seen["gate_1_note"] == "没跑"
     capsys.readouterr()
