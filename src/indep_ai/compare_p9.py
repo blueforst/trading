@@ -228,6 +228,9 @@ RULE_SOURCE_FILES: tuple[str, ...] = ("config_snapshot.yaml", "summary.json", "d
 # 落盘之后、经研发团队确认、把三件文件的大小与 SHA-256 写进这里（随代码评审入库）的那一场，才是可信来源；登记册缺省是空的——本机唯一的 T3 产物
 # ``p9_ctrl_t3_acct_svol`` 登记到 2026-11-30，含封存期，按封存红线不读。没有登记、或文件身份与登记不符的来源，在打开 ``summary.json`` /
 # ``daily_nav.csv`` 的任何字节之前就拒绝（``blocked_source``），不靠对可疑文件扫一遍日期来证明安全。
+# 返工复验 E：身份核对先比对大小（``stat``，不读内容）——没登记、或大小不符的，三件文件一个都不打开；大小都相符才读字节算 SHA-256（只读字节、
+# 不解析）。对来历不明的文件做哈希证明不了「从未打开」，所以判词把「没有打开」与「读了字节、没有解析」分开说（``reads`` / ``blocked_because``）。
+# 往后若要连这一步哈希都免掉：可信的开发窗专用来源应放在单独的、不会被覆盖的位置（届时按位置 + 身份登记，另行立项）。
 RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}
 
 
@@ -237,11 +240,21 @@ def rule_source_files(root: Path, run_id: str) -> dict[str, Path]:
 
 
 def file_identity(path: Path) -> dict[str, Any] | None:
-    """文件的身份：大小与 SHA-256（只读字节、不解析内容）；文件不在返回 ``None``。"""
+    """文件的身份：大小与 SHA-256——**打开文件、分块读字节**（每次最多 1 MiB，不把整份文件读进内存），只读字节、不解析内容；文件不在返回 ``None``。
+    这一步是实打实地读取：调用它的地方必须照实说「读了字节、没有解析」，不能说成「没有打开」。"""
     if not path.exists():
         return None
-    blob = path.read_bytes()
-    return {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"sha256": digest.hexdigest(), "size": size}
+
+
+def file_size(path: Path) -> int | None:
+    """文件的大小（``stat``：不打开文件、不读任何内容）；文件不在返回 ``None``。"""
+    return path.stat().st_size if path.exists() else None
 
 
 def _strict_rule_source(root: Path, run_id: str) -> dict[str, dict[str, Any]] | None:
@@ -262,16 +275,22 @@ def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
 
     1. ``missing_config_data``：只读 ``config_snapshot.yaml``（纯配置，不含任何行情或指标）里登记的数据右端 ``data.end``。快照缺失或没有登记数据
        窗口即 ``unverifiable``；严格不晚于开发窗右端 ``2026-05-31`` 才继续，更晚即 ``sealed``；
-    2. ``blocked_source``：这一场必须在 :data:`RULE_DEV_SOURCES` 里登记为可信的开发期专用来源，且三件文件的大小与 SHA-256 与登记逐一相同
-       （身份核对只读字节、不解析；文件不在算不符）。没登记、文件被改过 / 换过，都在这里拒绝；
+    2. ``blocked_source``：这一场必须在 :data:`RULE_DEV_SOURCES` 里登记为可信的开发期专用来源，且三件文件的大小与 SHA-256 与登记逐一相同。
+       先比大小（``stat``，不读内容）：没登记（``blocked_because = unregistered``）、大小不符或文件不在（``identity_size``）的，汇总与净值
+       **一个字节都不读**；大小都相符才读字节算 SHA-256（``file_identity``：读了字节、没有解析），不符即 ``identity_digest``；
     3. 过了前两道才是 ``within_dev_window``——随后 :func:`load_rule_run` 打开内容，再核汇总登记的右端与逐日净值的完整日期向量。
+
+    判词里的 ``reads`` 如实记下三件文件各自被碰到的程度（返工复验 E）：``parsed``（解析了内容）/ ``bytes``（读了字节算摘要、没有解析）/
+    ``stat``（只查了大小，没有打开）/ ``None``（没有碰）。「没有打开」只在真没打开时说。
     """
     files = rule_source_files(root, run_id)
-    out: dict[str, Any] = {"run_id": run_id, "config_start": None, "config_end": None, "status": "unverifiable"}
+    reads: dict[str, str | None] = dict.fromkeys(RULE_SOURCE_FILES)
+    out: dict[str, Any] = {"run_id": run_id, "config_start": None, "config_end": None, "status": "unverifiable", "reads": reads, "blocked_because": None}
     snapshot = files["config_snapshot.yaml"]
     if not snapshot.exists():
         return {**out, "reason": f"missing_config_data：缺少入库配置快照 {RULE_DIR}/{run_id}/config_snapshot.yaml，来源无法核验"}
     document = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
+    reads["config_snapshot.yaml"] = "parsed"
     config = document.get("config") if isinstance(document, dict) else None
     data = config.get("data") if isinstance(config, dict) else None
     start = str(data.get("start") or "")[:10] if isinstance(data, dict) else ""
@@ -283,11 +302,28 @@ def rule_source_verdict(root: Path, run_id: str) -> dict[str, Any]:
         return {**out, "status": "sealed", "reason": f"{run_id} 登记的数据右端 {end} 越过开发窗右端 {DEV_END_DATE}：它的入库汇总与本地逐日净值含封存期，不读取"}
     registered = _registered_source(root, run_id)
     if registered is None:
-        return {**out, "status": "blocked_source", "reason": f"blocked_source：{run_id} 没有登记为可信的开发期专用来源，不打开它的入库汇总与本地逐日净值"}
+        return {
+            **out, "status": "blocked_source", "blocked_because": "unregistered",
+            "reason": f"blocked_source：{run_id} 没有登记为可信的开发期专用来源：没有打开它的入库汇总与本地逐日净值，连身份核对都不做",
+        }
+    sizes = {name: file_size(path) for name, path in files.items()}
+    for name in RULE_SOURCE_FILES:
+        reads[name] = reads[name] or ("stat" if sizes[name] is not None else None)
+    resized = [name for name in RULE_SOURCE_FILES if sizes[name] != (registered.get(name) or {}).get("size")]
+    if resized:
+        return {
+            **out, "status": "blocked_source", "blocked_because": "identity_size",
+            "reason": f"blocked_source：{run_id} 的文件大小与登记不符（{'、'.join(resized)} 的大小不同，或文件不在）：没有打开任何文件，更没有解析",
+        }
     actual = {name: file_identity(path) for name, path in files.items()}
+    for name in RULE_SOURCE_FILES:
+        reads[name] = reads[name] if reads[name] == "parsed" else "bytes"
     mismatched = [name for name in RULE_SOURCE_FILES if actual[name] != registered.get(name)]
     if mismatched:
-        return {**out, "status": "blocked_source", "reason": f"blocked_source：{run_id} 的文件身份与登记不符（{'、'.join(mismatched)} 的大小或 SHA-256 不同，或文件不在）：打开之前拒绝"}
+        return {
+            **out, "status": "blocked_source", "blocked_because": "identity_digest",
+            "reason": f"blocked_source：{run_id} 的文件身份与登记不符（{'、'.join(mismatched)} 的 SHA-256 不同——大小相符，所以读了字节算摘要，没有解析内容）：解析之前拒绝",
+        }
     return {**out, "status": "within_dev_window", "reason": "", "identity": actual}
 
 
@@ -336,7 +372,7 @@ T3_MISSING_EVIDENCE = "T3 相关性缺证（无合规开发窗产物）"
 T3_UNAVAILABLE_LABELS: dict[str, str] = {
     "sealed": "来源登记的数据窗口越过开发窗右端 2026-05-31（含封存期）：按封存红线不读取",
     "unverifiable": "来源的登记窗口无法核验：不读取",
-    "blocked_source": "来源没有登记为可信的开发期专用来源，或文件身份（大小 / SHA-256）与登记不符：打开内容之前即拒绝",
+    "blocked_source": "来源没有登记为可信的开发期专用来源，或文件大小与登记不符：没有打开；大小相符但 SHA-256 与登记不符：读了字节做身份核对、没有解析——都在解析内容之前拒绝",
     "late_last_date": "来源在开发窗内，但逐日净值的最后一个日期越过开发窗右端：不读取",
     "middle_date": "来源在开发窗内，但逐日净值的中段夹着越过开发窗右端的日期：不读取（严禁事后取日期交集）",
     "missing": "来源在开发窗内，但本地逐日净值不在本机",

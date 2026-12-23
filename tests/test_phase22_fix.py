@@ -337,8 +337,9 @@ def test_an_in_window_source_nobody_registered_is_blocked_before_any_content_is_
 def test_a_registered_source_whose_files_no_longer_match_the_registration_is_blocked_before_anything_is_opened(
     strict_rule_sources: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, mode: str
 ) -> None:
-    """三件文件里的任何一件被改过一个字节、或不在了：打开之前就拒绝（配置快照照样只读登记窗口，不因此放行；改写的汇总与净值一个字节都不读）。
-    配置快照本身被改过也是拒绝；快照不在则连登记窗口都无从核验，记 ``unverifiable``（``missing_config_data`` 的口径）。"""
+    """三件文件里的任何一件被加长 / 缩短、或不在了：先比大小（``stat``）就对不上，一个字节都不读就拒绝（配置快照照样只读登记窗口，不因此放行）。
+    配置快照本身被改过也是拒绝；快照不在则连登记窗口都无从核验，记 ``unverifiable``（``missing_config_data`` 的口径）。大小相同的改写只能靠读字节
+    算 SHA-256 认出来——那一步读了字节、没有解析，见 tests/test_phase22_fix_rework2_sources.py。"""
     _in_window_tree(tmp_path)
     registered = _register(tmp_path)
     path = c9.rule_source_files(tmp_path, SEALED_RUN)[name]

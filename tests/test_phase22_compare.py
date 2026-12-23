@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -439,7 +440,9 @@ def _reseal(root: Path, cell_id: str) -> None:
 
 def _normalise_daily(root: Path) -> None:
     """给合成树补齐逐组逐档的日收益序列（与入库汇总同构：每个成本档都带开发验证窗 1,918 天的日历），并把各档的 ``total_return`` 改成这条序列的
-    实际复利值——阶段二十二-FIX 起 ``check_inputs`` 逐组逐档核对起止 / 天数 / 日历 / 有限 / 复利一致。基准档原有的日收益序列一个数都不动。"""
+    实际复利值——阶段二十二-FIX 起 ``check_inputs`` 逐组逐档核对起止 / 天数 / 日历 / 有限 / 复利一致。基准档原有的日收益序列一个数都不动。
+    返工复验 D 起每一档的指标都由该档自己的日收益重算：非基准档另有一条序列（在基准档序列上平移，净夏普调到该档原登记的值），登记指标改成这条
+    序列的重算值——五档成本的净夏普读数不变，其余指标随序列。"""
     assert DATES == list(cp.DEV_CALENDAR), "合成日历必须就是登记的开发验证窗"
 
     def walk(node: Any) -> bool:
@@ -449,13 +452,20 @@ def _normalise_daily(root: Path) -> None:
             if isinstance(levels, dict) and isinstance(levels.get(TAG), dict) and (returns := levels[TAG].get("daily_returns") or node.get("daily_returns")) is not None:
                 node["daily_dates"] = DATES
                 node["daily_returns"] = returns
-                for block in levels.values():
-                    block["daily_dates"], block["daily_returns"] = DATES, returns
+                base = returns
+                for tag, block in levels.items():
+                    if tag != TAG and "metrics" in block:  # 返工复验 D：非基准档另有一条序列（净夏普调到该档原登记的值）
+                        own = T20C._tuned(np.asarray(base), float(block["metrics"]["sharpe"])).tolist()
+                    else:
+                        own = base
+                    block["daily_dates"], block["daily_returns"] = DATES, own
                     if "metrics" in block:
-                        block["metrics"]["total_return"] = _compounded(returns)
-                    else:  # Phase 19 P0 重放的紧凑结构：档里没有 metrics，日收益挂在 per_group 这一层
-                        block["total_return"] = _compounded(returns)
-                _resync(levels[TAG], returns)  # 返工 07：基准档的排名指标由这条序列重算后才核对——合成树的基准档指标同样由序列算出
+                        block["metrics"]["total_return"] = _compounded(own)
+                        _resync(block, own)  # 返工 07 / 复验 D：每一档登记的指标由该档的序列重算后才核对——合成树的指标同样由序列算出
+                    else:  # Phase 19 P0 重放的紧凑结构：档里没有 metrics，日收益挂在 per_group 这一层，只有基准档的指标由这条序列重算
+                        block["total_return"] = _compounded(own)
+                        if tag == TAG:
+                            _resync(block, own)
                 touched = True
             touched = any([walk(value) for value in node.values()]) or touched  # 列表先行：any 短路会漏掉后面的兄弟节点
         elif isinstance(node, list):
@@ -928,6 +938,14 @@ REFUSALS: dict[str, tuple[Any, type[Exception], str]] = {
     "fake_sharpe_run": (
         lambda root: _edit_run(root, "p22_r2_six", lambda s: s["runs"]["g3"]["levels"][TAG]["metrics"].update(ann_vol=0.123)), ValueError, "fake_sharpe",
     ),
+    # 返工复验 D：每一个带日收益序列的成本档都重算展示指标（非基准档同样核验）；缺一个必需指标同样拒绝。格与入库运行那一路的接线另见
+    # test_check_inputs_recomputes_every_cost_tier_of_cells_and_landed_runs（内存里改，不重建报告）
+    "fake_sharpe_registered_tier": (
+        lambda root: _edit_run(root, cp.REGISTERED_RUN, lambda s: s["runs"]["g2"]["levels"]["0.1000%"]["metrics"].update(sharpe=9.9)), ValueError, "fake_sharpe.*0.1000% 档",
+    ),
+    "missing_metric_run_tier": (
+        lambda root: _edit_run(root, cp.LANDED["T2-db06"], lambda s: s["runs"]["g1"]["levels"]["maker"]["metrics"].pop("calmar")), ValueError, "没有登记必需的指标.*calmar",
+    ),
 }
 
 # 落盘状态不是 completed 的格（不重打标记）：一个字节都不读（``current_reports``）→ (改法, 报错里必须出现的落盘状态原因)
@@ -989,10 +1007,48 @@ def test_input_trust_helpers_take_the_expected_sets_from_the_registry_and_recomp
     for key, value in (("sharpe", 9.9), ("max_drawdown", -0.5), ("total_return", 0.0), ("n_days", 399), ("win_rate", None)):
         with pytest.raises(ValueError, match=f"fake_sharpe.*{key}"):
             cp.verify_series_metrics("一场的 g1 组基准档", {"metrics": {**metrics, key: value}, "daily_returns": values})
-    flat = {"sharpe": again["sharpe"], "total_return": again["total_return"], "max_drawdown": again["max_drawdown"], "net": 0.8}  # P0 重放的平铺结构
+    assert cp.REQUIRED_METRICS == (*cp.RECOMPUTED, "total_return") and cp.REPLAY_REQUIRED == ("sharpe", "total_return", "ann_return", "ann_vol", "max_drawdown")
+    flat = {key: again[key] for key in cp.REPLAY_REQUIRED} | {"worst_month": -0.05, "net": 0.8}  # P0 重放的平铺结构：replay_view 展示的、能由日收益重算的那几个
     assert cp.verify_series_metrics("重放", {**flat, "daily_returns": values}) == again
     with pytest.raises(ValueError, match="fake_sharpe"):
         cp.verify_series_metrics("重放", {**flat, "sharpe": 1.0, "daily_returns": values})
+    with pytest.raises(ValueError, match="fake_sharpe.*没有登记必需的指标.*ann_vol"):  # 紧凑结构缺一个能重算的展示指标：不再「没有就跳过」
+        cp.verify_series_metrics("重放", {**{key: value for key, value in flat.items() if key != "ann_vol"}, "daily_returns": values})
+    with pytest.raises(ValueError, match="fake_sharpe.*没有登记必需的指标.*calmar"):  # 入库汇总的结构缺 calmar
+        cp.verify_series_metrics("一场", {"metrics": {key: value for key, value in metrics.items() if key != "calmar"}, "daily_returns": values})
+
+
+@pytest.mark.parametrize("key", ("ann_return", "ann_vol", "sharpe", "sortino", "max_drawdown", "calmar", "win_rate", "total_return"))  # = cp.REQUIRED_METRICS
+def test_a_cost_tier_with_a_daily_series_must_register_and_match_every_required_metric(key: str) -> None:
+    """返工复验 D（参数化的小成本档样本）：非基准档带日收益序列时，登记的每个必需指标都必须在、且与日收益重算逐项相同。"""
+    values = T20C._tuned(np.random.default_rng(11).normal(0.0, 0.01, 400), 1.1)
+    metrics = {**cp.recomputed_metrics(values), "worst_month": -0.05}
+
+    def levels(tag: str, block: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {t: (block if t == tag else T20C._level(0.5, 1.0, 0.8, 0.4, 0.3)) for t in FACTORS}  # 没有序列的档不在核验范围内
+
+    for tag in ("0.0500%", "maker"):
+        assert cp.verify_tier_metrics("一场的 g1 组", levels(tag, {"metrics": dict(metrics), "daily_returns": values}), [tag]) == 1
+        wrong = 9.9 if key != "max_drawdown" else -9.9
+        with pytest.raises(ValueError, match=f"fake_sharpe.*{tag} 档.*{key}"):
+            cp.verify_tier_metrics("一场的 g1 组", levels(tag, {"metrics": {**metrics, key: wrong}, "daily_returns": values}), [tag])
+        with pytest.raises(ValueError, match=f"fake_sharpe.*{tag} 档.*没有登记必需的指标.*{key}"):
+            cp.verify_tier_metrics("一场的 g1 组", levels(tag, {"metrics": {k: v for k, v in metrics.items() if k != key}, "daily_returns": values}), [tag])
+    with pytest.raises(ValueError, match="fake_sharpe.*没有登记必需的指标") as refused:  # 缺的逐个列出来，不替人猜
+        cp.verify_series_metrics("一场的 g1 组", {"metrics": {k: v for k, v in metrics.items() if k in ("sharpe", "total_return", "n_days")}, "daily_returns": values})
+    assert sorted(str(refused.value).split("[")[1].split("]")[0].replace("'", "").split(", ")) == sorted(set(cp.REQUIRED_METRICS) - {"sharpe", "total_return"})
+
+
+def test_a_registered_cost_tier_without_a_daily_series_is_refused() -> None:
+    """登记了成本档却没有日收益序列：展示用的指标无从重算，直接拒绝（不是跳过）。"""
+    values = T20C._tuned(np.random.default_rng(11).normal(0.0, 0.01, 400), 1.1)
+    good = {"metrics": cp.recomputed_metrics(values), "daily_returns": values}
+    assert cp.verify_tier_metrics("一场的 g1 组", {"0.0500%": good, "maker": T20C._level(0.5, 1.0, 0.8, 0.4, 0.3)}, ["0.0500%"]) == 1  # 不在清单里的档不管
+    with pytest.raises(ValueError, match="fake_sharpe.*maker 档没有日收益序列"):
+        cp.verify_tier_metrics("一场的 g1 组", {"0.0500%": good, "maker": T20C._level(0.5, 1.0, 0.8, 0.4, 0.3)}, ["0.0500%", "maker"])
+    with pytest.raises(ValueError, match="maker 档没有日收益序列"):
+        cp.require_series("一场的 g1 组", {"0.0500%": good, "maker": T20C._level(0.5, 1.0, 0.8, 0.4, 0.3)}, ["0.0500%", "maker"])
+    assert cp.require_series("一场的 g1 组", {"0.0500%": good}, ["0.0500%"]) is None
 
 
 def test_identity_error_must_be_registered_finite_and_non_negative() -> None:
@@ -1024,7 +1080,35 @@ def test_report_records_how_its_inputs_were_trusted(landed_p22: tuple[Path, dict
     trust = built["data"]["input_trust"]
     assert trust["current_reports"] == {"sealed": 78, "legacy": 0} and trust["groups"] == ["g1", "g2", "g3"] and trust["cost_tiers"] == list(FACTORS)
     assert trust["base_tag"] == TAG and trust["metric_tol"] == 1e-9
-    assert trust["series_verified"] == sum(len(summary["groups"]) for summary in cp.load_cells(root).values()) + 3 * (len(cp.LANDED) + len(cp.REF_RUNS) + 1)
+    # 返工复验 D：带日收益序列的每一档都重算——格按各自的档数（连续数量五档 / 受限格只有基准档 / C 一条账本）、入库运行与正式参照五档、
+    # Phase 19 P0 重放只有基准档有序列
+    assert trust["series_verified"] == sum(len(s["groups"]) * len(s["cost"]["levels"]) for s in cp.load_cells(root).values()) + 3 * len(cp.LEVEL_TAGS) * (len(cp.LANDED) + 1) + 3 * len(cp.REF_RUNS)
+    assert trust["series_verified"] > sum(len(summary["groups"]) for summary in cp.load_cells(root).values()) and trust["required_metrics"] == list(cp.REQUIRED_METRICS)
+
+
+@pytest.mark.slow
+def test_check_inputs_recomputes_every_cost_tier_of_cells_and_landed_runs(landed_p22: tuple[Path, dict[str, Any]]) -> None:
+    """返工复验 D 的真实接线（内存里改，不碰树）：``check_inputs`` 对连续数量格的五档、C 的一条账本、受限格的基准档、入库运行的五档逐档重算——
+    任何一档的登记指标被改、缺一个必需指标、缺日收益序列都必须被拒绝。正式参照那一路在报告装配里，走 REFUSALS 的整报告重建。"""
+    root, built = landed_p22
+    matrix, cells = ce.load_matrix(root), cp.load_cells(root)
+    landed = {code: cp._summary(root, run_id) for code, run_id in cp.LANDED.items()}
+    trust = cp.check_inputs(root, cells, matrix, landed)["trust"]
+    assert trust["series_verified"] == built["data"]["input_trust"]["series_verified"] - 3 * len(cp.REF_RUNS) - 3 * len(cp.LEVEL_TAGS)
+    cases = [
+        ("cells", "p22_d_g3f3", lambda s: s["groups"]["g1"]["levels"]["0.1500%"]["metrics"].update(sharpe=9.9), "fake_sharpe.*0.1500% 档.*sharpe"),
+        ("cells", "p22_c_t2", lambda s: s["groups"]["g9"]["levels"]["maker"]["metrics"].update(calmar=-3.0), "fake_sharpe.*maker 档.*calmar"),
+        ("cells", "p22_a_g3f3_k1000_u5", lambda s: s["groups"]["g2"]["levels"][TAG]["metrics"].update(win_rate=None), "没有登记必需的指标.*win_rate"),
+        ("cells", "p22_b_g3f3", lambda s: s["groups"]["g3"]["levels"]["0.0500%"].pop("daily_returns"), "g3 组里，0.0500% 档没有日收益序列"),
+        ("landed", "R1-db03", lambda s: s["runs"]["g3"]["levels"]["maker"]["metrics"].update(sortino=9.9), "fake_sharpe.*maker 档.*sortino"),
+        ("landed", "T2-db06", lambda s: s["runs"]["g1"]["levels"]["0.1000%"]["metrics"].pop("ann_return"), "没有登记必需的指标.*ann_return"),
+    ]
+    for kind, key, change, match in cases:
+        altered = copy.deepcopy((cells if kind == "cells" else landed)[key])
+        change(altered)
+        changed = {**(cells if kind == "cells" else landed), key: altered}
+        with pytest.raises(ValueError, match=match):
+            cp.check_inputs(root, changed if kind == "cells" else cells, matrix, changed if kind == "landed" else landed)
 
 
 @pytest.mark.slow

@@ -83,7 +83,7 @@ T3_ONLY = ("p9_ctrl_t3_acct_svol",)
 
 def rule_sources_within_dev_window(*run_ids: str) -> bool:
     """这些纯规则实验是否是可读的可信开发期来源（``compare_p9.rule_source_verdict`` 的判据：快照登记的数据右端不晚于 2026-05-31，且登记在册、
-    文件身份相符；只读配置快照与文件字节，不打开任何汇总或逐日净值的内容）。"""
+    文件身份相符；只解析配置快照，汇总与净值先比大小、大小相符才读字节算 SHA-256，不解析它们的内容）。"""
     from src.indep_ai import compare_p9 as c9
 
     return all(c9.rule_source_verdict(REPO_ROOT, run_id)["status"] == "within_dev_window" for run_id in run_ids)
