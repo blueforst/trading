@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import needs_dev_window_reports
 import yaml
 
 from scripts.build_p12b_ext_panels import overlap_verdict
@@ -971,7 +972,10 @@ def test_comparison_reads_the_blind_tree_and_judges_on_the_scoring_window(blind_
 
 
 @pytest.mark.slow
+@needs_dev_window_reports(*(f"reports/joint/{base}" for base in cc.SENS_BASE.values()))
 def test_old_window_sections_read_landed_summaries(tmp_path: Path):
+    """历史档 · 旧窗各节的读取与排版拿已入库的 12-A 两场汇总当替身（真实归档；来源登记到 2026-11-30，按元数据核验 skip、不读取——
+    第三轮独立验收 §4）。盲测树上的读取与排版另有合成输入上的用例（见上）。"""
     joint, outputs = tmp_path / "reports" / "joint", tmp_path / "outputs"
     copies = {cc.sens_run_id(code, kind): base for code, base in cc.SENS_BASE.items() for kind in cc.SENS_KINDS}
     copies.update({base: base for base in cc.SENS_BASE.values()})  # 已入库的 12-A 两场：orig 的零回归对照、实验块 1 的底

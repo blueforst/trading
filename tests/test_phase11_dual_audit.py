@@ -1734,7 +1734,10 @@ def test_published_t3_windows_come_from_the_landed_phase8_audit_and_match_the_lo
 
 
 @pytest.mark.slow
+@needs_dev_window_reports("reports/portfolio/phase8_p0_audit")
 def test_the_formal_only_report_branches_render(audit_smoke):
+    """历史档 · 正式分支的渲染拿已入库的阶段八窗口（reports/portfolio/phase8_p0_audit，没有配置快照、无法核验登记窗口）当输入：按
+    ``needs_dev_window_reports`` 的元数据核验 skip、不读取（第三轮独立验收 §4）；要让它重新可运行，须先给该目录补一份登记数据窗口的配置快照。"""
     result, _, _ = audit_smoke
     published = ap.published_t3_windows(REPO_ROOT)
     formal = copy.deepcopy(result)  # 把冒烟结果标成正式：有入库汇总、本地明细与阶段八已公布窗口可比

@@ -244,7 +244,7 @@ def registered_window(snapshot: Path) -> dict[str, Any]:
 
     返回 ``{"status", "config_start", "config_end", "reason"}``：``registered``（登记齐全、右端不晚于开发窗右端 ``2026-05-31``）/ ``sealed``
     （登记的右端越过开发窗右端：它的入库汇总与本地明细含封存期）/ ``unverifiable``（快照不在，或没有登记数据窗口）。纯规则参照的
-    :func:`rule_source_verdict` 与联合层 ``T3_GUARD`` 对照的 :func:`src.joint.compare_p12b.p14_source_verdicts` 读任何入库汇总之前都先过这同一道。"""
+    :func:`rule_source_verdict` 与联合层 ``T3_GUARD`` 对照的来源核验（``p14_source_verdicts``）读任何入库汇总之前都先过这同一道。"""
     out: dict[str, Any] = {"status": "unverifiable", "config_start": None, "config_end": None, "reason": ""}
     if not snapshot.exists():
         return out | {"reason": f"missing_config_data：缺少入库配置快照 {snapshot.as_posix()}，来源无法核验"}

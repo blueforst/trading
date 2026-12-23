@@ -1536,7 +1536,10 @@ def verdicts_of(report: dict[str, Any]) -> tuple[str, str, str]:
 
 
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_path, monkeypatch, capsys):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     write_fake_root(root)
     report = c8.build_comparison(root, gate_1="passed", gate_1_note="全绿")
@@ -1589,7 +1592,10 @@ def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_
     ({"m2_stop": 40, "m2_nav": {2024: 1.0, 2026: 1.0}}, (c8.CONTINUE, c8.CONTINUE, c8.STOP)),
 ], ids=["all", "s1-gain-0.07", "s1-gain-0.03", "s1-dd", "s1-retain", "m1-leave", "m1-both", "m2-stop", "m2-nav", "m2-both"])
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, expected: tuple):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     write_fake_root(root, **overrides)
     report = c8.build_comparison(root)
@@ -1599,7 +1605,10 @@ def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, ex
 
 
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_without_the_audit_json_cannot_adjudicate_m1_and_rejects_smoke_inputs(tmp_path):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     audit = write_fake_root(root)
     (root / c8.AUDIT_JSON).unlink()
