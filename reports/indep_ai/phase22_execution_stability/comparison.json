@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-23T19:41:27.776046+00:00",
+  "created_at": "2026-12-23T22:43:49.674678+00:00",
   "stage": "阶段二十二 千 U 永续合约执行与 AI 稳定性修复 · 横向对比",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -n 3 --dist loadgroup -q -p no:cacheprovider -m not historical → 应收 2379 个测试全部完成：2379 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；其中必测项 474 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 236186780401（开始、结束与消费时都是这个提交且工作区干净，2026-12-23T19:21:47+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase22.py --record-tests 产出",
+  "gate_1_note": "uv run pytest -n 3 --dist loadgroup -q -p no:cacheprovider -m not historical → 应收 2371 个测试全部完成：2371 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 519 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 618b883489d9（开始、结束与消费时都是这个提交且工作区干净，2026-12-23T22:22:40+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase22.py --record-tests 产出",
   "sealed": true,
   "seal_check": {
     "sealed": true,
@@ -530,7 +530,7 @@
     ],
     "rule_reference": {
       "status": "sealed",
-      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：入库汇总与本地明细含封存期，不读取",
       "label": "T3 相关性缺证（无合规开发窗产物）"
     }
   },
@@ -12912,7 +12912,7 @@
       "item": "corr",
       "label": "T3 相关性缺证（无合规开发窗产物）",
       "status": "sealed",
-      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取"
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：入库汇总与本地明细含封存期，不读取"
     },
     "single_ledger": [
       "C-G3F3",
@@ -13046,7 +13046,7 @@
     },
     "evidence": {
       "status": "sealed",
-      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：入库汇总与本地明细含封存期，不读取",
       "label": "T3 相关性缺证（无合规开发窗产物）",
       "source": null
     },
@@ -30658,7 +30658,7 @@
     "keep": [],
     "suspended": {
       "label": "T3 相关性缺证（无合规开发窗产物）",
-      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：它的入库汇总与本地逐日净值含封存期，不读取",
+      "reason": "p9_ctrl_t3_acct_svol 登记的数据右端 2026-11-30 越过开发窗右端 2026-05-31：入库汇总与本地明细含封存期，不读取",
       "pending_review": [
         "B-T2",
         "R1-db03"
