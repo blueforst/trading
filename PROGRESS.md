@@ -26,6 +26,7 @@
 - 阶段十九（2026-12-19 ~ 20）：P0 的保守订单复核历史审计约 384 秒（15 场入库运行的组级预测在旧路径 / 保守路径上各重放一次，45 条账本对账）；P1-A 三场成本感知修正版（21 折 × 9 种子，RTX 3060 顺序执行）`p19_a1_c1_fix` 约 147 分钟、`p19_a2_c2_gross_fix` 约 141 分钟、`p19_a3_c2_fix` 约 141 分钟；P1-B 三场纯监督 + 截面损失 `p19_b1_vol` 约 30 分钟、`p19_b2_ic` 约 41 分钟、`p19_b3_both` 约 40 分钟；P0 回测器上的冻结预测重放（11 场 + 3 份并行选轮预测，5 档成本 + 6 相位）约 898 秒；横向对比约 1 分钟（18 个对照的配对 Bootstrap，其中 4 个并行选轮对照只描述）；全量测试约 1,705 项（1,704 passed, 1 failed——失败的 1 项是 linked worktree 的既有环境限制，见收工记录），约 30 分钟。
 - 阶段二十（2026-12-20 ~ 21）：Stage 1 五场零训练回放（`--reuse-preds outputs/p19_a3_c2_fix`）各约 189 ~ 205 秒；Stage 2 三场训练（21 折 × 9 种子，RTX 3060 顺序执行，训练内回放带订单复核，torch 显存峰值 112 MB）`p20_t1_c2_f03` 约 173 分钟、`p20_t2_c2_f06` 约 225 分钟、`p20_t3_c2_f10` 约 159 分钟；三场 `db06` 交叉重放各约 137 ~ 143 秒；横向对比约 76 秒（27 个对照的配对 Bootstrap + 12 场基准档明细的读前核对）；全量测试约 1,802 项（1802 passed），约 28 分钟。
 - DSR 历史体检（2026-12-21）：只读审计 `scripts/audit_dsr_history.py` 约 4 秒（62 场开发窗入库运行的配置快照与基准档日收益，186 条账本级序列；Phase 9 ~ 12 的 23 场旧汇总一个字节都不打开）；全量测试约 1,829 项（1,829 passed），约 28 分钟。
+- 阶段二十二-FIX（2026-12-23，纯工程加固）：日常档 `uv run pytest -m "not slow and not historical" -n 3 --dist loadgroup -q` 1549 passed，62.11 秒；GPU 用例链（21 个测试文件，`-n 1`）701 passed 约 17 分 51 秒；Gate 1 档 `-m "not historical" -n 3 --dist loadgroup` 2127 passed 17 分 19 秒（6 个 worker 约 18 分 14 秒）；全量档2127 passed, 53 skipped，约 17 分 20 秒；只读重量 78 个已落盘格（修复后的引擎、不落盘）约 32 分钟（3 个进程）；`ingest_batch2.py --check-raw` 约 12 秒；禁用第三方插件自动加载的日常档（串行）1549 passed，136.34 秒。
 - 外部数据依赖：已打补丁的 [`kline_data`](https://github.com/blueforst/kline_data)（`BinanceVisionDownloader`），作为可选依赖 `ingest` 安装，仅在 `src/data/ingest.py` 中惰性导入；宏观日线拉取用可选依赖 `macro`（yfinance）。
 
 ```bash
@@ -34,9 +35,10 @@ uv sync --extra ingest --extra macro
 uv run --extra ingest python scripts/build_panel.py --ingest
 uv run python scripts/run_phase4_cta.py --smoke-test
 
-# 测试：日常快速回归（-m "not slow"，约 40 ~ 50 秒）与收工 Gate 1 全量验收（必须全量）
-uv run pytest -m "not slow" -q
-uv run pytest -q
+# 测试三层口径（阶段二十二-FIX 固化；并行只用 --dist loadgroup，实测耗时见 reports/engineering/phase22_fix_verification.md）
+uv run pytest -m "not slow and not historical" -n 3 --dist loadgroup -q      # 日常迭代快跑（内存合成小样本）
+uv run pytest -m "not historical" -n 3 --dist loadgroup -q                   # 常规收工 Gate 1（必含 tests/test_anti_leakage.py）
+uv run pytest -n 3 --dist loadgroup -q                                        # 改核心共享模块 / 合并主干 / 启封盲测前：全量（含 historical）
 
 # 横向对比只读入库汇总与本地明细，不重跑、不调参（每场正式实验的完整运行命令见 docs/PROGRESS_ARCHIVE_P4_P12B.md 附录）
 uv run python scripts/compare_phase14_g2.py --gate-1 passed --gate-1-note "uv run pytest -q → <测试数> passed"
@@ -60,7 +62,9 @@ uv run python scripts/run_phase22_cells.py --list                               
 uv run python scripts/run_phase22_cells.py [--cells a,b,c | --path A|B|C|D | --constrained]   # 阶段二十二 P0-B / P0-C：落盘格（只跑一次；可按互不重叠的子集分进程）
 uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p22_r1_six.yaml --workers 3                # 阶段二十二 P1：六时点交易项训练（只跑一次，墙钟约 4.3 小时）
 uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p22_r2_six.yaml --reuse-preds outputs/p22_r1_six --reuse-alt   # 阶段二十二 P1：并行选轮的 db03 评估（零重训，约 3 分钟）
-uv run python scripts/compare_phase22.py --gate-1 passed --gate-1-note "<同上>"       # 阶段二十二：横向对比（约 4 分钟，只读）
+uv run python scripts/compare_phase22.py --record-tests outputs/_gate1/p22_fix.json -- -n 3 --dist loadgroup -m "not historical" -q   # 阶段二十二-FIX：在当前干净检出上跑 Gate 1 档测试与 Ruff、写测试记录（不渲染报告）
+uv run python scripts/compare_phase22.py --gate-1 passed --test-record outputs/_gate1/p22_fix.json   # 阶段二十二：横向对比（约 4 分钟，只读；Gate 1 = passed 只能来自测试记录）
+uv run python scripts/data_ext/ingest_batch2.py --check-raw                        # 阶段二十二-FIX：Batch 2 原始文件只读核对（存在 / 大小 / SHA-256，约 12 秒）
 ```
 
 - 产物位置：全部明细在 `outputs/<run_id>/`（不入库）；**运行汇总**在 `reports/cta/<run_id>/`（纯规则分支）、`reports/meta_ai/<run_id>/`（AI 分支）、`reports/carry/<run_id>/`（期现套利）、`reports/oi_rev/<run_id>/`（OI 反转单支柱）与 `reports/portfolio/<run_id>/`（统一账户组合）与 `reports/indep_ai/<run_id>/`（独立 AI 线，阶段九 ~ 阶段十一），随代码入库；横向对比在 `reports/cta/phase4_cta_baseline/`（Stage 1）、`reports/cta/phase4_stage2_dual_branch/`（Stage 2）、`reports/portfolio/phase5_dual_pillar/`（阶段五）、`reports/portfolio/phase6_tri_pillar/`（阶段六）与 `reports/portfolio/phase7_risk_parity/`（阶段七）、`reports/portfolio/phase8_p0_audit/`（阶段八 P0 体检）与 `reports/portfolio/phase8_micro_audit/`（阶段八对比与预登记裁决）、`reports/portfolio/phase9_rule_2x2/`（阶段九 Part A 的 2×2 归因）、`reports/indep_ai/phase9_ai_round1/`（阶段九六组 AI 模型对照与预登记裁决）、`reports/indep_ai/phase10_ai_r15/`（阶段十映射修复 + 残差标签对照与预登记裁决）、`reports/indep_ai/phase16_cost_aware/`（阶段十六的换手归因、不反手对照与成本感知训练第一批横向对比）、`reports/portfolio/phase11_t3_asvol_audit/`（阶段十一的 `T3_ASVOL` P0 深度审计）与 `reports/indep_ai/phase11_dual_audit/`（阶段十一双路归因：2×2、`R_N3` 配对、7 项基线与逐组结论）、`reports/joint/<run_id>/`（联合统一账户层，阶段十二-A）、`reports/joint/phase12a_quad_and_tcn/`（阶段十二-A 的 Gate 3 裁决、四腿归因、双冲击压力表与 TCN 零重训复活）、`reports/joint/p12b_*/`（阶段十二-B 的旧窗实验与盲测联合层运行：`p12b_sens_*` / `p12b_quad_*` / `p12b_blind_*`）与 `reports/joint/phase12b_blind_and_risk/`（阶段十二-B 的适配器审计、盲测预检与锁、横向对比与判决；`B_A3` 的两个独立 AI 线运行在 `reports/indep_ai/p12b_blind_b_a3*/`）；阶段九的样本盘点在 `reports/indep_ai/phase9_sample_inventory/`；面板、现货面板、metrics 面板与宏观数据的体检汇总在 `reports/health/`（规则见 `AGENTS.md` 第 4、5 节）。
@@ -98,8 +102,93 @@ uv run python scripts/compare_phase22.py --gate-1 passed --gate-1-note "<同上>
 | DSR 评估接入 + Phase 9 ~ 20 只读历史体检（分支 `feat/eval-dsr`） | `src/indep_ai/dsr.py`（第 27 个模块）：非年化日频夏普口径下的 PSR（含偏度 / Pearson 峰度与 Mertens 标准误）、期望最大夏普、`N_eff`（日收益相关矩阵特征值有效秩）与 DSR，`eval_common` re-export；`summarize_dev_trial_pool` 只读扫描 21 折开发池（每场先读配置快照认定窗口、认定了才打开汇总）；`scripts/audit_dsr_history.py` → `reports/indep_ai/dsr_audit/summary.{md,json}` | 已收工（2026-12-21）：Phase 20 先以 `--no-ff` 合入 `main`（`11e46f0`，全量 1802 passed）后开分支；试验池 62 场 × 3 个集成组：`n_raw` 186、`n_eff` 2.8011、`sr_var_daily` 3.166e-04；体检名单 10 条策略的中位集成组 `DSR(N_eff)` 全部 ≥ 0.95（最低的 `G2-0-new` 0.9505，三个集成组全过的 7 条），`DSR(N_raw)` 0 / 10；Gate 1 通过（全量 1,829 passed）；只读体检、不构成提名或晋级判定 |
 | 数据扩展底座 Batch 2（分支 `feat/p22a-data-ext-batch2`） | `src/data_ext/batch2.py`（采集）、`batch2_reference.py`（逐位复刻 28 维特征 / 币池 / 标签 / 截面残差）、`batch2_audit.py`（因果对齐、候选特征、覆盖率、交叉核对）、`batch2_stats.py`（正交性 / Rank IC / Regime 统计与报告）；`scripts/data_ext/ingest_batch2.py`、`scripts/data_ext/audit_batch2.py` → `reports/data_ext/batch2_audit.{md,json}`；事前登记 `docs/PHASE22A_REGISTER.md` | 已收工（2026-12-21）：Phase 21 先以 `--no-ff` 合入 `main`（`d76907d`）后开分支；四类零 API Key 的免费源全部落盘 `data_ext/batch2/`——溢价指数月度归档 17,500 / 2 / 0（ok / missing / failed，每个都与 `.CHECKSUM` 核对）、Coinbase 346 页、DefiLlama 1 次、Deribit 128 页；只读审计（1,918 个决策日、38,289 行入窗样本）：源 1 配上开发面板 99.8%，两边都有的溢价逐值相同（`aux_panel` 独有的 27,696 行全部来自 Batch 1 的 REST 回补）；七条序列的因果对齐 `max(available_time − t)` 都是 0；正交性——三个溢价水平 / 区间特征与现有资金费 / 振幅特征 |ρ| 0.61 ~ 0.88，其余 13 个候选 ≤ 0.41；`prem_range_24h` 的截面 Rank IC -0.093（Newey-West t -13.7，21 折全负），溢价水平类特征的 IC 集中在 2021-03 ~ 2022-11、近 10 折接近 0；零模型训练、零调参、不筛选、不提名；Gate 1 通过（全量 1872 passed）；哪些特征并入主面板留研发团队裁定（Phase 22-B） |
 | 阶段二十二（千 U 永续合约执行与 AI 稳定性修复；分支 `feat/p22-execution-stability`） | P0-A 只读分歧诊断（`divergence.py`）；P0-B 离散数量成交引擎（`execution.py`，默认关闭的 `trading.min_notional` / `qty_step` / `margin_rate` / `reduce_exempt` / `min_notional_strict`）；P0-C 六时点组合账户 B（`trading.phase_budget` + 订单复核的受保护基线 `bases`）/ 九种子集成 C / 部分调仓 D（`trading.resize_fraction`），78 格零训练；P1 六时点交易项 + 并行选轮（`trade_phases` / `select_by_trade` / `--reuse-alt`）一场训练 `p22_r1_six` 与零重训评估 `p22_r2_six`；横向对比 `compare_phase22.py` | 已跑完（2026-12-22）；Gate 1 通过（全量 2065 passed, 1 skipped）；**只提交复核建议**——① 种子差异主要在「分数过开仓门槛」这一步被放大（`G3F3` 3 / 3 对，占新起段的 66%），不在持仓状态本身，九份平均（`C-G3F3` 1.356 / `C-T2` 1.271）对 A 的增量证据不足；② 统一账户分批执行（B）扣费后没有可判定的改善（三对配对都证据不足，账户级必要减仓 4575 / 7522 / 3285 笔）；③ 1,000 U、5 U 下 A 路径拒单只占请求订单的 0.03% ~ 0.05%（10 U 下 0.11% ~ 0.28%），B 的 10 U 下 21.70% ~ 38.72%，数量步长 / 最小数量 / 保证金档位都没有历史参数、只是情景诊断；④ 六时点交易项 `R1 − R0` -0.028 [-0.326, +0.365]、并行选轮 `R2 − R1` +0.179 [-0.063, +0.533] 都证据不足，db06 复验档稳定退步；对正式参照六项全过、进入复核名单的只有 `B-T2`（1.282）与 `R1-db03`（1.192），对新基线六项全过的没有；等待研发团队裁定 4 条口径与两个复核候选 |
+| 阶段二十二-FIX（工程加固与测试三层口径；分支 `fix/p22-engineering-hardening`） | P0：默认关闭的 `model.params.boundary_version`（严格边界切分）、T3 对照开发窗隔离与输入封存核验、折缓存指纹与读入强校验；P1：全账户事后敞口观测、反手保证金释放与子仓分摊、Batch 2 与格落盘的原子性 / 掉盘恢复、`identity_error` 强校验；P2：`pytest-asyncio` 清理、`historical` 分层、Gate 1 真实测试记录、`pytest-xdist` 并行（`--dist loadgroup`）与三层测试口径；验收报告 `reports/engineering/phase22_fix_verification.md` | 已收工（2026-12-23，**不合并 `main`**）：零新模型训练、零重写历史产物、零策略提名；新回归测试在基线 `4490072` 上 85 failed / 5 passed，修复后全部通过（Gate 1 档 2127 passed 17 分 19 秒，测试记录 `outputs/_gate1/p22fix.json` 在最终代码提交上实际跑出；全量档2127 passed, 53 skipped，17 分 20 秒）；78 个已落盘格在修复后的引擎下数字与入库逐位相同（P1-2 第一版曾让 B 的 21 个格变化，只读重量时自查并修正）；本机没有合规的 T3 开发窗产物 → T3 相关性缺证、依赖它的门禁暂停；任务书里的 `-n 6 --dist worksteal` 以 `-n 3 --dist loadgroup` 代替（只有一个 CUDA 进程）；日常档与 Gate 1 档都没有达到任务书的耗时目标；等待研发团队裁定 8 条口径 |
 
 ## 3. 收工记录
+
+### 2026-12-23 — 阶段二十二-FIX（纯工程加固与测试套件提速；零模型训练；分支 `fix/p22-engineering-hardening`，不合并 `main`）
+
+**任务**：研发团队任务包（`docs/PHASE22FIX_TASK_SPEC.md`、`docs/PHASE22FIX_README_AND_GLM_PROMPT.md`、`docs/PHASE22FIX_DISK_RECOVERY_AND_PREFLIGHT.md`，随任务下达并已入库 `abceb96`）。
+从 `feat/p22-execution-stability @ 4490072` 切出分支，**不自动合并 `main`**（`main` 仍是 `bca47cb`），不启动 Phase 23、不启封盲测。红线：锁定底座
+（`src/data/`、`src/judge/`、`src/paper/`、`src/indep_ai/dataset.py`、`configs/{base,spot,metrics}.yaml`、`tests/test_anti_leakage.py`）零改动；
+`2026-06-01 00:00 UTC` 起的数据 0 字节读取；0 新正式训练、0 重写历史产物、0 策略提名；不为通过检查凭空补成交、不从跨窗文件现切一份充数、不放宽容差、
+不把 skipped 计入 passed、不给 `tests/test_anti_leakage.py` 打 `historical`。审计依据 `trading_Phase22_工程复查.md` 没有随任务下达，以规格书里照录的复现根因为准。
+执行顺序：先写失败回归测试（在未改动的基线检出上 85 failed / 5 passed，另 8 项失败、1 份是收集错误，日志落盘后才修），再分三批提交修复。
+工程验收报告 `reports/engineering/phase22_fix_verification.md`（与策略提名完全分开）。
+
+**P0（阻断项，提交 `3ab7356`）**：
+
+- **P0-1 训练 / 验证严格边界**：`src/indep_ai/train_schedule.py` 新增默认关闭的 `model.params.boundary_version`——`legacy`（缺省）就是锁定的 `dataset.split_indices`、逐位不变；
+  `strict_v2` 另丢掉「标签所依赖的最后一根 K 线 `t + H` 不严格早于下一段首根 K 线」的贴边样本（旧口径的验证末时点恰好用到测试首小时的开盘价与整小时成交额）；
+  键解析进 `TrainSchedule`、进快照 / 汇总 / 折缓存指纹 / 复用签名，三条训练入口都经 `split_rows` 取行；`dataset.py` 一行不改。
+- **P0-2 T3 对照开发窗隔离**：`compare_p9.rule_source_verdict`（只读入库配置快照登记的数据窗口）+ `eval_common.csv_date_bounds`（只读 CSV 首末日期核对物理边界），
+  越出 `2026-05-31` 即 `SealedSourceError`、不打开汇总、不读日收益；`rule_reference` 降级为「T3 相关性缺证（无合规开发窗产物）」并把 `correlation_complete`
+  记 False（依赖它的门禁暂停判定、不记通过）；`compare_p16` ~ `p22` 同步，`compare_p22` 的 `check_inputs` 另对逐组逐档日收益序列硬核验（日历首末 / 长度 / 重复 /
+  缺口 / 乱序 / 有限性 / 复利一致性）并按实际记录计算 `sealed`。**本机唯一的 T3 产物 `p9_ctrl_t3_acct_svol` 登记到 `2026-11-30`**（Phase 6 ~ 9 的四场纯规则参照都一样）：
+  本机没有来源可核且物理止于开发窗的 T3 产物，全部对比降级为缺证。对旧结论：Phase 13 ~ 22 各份对比报告里的 T3 相关性数字是在本轮规则之前由含封存期的
+  本地逐日净值算出来的，访问记录无法逐次核实——不改写这些报告，只在验收报告追加说明。
+- **P0-3 折缓存指纹与读入强校验**：`FOLD_CACHE_FORMAT = 2`，标记文件内写元数据（种子 / 折号 / 行号摘要 / 测试段 / 训练签名），读入时逐折强校验；来源不明的旧标记
+  退役到 `fold_cache/legacy_unknown/`、指纹不符的退役到 `stale/`、损坏或半截文件报错；训练签名 / 复用签名并入成本感知交易项与切分版本；
+  「冻结预测后换执行参数回放（db03 → db06）」的合法路径保留并标明训练档与评估档；修掉 `load_alt` 形状校验恒拒绝的 bug（合法的并行选轮标记此前一律被拒）。
+
+**P1（执行器、原子落盘与账务核验，提交 `0c779c7` + 修正 `f41d804`）**：
+
+- **P1-1 事后敞口观测**：离散数量成交在全部成交与拒单结算之后逐小时记录实际净 / 总敞口、越限幅度、连续小时与原因（`old_position_over` / `reduce_rejected` /
+  `frozen_missing_line` / `cut_infeasible` / `no_new_fill`），只观测、不补成交；逐小时明细另存 `outputs/<run_id>/execution_watch.csv`，格汇总里是 `exposure_watch`。
+  复查单的 1,000 U 合成案例（`+150, +100, -60 → +146, +100, -46`，严格 5 U 门槛）：减 4 U 的一腿照旧被拒，观测行记下净敞口 20.4%、越限 4 U。
+- **P1-2 反手保证金释放与子仓分摊**：反手单先确认平旧腿可成交、再按释放后的额度审查新腿（原总名义 950 U、权益 1,000 U、保证金率 1 时 `+100 → -80` 的总名义严格 930 U）；
+  只减仓离零取整多减的数量按比例分摊，子仓合计严格等于账户实仓（`stepSize = 1` 子仓 `[1, 0]` 目标 `[0.8, 0]` → 严格 0）。**自查回归**：第一版按「严格相等」逐次缩放，
+  连续数量下回分的浮点尾数（71,944 次分摊里最大 2.8e-14）也被缩放，第 16 位有效数字的扰动经子仓当前仓位传进之后的指令数量——78 格只读重量的第一遍里
+  B 路径 21 个格的基准档数字全部变化（g1 净夏普差最大约 0.09、成交多 72 笔），A / C / D / X 的 57 个格逐位不变；修正为只对实打实的差额收口后，
+  `p22_b_g3f3` 的 g1 成交明细与入库逐笔相同（21,274 笔），新增回归测试。
+- **P1-3 原子落盘与掉盘恢复**：Batch 2 续传前 `check_raw` 核验每个 ok 单元的原始文件存在、大小与 SHA-256，丢失或损坏只重取受损单元（真实的 `missing` 保留）；
+  重建改走临时目录 → 文件数校验 → 封存边界断言 → 原子切换；新增只读入口 `ingest_batch2.py --check-raw`（本地 17,975 个 ok 单元全部完好，11.2 秒）。
+  格落盘状态机 `incomplete` / `recoverable` / `completed`：三件套全部写完并校验通过后才原子写完成标记 `_complete.json`，可恢复的格从已有合法账本恢复渲染、不重跑实验。
+- **P1-4 `identity_error` 强校验**：逐组逐档强制存在、有限、非负、按账户资金归一化后再比容差（容差不放宽）；7 条拒绝用例。
+
+**P2（干净环境测试 + 分层 + 提速，提交 `53dec7e` / `0b346af` / `5c1d585` / `bb63dfd` / `97437a0`）**：
+
+- `pyproject.toml`：全仓测试不需要 `pytest-asyncio`——移除未声明依赖的配置，`addopts` 显式 `-p no:asyncio`；登记 `xdist_group` 标记后，禁用第三方插件自动加载
+  （`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`）时日常档串行 **1549 passed，136.34 秒**。
+- `historical` 标记：Phase 4 ~ 21 已结案报告的逐字复现与重型全窗磁盘回放用例共 53 个、16 个文件（依赖同一批纯规则参照的 Phase 20 ~ 22 落盘复现用例同样打标），
+  `tests/test_anti_leakage.py` 一个都不打；`tests/landed_paths.needs_rule_sources` 在参照越过封存起点或无法核验时如实跳过，不计入 passed（第一版把 `historical` 与 `skipif` 写成了一个标记、`skipif` 从不生效——Gate 1 档按标记排除所以没有暴露，全量档 47 个失败；`bb63dfd` 修正并加回归测试）。
+- `scripts/compare_phase22.py`：`--gate-1 passed` 必须带 `--test-record`，记录由 `--record-tests <路径> -- <pytest 参数>` 在当前干净检出上实际跑出；
+  工具不符 / 不是当前 HEAD / 检出有未提交改动 / 有失败 / 没有通过项 / Ruff 有新增告警一律拒绝（退出码 2）。pytest 子进程改用真实文件句柄并无窗口启动（从没有控制台的 pythonw 启动时，只传 `stdin=DEVNULL` 的话
+  xdist 给 worker 复制句柄仍会以 `WinError 6` 崩掉，实测两次）。
+- `pytest-xdist` + `tests/conftest.py`：会初始化 CUDA 的 21 个测试文件归入同一个 xdist 分组、`--dist loadgroup` 下只由一个 worker 执行（整次运行只有一个 CUDA 上下文）、
+  gpu 分组的用例整条持有跨进程独占锁、峰值已分配 ≥ 256 MB 的重用例结束后归还空闲保留段；`PYTEST_MAX_WORKERS` 缺省 3；不屏蔽显卡。
+  **偏离任务书**：验收单里的 `-n 6 --dist worksteal` 没有采用——worksteal / load 会把 GPU 用例发给每一个 worker、各建一份 CUDA 上下文，正是把 RTX 3060 6G 占满的路径。
+- **计时伪影（自查）**：诊断开关 `PYTEST_GPU_MEM_LOG` 每个用过显卡的用例多花约 2 秒（593 行 ≈ 20 分钟），最初测到的「36 ~ 38 分钟、日常档 350 秒」作废；
+  下面的数字都是关掉之后重测的。
+
+**78 个已落盘格的只读重量**（修复后的引擎重放、不落盘；3 个进程约 32 分钟）：**78 个格的基准档与五个成本档数字都与入库汇总逐位相同**，只是汇总里多了 5 个事后敞口的
+计数键。事后敞口（三个集成组合计，每格每组 46,032 个撮合小时）：不受限的格全部是 0 小时；A 路径 1,000 U / 5 U 的 5 个格合计 26,058 小时（净 25,872 / 总 188）、
+最长 31 小时、最大越限 261 U；不豁免的两个格最长 138 / 240 小时（另有减仓被拒 167 / 200、缺线冻结 234 / 247）；C 每档 4,117 ~ 4,363 小时（最长 24 小时）、
+D 每档 8,218 ~ 8,398 小时（最长 57 小时）、B 每档 5,860 ~ 7,649 小时（最长 12 ~ 21 小时）；主要原因都是「旧仓超限 + 本小时没有新开成交」——价格漂移把旧仓推到限外，
+而成交之后的复核只看新开成交。这些数字只描述执行引擎的既有行为，不构成对任何策略的判断。
+
+**测试与耗时**（2026-12-23，RTX 3060 6G；修复前取阶段二十二收工记录的串行数字）：
+
+| 档 | 命令 | 修复前（串行） | 修复后 |
+| :--- | :--- | :--- | :--- |
+| 日常迭代 | `-m "not slow and not historical" -n 3 --dist loadgroup -q` | `-m "not slow"`：1465 passed，118 秒 | 1549 passed，62.11 秒（目标 < 30 秒，未达） |
+| GPU 用例链 | 21 个 GPU 测试文件，`-n 1` | — | 701 passed，17 分 51 秒（任何 worker 数下的下界） |
+| Gate 1 | `-m "not historical" -n 3 --dist loadgroup -q` | 全量串行：2065 passed, 1 skipped，2,387 秒 | 2127 passed，17 分 19 秒（测试记录 `outputs/_gate1/p22fix.json`，在最终代码提交 `97437a0` 上实际跑出；目标 1 ~ 3 分钟，未达） |
+| Gate 1 | 同上，`-n 6`（`PYTEST_MAX_WORKERS=6`） | — | 2125 passed，18 分 14 秒（比最终代码少 2 个用例） |
+| 全量 | `-n 3 --dist loadgroup -q` | 2065 passed, 1 skipped，2,387 秒 | 2127 passed, 53 skipped，17 分 20 秒 |
+
+并行运行整次只有一个 CUDA 进程、整卡峰值约 4.8 GB（3 个 / 6 个 worker 与单进程相同，来自单个重用例；桌面应用基线约 0.95 GB）。`uvx ruff check` 只剩锁定区
+`src/judge/` 既有 6 条 B905。新增 8 个测试文件 97 个用例：`tests/test_phase22_fix.py`（20）、`tests/test_phase22_fix_boundary.py`（12）、
+`tests/test_phase22_fix_fold_cache.py`（25）、`tests/test_phase22_fix_execution.py`（15）、`tests/test_phase22_fix_batch2.py`（6）、`tests/test_phase22_fix_cells.py`（6）、
+`tests/test_phase22_fix_gate1.py`（5）、`tests/test_phase22_fix_harness.py`（8），另有 `tests/test_phase22_compare.py` 的 7 条拒绝用例与各历史复现用例的标记 / 伪造树更新。
+
+**未验证（skipped，不计入 passed）**：全量档里按 `needs_rule_sources` 跳过的历史复现用例53 skipped（16 个文件：`test_phase9_indep_ai` 8、`test_phase10_ai_r15` 6、`test_phase11_dual_audit` 9、`test_phase12a_quad_and_tcn` 18，`test_phase13a_ai_upgrade` / `test_phase13a2_precision_upgrade` / `test_phase15a_basis_ls` / `test_phase15b_mlp_5m` / `test_phase16_cost_comparison` / `test_phase17_compare` / `test_phase18_compare` / `test_phase19_compare` / `test_phase19r_rule_screen` / `test_phase20_compare` / `test_phase21_grad_balance` / `test_phase22_compare` 各 1），原因同为「纯规则参照不在开发窗内，按封存红线不读取」（`p9_ctrl_t3_acct_svol` 等四场纯规则参照登记的数据右端 `2026-11-30` 越过开发窗右端 `2026-05-31`）。
+
+**下一步待办**：请研发团队裁定——(1) T3 缺证：是否重跑一场只到 `2026-05-31` 的 `T3_ASVOL`（或认可别的来源）以恢复各对比报告里的 T3 相关性门禁；
+(2) 是否用修复后的代码重渲染阶段二十二对比报告（第 ⑤ 项将标为缺证、复核名单与判定随之变化；本轮没有重渲染）；(3) 28 场 × 189 + `S0` 136 个旧折缓存标记在新代码下
+整体退役，是否允许一次性离线核验后补写元数据；(4) `strict_v2` 是否设为训练默认；(5) 以 `-n 3 --dist loadgroup` 代替 `-n 6 --dist worksteal`、`PYTEST_MAX_WORKERS` 缺省 3；
+(6) 日常档与 Gate 1 档未达耗时目标，是否立项拆分 GPU 文件里不碰显卡的重型用例；(7) 受限格的事后敞口是否补进阶段二十二报告的 ③；
+(8) `PYTEST_GPU_MEM_LOG` 每个用过显卡的用例多花约 2 秒，只保留为诊断用途。封存盲测集与实盘前瞻封存区继续封存。
 
 ### 2026-12-22 — 阶段二十二（千 U 永续合约执行与 AI 稳定性修复；78 格零训练执行对照 + 一场多时点奖励训练；只提交复核建议）
 
