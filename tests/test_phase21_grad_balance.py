@@ -26,7 +26,10 @@ from landed_paths import T3_ONLY, needs_rule_sources
 import test_phase9_indep_ai as T9
 import test_phase10_ai_r15 as T10
 import test_phase20_compare as T20C
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 from test_phase4_meta_ai import imported_modules, src_roots
 from test_phase5_carry import assert_tables_well_formed
@@ -39,6 +42,8 @@ from src.indep_ai import backtester as bt
 from src.indep_ai import compare_p21 as cp
 from src.indep_ai import dsr
 from src.indep_ai import pipeline as ai
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 DOC_DIR = REPO_ROOT / "docs"
@@ -100,7 +105,7 @@ def _cfg(root: Path, **model_params: Any) -> dict[str, Any]:
 
 
 def _cuda() -> bool:
-    return torch.cuda.is_available()
+    return torch is not None and torch.cuda.is_available()
 
 
 # ======================================================================================

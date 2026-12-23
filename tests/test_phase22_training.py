@@ -12,7 +12,10 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 
 import test_phase16_cost_training as T16
@@ -21,6 +24,8 @@ from src.indep_ai import cost_aware as ca
 from src.indep_ai import cs_loss as csl
 from src.indep_ai import pipeline as ai
 from src.indep_ai.dataset import split_indices
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = T16.AI_DIR
 START, NAMES, AAA = T16.START, T16.NAMES, T16.AAA
@@ -112,6 +117,7 @@ def test_module_docstring_states_the_numeric_loss() -> None:
     assert "loss = loss + fee_term + gross_term" in source  # Lpred + λ_f·f − λ_g·g（六时点时各项再除以相位数：等权、不放大）
 
 
+@needs_torch
 def test_positive_fees_raise_the_loss_and_positive_gross_lowers_it() -> None:
     rules, cost = _rules_cost()
     dense = T16._tiny(6)
@@ -248,6 +254,7 @@ def test_each_phase_chunked_replays_are_bit_identical_to_a_continuous_run(hour: 
 
 
 @pytest.mark.parametrize("hour", SIX)
+@needs_torch
 def test_chunk_cost_uses_the_phase_day_boundary_and_matches_a_hand_ledger(hour: int) -> None:
     rules, cost = _rules_cost()
     dense = T16._tiny(8)
@@ -263,6 +270,7 @@ def test_chunk_cost_uses_the_phase_day_boundary_and_matches_a_hand_ledger(hour: 
     assert abs(float(terms.f.detach()) * 6 * ca.RETURN_SCALE - f) <= 1e-12 * max(1.0, abs(f))
 
 
+@needs_torch
 def test_coverage_days_counts_hours_over_24_for_every_phase() -> None:
     rules, cost = _rules_cost()
     dense = T16._tiny(8)
@@ -300,6 +308,7 @@ def test_degenerate_single_phase_training_is_bitwise_the_current_path(six_world:
 
 
 @pytest.mark.slow
+@needs_torch
 def test_six_phase_training_replays_each_phase_per_chunk_and_keeps_a_parallel_checkpoint(six_world: ai.World, monkeypatch: pytest.MonkeyPatch) -> None:
     params = ai.smoke_params(ai.load_params(_cfg("p22_r1_six")))
     original, calls = bt.run_backtest, []

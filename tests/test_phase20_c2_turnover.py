@@ -16,7 +16,10 @@ import dataclasses
 import numpy as np
 import polars as pl
 import pytest
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 
 import test_phase10_ai_r15 as T10
@@ -28,6 +31,8 @@ from src.indep_ai import cost_aware as ca
 from src.indep_ai import pipeline as ai
 from src.indep_ai import reject_model as rm
 from src.indep_ai import report as rp
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 P0_SWITCHES = ("deadband_post_scale", "order_risk_review", "order_review_conservative")
@@ -351,6 +356,7 @@ def _chunk(dense, rules, cost, preds, state, trace):
 
 
 @pytest.mark.slow
+@needs_torch
 def test_differentiable_ledger_under_order_review_anchors_at_the_reviewed_weights():
     dense = T16._tiny(days=4)
     params = T16._loaded("p20_t1_c2_f03")

@@ -20,13 +20,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 
 from src.config import REPO_ROOT
 from src.indep_ai import cost_aware as ca
 from src.indep_ai import cs_loss as csl
 from src.indep_ai import pipeline as ai
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 # 阶段十六默认关闭路径在合成世界上的黄金预测摘要（本轮改动前在提交 035ec89 上捕获；缺省开关必须逐位复现）
@@ -105,6 +110,7 @@ def test_ic_loss_matches_hand_pearson_and_masks_degenerate_sections() -> None:
     assert csl.numpy_ic_loss(np.zeros(4), flat)["loss"] is None
 
 
+@needs_torch
 def test_torch_ic_loss_gradient_matches_finite_difference_and_numpy_value() -> None:
     rng = np.random.default_rng(19)
     hour = np.repeat(np.arange(6, dtype=np.int64) * 4, 5)
