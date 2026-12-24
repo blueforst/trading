@@ -89,6 +89,8 @@ from ..data.panel_builder import read_panel
 from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
 from . import backtester as bt
+from . import batch2_features as b2f
+from . import blend as bld
 from . import cost_aware as ca
 from . import cs_loss as csl
 from . import grid_5m as g5
@@ -185,6 +187,11 @@ STAGE_P19 = "阶段十九 交易奖励函数与持仓决策（24H 双路径增�
 STAGE_P20 = "阶段二十 C2-fix 降换手与压极差专项攻关"  # run.name 以 p20_ 开头、或打开弱信号滤网的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P21 = "阶段二十一 梯度平衡治本（降 lambda_gross 压极差）与多进程训练提速"  # run.name 以 p21_ 开头的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P22 = "阶段二十二 千 U 永续合约执行与 AI 稳定性修复"  # run.name 以 p22_ 开头、或打开离散数量成交的运行（只改报告抬头的标注；不改任何数值）
+STAGE_P23 = "阶段二十三 Batch 2 正交扩维、因果 Regime 缩放与异构预测融合"  # run.name 以 p23_ 开头、或打开 Batch 2 特征组 / Regime 缩放的运行（只改报告抬头的标注；不改任何数值）
+PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
+PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
+BLEND_MODE = bld.BLEND_MODE  # 阶段二十三 Track 2：--blend-preds 的性质（两个源运行的组级预测做截面 Z-score 50 / 50 融合，不训练）
+BLEND_IGNORED_PREFIXES: tuple[str, ...] = ("model.", "batch2")  # 融合的两个源在这些键上允许不同（模型、Batch 2 特征组——正是「异构」）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -286,6 +293,8 @@ class AiParams:
     short_slope_fixed: bool = False  # 阶段十九 P0：持空代理梯度符号修正（model.params.short_slope_fixed；缺省 false = 阶段十六原行为，只配 cost_aware）
     cs_loss: csl.CsLossParams | None = None  # 阶段十九 P1-B：横截面损失开关（model.params.cs_loss；None = 关闭 = 阶段十六原路径）
     trade_phases: ca.TradePhases | None = None  # 阶段二十二 P1：训练交易项的相位与并行选轮开关（model.params.trade_phases / select_by_trade；None = 关闭 = 单时点原路径）
+    batch2_groups: tuple[str, ...] | None = None  # 阶段二十三 Track 1：window.batch2_feature_groups 解析后的特征组（None = 关闭）
+    batch2_panel_dir: Path | None = None  # 阶段二十三：Batch 2 开发特征面板目录（特征组关闭时 None；Regime 缩放打开时缺省同上）
 
     @property
     def parallel_selection(self) -> bool:
@@ -306,12 +315,22 @@ class AiParams:
 
     @property
     def n_table_features(self) -> int:
-        """表格特征的真实列数（28 维 + 实际追加的扩展特征列）。"""
-        return len(TABLE_FEATURES) + len(self.n_extended)
+        """表格特征的真实列数（28 维 + 实际追加的扩展特征列 + 阶段二十三的 Batch 2 特征列）。"""
+        return len(TABLE_FEATURES) + len(self.n_extended) + len(self.batch2_names)
 
     @property
     def table_feature_names(self) -> tuple[str, ...]:
-        return feature_names(self.window.extended_features, self.window.extended_feature_groups)
+        return feature_names(self.window.extended_features, self.window.extended_feature_groups) + self.batch2_names
+
+    @property
+    def batch2_names(self) -> tuple[str, ...]:
+        """阶段二十三 Track 1：实际追加的 Batch 2 特征列（``window.batch2_feature_groups`` 关闭时为空）。"""
+        return b2f.feature_names(self.batch2_groups)
+
+    @property
+    def phase23(self) -> bool:
+        """任一阶段二十三开关开启（Batch 2 特征组 / 因果 Regime 缩放）；全关时与阶段二十二-FIX 逐位一致。"""
+        return self.batch2_groups is not None or self.rules.phase23
 
     @property
     def n_days(self) -> int:
@@ -437,6 +456,10 @@ class AiParams:
             switches.append(f"六时点组合账户（{' / '.join(f'{hour:02d}' for hour in rules.phase_budget)} UTC；{bt.PHASE_BUDGET_RULE}）")
         if rules.resize_fraction is not None:  # 阶段二十二 P0-C 的 D
             switches.append(f"部分调仓（比例 {rules.resize_fraction:g}；{bt.RESIZE_FRACTION_RULE}）")
+        if rules.phase23:  # 阶段二十三 Track 0 的因果 Regime 缩放（默认关闭：关闭时这一行不存在）
+            switches.append(
+                f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{bt.REGIME_RULE}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
+            )
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
             switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}"
                             + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "）")
@@ -460,6 +483,9 @@ class AiParams:
                 picked = [f"{AUX_GROUP_LABELS[name]} {len(AUX_GROUPS[name])}" for name in self.window.extended_feature_groups]
                 detail = f"（{' / '.join(picked)}" + (f"；{ranks}" if "cs_rank" in self.window.extended_feature_groups else "") + "）"
             switches.append(f"+{len(self.n_extended)} 维扩展特征{detail}")
+        if self.batch2_groups is not None:  # 阶段二十三 Track 1（默认关闭：关闭时这一行不存在）
+            picked = " / ".join(f"{b2f.GROUP_LABELS[group]} {len(b2f.GROUPS[group])}" for group in self.batch2_groups)
+            switches.append(f"+{len(self.batch2_names)} 维 Batch 2 正交特征（{picked}）")
         if self.folds.rolling_fit_months is not None:  # 阶段十三-A2
             switches.append(f"滑动训练窗 {self.folds.rolling_fit_months} 个自然月（历史不足的折截断在 folds.fit_start）")
         if self.universe.train_tier_weights is not None:
@@ -744,10 +770,13 @@ def _cs_loss(value: Any) -> csl.CsLossParams | None:
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
-    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS, *PHASE15_DATA_KEYS})
+    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS, *PHASE15_DATA_KEYS, *PHASE23_DATA_KEYS})
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
-    window = dict(_section(cfg, "window", set(WindowParams.__dataclass_fields__)))
+    window = dict(_section(cfg, "window", {*WindowParams.__dataclass_fields__, PHASE23_WINDOW_KEY}))  # 阶段二十三的键单独解析（口径 K9）
+    batch2_groups = None  # 阶段二十三 Track 1：None = 关闭（缺省或显式 null）
+    if PHASE23_WINDOW_KEY in window:
+        batch2_groups = b2f.parse_groups(window.pop(PHASE23_WINDOW_KEY))
     model = _section(cfg, "model", {"kind", "params"})
     raw_params = _section(_section(cfg, "model"), "params")
     schedule = ts.parse(raw_params)  # 阶段十八 P1：训练安排的三个开关（全缺省时 None，下面的一切与阶段十七及以前逐字节相同）
@@ -822,6 +851,13 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         raise ValueError("data.grid_5m_dir：model.kind: tcn_dual 必须给出严格 5 分钟时间网格目录（scripts/build_p15_5m_grid.py 的导出目录）")
     if grid_dir is not None and kind != dual.TCN_DUAL:
         raise ValueError(f"data.grid_5m_dir 只对 model.kind: tcn_dual 有意义，得到 {kind!r}")
+    batch2_dir = resolve_path(data["batch2_panel_dir"]) if data.get("batch2_panel_dir") is not None else None
+    if batch2_groups is None and batch2_dir is not None:
+        raise ValueError("data.batch2_panel_dir 只在声明了 window.batch2_feature_groups 时有意义（阶段二十三 Track 1）")
+    if batch2_groups is not None and batch2_dir is None:
+        batch2_dir = b2f.default_panel_dir()  # 缺省面板目录 outputs/p23_dev_batch2_panel
+    if batch2_groups is not None and kind == TCN:  # 纯序列模型不读表格特征：追加列对它没有意义
+        raise ValueError(f"window.batch2_feature_groups 只配读表格特征的模型（岭回归 / 树模型 / MLP / 双分支 TCN），得到 model.kind = {kind!r}")
     return AiParams(
         run_name=name, run_id=run_id or name, seeds=seeds, output_dir=resolve_path(run["output_dir"]),
         reports_dir=resolve_path(run["reports_dir"]), panel_dir=resolve_path(data["panel_dir"]),
@@ -854,7 +890,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
         training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
         grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule, short_slope_fixed=short_slope_fixed, cs_loss=cs_loss,
-        trade_phases=trade_phases,
+        trade_phases=trade_phases, batch2_groups=batch2_groups, batch2_panel_dir=batch2_dir,
     )
 
 
@@ -904,6 +940,10 @@ class World:
     train: TrainPools | None = None  # 阶段十三-A：训练池（训练 / 交易币池解耦时才有，否则 None；universe 始终是交易池）
 
     grid: Any = None  # 阶段十五-B 第二批：严格 5 分钟时间网格（grid_5m.Grid5m；model.kind: tcn_dual 时才有，否则 None）
+
+    batch2: Any = None  # 阶段二十三 Track 1：Batch 2 面板的登记（{"source", "identity"}；特征组关闭时 None）
+    regime: Any = None  # 阶段二十三 Track 0：因果 Regime 缩放序列（batch2_features.RegimeScale；trading.regime_scale_mode 关闭时 None）
+    regime_panel: Any = None  # 阶段二十三 Track 0：市场级面板的登记（{"source", "identity"}；关闭时 None）
 
     @property
     def oos_start(self) -> datetime:
@@ -986,6 +1026,11 @@ def build_world(
         dense, train.universe.pools if train else universe.pools, params.folds.fit_start, params.folds.oos_end, params.window,
         trade_pools=universe.pools if train else None, aux=aux, btc_symbol=params.btc_symbol,
     )
+    batch2, regime, regime_panel = None, None, None
+    if params.batch2_groups is not None:  # 阶段二十三 Track 1：Batch 2 特征列追加在样本表上（dataset.py 零改动；开关关闭时这一段不存在）
+        table, batch2 = with_batch2(table, dense, params, smoke=smoke)
+    if params.rules.phase23:  # 阶段二十三 Track 0：因果 Regime 缩放序列（开关关闭时 None）
+        regime, regime_panel = load_regime(dense, params, smoke=smoke)
     grid = None
     if params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：只读 outputs/ 下的 5 分钟网格导出产物（像面板一样断言 max(timestamp) < sealed_from）
         used = np.unique(table.symbol_idx)
@@ -1002,7 +1047,70 @@ def build_world(
         "build_seconds": time.perf_counter() - started,
         **({"grid_5m": dict(grid.info)} if grid is not None else {}),
     }
-    return World(dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train, grid=grid)
+    return World(
+        dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train, grid=grid,
+        batch2=batch2, regime=regime, regime_panel=regime_panel,
+    )
+
+
+def _batch2_folder(params: AiParams) -> Path:
+    """Batch 2 开发特征面板目录：特征组或 Regime 缩放打开时才有意义（配置给了就用配置的，否则是登记的缺省目录）。"""
+    return params.batch2_panel_dir if params.batch2_panel_dir is not None else b2f.default_panel_dir()
+
+
+def with_batch2(table: SampleTable, dense: DensePanel, params: AiParams, *, smoke: bool) -> tuple[SampleTable, dict[str, Any]]:
+    """阶段二十三 Track 1（口径 K9 / K10）：把 ``window.batch2_feature_groups`` 展开的 Batch 2 特征列追加到 ``SampleTable.tab`` 之后。
+
+    冒烟用由合成行情确定性生成的面板；正式运行只读 ``outputs/p23_dev_batch2_panel/``（整份文件与读回的行都断言 ``max(timestamp) < sealed_from``），
+    逐币种列只读回样本表里出现的 ``(合约, 决策时点)`` 主键。原表整行为 NaN 的不合格样本，追加列同样为 NaN。返回新样本表与面板登记
+    （``{"source", "identity"}``；``identity`` 是两份 Parquet 的字节数与 SHA-256，进折缓存指纹与复用签名）。
+    """
+    names = params.batch2_names
+    per_names = [name for name in names if name in b2f.PER_SYMBOL_COLUMNS]
+    market_names = [name for name in names if name in b2f.MARKET_FEATURES]
+    seal = params.sealed_from or DEV_SEALED_FROM
+    if smoke:
+        per_symbol, market = b2f.synthetic_batch2(dense)
+        registry = {"source": "synthetic", "identity": None}
+    else:
+        folder = _batch2_folder(params)
+        keys = pl.DataFrame({
+            "symbol": [table.symbols[j] for j in table.symbol_idx],
+            "timestamp": pl.Series([table.start + HOUR * int(hour) for hour in table.hour_idx], dtype=pl.Datetime("ms", "UTC")),
+        }).unique()
+        per_symbol = b2f.load_per_symbol(folder, per_names, sealed_from=seal, keys=keys) if per_names else _empty_per_symbol()
+        market = b2f.load_market(folder, sealed_from=seal) if market_names else _empty_market()
+        registry = {"source": repo_path_text(folder), "identity": b2f.panel_identity(folder)}
+    extra = b2f.attach(table.symbol_idx, table.hour_idx, dense, per_symbol, market, names)
+    extra[np.isnan(table.tab).all(axis=1)] = np.nan
+    return dataclasses.replace(table, tab=np.concatenate([table.tab, extra], axis=1)), registry
+
+
+def _empty_per_symbol() -> pl.DataFrame:
+    return pl.DataFrame(schema={"symbol": pl.String, "timestamp": pl.Datetime("ms", "UTC"), **{name: pl.Float64 for name in b2f.PER_SYMBOL_COLUMNS}})
+
+
+def _empty_market() -> pl.DataFrame:
+    return pl.DataFrame(schema={"timestamp": pl.Datetime("ms", "UTC"), **{name: pl.Float64 for name in b2f.MARKET_COLUMNS}})
+
+
+def load_regime(dense: DensePanel, params: AiParams, *, smoke: bool) -> tuple[Any, dict[str, Any]]:
+    """阶段二十三 Track 0（登记第 3.2 (B) 节、口径 K5）：由市场级面板生成与 ``dense`` 同一小时轴的 Regime 缩放序列。
+
+    冒烟用合成面板；正式运行只读 ``outputs/p23_dev_batch2_panel/market_1h.parquet``（断言 ``max(timestamp) < sealed_from``）。
+    返回 ``(RegimeScale, 市场级面板登记)``。
+    """
+    if smoke:
+        market, registry = b2f.synthetic_batch2(dense)[1], {"source": "synthetic", "identity": None}
+    else:
+        folder = _batch2_folder(params)
+        market = b2f.load_market(folder, sealed_from=params.sealed_from or DEV_SEALED_FROM)
+        registry = {"source": repo_path_text(folder), "identity": {b2f.MARKET_FILE: b2f.file_identity(folder / b2f.MARKET_FILE)}}
+    rules = params.rules
+    return (
+        b2f.regime_scale(market, rules.regime_scale_mode, start=dense.start, n_hours=dense.n_hours, defillama_lag=rules.regime_defillama_lag),
+        registry,
+    )
 
 
 def window_info(params: AiParams, world: World) -> dict[str, Any]:
@@ -1339,6 +1447,9 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
             rules.pop(key, None)
     if not params.rules.execution_watch:  # 阶段二十二-FIX 返工 08 的事后敞口观测：关闭时不计入，指纹逐位不变
         rules.pop("execution_watch", None)
+    if not params.rules.phase23:  # 阶段二十三 Track 0 的两个键：关闭时不计入，指纹逐位不变
+        for key in bt.PHASE23_TRADING_KEYS:
+            rules.pop(key, None)
     if params.rules.phase_budget is None:  # 阶段二十二 P0-C 的两个键：关闭时不计入，指纹逐位不变
         rules.pop("phase_budget", None)
     if params.rules.resize_fraction is None:
@@ -1354,6 +1465,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
                          **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
                          **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
                          **_trade_phases_declared(params)},
+        **_batch2_declared(params, world),  # 阶段二十三 Track 1：Batch 2 特征组关闭时是空字典，指纹逐位不变
         "run_name": params.run_name, "flags": list(flags),
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
         "cost_aware": None if params.cost_aware is None else {
@@ -1371,10 +1483,40 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         ("cs_loss.py",) if getattr(params, "cs_loss", None) is not None else ()
     ) + (
         ("train_schedule.py",) if params.model_kind in mlp.MLP_KINDS or schedule is not None else ()
+    ) + (  # 阶段二十三：Batch 2 特征列的拼接出自 batch2_features.py，特征组声明时它的源码同样计入指纹（Regime 序列只在回放里读，不进这里）
+        ("batch2_features.py",) if params.batch2_groups is not None else ()
     ):  # 阶段十八 P1：MLP 的训练路径（models_mlp.py）引用 train_schedule.py 的常数，它的源码同样计入指纹
         h.update(name.encode())
         h.update((folder / name).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()
+
+
+def _batch2_declared(params: AiParams, world: World | None, *, smoke: bool = False) -> dict[str, Any]:
+    """阶段二十三 Track 1（口径 K9）：Batch 2 特征组关闭时是空字典（折缓存指纹与复用签名逐位不变）；打开时并入特征组名、特征列名与
+    面板两份 Parquet 的身份（字节数 + SHA-256）。``world`` 给出时用样本世界建表时登记的身份；没有 ``world`` 时（复用签名的逐键核对）
+    冒烟记 ``None``（冒烟只用合成面板，不读本地面板的一个字节），正式运行按面板目录现读。"""
+    if params.batch2_groups is None:
+        return {}
+    out: dict[str, Any] = {"batch2_feature_groups": list(params.batch2_groups), "batch2_feature_names": list(params.batch2_names)}
+    if world is not None and world.batch2 is not None:
+        out["batch2_panel"] = world.batch2["identity"]
+    elif smoke:
+        out["batch2_panel"] = None
+    else:
+        out["batch2_panel"] = b2f.panel_identity(_batch2_folder(params))
+    return out
+
+
+def _check_reuse_panel(world: World, summary: dict[str, Any], source: Path) -> None:
+    """阶段二十三 Track 1（口径 K9）：源运行如果读过 Batch 2 面板，它汇总里登记的面板身份（``batch2.panel.identity``）必须与当前运行
+    读的那一份逐字节相同——面板重新导出过而源预测没重算的，在这里拒绝。当前运行没读面板（融合场没有声明特征组）时没有可比的对象，不拦。"""
+    recorded = ((summary.get("batch2") or {}).get("panel") or {}).get("identity")
+    current = (world.batch2 or {}).get("identity")
+    if recorded is not None and current is not None and recorded != current:
+        raise ValueError(
+            f"复用拒绝：{source.as_posix()} 读的 Batch 2 面板与当前面板不是同一份（源登记 {recorded}，当前 {current}）"
+            "——面板重新导出过，源预测依赖的特征文件已不是它训练时读的那一份"
+        )
 
 
 def _rows_digest(rows: np.ndarray) -> str:
@@ -1797,7 +1939,7 @@ def evaluate_predictions(
     replayed = bt.replay(
         world.dense, world.universe.pools, preds, params.rules, params.cost.levels, base_tag=base_tag, start=world.oos_start,
         end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
-        calibration_betas=betas, folds=world.folds,
+        calibration_betas=betas, folds=world.folds, regime_scale=world.regime,
     )
     run: dict[str, Any] = {
         "levels": replayed["levels"], "phases": replayed["phases"],
@@ -1809,6 +1951,8 @@ def evaluate_predictions(
     }
     if calibration_info is not None:
         run["calibration"] = calibration_info
+    if "regime" in replayed:  # 阶段二十三 Track 0：Regime 序列在回放窗口上的只读描述（开关关闭时没有这个键）
+        run["regime"] = replayed["regime"]
     if "day_phase_sensitivity" in replayed:  # 阶段十八：主动调仓日历的相位敏感性（基准档，全部相位各一条完整重放；开关关闭时没有这个键）
         run["day_phase_sensitivity"] = replayed["day_phase_sensitivity"]
     base = run["levels"][base_tag]
@@ -1980,7 +2124,7 @@ def flat_window_replay(
     for tag in sorted(wanted):
         result = bt.run_backtest(
             dense, pools, preds, params.rules, params.cost.levels[tag], start=world.oos_start, end=world.oos_end, flat_windows=hours,
-            aux=world.aux,
+            aux=world.aux, regime_scale=world.regime,
         )
         inside, opened = np.zeros(result.ledger.height, dtype=bool), 0
         for first, last in hours:
@@ -2133,7 +2277,7 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
         "detail": params.model_detail(), "params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
                                                     **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
                                                     **_trade_phases_declared(params)},
-        "n_features": len(TABLE_FEATURES) + len(params.n_extended),
+        "n_features": params.n_table_features,  # 阶段二十三起含 Batch 2 特征列（关闭时与原表达式逐值相同）
         **({} if params.cost_aware is None else {"cost_aware": {**dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule)}}),  # 阶段十六：关闭时没有这个键
         **({} if getattr(params, "cs_loss", None) is None else {"cs_loss": dataclasses.asdict(params.cs_loss)}),  # 阶段十九 P1-B：关闭时没有这个键
         **_trade_phases_declared(params),  # 阶段二十二 P1：关闭时没有这个键
@@ -2271,7 +2415,13 @@ def build_summary(
     phases = [str(hour) for hour in bt.PHASE_HOURS]
     # 重复单元：单模型运行是种子编号本身（int，中位种子并列时按整数大小定先后——与阶段九 / 阶段十逐位相同），集成运行是组代号
     units: tuple[Any, ...] = params.seeds if params.ensemble_groups is None else params.repetitions
-    public = {str(unit): {name: runs[str(unit)][name] for name in ("levels", "phases", "diagnostics", "training")} for unit in units}
+    public = {
+        str(unit): {
+            **{name: runs[str(unit)][name] for name in ("levels", "phases", "diagnostics", "training")},
+            **({"regime": runs[str(unit)]["regime"]} if "regime" in runs[str(unit)] else {}),  # 阶段二十三 Track 0：开关关闭时没有这个键
+        }
+        for unit in units
+    }
     picked = median_seed(public, units, base)
     summary: dict[str, Any] = {
         "run_id": params.run_id, "run_name": params.run_name, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -2296,6 +2446,16 @@ def build_summary(
             "net_exposure_cap": rules.net_exposure_cap, "portfolio_vol_target_ann": rules.portfolio_vol_target_ann,
             "portfolio_vol_lookback_days": rules.portfolio_vol_lookback_days, "portfolio_vol_min_days": rules.portfolio_vol_min_days,
             "portfolio_vol_scale_min": rules.portfolio_vol_scale_min, "portfolio_vol_scale_max": rules.portfolio_vol_scale_max,
+        }
+    if params.batch2_groups is not None:  # 阶段二十三 Track 1：Batch 2 正交特征的登记（开关关闭时没有这个键）
+        summary["batch2"] = {
+            "groups": list(params.batch2_groups), "names": list(params.batch2_names), "n_base": len(TABLE_FEATURES) + len(params.n_extended),
+            "panel": world.batch2,
+        }
+    if rules.phase23:  # 阶段二十三 Track 0：因果 Regime 缩放的登记（开关关闭时没有这个键）
+        summary["regime"] = {
+            "mode": rules.regime_scale_mode, "code": bt.REGIME_CODE[rules.regime_scale_mode], "defillama_lag": rules.regime_defillama_lag,
+            "rule": bt.REGIME_RULE, "panel": world.regime_panel,
         }
     if params.window.label_mode != LABEL_ABSOLUTE:
         summary["stage"] = STAGE_P10
@@ -2496,6 +2656,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.P22FIX_TRADING_KEYS:  # 阶段二十二-FIX 返工 08 的新键同理（事后敞口观测）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE23_TRADING_KEYS:  # 阶段二十三 Track 0 的两个键同理（因果 Regime 缩放）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE13A2_WINDOW_KEYS:
         if key not in declared["window"]:
             sections["window"].pop(key, None)
@@ -2529,6 +2692,8 @@ def resolved_switch_sections(cfg: dict[str, Any], params: AiParams) -> dict[str,
     if not any(key in declared["trading"] for key in bt.PHASE11_TRADING_KEYS):
         for key in bt.PHASE11_TRADING_KEYS:
             trading.pop(key)
+    if PHASE23_WINDOW_KEY in declared["window"]:  # 阶段二十三 Track 1：只在该配置声明了它时列入（显式 null 也列，记关闭）
+        window[PHASE23_WINDOW_KEY] = None if params.batch2_groups is None else list(params.batch2_groups)
     return strip_phase13_keys(cfg, {"universe": universe, "window": window, "trading": trading})
 
 
@@ -2558,6 +2723,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         data["aux_panel_dir"] = params.aux_panel_dir
     if params.grid_5m_dir is not None:  # 阶段十五-B 第二批的新键同理
         data["grid_5m_dir"] = params.grid_5m_dir
+    if params.batch2_groups is not None:  # 阶段二十三 Track 1 的新键同理
+        data["batch2_panel_dir"] = params.batch2_panel_dir
     diagnostics: dict[str, Any] = {"shock_top_quantile": params.shock_top_quantile}
     if params.feature_importance:
         diagnostics["feature_importance"] = True
@@ -2674,9 +2841,13 @@ def resolve_sources(reuse_preds: str | Path | Sequence[str | Path] | None) -> li
     return list(dict.fromkeys(out))
 
 
-def _reuse_signature(params: AiParams) -> dict[str, Any]:
+def _reuse_signature(params: AiParams, *, smoke: bool = False) -> dict[str, Any]:
     """``--reuse-preds`` 逐键核对的六段配置：解析后的有效取值（未声明的键按默认值补齐），所以阶段九没写 ``label_mode``
-    的配置与显式写 ``absolute`` 的配置算相同。"""
+    的配置与显式写 ``absolute`` 的配置算相同。
+
+    阶段二十三（口径 K9）：``window.batch2_feature_groups`` 声明时另并入特征组、特征列名与 Batch 2 面板两份 Parquet 的身份（冒烟只用合成
+    面板，身份记 ``None``、不读本地文件）。``trading`` 段的 Regime 缩放键不在这里：它只在回放里生效，同一份预测可以在 Regime
+    开 / 关的两套评估里复用（源运行读过的面板是否仍是当前这一份，另由 :func:`_check_reuse_panel` 按源汇总的登记核对）。"""
     universe = dataclasses.asdict(params.universe)
     universe["stablecoin_bases"] = sorted(universe["stablecoin_bases"])
     return {
@@ -2690,6 +2861,8 @@ def _reuse_signature(params: AiParams) -> dict[str, Any]:
                   **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
                   **_trade_phases_declared(params), **_training_signature(params)},  # 阶段二十二-FIX P0-3：交易项权重与训练基准成本档同属训练配置
         "seeds": list(params.seeds),
+        # 阶段二十三：Batch 2 特征组关闭时是空字典（已入库运行的复用签名逐位不变）；打开时并入特征组、特征列名与面板身份
+        **_batch2_declared(params, None, smoke=smoke),
     }
 
 
@@ -2753,14 +2926,18 @@ def _source_config(source: Path) -> dict[str, Any]:
     return config
 
 
-def check_reuse_config(params: AiParams, source: Path, *, seeds_may_differ: bool = False) -> tuple[int, ...]:
+def check_reuse_config(params: AiParams, source: Path, *, seeds_may_differ: bool = False, smoke: bool = False) -> tuple[int, ...]:
     """第一道闸：当前配置与源目录 ``config_snapshot.yaml`` 原始配置的 ``data / universe / folds / window / model / seeds``
     六段逐键比较（按解析后的有效取值），返回源目录的种子。任何一键不同立即报错拒绝。
 
     ``seeds_may_differ`` 为真（给出了多个源目录）时，只要求源目录的种子是当前 ``run.seeds`` 的子集——多个源目录的种子取并集后
     必须恰好覆盖当前配置（见 :func:`load_reused_members`）；单个源目录仍然要求种子逐项相同。
+
+    ``smoke`` 为真时 Batch 2 面板身份两边都记 ``None``（合成面板）：冒烟的复用不读本地面板。
     """
-    mine, theirs = _flatten(_reuse_signature(params)), _flatten(_reuse_signature(load_params(_source_config(source), run_id="reuse_source")))
+    mine, theirs = _flatten(_reuse_signature(params, smoke=smoke)), _flatten(
+        _reuse_signature(load_params(_source_config(source), run_id="reuse_source"), smoke=smoke)
+    )
     source_seeds, current_seeds = tuple(theirs.pop("seeds")), mine.pop("seeds")
     if seeds_may_differ:
         extra = sorted(set(source_seeds) - set(current_seeds))
@@ -2789,6 +2966,7 @@ def load_reused_predictions(
     if summary.get("smoke") != smoke:
         kind = "冒烟" if smoke else "正式"
         raise ValueError(f"--reuse-preds 拒绝：{path.name} 来自另一类运行（冒烟标记 {summary.get('smoke')!r}），不能用于本次{kind}运行")
+    _check_reuse_panel(world, summary, source)  # 阶段二十三：源运行读过的 Batch 2 面板必须仍是当前这一份
     table = world.table
     tests = [split_indices(table, world.codes, k)[2] for k in range(len(world.folds))]
     rows = np.concatenate(tests)
@@ -2871,6 +3049,23 @@ def verify_reuse_manifest(params: AiParams, root: Path) -> dict[str, Any]:
     return {"dir": base.as_posix(), "n_files": len(verified), "sha256": verified}
 
 
+def check_blend_config(params: AiParams, source: Path, *, smoke: bool = False) -> None:
+    """阶段二十三 Track 2 的第一道闸：融合的源运行与当前配置在「样本行怎么来的」上逐键一致——面板、币池、切分、窗口（Batch 2 特征组
+    除外）与种子；模型与 Batch 2 特征组允许不同（正是「异构」）。任何一键不同立即报错拒绝。``smoke`` 同 :func:`check_reuse_config`。"""
+    mine, theirs = _flatten(_reuse_signature(params, smoke=smoke)), _flatten(
+        _reuse_signature(load_params(_source_config(source), run_id="reuse_source"), smoke=smoke)
+    )
+    differing = sorted(
+        key for key in mine.keys() | theirs.keys()
+        if not key.startswith(BLEND_IGNORED_PREFIXES) and (key not in mine or key not in theirs or mine[key] != theirs[key])
+    )
+    if differing:
+        raise ValueError(
+            f"--blend-preds 拒绝：{source.as_posix()} 的配置与当前配置在面板 / 币池 / 切分 / 窗口 / 种子上有 {len(differing)} 个键不一致："
+            + "、".join(f"{key}（源 {theirs.get(key)!r} → 当前 {mine.get(key)!r}）" for key in differing)
+        )
+
+
 def load_reused_groups(
     world: World, params: AiParams, source: Path, *, smoke: bool, alt: bool = False
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
@@ -2892,6 +3087,7 @@ def load_reused_groups(
     if summary.get("smoke") != smoke:
         kind = "冒烟" if smoke else "正式"
         raise ValueError(f"--reuse-preds 拒绝：{path.name} 来自另一类运行（冒烟标记 {summary.get('smoke')!r}），不能用于本次{kind}运行")
+    _check_reuse_panel(world, summary, source)  # 阶段二十三：源运行读过的 Batch 2 面板必须仍是当前这一份
     ensemble = summary.get("ensemble") or {}
     groups = ensemble.get("groups") or []
     if params.ensemble_groups is None:
@@ -3103,6 +3299,7 @@ def run_indep_ai(
     cfg: dict[str, Any], *, smoke: bool = False, save: bool = True, run_id: str | None = None, console: Console | None = None,
     write_report: bool = True, reuse_preds: str | Path | Sequence[str | Path] | None = None, read_only: bool = False,
     flat_windows: Sequence[tuple[datetime, datetime]] = (), workers: int = 1, reuse_alt: bool = False,
+    blend_preds: Sequence[str | Path] | None = None,
 ) -> dict[str, Any]:
     """跑一场 AI 模型实验（固定种子各 12 折；配置了 ``run.ensemble_groups`` 时另按组做原始预测等权集成，每个集成组一条账本）。
     冒烟只写 ``outputs/``；正式运行另把汇总写进 ``reports/indep_ai/<run_id>/``。
@@ -3113,6 +3310,11 @@ def run_indep_ai(
     ``flat_windows`` 给出时另做窗口内强制空仓的完整重放（只读附录，汇总里单列，正式账本与计分不变）。
     ``reuse_alt``（阶段二十二 P1 的 ``--reuse-alt``，命令行开关、不新增 YAML 键）为真时组级复用改读源目录的并行选轮检查点
     ``predictions_alt_<组>.parquet``（只支持单源组级复用；其余校验相同），汇总登记 ``reused_alt``。
+
+    ``blend_preds``（阶段二十三 Track 2 的 ``--blend-preds DIR_A DIR_B``，命令行开关、不新增 YAML 键）恰好给出两个源目录时走异构预测级融合：
+    两个源运行与当前配置在面板 / 币池 / 切分 / 窗口（Batch 2 特征组除外）/ 种子上逐键一致（:func:`check_blend_config`），各集成组的组级预测
+    先经与 ``--reuse-preds`` 相同的完整性闸（:func:`load_reused_groups`），再在每个决策时点的截面上做 Z-score 50 / 50 融合
+    (:mod:`src.indep_ai.blend`)，不训练；融合后的 ``predictions_<组>.parquet`` 随本场落盘，汇总登记 ``blend``。不与 ``--reuse-preds`` 同用。
 
     ``workers > 1``（阶段二十一 P0，命令行 ``--workers``）且有训练时（``--reuse-preds`` 复用预测、或只有 1 个种子时不生效）：把 ``run.seeds``
     按原顺序切成连续的若干段交给子进程并行（:func:`parallel_seeds`，口径见 docs/PHASE21_REGISTER.md 第 4 节），每段在子进程里只读重建
@@ -3133,15 +3335,31 @@ def run_indep_ai(
     sources = resolve_sources(reuse_preds)
     if sources and formal.model_kind == tr.BLEND:
         raise ValueError("--reuse-preds 不支持 lgbm_catboost_blend：双树集成的成员预测不落盘，没有可复用的样本外预测文件")
+    blend_sources = resolve_sources(blend_preds) if blend_preds else []  # 阶段二十三 Track 2：缺省不走融合
+    if blend_sources:
+        if len(blend_sources) != 2:
+            raise ValueError(f"--blend-preds 恰好给出两个源目录（左 A / 右 B），得到 {len(blend_sources)} 个")
+        if sources:
+            raise ValueError("--blend-preds 不与 --reuse-preds 同时使用")
+        if formal.ensemble_groups is None:
+            raise ValueError("--blend-preds 只支持声明了 run.ensemble_groups 的配置（融合的是组级预测 predictions_<组>.parquet）")
+    for source in blend_sources:
+        check_blend_config(formal, source, smoke=smoke)
+        con.print(f"      --blend-preds：面板 / 币池 / 切分 / 窗口 / 种子与 {source.as_posix()} 逐键一致（模型与 Batch 2 特征组允许不同）")
     verified_manifest = verify_reuse_manifest(formal, Path.cwd())
     if verified_manifest:
         con.print(
             f"      run.reuse_manifest：{verified_manifest['n_files']} 个文件的 SHA-256 与登记一致（{verified_manifest['dir']}）"
         )
     for source in sources:
-        check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)
+        check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1, smoke=smoke)
         con.print(f"      --reuse-preds：data / universe / folds / window / model / seeds 六段配置与 {source.as_posix()} 逐键一致")
     con.print(f"[1/4] 读取面板、刷新月度币池并构造全部候选样本（{params.model_label}，{params.run_id}）...")
+    if not sources and params.rules.phase23 and params.cost_aware is not None and params.cost_aware.enabled:
+        raise ValueError(
+            "trading.regime_scale_mode 不与成本感知交易项（model.params.cost_aware 的 λ_f / λ_g > 0）同时使用：Regime 系数只在回放里生效，"
+            "不进训练内的可导账本（零重训格与 --reuse-preds 复用预测的评估不受此限）"
+        )
     world = build_world(params, smoke=smoke)
     world = with_label_horizon(world, params)  # 阶段十八 P1：H 小时主标签（全关时原样返回）
     inventory = sample_inventory(
@@ -3166,15 +3384,26 @@ def run_indep_ai(
                 reused_groups, provenance = load_reused_groups(world, params, source, smoke=smoke, alt=reuse_alt)
             else:
                 reused, provenance = load_reused_members(
-                    world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=False))], smoke=smoke
+                    world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=False, smoke=smoke))], smoke=smoke
                 )
         else:
             reused, provenance = load_reused_members(
-                world, params, [(source, check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources], smoke=smoke
+                world, params,
+                [(source, check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1, smoke=smoke)) for source in sources], smoke=smoke,
             )
+    blend_groups: list[tuple[Path, dict[str, dict[str, Any]], dict[str, Any]]] = []
+    if blend_sources:  # 阶段二十三 Track 2：两个源运行各自的组级预测（与 --reuse-preds 同一道完整性闸：行数、决策时点、合约、折号、真实标签逐一对齐当前样本表）
+        for source in blend_sources:
+            groups, info = load_reused_groups(world, params, source, smoke=smoke, alt=reuse_alt)
+            blend_groups.append((source, groups, info))
     if reused_groups:
         where = "、".join(source.as_posix() for source in sources)
         con.print(f"[2/4] 复用 {where} 已校验的组级样本外预测（{len(reused_groups)} 个集成组，跳过训练）...")
+    elif blend_groups:
+        con.print(
+            f"[2/4] 异构预测级融合：{blend_groups[0][2]['dir']} + {blend_groups[1][2]['dir']} 的组级预测"
+            f"（{len(blend_groups[0][1])} 个集成组，不训练）..."
+        )
     elif reused:
         where = "、".join(source.as_posix() for source in sources)
         con.print(f"[2/4] 复用 {where} 已校验的样本外预测（{len(params.seeds)} 个种子，跳过训练）...")
@@ -3185,9 +3414,9 @@ def run_indep_ai(
         out_dir = params.output_dir / params.run_id
         out_dir.mkdir(parents=True, exist_ok=True)
     aux_labels = None
-    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL) and not reused_groups and not reused:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL) and not reused_groups and not reused and not blend_groups:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
-    parallel = int(workers) > 1 and not sources and len(params.seeds) > 1  # 阶段二十一 P0：多进程种子并行只在有训练时生效（--reuse-preds 没有训练）
+    parallel = int(workers) > 1 and not sources and not blend_groups and len(params.seeds) > 1  # 阶段二十一 P0：多进程种子并行只在有训练时生效（复用 / 融合没有训练）
     if int(workers) > 1 and not parallel:
         con.print(f"      --workers {workers} 不生效（复用预测或只有 1 个种子，没有可并行的训练），按单进程顺序执行")
     if parallel:
@@ -3213,6 +3442,24 @@ def run_indep_ai(
                 for seed in params.seeds
             }
         )
+    elif blend_groups:  # 阶段二十三 Track 2：两个源运行同一集成组的组级预测 → 截面 Z-score 50 / 50 融合，每组一条账本
+        left_source, left_groups, left_info = blend_groups[0]
+        right_source, right_groups, right_info = blend_groups[1]
+        for rep in params.repetitions:
+            blended = bld.blend_members(
+                left_groups[rep], right_groups[rep], world.table.hour_idx, left_label=str(left_info["run_id"]), right_label=str(right_info["run_id"])
+            )
+            runs[rep] = evaluate_predictions(world, params, blended, read_only=read_only, flat_windows=flat_windows)
+            runs[rep]["members"] = [
+                *({**item, "side": "A", "source": item.get("source") or left_info["dir"]} for item in left_groups[rep]["member_info"]),
+                *({**item, "side": "B", "source": item.get("source") or right_info["dir"]} for item in right_groups[rep]["member_info"]),
+            ]
+            runs[rep]["blend"] = blended["blend"]
+            con.print(
+                f"      集成组 {rep}：{left_info['run_id']} + {right_info['run_id']} 的组级预测在每个决策时点的截面上各做 Z-score 后 "
+                f"{bld.BLEND_WEIGHT_A:.0%} + {1.0 - bld.BLEND_WEIGHT_A:.0%} 融合（{blended['rows'].size:,} 行保留，"
+                f"{blended['blend']['n_skipped_few_members']} 个时点成员不足、{blended['blend']['n_skipped_flat']} 个时点截面退化）→ 一条账本"
+            )
     elif params.model_kind == tr.BLEND:  # 阶段十三-A：两个子模型各按种子取齐样本外预测，逐组各自等权平均、去均值后 50% + 50% 合成
         members: dict[tuple[str, int], dict[str, Any]] = (
             parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="blend", save=save, read_only=read_only) if parallel else {}
@@ -3280,6 +3527,18 @@ def run_indep_ai(
     summary = build_summary(params, world, inventory, runs, smoke=smoke, reused=provenance, read_only=read_only)
     if reuse_alt:
         summary["reused_alt"] = True
+    if blend_groups:  # 阶段二十三 Track 2：融合的登记（模型一栏改标融合本身；kind 保留配置里的取值，供既有的读取路径使用）
+        left_info, right_info = blend_groups[0][2], blend_groups[1][2]
+        summary["blend"] = {
+            "mode": bld.BLEND_MODE, "rule": bld.BLEND_RULE, "weight_a": bld.BLEND_WEIGHT_A,
+            "min_members": bt.CS_ZSCORE_MIN_MEMBERS, "std_floor": bt.CS_ZSCORE_STD_FLOOR,
+            "sources": [{"side": "A", **left_info}, {"side": "B", **right_info}],
+            "groups": {rep: runs[rep]["blend"] for rep in params.repetitions},
+        }
+        summary["model"] = {
+            **summary["model"], "label": "异构预测级融合（截面 Z-score 50 / 50）",
+            "detail": f"A = {left_info['run_id']} + B = {right_info['run_id']}（零重训）",
+        }
     if is_phase13(params):  # 阶段十三-A 的运行（含开关全关的对照组 P13_BASE）在抬头标阶段十三-A；十三-A2 的手术另标
         summary["stage"] = STAGE_P13A2 if is_phase13a2(params) else STAGE_P13
     elif summary.get("stage") != STAGE_P11 and (  # 阶段十一的运行（开关登记为关的对照臂 A0、只换种子 / 通道数的配对场）在报告抬头同样标阶段十一，不冒充阶段十的运行
@@ -3313,6 +3572,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P21
     if params.run_name.startswith("p22_") or params.rules.phase22:  # 阶段二十二：抬头标阶段二十二（只改标注，不改任何数值）
         summary["stage"] = STAGE_P22
+    if params.run_name.startswith("p23_") or params.phase23 or blend_groups:  # 阶段二十三：抬头标阶段二十三（只改标注，不改任何数值）
+        summary["stage"] = STAGE_P23
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -3337,17 +3598,18 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 __all__ = [
     "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
-    "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES", "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
+    "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES",
+    "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21", "STAGE_P22",
+    "STAGE_P21", "STAGE_P22", "STAGE_P23",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
     "is_phase13", "is_phase13a2",
     "REUSE_MANIFEST_KEYS", "STAGE_P14", "calibrate_fold_betas", "calibration_cutoff", "calibration_for",
-    "load_params", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys", "resolve_existing",
-    "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs", "seed_predictions", "seed_slices",
-    "parallel_seeds",
+    "check_blend_config", "load_params", "load_regime", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys",
+    "resolve_existing", "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs",
+    "seed_predictions", "seed_slices", "parallel_seeds", "with_batch2",
     "sha256_file", "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights", "verify_reuse_manifest",
     "window_info", "write_summary_files",
 ]

@@ -70,6 +70,12 @@ def main(argv: list[str] | None = None) -> int:
              "不新增配置键、不改配置快照，汇总登记 reused_alt",
     )
     parser.add_argument(
+        "--blend-preds", default=None, metavar="DIR_A,DIR_B",
+        help="阶段二十三 Track 2：恰好两个源运行目录（如 outputs/p23_lgbm_base_v2,outputs/p23_mlp_base_v2；逗号分隔，左 A / 右 B）的组级预测 "
+             "predictions_<组>.parquet 在每个决策时点的截面上各做 Z-score 后 50 / 50 融合，不训练；两个源的面板 / 币池 / 切分 / 窗口 / 种子 "
+             "必须与当前配置逐键一致（模型与 Batch 2 特征组允许不同），预测文件过与 --reuse-preds 相同的完整性校验；融合后的预测随本场落盘",
+    )
+    parser.add_argument(
         "--read-only-diagnostics", action="store_true",
         help="另算只读诊断（不改任何交易）：基准档持仓段按历史 24h 方向资金费负担分桶的损益归因、TCN 逐折训练损失、"
              "资金费过滤开启时逐笔反事实的过滤专项对账",
@@ -92,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg, smoke=args.smoke_test, save=not args.no_save, run_id=args.run_id, console=make_console(), write_report=not args.no_reports,
         reuse_preds=args.reuse_preds, read_only=args.read_only_diagnostics,
         flat_windows=parse_flat_windows(args.flat_window_replay) if args.flat_window_replay else (), workers=args.workers,
-        reuse_alt=args.reuse_alt,
+        reuse_alt=args.reuse_alt, blend_preds=args.blend_preds,
     )
     return 0
 

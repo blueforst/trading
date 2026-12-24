@@ -55,6 +55,11 @@ docs/PHASE10_AI_R15_SPEC.md）。
   只读 78 个格的入库汇总与配置快照、A 路径与 P1 的入库汇总、Phase 19 的 P0 重放、P0-A 的诊断汇总、本地明细与 21 折开发池的入库汇总，不重跑、不调参。
 * :mod:`src.indep_ai.cells`：阶段二十二全部格的运行库（格清单 ``docs/phase22_matrix.yaml`` 的定义、规则构造、零训练重放、受限成交统计与落盘；入口
   ``scripts/run_phase22_cells.py``）。
+* :mod:`src.indep_ai.blend`：阶段二十三 Track 2 的异构预测级融合（两个源运行的同组预测在每个决策时点的截面上各做 Z-score 后 50 / 50 融合；
+  纯单时间戳横截面算子、零可调常数；入口是 ``run_phase9_indep_ai.py --blend-preds DIR_A DIR_B``）；只有纯函数。
+* :mod:`src.indep_ai.batch2_features`：阶段二十三的 Batch 2 开发特征面板只读加载（硬断言 ``max(timestamp) < DEV_SEALED_FROM``）、特征组
+  拼接（``window.batch2_feature_groups``，默认关闭；列追加在样本表的 28 维之后，``dataset.py`` 零改动）与 Track 0 的因果 Regime 缩放序列
+  （同一 UTC 小时历史上的严格因果滚动经验百分位）；另含 Pack P 机械 Pre-Check 用的只读统计（Spearman / Newey-West / 逐日截面秩相关）。
 * :mod:`src.indep_ai.execution`：阶段二十二 P0-B 的千 U 账户离散数量成交引擎（``trading.min_notional`` / ``qty_step`` / ``margin_rate`` 任一给出时接管
   回测器的「开盘成交」这一步：拆腿、步长取整、最小名义与 reduceOnly 豁免 / 不豁免敏感性格、保证金、成交之后复核；默认关闭 = 连续数量账本逐位不变）。
 * :mod:`src.indep_ai.divergence`：阶段二十二 P0-A 的只读诊断（预测分歧怎样变成收益分歧：四条对象三个集成组的复算、分叉段与首次不同的环节、回测器只读钩子上的同一时点 2 × 2、逐折剔除与分叉实例）；零重训、不改任何交易。
@@ -66,6 +71,6 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ``scripts/audit_dsr_history.py``）。评估函数经 :mod:`src.indep_ai.eval_common` re-export。
 """
 
-__all__ = ["backtester", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p22",
+__all__ = ["backtester", "batch2_features", "blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p22",
            "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]

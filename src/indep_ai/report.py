@@ -913,6 +913,26 @@ def summary_header(summary: dict[str, Any]) -> list[str]:
         extra.append(
             f"- 缩放后死区：{block['rule']}（`trading.deadband_post_scale: true`；调仓死区 {block['rebalance_deadband']:g}，全部成本档相同）"
         )
+    if block := summary.get("regime"):  # 阶段二十三 Track 0：因果 Regime 缩放的登记（开关关闭时没有这个键）
+        extra.append(
+            f"- 因果 Regime 缩放（`trading.regime_scale_mode: {block['mode']}`，{block['code']}；DefiLlama 滞后 T−{block['defillama_lag']}）："
+            f"{block['rule']}"
+        )
+    if block := summary.get("batch2"):  # 阶段二十三 Track 1：Batch 2 正交特征的登记（开关关闭时没有这个键）
+        extra.append(
+            f"- Batch 2 正交特征（`window.batch2_feature_groups: {block['groups']}`）：在 {block['n_base']} 维之后追加 {len(block['names'])} 列 "
+            f"（{' / '.join(block['names'])}）；面板 `{block['panel']['source']}`"
+            + ("" if block["panel"].get("identity") is None else "，两份 Parquet 的 SHA-256 进折缓存指纹与复用签名")
+        )
+    if block := summary.get("blend"):  # 阶段二十三 Track 2：异构预测级融合的登记（只有 --blend-preds 的运行才有）
+        left, right = block["sources"][0], block["sources"][1]
+        kept = "、".join(f"{rep} {stats['n_rows_out']:,} 行" for rep, stats in block["groups"].items())
+        skipped = sum(stats["n_skipped_few_members"] + stats["n_skipped_flat"] for stats in block["groups"].values())
+        extra.append(
+            f"- 异构预测级融合（零重训）：A = `{left['run_id']}` + B = `{right['run_id']}` 的组级预测；{block['rule']}；"
+            f"两个源各自与当前配置核对了面板 / 币池 / 切分 / 窗口 / 种子（模型与 Batch 2 特征组允许不同）并过了组级预测的完整性校验；"
+            f"融合后保留 {kept}，跳过 {skipped} 个时点"
+        )
     if block := summary.get("order_review"):  # 阶段十八 P0：订单复核的登记（开关关闭时没有这个键）
         extra.append(
             f"- 订单复核：{block['rule']}（`trading.order_risk_review: true`；净敞口上限 {block['net_exposure_cap']}、总名义上限 "

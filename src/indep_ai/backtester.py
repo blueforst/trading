@@ -133,6 +133,7 @@ import numpy as np
 import polars as pl
 
 from ..judge import metrics as mt
+from .batch2_features import REGIME_DEFENSIVE, REGIME_LAGS, REGIME_MODES, REGIME_OFF, REGIME_SYMMETRIC, REGIME_RULE, RegimeScale
 from .dataset import AuxPanel
 from . import execution as ex
 from .execution import EXECUTION_EVENT_SCHEMA, DiscreteExecution, ExecRules
@@ -189,6 +190,9 @@ PHASE22_TRADING_KEYS: tuple[str, ...] = ("min_notional", "qty_step", "margin_rat
 # ---- 阶段二十二 P0-C：六时点组合账户（B）与部分调仓（D）（docs/PHASE22_REGISTER.md 第 4 节；全部默认关闭 = 阶段二十一及以前的原行为）----
 PHASE22C_TRADING_KEYS: tuple[str, ...] = ("phase_budget", "resize_fraction")
 P22FIX_TRADING_KEYS: tuple[str, ...] = ("execution_watch",)  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（默认关闭）
+# ---- 阶段二十三 Track 0：因果 Regime 风险缩放（docs/PHASE23_REGISTER.md 第 3.2 (B) 节；研发团队裁决 K5 / K6；默认关闭 = 阶段二十二-FIX 逐字节一致）----
+PHASE23_TRADING_KEYS: tuple[str, ...] = ("regime_scale_mode", "regime_defillama_lag")
+REGIME_CODE: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM"}  # 登记里的模式代号
 PHASE_BUDGET_RULE = (
     "六时点组合账户：每个相位一个子策略（等权风险预算 1/n），只更新到期的子策略，它的目标先过与单账户相同的限仓流水线（按它那份预算）；"
     "订单复核在合并的有效账本上做（账户级上限按相位数放大判定，只压各道指令超出受保护基线的新增）；"
@@ -307,6 +311,9 @@ class TradingRules:
     initial_equity: float = 1.0
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
+    # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    regime_scale_mode: str = REGIME_OFF  # "off" = 关闭；"defensive"（R0_DEF：m = clip(0.50 + R, 0.50, 1.00)）/ "symmetric"（R0_SYM：m = 0.60 + 0.65 × R）
+    regime_defillama_lag: int = 1  # Regime 得分里 DefiLlama 稳定币市值的日度滞后：1 = T−1（正式）、2 = T−2（滞后敏感性格）
     execution_watch: bool = False  # 打开时连续数量账本也在每个撮合小时全部成交之后量一次净 / 总敞口（与离散路径同一时点、同一决策权益）；只观测、不改任何成交
     # ---- 阶段二十二 P0-C（默认关闭；排在 P0-B 的离散数量键之前）----
     phase_budget: tuple[int, ...] | None = None  # B：六时点分批决策的子策略 UTC 小时（升序、等权风险预算）；None = 关闭
@@ -432,6 +439,17 @@ class TradingRules:
                 raise ValueError("resize_fraction 必须在 (0, 1] 内")
             if not self.phase10:
                 raise ValueError("resize_fraction（部分调仓）只与阶段十交易映射同时使用")
+        if self.regime_scale_mode not in (REGIME_OFF, *REGIME_MODES):
+            raise ValueError(f"regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r}，得到 {self.regime_scale_mode!r}")
+        if isinstance(self.regime_defillama_lag, bool) or self.regime_defillama_lag not in REGIME_LAGS:
+            raise ValueError(f"regime_defillama_lag 只能是 {list(REGIME_LAGS)}（DefiLlama 的 T−1 / T−2 日度滞后），得到 {self.regime_defillama_lag!r}")
+        if self.regime_scale_mode != REGIME_OFF:
+            if not (self.phase10 and self.deadband_post_scale):
+                raise ValueError("regime_scale_mode（阶段二十三 Track 0）只与阶段十交易映射 + deadband_post_scale 同时使用（统一 P0 执行基线）")
+            if self.phase_budget is not None:
+                raise ValueError("regime_scale_mode 不与 phase_budget（B 路径的六时点组合账户）同时使用（阶段二十三只登记 A / D 两条路径）")
+        elif self.regime_defillama_lag != 1:
+            raise ValueError("regime_defillama_lag 只与 regime_scale_mode 同时使用（模式为 off 时保持缺省 1）")
 
     @property
     def phase10(self) -> bool:
@@ -440,6 +458,11 @@ class TradingRules:
             self.signal_mode != RAW or self.weight_state_mode != TARGET or self.net_exposure_cap is not None
             or self.portfolio_vol_target_ann is not None
         )
+
+    @property
+    def phase23(self) -> bool:
+        """阶段二十三 Track 0 的因果 Regime 风险缩放开启（``regime_scale_mode`` 不为 ``off``）。"""
+        return self.regime_scale_mode != REGIME_OFF
 
     @property
     def phase11(self) -> bool:
@@ -687,13 +710,18 @@ def vol_scale(day_equity: Sequence[float], rules: TradingRules) -> tuple[float, 
 
 
 def map_targets(
-    initial: Mapping[int, float], *, rules: TradingRules, day_equity: Sequence[float], stages: dict[int, tuple[bool, bool, bool]] | None = None
+    initial: Mapping[int, float], *, rules: TradingRules, day_equity: Sequence[float], stages: dict[int, tuple[bool, bool, bool]] | None = None,
+    regime: float | None = None,
 ) -> tuple[dict[int, float], dict[str, Any]]:
     """阶段十目标权重流水线（规格书 1.5 第 2 ~ 4 步，固定顺序）：净敞口硬约束 → 组合波动缩放 → 总名义杠杆上限。
 
     ``initial`` 是状态机（经 ``signal_mode`` 与 ``weight_state_mode``）和退池给出的初始目标权重；返回最终目标权重与一行诊断。
     ``stages``（阶段十六只读追踪用，缺省 None = 不输出、逐位不变）给出时逐合约记下 ``(被净敞口上限改写, 被组合波动缩放改写,
     被总杠杆上限改写)``：按每一步前后的权重是否逐位相等判定，未改写的步骤那一位为 False。
+
+    ``regime``（阶段二十三 Track 0，缺省 ``None`` = 关闭 = 原分支、零额外计算）给出决策时点的 Regime 系数 ``m_t`` 时按研发团队裁决
+    的 K5 流水线走：``eff_scale = s_vol × m_t`` 乘在组合波动缩放这一步上；``eff_scale > 1.0``（只有 symmetric 模式会放大）时先把
+    每个合约截到 ``±max_single_weight``，再把净敞口上限重跑一次；之后的总名义上限、缩放后死区与订单复核都不变。
     """
     weights = dict(initial)
     info: dict[str, Any] = dict(zip(("gross_before", "net_before"), gross_and_net(weights), strict=True))
@@ -701,7 +729,16 @@ def map_targets(
     if stages is not None:
         stages.update((j, (w != initial[j], False, False)) for j, w in weights.items())
     scale, n_days, sigma = vol_scale(day_equity, rules)
-    after_vol = {j: w * scale for j, w in weights.items()}
+    if regime is None:
+        after_vol = {j: w * scale for j, w in weights.items()}
+    else:
+        effective = scale * regime
+        after_vol = {j: w * effective for j, w in weights.items()}
+        if effective > 1.0:
+            after_vol = cap_net_exposure(
+                {j: min(max(w, -rules.max_single_weight), rules.max_single_weight) for j, w in after_vol.items()}, rules.net_exposure_cap
+            )
+        info.update(regime_m=regime)
     final = fit_gross(after_vol, rules.max_gross_leverage)
     if stages is not None:
         stages.update((j, (stages[j][0], after_vol[j] != weights[j], final[j] != after_vol[j])) for j in weights)
@@ -1230,6 +1267,7 @@ def _phase10_decision(
     crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
+    regime: float | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1361,7 +1399,7 @@ def _phase10_decision(
                 initial[j] = 0.0
                 kinds[j] = STAY if held_qty == 0.0 else EXIT
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
-    final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages)
+    final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages, regime=regime)  # 阶段二十三 Track 0：regime=None 时是原分支
     plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i])) if rules.order_risk_review or exposure is not None else None
     reviewed: dict[int, Any] | None = None
     review: dict[str, Any] | None = None
@@ -1479,7 +1517,7 @@ def run_backtest(
     folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
     init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
-    decision_hook: Callable[..., None] | None = None,
+    decision_hook: Callable[..., None] | None = None, regime_scale: RegimeScale | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1503,9 +1541,22 @@ def run_backtest(
         decision_hook: 阶段二十二 P0-A 的只读钩子（缺省 None = 不存在、逐位不变；docs/PHASE22_REGISTER.md 第 2.2 节第 3 步）：阶段十映射下
             每个决策点在决策**之前**以 ``(小时下标, 时刻, 账户状态副本, 当月币池, 退池目标, 决策权益)`` 调用一次——副本是决策前账户状态的
             深拷贝，钩子在副本上做的任何事都不回到这条回放（:mod:`src.indep_ai.divergence` 用它算同一时点换分数的反事实订单）。
+        regime_scale: 阶段二十三 Track 0 的因果 Regime 缩放序列（缺省 ``None`` = 关闭、逐位不变）：``trading.regime_scale_mode`` 打开时必给，
+            与 ``dense`` 同一小时轴、模式与 DefiLlama 滞后一致；每个决策点把自己那个小时的系数 ``m_t`` 交给 :func:`map_targets`
+            （口径 K5）。关闭时给出序列、或打开时没给，都直接报错——不存在「声明了却不生效」的回放。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
+    if regime_scale is None:
+        if rules.phase23:
+            raise ValueError("trading.regime_scale_mode 打开时必须给出 Regime 缩放序列 regime_scale（src.indep_ai.batch2_features.regime_scale）")
+    elif not rules.phase23:
+        raise ValueError("regime_scale 只在 trading.regime_scale_mode 打开时传入（关闭 = 阶段二十二-FIX 的原路径，逐位不变）")
+    elif (
+        regime_scale.mode != rules.regime_scale_mode or regime_scale.defillama_lag != rules.regime_defillama_lag
+        or regime_scale.start != dense.start or regime_scale.n_hours != dense.n_hours
+    ):
+        raise ValueError("regime_scale 与规则 / 稠密面板不一致：模式、DefiLlama 滞后、小时轴起点与长度都要相同")
     if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B 路径：六时点组合账户引擎（docs/PHASE22_REGISTER.md 第 4.1 节；缺省 None 时这一行不存在）
         if phase_hours is not None:  # 只给一个相位的 B 就是 A 的单相位回放（测试锁定逐字节相同），不做单相位敏感性
             raise ValueError("phase_budget（六时点组合账户）不做单相位重放：单相位回放请关掉它直接跑 A")
@@ -1628,6 +1679,7 @@ def run_backtest(
                     filter_fallback, flat, aux=aux, crash_rows=crash_rows, beta=beta_at(i, now.hour), decision_trace=decision_trace,
                     signal=signal_day(now, rules), exposure=exposure, review_scenarios=scenario_stats,
                     reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()), weak=weak,
+                    regime=None if regime_scale is None else float(regime_scale.multipliers[i]),
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -2195,16 +2247,27 @@ def replay(
     base_tag: str, start: datetime, end: datetime, btc_ret: dict[date, float], phases: tuple[int, ...] = PHASE_HOURS,
     shock_top_quantile: float = 0.05, aux: AuxPanel | None = None,
     calibration_betas: Mapping[tuple[int, int], float] | None = None, folds: Sequence[Any] | None = None,
+    regime_scale: RegimeScale | None = None,
 ) -> dict[str, Any]:
     """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。
 
     日收益序列缺省只随基准档落盘；阶段十映射开启后每档都带（组合波动缩放让各档账本各有自己的路径，对比报告要在基准档与
-    压力档上分别做区块重采样）。``aux`` 是阶段十三-A 的扩展面板（崩盘防线开启时必给）。
+    压力档上分别做区块重采样）。``aux`` 是阶段十三-A 的扩展面板（崩盘防线开启时必给）。``regime_scale`` 是阶段二十三 Track 0
+    的 Regime 缩放序列（``trading.regime_scale_mode`` 打开时必给；关闭时不传 = 原路径），每档与每个相位的重放都用同一条序列
+    （各相位的系数只在与其相同 UTC 小时的历史上取样，因果性对每个相位各自成立）。
     """
     out: dict[str, Any] = {"levels": {}, "phases": {}}
+    if regime_scale is not None:  # 阶段二十三 Track 0：序列在回放窗口上的只读描述（开关关闭时没有这个键）
+        first = max(0, dense.hour_index(start)) if start >= dense.start else 0
+        last = min(dense.n_hours, dense.hour_index(end) + 1) if end <= dense.end else dense.n_hours
+        out["regime"] = {
+            "mode": regime_scale.mode, "code": REGIME_CODE[regime_scale.mode], "defillama_lag": regime_scale.defillama_lag, "rule": REGIME_RULE,
+            **regime_scale.window(first, max(first, last)),
+        }
     for tag, cost in levels.items():
         result = run_backtest(
-            dense, pools, preds, rules, cost, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds
+            dense, pools, preds, rules, cost, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds,
+            regime_scale=regime_scale,
         )
         out["levels"][tag] = evaluate(
             result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag or rules.phase10
@@ -2233,7 +2296,7 @@ def replay(
     for hour in phases:
         result = run_backtest(
             dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux,
-            calibration_betas=calibration_betas, folds=folds,
+            calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale,
         )
         out["phases"][str(hour)] = evaluate(result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
     if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的相位敏感性——基准档上其余全部相位各一条完整逐小时重放（主相位就是上面那条）
@@ -2243,7 +2306,7 @@ def replay(
                 out["day_phase_sensitivity"][str(phase)] = {key: out["levels"][base_tag][key] for key in PHASE_SENSITIVITY_KEYS if key in out["levels"][base_tag]}
                 continue
             shifted = dataclasses.replace(rules, decision_day_phase=phase)
-            other = run_backtest(dense, pools, preds, shifted, base, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds)
+            other = run_backtest(dense, pools, preds, shifted, base, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale)
             evaluated = evaluate(other, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=True)
             out["day_phase_sensitivity"][str(phase)] = {key: value for key, value in evaluated.items() if key in PHASE_SENSITIVITY_KEYS}
     return out

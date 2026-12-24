@@ -477,10 +477,13 @@ def run_cell(
 
 
 def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
-    """汇总里的 ``rules``：返工 08 的观测开关关闭时不登记（与登记落盘时逐字节相同），打开时才出现。"""
+    """汇总里的 ``rules``：返工 08 的观测开关关闭时不登记（与登记落盘时逐字节相同），打开时才出现；阶段二十三的 Regime 两个键同理。"""
     out = dataclasses.asdict(rules)
     if not rules.execution_watch:
         out.pop("execution_watch")
+    if not rules.phase23:
+        for key in bt.PHASE23_TRADING_KEYS:
+            out.pop(key, None)
     return out
 
 

@@ -409,4 +409,19 @@ $$s^{\text{blend}}_{t,i} = \bar{\sigma}_t \cdot \left(0.5\,z^{(A)}_{t,i} + 0.5\,
 
 **放行指令**：口径已全部锁清，按 Step 1 → Step 5 正式执行。
 
+
+### 2026-12-24 · 追加 2：Step 1.4 Pack P 机械 Pre-Check 判决（`prem_range_rel_hl`）
+
+- 入口 `uv run python scripts/check_phase23_pack_p.py` 正式只跑一次（生成时刻 `2026-12-24T07:19:56+00:00`，15.5 秒）；报告
+  `reports/indep_ai/phase23_orthogonal_alpha/pack_p_precheck.{md,json}`。
+- 输入：`configs/indep_ai/p13a_base.yaml` 的 28 维样本世界（21 折开发验证窗 `2021-03-01 ~ 2026-05-31`，1,918 个决策日）；Batch 2 面板
+  `outputs/p23_dev_batch2_panel`（`per_symbol_1h.parquet` sha256 `c52e8dc2…19b6e`、`market_1h.parquet` sha256 `e95e8a63…e140c`）；
+  选中行 38,289（各折测试窗内 × 每日 00:00 UTC × 入窗资格成立），`prem_range_rel_hl` 有限 38,289 行（100%）；面板 `hl_mean_24h` 与样本表
+  同名列在 38,289 行上最大绝对差 0、单侧缺失 0 行。
+- 判决（机械规则，零人工干预）：**`max |ρ| = 0.4326`（对 `hl_mean_24h`；阈值 0.45）≤ 0.45 → 准入**，Pack P 锁定为 3 维
+  `['prem_z_168h', 'prem_chg_24h', 'prem_range_rel_hl']`。逐日截面均值参照的最大绝对值是 `vol_24h`（-0.2367），只作参照、不定准入。
+- 截面 Rank IC（对 `ret_24h_res`）：全期均值 +0.0238（ICIR +0.088，Newey-West t +4.20，逐日 t +3.84，IC > 0 占 53.5%，近 10 折均值 +0.0096）；
+  三时代 +0.0480 / +0.0166 / +0.0096；各折 −0.0493 ~ +0.1003（21 折中 3 折为负：折 11 −0.0421、折 18 −0.0246、折 21 −0.0493）。
+- 后续 Track 1 的 `window.batch2_feature_groups: [pack_p]` 即锁定这 3 列（`[pack_p, pack_m]` 另加 5 维市场级）。
+
 <!-- APPEND-MARKER -->
