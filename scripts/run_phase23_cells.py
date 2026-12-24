@@ -5,7 +5,9 @@
     uv run python scripts/run_phase23_cells.py --list                                   # 列出登记的全部格与落盘状态
     uv run python scripts/run_phase23_cells.py --track 0                                # Track 0 的 11 格（基准 3 + 主格 6 + T−2 2）
     uv run python scripts/run_phase23_cells.py --cells p23_r0_def_g2                    # 指定格
-    uv run python scripts/run_phase23_cells.py --track 1 --blend-runs p23_blend_base_v2_r1,p23_blend_base_v2_r2
+    uv run python scripts/run_phase23_cells.py --track 1
+    uv run python scripts/run_phase23_cells.py --track 2 --blend-runs p23_blend_base_v2_r1,p23_blend_base_v2_r2 \
+        --regime-blend p23_blend_base_v2_r1 --regime-mode defensive            # 融合场各 5 格 + K7 的 regime_overlay 两格
     uv run python scripts/run_phase23_cells.py --track 0 --smoke-test                   # 合成面板 + 伪造预测，只写 outputs/_p23_cells_smoke/
 
 每格落盘 ``reports/indep_ai/phase23_orthogonal_alpha/runs/<格>/{summary.json,summary.md,config_snapshot.yaml}`` 与完成标记；逐单明细留
@@ -42,9 +44,10 @@ def load_matrix(root: Path) -> dict[str, Any]:
 
 
 def select(matrix: dict[str, Any], args: argparse.Namespace) -> list[ce.Cell23]:
-    """按命令行挑格：``--cells`` 精确指定；否则按 ``--track``。"""
+    """按命令行挑格：``--cells`` 精确指定；否则按 ``--track``（Track 2 另给 ``--blend-runs``，K7 触发时再给 ``--regime-blend`` / ``--regime-mode``）。"""
     blends = tuple(name.strip() for name in (args.blend_runs or "").split(",") if name.strip())
-    cells = ce.p23_all_cells(matrix, blend_runs=blends)
+    regime_blend, regime_mode = (args.regime_blend or "").strip() or None, (args.regime_mode or "").strip() or None
+    cells = ce.p23_all_cells(matrix, blend_runs=blends, regime_blend=regime_blend, regime_mode=regime_mode)
     if args.cells:
         wanted = [name.strip() for name in args.cells.split(",") if name.strip()]
         unknown = [name for name in wanted if name not in {cell.id for cell in cells}]
@@ -68,6 +71,8 @@ def show(root: Path, cells: list[ce.Cell23]) -> None:
         state = ce.cell_state(root / ce.P23_RUNS_DIR / cell.id)
         label = "已落盘" if state["state"] == ce.STATE_COMPLETED else state["state"] + (f"（{state['marker']}）" if state["marker"] else "")
         what = f"regime {cell.anchor}/{cell.mode}/T-{cell.defillama_lag}" if cell.kind == "regime" else f"overlay {cell.prediction_run}{'^alt' if cell.alt else ''}"
+        if cell.kind != "regime" and cell.mode != ce.b2f.REGIME_OFF:
+            what += f" + {cell.mode}"
         print(f"{cell.id:36s} Track {cell.track}  {what:42s} 路径 {cell.path}  {label}")
     print(f"共 {len(cells)} 格，已完成 {sum(ce.cell_state(root / ce.P23_RUNS_DIR / cell.id)['state'] == ce.STATE_COMPLETED for cell in cells)} 格")
 
@@ -92,11 +97,8 @@ def _fabricate_smoke(fake: Path, world: ai.World, label: str, seed: int) -> dict
 
 def smoke(root: Path, matrix: dict[str, Any], args: argparse.Namespace, out_root: Path | None = None) -> int:
     """合成面板 + 伪造组级预测，把挑出的 Track 0 / Track 1 格各跑一遍，全部写进 ``SMOKE_DIR``（不写真实 reports/）。"""
-    picked = select(matrix, args)
-    if any(cell.track == "2" for cell in picked):
-        picked = [cell for cell in picked if cell.track != "2"]
-    anchor_cell = next(cell for cell in picked if cell.kind == "regime")
-    params = ai.smoke_params(ce.p23_params(root, anchor_cell))
+    picked = select(matrix, args)  # Track 0 / 1 / 2 的格都可以冒烟：预测一律是伪造的三组
+    params = ai.smoke_params(ce.p23_params(root, picked[0]))
     world = ai.build_world(params, smoke=True)
     fake = out_root if out_root is not None else root / SMOKE_DIR
     if fake.exists():
@@ -120,6 +122,8 @@ def main(argv: list[str] | None = None, *, smoke_root: Path | None = None) -> in
     parser.add_argument("--cells", default="", help="逗号分隔的格 ID")
     parser.add_argument("--track", default="", help="Track 0 / 1 / 2")
     parser.add_argument("--blend-runs", default="", help="已落盘的融合场运行名（逗号分隔）")
+    parser.add_argument("--regime-blend", default="", help="K7 的 regime_overlay：胜出融合的运行名（须在 --blend-runs 里，与 --regime-mode 同时给出）")
+    parser.add_argument("--regime-mode", default="", help="regime_overlay 叠加的胜出模式：defensive / symmetric（Track 0 的 K6 判定）")
     parser.add_argument("--smoke-test", action="store_true", help="合成面板 + 伪造预测走完整条链路")
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="仓库根目录")
     parser.add_argument("--verbose", action="store_true", help="逐组打印进度")
@@ -128,7 +132,8 @@ def main(argv: list[str] | None = None, *, smoke_root: Path | None = None) -> in
     matrix = load_matrix(root)
     if args.list:
         blends = tuple(name.strip() for name in (args.blend_runs or "").split(",") if name.strip())
-        cells = select(matrix, args) if (args.cells or args.track) else ce.p23_all_cells(matrix, blend_runs=blends)
+        regime = ((args.regime_blend or "").strip() or None, (args.regime_mode or "").strip() or None)
+        cells = select(matrix, args) if (args.cells or args.track) else ce.p23_all_cells(matrix, blend_runs=blends, regime_blend=regime[0], regime_mode=regime[1])
         show(root, cells)
         return 0
     if args.smoke_test:

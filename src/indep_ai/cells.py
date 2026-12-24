@@ -851,6 +851,7 @@ P23_ANCHOR_FILES: dict[str, dict[str, Any]] = {
 }
 P23_TIER_DB06_P21: tuple[float, float, float] = (0.0030, 0.0006, 0.06)  # K2：db06_p21 = Phase 21 的 db06（p21_g03_f03_db06.yaml）
 P23_BASE_TOL = 1e-12  # K4：基准格对已入库来源的基准档日收益最大绝对差上限（同一规则 / 预测 / 面板逐位重放）
+P23_REGIME_OVERLAY_RUN = "p23_blend_best_regime"  # K7 的 regime_overlay：胜出融合 + 胜出模式，A / D 两格连续数量（K14 的格名）
 P23_BASE_REFERENCES: dict[str, str] = {  # K4：基准格的基准档日收益与已入库来源核对（锚点短码 → 来源文件）
     "g2": "reports/indep_ai/phase19_reward/p0_replay.json", "d_g3f3": f"{RUNS_DIR}/p22_d_g3f3/summary.json", "r2": "reports/indep_ai/p22_r2_six/summary.json",
 }
@@ -864,7 +865,7 @@ class Cell23:
     track: str
     kind: str
     anchor: str = ""  # Track 0：锚点短码（g2 / d_g3f3 / r2）
-    mode: str = "off"  # Track 0：off / defensive / symmetric
+    mode: str = "off"  # Track 0：off / defensive / symmetric；Track 2 的 regime_overlay 两格：Track 0 的胜出模式
     defillama_lag: int = 1  # Track 0：1 = T−1（正式）、2 = T−2（滞后敏感性格）
     prediction_run: str = ""  # Track 1 / 2：预测集对应的运行名（p23_mlp_base_v2 / p23_blend_base_v2_r1 …）；读 outputs/<运行名>/
     alt: bool = False  # 读 predictions_alt_<组>.parquet（并行选轮检查点 R2）
@@ -909,11 +910,15 @@ def _p23_overlay_cells(run_id: str, alt: bool, *, track: str) -> list[Cell23]:
     return out
 
 
-def p23_all_cells(matrix: Mapping[str, Any], *, blend_runs: tuple[str, ...] = ()) -> list[Cell23]:
-    """登记的 Phase 23 零重训格（顺序固定）：Track 0 的 11 格 → Track 1 的 30 格 → 给定融合场各自的 5 格。
+def p23_all_cells(
+    matrix: Mapping[str, Any], *, blend_runs: tuple[str, ...] = (), regime_blend: str | None = None, regime_mode: str | None = None
+) -> list[Cell23]:
+    """登记的 Phase 23 零重训格（顺序固定）：Track 0 的 11 格 → Track 1 的 30 格 → 给定融合场各自的 5 格 → （K7 触发时）Regime 叠加 2 格。
 
     ``blend_runs`` 是已经落盘的融合场运行名（必跑两场与条件触发的场次由调用方按登记判定后传入）；A 连续数量的主评估就是融合场
-    自己的入库汇总（reports/indep_ai/<运行名>/），这里只列 D 连续与 4 格受限。"""
+    自己的入库汇总（reports/indep_ai/<运行名>/），这里只列 D 连续与 4 格受限。
+    ``regime_blend`` / ``regime_mode``（K7 的 ``regime_overlay``）：Track 0 放行后，在已跑融合里主评估全期净夏普最高的一场（胜出融合，
+    必须是 ``blend_runs`` 之一）上叠加胜出模式，另列 A 路径与 D 路径连续数量两格 ``p23_blend_best_regime_a`` / ``_d``（db03）。"""
     cells: list[Cell23] = []
     anchors = _p23_anchors(matrix)
     for code in anchors:
@@ -923,7 +928,9 @@ def p23_all_cells(matrix: Mapping[str, Any], *, blend_runs: tuple[str, ...] = ()
         for mode, tag in ((REGIME_DEFENSIVE, "def"), (REGIME_SYMMETRIC, "sym")):
             cells.append(Cell23(f"p23_r0_{tag}_{short}", "0", "regime", anchor=short, mode=mode, defillama_lag=1, path=path))
     sensitivity = matrix["track0_causal_regime_scaling"]["sensitivity_t2_lag"]
-    lag = 2 if "2" in str(sensitivity["defillama_lag"]) else 2
+    if str(sensitivity["defillama_lag"]) != "T-2_utc_day" or str(sensitivity["anchor"]) not in P23_ANCHOR_SHORT:
+        raise ValueError(f"T−2 滞后敏感性格的登记变了：{sensitivity!r}（登记是 D-G3F3 × 两模式 × T−2）")
+    lag = 2
     for mode, tag in ((REGIME_DEFENSIVE, "def"), (REGIME_SYMMETRIC, "sym")):
         cells.append(Cell23(f"p23_r0_{tag}_d_g3f3_t2", "0", "regime", anchor="d_g3f3", mode=mode, defillama_lag=lag, path=str(anchors["D-G3F3"].get("path", "A"))))
     for run in matrix["track1_orthogonal_feature_expansion"]["families"]["mlp_six_phase"]["runs"]:  # K8：只对 MLP 家族 6 套预测
@@ -931,14 +938,21 @@ def p23_all_cells(matrix: Mapping[str, Any], *, blend_runs: tuple[str, ...] = ()
             cells += _p23_overlay_cells(run_id, alt, track="1")
     for run_id in blend_runs:
         cells += _p23_overlay_cells(str(run_id), False, track="2")
+    if regime_blend is not None or regime_mode is not None:
+        if regime_blend is None or regime_mode not in b2f.REGIME_MODES or regime_blend not in blend_runs:
+            raise ValueError("regime_overlay：胜出融合必须是已落盘的融合场之一（blend_runs），模式必须是 defensive / symmetric")
+        cells.append(Cell23(f"{P23_REGIME_OVERLAY_RUN}_a", "2", "overlay", mode=regime_mode, prediction_run=str(regime_blend), path="A"))
+        cells.append(Cell23(f"{P23_REGIME_OVERLAY_RUN}_d", "2", "overlay", mode=regime_mode, prediction_run=str(regime_blend), path="D"))
     ids = [cell.id for cell in cells]
     if len(set(ids)) != len(ids):
         raise ValueError(f"Phase 23 格清单里有重复的格：{sorted({name for name in ids if ids.count(name) > 1})}")
     return cells
 
 
-def p23_find_cell(matrix: Mapping[str, Any], cell_id: str, *, blend_runs: tuple[str, ...] = ()) -> Cell23:
-    for cell in p23_all_cells(matrix, blend_runs=blend_runs):
+def p23_find_cell(
+    matrix: Mapping[str, Any], cell_id: str, *, blend_runs: tuple[str, ...] = (), regime_blend: str | None = None, regime_mode: str | None = None
+) -> Cell23:
+    for cell in p23_all_cells(matrix, blend_runs=blend_runs, regime_blend=regime_blend, regime_mode=regime_mode):
         if cell.id == cell_id:
             return cell
     raise KeyError(f"格 {cell_id!r} 不在 Phase 23 登记的格清单里")
@@ -996,6 +1010,8 @@ def p23_rules(root: Path, matrix: Mapping[str, Any], cell: Cell23) -> bt.Trading
             rules = dataclasses.replace(rules, resize_fraction=float(resize))
     elif cell.path == "D":
         rules = dataclasses.replace(rules, resize_fraction=float(matrix["common_execution_baseline"]["path_d_resize_fraction"]))
+    if cell.kind != "regime":  # 叠加格的 Regime 开关：缺省 off / T−1 与不写相同；K7 的 regime_overlay 两格在这里带上胜出模式
+        rules = dataclasses.replace(rules, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag))
     rules = dataclasses.replace(rules, execution_watch=True)
     if cell.constrained:
         rules = dataclasses.replace(
@@ -1198,7 +1214,9 @@ def p23_cell_markdown(summary: Mapping[str, Any]) -> str:
             + ("基准格（`regime_scale_mode: off`）" if summary["mode"] == REGIME_OFF else "因果 Regime 风险缩放（裁决 K5 的 `map_targets` 内部落点）")
         )
     else:
-        lines.append(f"- 预测集 `{summary['prediction_run']}`；叠加格（{'受限数量成交' if summary['constrained'] else 'D 路径部分调仓连续数量'}）")
+        regime = "" if summary["mode"] == REGIME_OFF else f"；叠加 Regime 模式 `{summary['mode']}`（Track 0 的胜出模式，DefiLlama 滞后 T−{summary['defillama_lag']}）"
+        what = "受限数量成交" if summary["constrained"] else ("A 路径连续数量" if summary["path"] == "A" else "D 路径部分调仓连续数量")
+        lines.append(f"- 预测集 `{summary['prediction_run']}`；叠加格（{what}）{regime}")
     if summary["constrained"]:
         lines.append(f"- 资金档 {summary['capital']:g} USDT；最小名义 {summary['min_notional']:g} U（只减仓豁免）")
     if summary.get("regime"):
@@ -1298,6 +1316,7 @@ def p23_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str,
 
 def p23_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell23, worlds: P23Worlds, *, log: Callable[[str], None] = print) -> Path:
     """跑一个 Phase 23 格并落盘（已落盘的格拒绝覆盖）。"""
-    log(f"[{cell.id}] Track {cell.track} {cell.kind} 路径 {cell.path}" + (f" 模式 {cell.mode}（lag T−{cell.defillama_lag}）" if cell.kind == "regime" else f" 预测集 {cell.prediction_run}"))
+    extra = f" 模式 {cell.mode}（lag T−{cell.defillama_lag}）" if cell.kind == "regime" else f" 预测集 {cell.prediction_run}"
+    log(f"[{cell.id}] Track {cell.track} {cell.kind} 路径 {cell.path}{extra}" + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}"))
     summary, details = p23_run_cell(root, matrix, cell, worlds, log=log)
     return p23_write_cell(worlds.out_root, summary, details, p23_cell_snapshot(root, matrix, summary))

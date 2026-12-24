@@ -816,10 +816,20 @@ def test_p23_cells_are_the_eleven_track0_cells_and_thirty_mlp_overlays_plus_five
             f"p23_d_{run}", f"p23_a_{run}_k1000_u5", f"p23_a_{run}_k1000_u10", f"p23_d_{run}_k1000_u5", f"p23_d_{run}_k1000_u10",
         ], run  # K8：MLP 家族 6 套预测各 1 格 D + 4 格受限；LGBM 不跑叠加格
     assert sum(cell.alt for cell in cells if cell.track == "1") == 15
-    blends = ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_blend_base_v2_r1", "p23_blend_base_v2_r2", "p23_blend_best_regime"))
-    assert len(blends) == 41 + 15 and [cell.id for cell in blends if cell.track == "2"][:5] == [
+    blends = ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_blend_base_v2_r1", "p23_blend_base_v2_r2"))
+    assert len(blends) == 41 + 10 and [cell.id for cell in blends if cell.track == "2"][:5] == [
         "p23_d_blend_base_v2_r1", "p23_a_blend_base_v2_r1_k1000_u5", "p23_a_blend_base_v2_r1_k1000_u10", "p23_d_blend_base_v2_r1_k1000_u5", "p23_d_blend_base_v2_r1_k1000_u10",
     ]
+    # K7 的 regime_overlay（Track 0 放行后触发）：胜出融合 + 胜出模式的 A / D 两格连续数量，排在全部融合场的 5 格之后
+    landed = ("p23_blend_base_v2_r1", "p23_blend_base_v2_r2")
+    overlaid = ce.p23_all_cells(P23_MATRIX, blend_runs=landed, regime_blend="p23_blend_base_v2_r2", regime_mode="defensive")
+    assert len(overlaid) == 41 + 12 and [(cell.id, cell.path, cell.mode, cell.prediction_run, cell.constrained) for cell in overlaid[-2:]] == [
+        ("p23_blend_best_regime_a", "A", "defensive", "p23_blend_base_v2_r2", False), ("p23_blend_best_regime_d", "D", "defensive", "p23_blend_base_v2_r2", False),
+    ]
+    for bad in ({"regime_mode": "defensive"}, {"regime_blend": "p23_blend_base_v2_r1"}, {"regime_blend": "p23_blend_b2_r1", "regime_mode": "defensive"},
+                {"regime_blend": "p23_blend_base_v2_r1", "regime_mode": "symmetric_"}):
+        with pytest.raises(ValueError, match="regime_overlay"):
+            ce.p23_all_cells(P23_MATRIX, blend_runs=landed, **bad)
     with pytest.raises(KeyError):
         ce.p23_find_cell(P23_MATRIX, "p23_r0_def_g3f3_t3")
     with pytest.raises(ValueError, match="重复"):
@@ -845,6 +855,12 @@ def test_p23_rules_carry_the_anchor_tier_path_and_the_unified_p0_baseline() -> N
     constrained = rules("p23_a_mlp_pm_r2_k1000_u10")
     assert (constrained.initial_equity, constrained.min_notional, constrained.reduce_exempt, constrained.min_notional_strict) == (1000.0, 10.0, True, False)
     assert (rules("p23_d_mlp_base_v2_k1000_u5").resize_fraction, rules("p23_d_mlp_base_v2_k1000_u5").min_notional) == (0.5, 5.0)
+    regime_blend = ce.p23_rules(  # 胜出融合 + 胜出模式的 D 路径格：融合场自己的 db03 执行档 + D 路径 + Regime 开关
+        REPO_ROOT, P23_MATRIX,
+        ce.p23_find_cell(P23_MATRIX, "p23_blend_best_regime_d", blend_runs=("p23_blend_base_v2_r1",), regime_blend="p23_blend_base_v2_r1", regime_mode="defensive"),
+    )
+    assert regime_blend.regime_scale_mode == "defensive" and regime_blend.phase23 and regime_blend.resize_fraction == 0.5 and regime_blend.execution_watch
+    assert regime_blend.entry_thresh == 0.0020 and regime_blend.deadband_post_scale and regime_blend.order_review_conservative
     assert ce.p23_rules_config(ce.p23_find_cell(P23_MATRIX, "p23_r0_base_g2")) == "configs/indep_ai/p18_or_c0_seq.yaml"
     assert ce.p23_params_config(ce.p23_find_cell(P23_MATRIX, "p23_r0_base_g2")) == "configs/indep_ai/p18_or_g2_0.yaml"
     assert ce.p23_prediction_source(REPO_ROOT, P23_MATRIX, ce.p23_find_cell(P23_MATRIX, "p23_r0_base_r2")) == (REPO_ROOT / "outputs" / "p22_r1_six", True)
@@ -891,10 +907,13 @@ def test_run_phase23_cells_smoke_writes_regime_and_overlay_cells_with_the_expect
     # 合成面板 + 伪造预测：Track 0 的 A 路径基准、D 路径 Regime 与 Track 1 的 D 路径叠加各一格
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(runner, "load_matrix", lambda root: P23_MATRIX)
-        assert runner.main(["--cells", "p23_r0_base_g2,p23_r0_def_d_g3f3,p23_d_mlp_base_v2", "--smoke-test"], smoke_root=tmp_path / "smoke") == 0
+        assert runner.main([
+            "--cells", "p23_r0_base_g2,p23_r0_def_d_g3f3,p23_d_mlp_base_v2,p23_a_blend_base_v2_r1_k1000_u5,p23_blend_best_regime_a",
+            "--blend-runs", "p23_blend_base_v2_r1", "--regime-blend", "p23_blend_base_v2_r1", "--regime-mode", "defensive", "--smoke-test",
+        ], smoke_root=tmp_path / "smoke") == 0
     runs = tmp_path / "smoke" / ce.P23_RUNS_DIR
     landed = sorted(path.name for path in runs.iterdir())
-    assert landed == ["p23_d_mlp_base_v2", "p23_r0_base_g2", "p23_r0_def_d_g3f3"]
+    assert landed == ["p23_a_blend_base_v2_r1_k1000_u5", "p23_blend_best_regime_a", "p23_d_mlp_base_v2", "p23_r0_base_g2", "p23_r0_def_d_g3f3"]
     for cell_id in landed:
         assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
         assert ce.cell_state(runs / cell_id) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
@@ -908,6 +927,13 @@ def test_run_phase23_cells_smoke_writes_regime_and_overlay_cells_with_the_expect
     assert reg["regime"]["n_hours"] > 0 and set(reg["groups"]["g1"]["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
     assert over["kind"] == "overlay" and over["path"] == "D" and over["prediction_run"] == "p23_mlp_base_v2" and over["constrained"] is False
     assert all(block.get("complete") for block in over["execution_watch"].values())
+    limited = json.loads((runs / "p23_a_blend_base_v2_r1_k1000_u5" / "summary.json").read_text(encoding="utf-8"))
+    assert limited["kind"] == "overlay" and limited["track"] == "2" and limited["constrained"] is True and (limited["capital"], limited["min_notional"]) == (1000.0, 5.0)
+    assert limited["prediction_run"] == "p23_blend_base_v2_r1" and limited["mode"] == "off" and "regime" not in limited and set(limited["cost"]["levels"]) == {"0.0800%"}
+    overlaid = json.loads((runs / "p23_blend_best_regime_a" / "summary.json").read_text(encoding="utf-8"))
+    assert overlaid["kind"] == "overlay" and overlaid["track"] == "2" and overlaid["path"] == "A" and overlaid["mode"] == "defensive" and overlaid["constrained"] is False
+    assert overlaid["regime"]["code"] == "R0_DEF" and overlaid["rules"]["resize_fraction"] is None and set(overlaid["groups"]["g1"]["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
+    assert "叠加 Regime 模式 `defensive`" in (runs / "p23_blend_best_regime_a" / "summary.md").read_text(encoding="utf-8")
     snap = yaml.safe_load((runs / "p23_r0_def_d_g3f3" / "config_snapshot.yaml").read_text(encoding="utf-8"))
     assert snap["cell"]["mode"] == "defensive" and snap["cell"]["path_switch"]["resize_fraction"] == 0.5
     assert (snap["resolved"]["trading"]["regime_scale_mode"], snap["resolved"]["trading"]["regime_defillama_lag"]) == ("defensive", 1)
@@ -922,7 +948,7 @@ def test_run_phase23_cells_select_and_track_two_require_blend_runs() -> None:
     import scripts.run_phase23_cells as runner
 
     def args(**kwargs: Any) -> argparse.Namespace:
-        return argparse.Namespace(**{"cells": "", "track": "", "blend_runs": "", **kwargs})
+        return argparse.Namespace(**{"cells": "", "track": "", "blend_runs": "", "regime_blend": "", "regime_mode": "", **kwargs})
 
     assert len(runner.select(P23_MATRIX, args(track="0"))) == 11 and len(runner.select(P23_MATRIX, args(track="1"))) == 30
     assert [cell.id for cell in runner.select(P23_MATRIX, args(cells="p23_r0_def_g2,p23_d_mlp_p"))] == ["p23_r0_def_g2", "p23_d_mlp_p"]
@@ -930,6 +956,10 @@ def test_run_phase23_cells_select_and_track_two_require_blend_runs() -> None:
         runner.select(P23_MATRIX, args(track="2"))
     blends = runner.select(P23_MATRIX, args(track="2", blend_runs="p23_blend_base_v2_r1"))
     assert len(blends) == 5 and all(cell.track == "2" for cell in blends)
+    overlaid = runner.select(P23_MATRIX, args(track="2", blend_runs="p23_blend_base_v2_r1", regime_blend="p23_blend_base_v2_r1", regime_mode="defensive"))
+    assert len(overlaid) == 7 and [cell.id for cell in overlaid[-2:]] == ["p23_blend_best_regime_a", "p23_blend_best_regime_d"]
+    with pytest.raises(ValueError, match="regime_overlay"):
+        runner.select(P23_MATRIX, args(track="2", blend_runs="p23_blend_base_v2_r1", regime_mode="defensive"))  # 只给模式、不给胜出融合
     with pytest.raises(SystemExit, match="不在 Phase 23 登记的格清单里"):
         runner.select(P23_MATRIX, args(cells="p23_r0_def_g3f3_t3"))
     with pytest.raises(SystemExit):
