@@ -787,3 +787,146 @@ def test_the_registry_literal_holds_exactly_the_three_files_of_the_dev_window_ru
     assert list(files) == [c9.P23_RULE_RUN] and set(files[c9.P23_RULE_RUN]) == set(c9.RULE_SOURCE_FILES)
     assert all(set(entry) == {"sha256", "size"} and len(entry["sha256"]) == 64 for entry in files[c9.P23_RULE_RUN].values())
     assert c9._PRODUCTION_RULE_DEV_SOURCES is not None and set(c9._PRODUCTION_RULE_DEV_SOURCES) == {c9.P23_RULE_RUN}
+
+
+# ======================================================================================
+# 七、阶段二十三零重训格（Track 0 / Track 1 / Track 2）与 K4 / K6 / 衰减审计
+# ======================================================================================
+P23_MATRIX = yaml.safe_load((REPO_ROOT / "docs" / "phase23_matrix.yaml").read_text(encoding="utf-8"))
+
+
+def test_p23_cells_are_the_eleven_track0_cells_and_thirty_mlp_overlays_plus_five_per_blend() -> None:
+    cells = ce.p23_all_cells(P23_MATRIX)
+    ids = [cell.id for cell in cells]
+    assert len(cells) == 41 and len(set(ids)) == 41
+    assert sum(cell.track == "0" for cell in cells) == 11 and sum(cell.track == "1" for cell in cells) == 30
+    assert [cell.id for cell in cells if cell.track == "0"] == [
+        "p23_r0_base_g2", "p23_r0_def_g2", "p23_r0_sym_g2",
+        "p23_r0_base_d_g3f3", "p23_r0_def_d_g3f3", "p23_r0_sym_d_g3f3",
+        "p23_r0_base_r2", "p23_r0_def_r2", "p23_r0_sym_r2",
+        "p23_r0_def_d_g3f3_t2", "p23_r0_sym_d_g3f3_t2",
+    ]
+    overlay = [cell.id for cell in cells if cell.track == "1"]
+    for run in ("mlp_base_v2", "mlp_base_v2_r2", "mlp_p", "mlp_p_r2", "mlp_pm", "mlp_pm_r2"):
+        assert overlay[overlay.index(f"p23_d_{run}"): overlay.index(f"p23_d_{run}") + 5] == [
+            f"p23_d_{run}", f"p23_a_{run}_k1000_u5", f"p23_a_{run}_k1000_u10", f"p23_d_{run}_k1000_u5", f"p23_d_{run}_k1000_u10",
+        ], run  # K8：MLP 家族 6 套预测各 1 格 D + 4 格受限；LGBM 不跑叠加格
+    assert sum(cell.alt for cell in cells if cell.track == "1") == 15
+    blends = ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_blend_base_v2_r1", "p23_blend_base_v2_r2", "p23_blend_best_regime"))
+    assert len(blends) == 41 + 15 and [cell.id for cell in blends if cell.track == "2"][:5] == [
+        "p23_d_blend_base_v2_r1", "p23_a_blend_base_v2_r1_k1000_u5", "p23_a_blend_base_v2_r1_k1000_u10", "p23_d_blend_base_v2_r1_k1000_u5", "p23_d_blend_base_v2_r1_k1000_u10",
+    ]
+    with pytest.raises(KeyError):
+        ce.p23_find_cell(P23_MATRIX, "p23_r0_def_g3f3_t3")
+    with pytest.raises(ValueError, match="重复"):
+        ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_mlp_base_v2",))
+
+
+def test_p23_rules_carry_the_anchor_tier_path_and_the_unified_p0_baseline() -> None:
+    def rules(name: str) -> bt.TradingRules:
+        return ce.p23_rules(REPO_ROOT, P23_MATRIX, ce.p23_find_cell(P23_MATRIX, name))
+
+    g2 = rules("p23_r0_base_g2")
+    assert (g2.entry_thresh, g2.exit_thresh, g2.rebalance_deadband) == (0.0020, 0.0004, 0.03) and g2.resize_fraction is None and g2.order_review_conservative
+    assert (g2.deadband_post_scale, g2.order_risk_review, g2.order_review_conservative, g2.execution_watch) == (True, True, True, True)
+    assert (g2.regime_scale_mode, g2.regime_defillama_lag) == ("off", 1) and g2.phase10 and not g2.phase23
+    dg = rules("p23_r0_def_d_g3f3")
+    assert (dg.entry_thresh, dg.exit_thresh, dg.rebalance_deadband) == (0.0030, 0.0006, 0.06)  # K2：db06_p21
+    assert dg.resize_fraction == 0.5 and dg.regime_scale_mode == "defensive" and dg.regime_defillama_lag == 1 and dg.phase23
+    t2 = rules("p23_r0_sym_d_g3f3_t2")
+    assert t2.resize_fraction == 0.5 and t2.regime_scale_mode == "symmetric" and t2.regime_defillama_lag == 2
+    assert rules("p23_r0_base_r2").resize_fraction is None and rules("p23_r0_base_r2").entry_thresh == 0.0020  # 锚点路径登记为 A
+    overlay = rules("p23_d_mlp_p")
+    assert overlay.resize_fraction == 0.5 and overlay.entry_thresh == 0.0020 and overlay.regime_scale_mode == "off" and overlay.execution_watch
+    constrained = rules("p23_a_mlp_pm_r2_k1000_u10")
+    assert (constrained.initial_equity, constrained.min_notional, constrained.reduce_exempt, constrained.min_notional_strict) == (1000.0, 10.0, True, False)
+    assert (rules("p23_d_mlp_base_v2_k1000_u5").resize_fraction, rules("p23_d_mlp_base_v2_k1000_u5").min_notional) == (0.5, 5.0)
+    assert ce.p23_rules_config(ce.p23_find_cell(P23_MATRIX, "p23_r0_base_g2")) == "configs/indep_ai/p18_or_c0_seq.yaml"
+    assert ce.p23_params_config(ce.p23_find_cell(P23_MATRIX, "p23_r0_base_g2")) == "configs/indep_ai/p18_or_g2_0.yaml"
+    assert ce.p23_prediction_source(REPO_ROOT, P23_MATRIX, ce.p23_find_cell(P23_MATRIX, "p23_r0_base_r2")) == (REPO_ROOT / "outputs" / "p22_r1_six", True)
+
+
+def test_p23_base_reference_loads_the_three_landed_sources_and_the_cross_check_refuses_a_drift() -> None:
+    refs = {anchor: ce.p23_load_base_reference(REPO_ROOT, anchor) for anchor in ("g2", "d_g3f3", "r2")}
+    for anchor, reference in refs.items():
+        assert set(reference) == {"g1", "g2", "g3"} and all(len(block["dates"]) == 1918 for block in reference.values()), anchor
+    good = {group: {"levels": {"0.0800%": {"daily_dates": refs["g2"][group]["dates"], "daily_returns": refs["g2"][group]["returns"]}}} for group in ("g1", "g2", "g3")}
+    check = ce.p23_cross_check_base(REPO_ROOT, "g2", good, "0.0800%")
+    assert check["max_abs_diff"] == 0.0 and check["reference"] == ce.P23_BASE_REFERENCES["g2"]
+    bad = {**good, "g1": {"levels": {"0.0800%": {"daily_dates": refs["g2"]["g1"]["dates"], "daily_returns": [refs["g2"]["g1"]["returns"][0] + 1e-3, *refs["g2"]["g1"]["returns"][1:]]}}}}
+    with pytest.raises(RuntimeError, match="K4 核对失败"):
+        ce.p23_cross_check_base(REPO_ROOT, "g2", bad, "0.0800%")
+    short = {**good, "g1": {"levels": {"0.0800%": {"daily_dates": refs["g2"]["g1"]["dates"][:-1], "daily_returns": refs["g2"]["g1"]["returns"][:-1]}}}}
+    with pytest.raises(RuntimeError, match="日期向量"):
+        ce.p23_cross_check_base(REPO_ROOT, "g2", short, "0.0800%")
+
+
+def test_decay_audit_fullsample_scores_look_ahead_while_causal_percentiles_do_not() -> None:
+    import scripts.audit_phase23_regime_decay as decay
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(b2f, "REGIME_MIN_DAYS", 30)
+        market = _market(days=120, seed=5)
+        cut = T0 + timedelta(days=100)
+        future = _replace_where(market, pl.col("timestamp") >= cut, INDICATORS, 9)
+        causal, moved = decay._causal_percentiles(market), decay._causal_percentiles(future)
+        full, full_moved = decay.fullsample_scores(market), decay.fullsample_scores(future)
+        before = (market["timestamp"] < cut).to_numpy()
+        assert np.array_equal(np.nan_to_num(causal["score"][before], nan=-1.0), np.nan_to_num(moved["score"][before], nan=-1.0))
+        assert np.array_equal(np.isnan(causal["percentiles"][:, :100, :]), np.isnan(moved["percentiles"][:, :100, :]))
+        changed = np.isfinite(full["score"][before]) & np.isfinite(full_moved["score"][before])
+        assert changed.any() and not np.array_equal(full["score"][before][changed], full_moved["score"][before][changed])  # 全窗分位用了未来：切断之前就变
+        hand = decay._stats(causal["score"], causal["score"])
+        assert hand["n"] == causal["score"].size and hand["spearman"] == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.slow
+def test_run_phase23_cells_smoke_writes_regime_and_overlay_cells_with_the_expected_shape(tmp_path: Path) -> None:
+    import scripts.run_phase23_cells as runner
+
+    # 合成面板 + 伪造预测：Track 0 的 A 路径基准、D 路径 Regime 与 Track 1 的 D 路径叠加各一格
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "load_matrix", lambda root: P23_MATRIX)
+        assert runner.main(["--cells", "p23_r0_base_g2,p23_r0_def_d_g3f3,p23_d_mlp_base_v2", "--smoke-test"], smoke_root=tmp_path / "smoke") == 0
+    runs = tmp_path / "smoke" / ce.P23_RUNS_DIR
+    landed = sorted(path.name for path in runs.iterdir())
+    assert landed == ["p23_d_mlp_base_v2", "p23_r0_base_g2", "p23_r0_def_d_g3f3"]
+    for cell_id in landed:
+        assert sorted(path.name for path in (runs / cell_id).iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+        assert ce.cell_state(runs / cell_id) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
+        assert (tmp_path / "smoke" / ce.P23_DETAIL_DIR / cell_id / "fills_g1.csv").exists()
+    base = json.loads((runs / "p23_r0_base_g2" / "summary.json").read_text(encoding="utf-8"))
+    reg = json.loads((runs / "p23_r0_def_d_g3f3" / "summary.json").read_text(encoding="utf-8"))
+    over = json.loads((runs / "p23_d_mlp_base_v2" / "summary.json").read_text(encoding="utf-8"))
+    assert base["kind"] == "regime" and base["mode"] == "off" and "regime" not in base and "base_cross_check" not in base
+    assert reg["kind"] == "regime" and reg["mode"] == "defensive" and reg["path"] == "D" and reg["regime"]["code"] == "R0_DEF"
+    assert reg["rules"]["resize_fraction"] == 0.5 and reg["path_switch"] == {"phase_budget": None, "resize_fraction": 0.5}
+    assert reg["regime"]["n_hours"] > 0 and set(reg["groups"]["g1"]["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
+    assert over["kind"] == "overlay" and over["path"] == "D" and over["prediction_run"] == "p23_mlp_base_v2" and over["constrained"] is False
+    assert all(block.get("complete") for block in over["execution_watch"].values())
+    snap = yaml.safe_load((runs / "p23_r0_def_d_g3f3" / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    assert snap["cell"]["mode"] == "defensive" and snap["cell"]["path_switch"]["resize_fraction"] == 0.5
+    assert (snap["resolved"]["trading"]["regime_scale_mode"], snap["resolved"]["trading"]["regime_defillama_lag"]) == ("defensive", 1)
+    assert snap["resolved"]["trading"]["entry_thresh"] == 0.003 and snap["resolved"]["trading"]["rebalance_deadband"] == 0.06
+    with pytest.raises(FileExistsError, match="每格只跑一次"):
+        ce.p23_write_cell(tmp_path / "smoke", base, {}, "cell: {}\n")
+
+
+def test_run_phase23_cells_select_and_track_two_require_blend_runs() -> None:
+    import argparse
+
+    import scripts.run_phase23_cells as runner
+
+    def args(**kwargs: Any) -> argparse.Namespace:
+        return argparse.Namespace(**{"cells": "", "track": "", "blend_runs": "", **kwargs})
+
+    assert len(runner.select(P23_MATRIX, args(track="0"))) == 11 and len(runner.select(P23_MATRIX, args(track="1"))) == 30
+    assert [cell.id for cell in runner.select(P23_MATRIX, args(cells="p23_r0_def_g2,p23_d_mlp_p"))] == ["p23_r0_def_g2", "p23_d_mlp_p"]
+    with pytest.raises(SystemExit, match="--blend-runs"):
+        runner.select(P23_MATRIX, args(track="2"))
+    blends = runner.select(P23_MATRIX, args(track="2", blend_runs="p23_blend_base_v2_r1"))
+    assert len(blends) == 5 and all(cell.track == "2" for cell in blends)
+    with pytest.raises(SystemExit, match="不在 Phase 23 登记的格清单里"):
+        runner.select(P23_MATRIX, args(cells="p23_r0_def_g3f3_t3"))
+    with pytest.raises(SystemExit):
+        runner.select(P23_MATRIX, args())

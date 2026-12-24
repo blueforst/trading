@@ -9,7 +9,7 @@
 # 骨架 = configs/indep_ai/p22_r1_six.yaml（28 → 96 → 64 五头 MLP；λ_fee = 0.30、λ_gross = 0.03；训练交易项六时点等权、并行选轮），
 #   模型常数不变；本文件只换运行名、边界版本、观测开关与 Batch 2 特征组。
 # Batch 2 特征组 = [pack_p, pack_m]。
-# 本文件是并行选轮评估（零重训）：R2 = 同一场训练的并行检查点 predictions_alt_<组>.parquet。运行（正式只跑一次）：uv run python scripts/run_phase9_indep_ai.py --config <本文件> --reuse-preds outputs/p23_mlp_pm_r2 --reuse-alt
+# 本文件是并行选轮评估（零重训）：R2 = 同一场训练的并行检查点 predictions_alt_<组>.parquet。运行（正式只跑一次）：uv run python scripts/run_phase9_indep_ai.py --config <本文件> --reuse-preds outputs/p23_mlp_pm --reuse-alt
 run:
   name: p23_mlp_pm_r2
   seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]  # 3 组 × 3 个不重叠的种子（规格书 3：四组实验共用同一套 3×3 种子集成）

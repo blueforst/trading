@@ -326,7 +326,7 @@ def test_compare_p21_is_registered_and_stays_inside_the_ai_line() -> None:
     assert src_roots(imported_modules(script)) <= T20C.SHARED | {"src.indep_ai"}
     assert cp.OUT_DIR == "reports/indep_ai/phase21_grad_balance" and cp.REPORT == "comparison" and cp.STAGE.startswith("阶段二十一")
     assert len(QUESTIONS) == len(LABELS) == 4 and tuple(cp.p21_answers.__code__.co_varnames[:1]) == ("data",)
-    assert dsr.PHASES[-2] == ("p21_", "阶段二十一") and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.phase_of("p20_t2_c2_f06") == "阶段二十"
+    assert dsr.PHASES.index(("p21_", "阶段二十一")) == dsr.PHASES.index(("p22_", "阶段二十二")) - 1 and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.phase_of("p20_t2_c2_f06") == "阶段二十"
 
 
 # ======================================================================================

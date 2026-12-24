@@ -126,11 +126,13 @@ def _assert_file_sealed(path: Path, sealed_from: datetime, name: str) -> None:
 def _load_panel(
     path: Path, columns: Sequence[str], sealed_from: datetime, name: str, *, symbols: Sequence[str] | None = None,
     start: datetime | None = None, end: datetime | None = None, keys: pl.DataFrame | None = None,
+    key_columns: Sequence[str] = KEY_COLUMNS,
 ) -> pl.DataFrame:
+    key_columns = tuple(key_columns)
     if not path.is_file():
         raise FileNotFoundError(f"{name}：找不到 {path}（先跑 scripts/build_p23_dev_panels.py --target batch2）")
     _assert_file_sealed(path, sealed_from, name)
-    scan = pl.scan_parquet(path).select(*KEY_COLUMNS, *columns)
+    scan = pl.scan_parquet(path).select(*key_columns, *columns)
     if symbols is not None:
         scan = scan.filter(pl.col("symbol").is_in(list(symbols)))
     if start is not None:
@@ -138,12 +140,12 @@ def _load_panel(
     if end is not None:
         scan = scan.filter(pl.col("timestamp") <= end)
     if keys is not None:  # 只要这些主键的行（样本表里的候选样本）；主键唯一性仍对读回的全部行断言
-        scan = scan.join(keys.select(KEY_COLUMNS).lazy(), on=list(KEY_COLUMNS), how="semi")
+        scan = scan.join(keys.select(*key_columns).lazy(), on=list(key_columns), how="semi")
     frame = scan.collect()
     assert_sealed(frame, sealed_from, name)
-    if frame.select(pl.struct(KEY_COLUMNS).n_unique()).item() != frame.height:
-        raise ValueError(f"{name}：{path.name} 的主键 (symbol, timestamp) 有重复")
-    return frame.sort(*KEY_COLUMNS)
+    if frame.select(pl.struct(key_columns).n_unique()).item() != frame.height:
+        raise ValueError(f"{name}：{path.name} 的主键 ({', '.join(key_columns)}) 有重复")
+    return frame.sort(*key_columns)
 
 
 def load_per_symbol(
@@ -171,7 +173,10 @@ def load_market(
     columns = tuple(columns)
     if unknown := sorted(set(columns) - set(MARKET_COLUMNS)):
         raise ValueError(f"市场级表没有这些列：{unknown}（可选：{list(MARKET_COLUMNS)}）")
-    frame = _load_panel(Path(panel_dir) / MARKET_FILE, columns, sealed_from or DEV_SEALED_FROM, f"Batch 2 市场面板 {panel_dir}", start=start, end=end)
+    frame = _load_panel(
+        Path(panel_dir) / MARKET_FILE, columns, sealed_from or DEV_SEALED_FROM, f"Batch 2 市场面板 {panel_dir}", start=start, end=end,
+        key_columns=("timestamp",),
+    )
     if frame.height and not (frame["timestamp"].dt.epoch("ms") % MS_PER_HOUR == 0).all():
         raise ValueError("Batch 2 市场面板的 timestamp 不全是 1H UTC 整点")
     return frame
