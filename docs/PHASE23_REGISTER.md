@@ -356,4 +356,57 @@ $$s^{\text{blend}}_{t,i} = \bar{\sigma}_t \cdot \left(0.5\,z^{(A)}_{t,i} + 0.5\,
 
 ## 追加记录
 
+### 2026-12-24 · 追加 1：研发团队对登记口径 K1 ~ K15 的正式确认与裁决（针对登记基线 `4e65805d0`）
+
+研发团队逐条核复了第 4.4 节的 15 项工程口径，裁决照录如下。本节只追加、不改写上面的登记项；**凡与第 4.4 节的口径不同，以本节为准**。
+
+#### K5 修正并锁定：`regime_scale_mode` 系数的落点（重要）
+
+- **约束（确认）**：`regime_scale_mode != "off"` 必须同时开启阶段十交易映射与 `deadband_post_scale`，且不配六时点组合账户（B 路径）与
+  成本感知交易项（同时打开直接报错）。
+- **落点修正**：不乘在 `map_targets` 之前，改落 `map_targets` 内部、与 `vol_scale` 同一步。原因两处：
+  1. `cap_net_exposure(0.20)` 是绝对值上限，乘在它之前不满足交换律（如净敞口 0.30 先乘 0.5 变 0.15 会绕过净敞口收缩，与现有 `s_vol` 口径不一致）；
+  2. `R0_SYM` 在 `m_t > 1.0`（最高 1.25）时，若只在进入 `map_targets` 前乘，`0.15 × 1.25 = 0.1875` 会直接击穿 `max_single_weight = 0.15`
+     （现 `map_targets` 不裁单币上限）。
+- **最终锁定的流水线**：`cap_net_exposure(net_cap)` → `eff_scale = s_vol × m_t` → `w = w × eff_scale` → 若 `eff_scale > 1.0`：先逐币截断
+  `clip(w, ±max_single_weight)` 再重跑一次 `cap_net_exposure(net_cap)` → `fit_gross(max_gross_leverage)` → 后续 `deadband_post_scale` 与
+  保守订单复核不变。
+- `regime_scale_mode == "off"`（默认）走原分支，零额外运算、逐字节不变；`m_t ≤ 1.0` 时 `eff_scale ≤ 1.0`，天然满足单币与净敞口上限，
+  且与 `s_vol` 同构缩放；`m_t > 1.0` 时 15% 单币 / 20% 净敞口 / 100% 总名义三条硬预算全部不可击穿
+  （裁决原文末句的「凸敞口」按 `cap_net_exposure` 的净敞口照录；三个预算与各骨架配置的 `max_single_weight: 0.15`、`net_exposure_cap: 0.20`、
+  `max_gross_leverage: 1.00` 一致）。
+
+#### K6 补齐：`promotion_rule` 的有效增量下限（消除与停止判据之间的灰区）
+
+对 `R0_DEF` / `R0_SYM` 各自独立判定，**同时满足 (a)(b)(c) 才放行**：
+
+- (a) 三个锚点中至少 2 个 `ΔSharpe = Sharpe(Regime) − Sharpe(Base) > 0`（0.08% 基准档、跨组中位）；
+- (b) 任一锚点在 0.15% 压力档的回撤不超过 0.10（`Sharpe_015(Regime) − Sharpe_015(Base) ≥ −0.10`）；
+- (c) 三锚点 `ΔSharpe` 均值 `> +0.02`，且至少 1 个锚点的 90% 配对 Bootstrap 净夏普差上界 `> +0.10`。
+
+两模式均放行时取三锚点均值 `ΔSharpe` 较大者为「胜出模式」；均不满足则证伪宏观择时、Track 2 不叠加 `regime_overlay`。
+对比报告照常完整列示各锚点 × 模式的 0.08% / 0.15% 原始数与配对区间。
+
+#### 标「请研发团队确认」的其余项：K2、K10、K11 全部确认通过
+
+- **K2**：确认 `db06_p21 = entry 0.0030 / exit 0.0006 / deadband 0.06`（`p21_g03_f03_db06.yaml`）。
+- **K10**：五项特征与面板口径全部确认——复用 Phase 22-A 同函数；两侧有效槽位各 ≥ 16；源 1 用 Batch 1 归档 + REST 回补并与 `aux_panel`
+  共有行最大绝对差 0；T3 面板 `2022-11-01 ~ 2026-05-31 23:00 UTC` 且不读宏观日线；Pre-Check 机械准入 `max |ρ| ≤ 0.45` 按 Phase 22-A 同口径
+  全样本合并 Spearman 判定，**报告另附逐日截面均值 Spearman 作只读参考**。
+- **K11**：确认 `strict_v2 − legacy` 三条并列对照与命名（`L0_v2 − G2-0-new`、`M0_v2 R1 / R2 − R1 / R2-db03`、`L0_v2 − p13a_base`）。
+
+#### 其余工程口径：K1、K3、K4、K7、K8、K9、K12、K13、K14、K15 全部确认通过
+
+- 特别确认 K7 运行名以矩阵为准（`p23_blend_best_regime_a` / `_d`）；K9 在 `pipeline.load_params` 解析 `window.batch2_feature_groups`、
+  保持 `dataset.py` 零改动。
+- **K12 补充**：同步 `RULE_DEV_SOURCES` 的锁时，必须保留「未登记来源（含跨窗的 `p9_ctrl_t3_acct_svol` 与任意假运行）仍被
+  `blocked_source` 拒读」的反例测试。
+- **K15（GPU 耗时校准）**：知悉并批准三场六时点 MLP 合计约 13 小时（单场约 4.3 小时，`--workers 3` 顺序跑）。执行顺序严格为：
+  先完成 Step 1 → Step 2（Track 0）→ Step 3 的 CPU 三场 LGBM（约 18 分钟）与 MLP 静默干跑，确认无误后再顺序启动三场 GPU MLP
+  （`FOLD_CACHE_FORMAT = 3` 保断点续跑），训练期间保持本机空闲且无遗留计划任务。
+- 第 1 节核出的 `stable_mcap_chg_30d` 三分位均值差异（任务书 0.76 / 1.12 / 1.93 是 4 条策略跨组中位再平均；工程复核 0.80 / 1.14 / 1.85 是
+  4 条策略 × 3 个集成组共 12 条直接平均）方向完全一致，无需改公式。
+
+**放行指令**：口径已全部锁清，按 Step 1 → Step 5 正式执行。
+
 <!-- APPEND-MARKER -->
