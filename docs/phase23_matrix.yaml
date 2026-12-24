@@ -1,0 +1,189 @@
+# Phase 23 Pre-Registered Experiment Matrix
+phase: phase23_orthogonal_alpha
+base_merge_commit: f789fb14d36b6f55ac39ac406e448871ab9a035e
+branch: feat/p23-batch2-orthogonal-alpha
+register_doc: docs/PHASE23_REGISTER.md
+report_dir: reports/indep_ai/phase23_orthogonal_alpha
+
+seal:
+  dev_start: "2020-01-01 00:00:00"
+  dev_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  forward_sealed_from: "2026-12-01 00:00:00"
+  unseal_blind_holdout: false
+
+common_execution_baseline:
+  boundary_version: strict_v2
+  short_slope_fixed: true
+  deadband_post_scale: true
+  order_risk_review: true
+  order_review_conservative: true
+  execution_watch: true
+  weak_entry_filter_quantile: 0.0
+  fold_cache: true
+  training_curves: true
+  cost_base_one_way: 0.0008
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  tier_db03:
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+  path_d_resize_fraction: 0.50
+  constrained_1000u:
+    capital: 1000.0
+    min_notionals: [5.0, 10.0]
+    reduce_exempt: true
+    min_notional_strict: false
+
+step1_dev_infrastructure:
+  batch2_publication_check:
+    command: "uv run python scripts/data_ext/ingest_batch2.py --check-publication"
+    required_exit_code: 0
+  t3_dev_panels_dir: outputs/p23_dev_t3_panels
+  batch2_dev_panel_dir: outputs/p23_dev_batch2_panel
+  t3_dev_reference:
+    run_id: p23_ref_t3_dev
+    config: configs/portfolio/p23_ref_t3_dev.yaml
+    skeleton: configs/portfolio/p9_ctrl_t3_acct_svol.yaml
+    data_start: "2022-11-01"
+    data_end: "2026-05-31 23:00:00"
+    oos_start: "2023-12-01"
+    oos_end: "2026-05-31 23:00:00"
+    register_in: "src/indep_ai/compare_p9.py:RULE_DEV_SOURCES"
+  pack_p_precheck:
+    feature: prem_range_rel_hl
+    formula: "clip(log((prem_range_24h + 1e-6) / (hl_mean_24h + 1e-4)), -6.0, 2.0)"
+    min_valid_bars_24h: 16
+    admit_if_max_abs_rho_le: 0.45
+    pack_p_if_admitted: [prem_z_168h, prem_chg_24h, prem_range_rel_hl]
+    pack_p_if_rejected: [prem_z_168h, prem_chg_24h]
+  pack_m_features:
+    - stable_mcap_chg_30d
+    - btc_iv_rv_spread
+    - btc_dvol_chg_24h
+    - cb_btc_vol_share_24h
+    - dvol_avail
+
+track0_causal_regime_scaling:
+  zero_training: true
+  indicators:
+    - { name: stable_mcap_chg_30d, sign: +1, source: defillama, lag: "T-1_utc_day" }
+    - { name: btc_iv_rv_spread, sign: +1, source: deribit, lag: "1h_closed_bar" }
+    - { name: btc_dvol_chg_24h, sign: +1, source: deribit, lag: "1h_closed_bar" }
+    - { name: cb_btc_vol_share_24h, sign: -1, source: coinbase, lag: "1h_closed_bar" }
+  excluded_non_monotonic:
+    - cb_btc_prem_1h
+    - cb_btc_prem_z_168h
+    - cb_eth_prem_z_168h
+    - btc_dvol_level
+    - eth_btc_dvol_spread
+    - stable_mcap_chg_7d
+    - stable_mcap_accel
+  rolling_percentile:
+    lookback_days: 365
+    min_days: 90
+    min_active_indicators: 2
+    neutral_fallback: 0.5
+    same_phase_hour_only: true
+  modes:
+    defensive:
+      code: R0_DEF
+      formula: "clip(0.50 + 1.00 * R_t, 0.50, 1.00)"
+    symmetric:
+      code: R0_SYM
+      formula: "0.60 + 0.65 * R_t"
+  anchors:
+    - { code: G2-0-new, preds_from: p13a_base, tier: db03, path: A }
+    - { code: D-G3F3, preds_from: p21_g03_f03_db06, tier: db06_p21, path: D, resize_fraction: 0.50 }
+    - { code: R2-db03, preds_from: p22_r1_six, reuse_alt: true, tier: db03, path: A }
+  sensitivity_t2_lag:
+    anchor: D-G3F3
+    modes: [defensive, symmetric]
+    defillama_lag: "T-2_utc_day"
+  diagnostics:
+    causal_vs_fullsample_tercile_decay: true
+  promotion_rule:
+    min_anchors_positive_delta_sr: 2
+    require_no_stress_015_collapse: true
+
+track1_orthogonal_feature_expansion:
+  families:
+    lgbm:
+      skeleton: configs/indep_ai/p13a_base.yaml
+      device: cpu
+      workers: 1
+      eval_tier: db03
+      runs:
+        - { run_id: p23_lgbm_base_v2, code: L0_v2, batch2_groups: null }
+        - { run_id: p23_lgbm_p, code: L_P, batch2_groups: [pack_p] }
+        - { run_id: p23_lgbm_pm, code: L_PM, batch2_groups: [pack_p, pack_m] }
+    mlp_six_phase:
+      skeleton: configs/indep_ai/p22_r1_six.yaml
+      device: cuda
+      workers: 3
+      eval_tier: db03
+      trade_phases: [0, 4, 8, 12, 16, 20]
+      select_by_trade: true
+      lambda_gross: 0.03
+      lambda_fee: 0.30
+      runs:
+        - { run_id: p23_mlp_base_v2, code: M0_v2, batch2_groups: null, alt_run_id: p23_mlp_base_v2_r2, alt_code: M0_v2_R2 }
+        - { run_id: p23_mlp_p, code: M_P, batch2_groups: [pack_p], alt_run_id: p23_mlp_p_r2, alt_code: M_P_R2 }
+        - { run_id: p23_mlp_pm, code: M_PM, batch2_groups: [pack_p, pack_m], alt_run_id: p23_mlp_pm_r2, alt_code: M_PM_R2 }
+      zero_retrain_overlays:
+        - path: D
+          resize_fraction: 0.50
+          tier: db03
+        - constrained_1000u: [5.0, 10.0]
+          paths: [A, D]
+          tier: db03
+
+track2_heterogeneous_prediction_blend:
+  zero_training: true
+  formula: "s_blend = 0.5*(sigma_A + sigma_B) * (0.5*z_A + 0.5*z_B)"
+  min_cs_members: 4
+  std_floor: 1.0e-8
+  eval_tier: db03
+  eval_paths:
+    - { path: A, constrained: false }
+    - { path: D, resize_fraction: 0.50, constrained: false }
+    - { path: A, capital: 1000.0, min_notional: 5.0 }
+    - { path: A, capital: 1000.0, min_notional: 10.0 }
+    - { path: D, resize_fraction: 0.50, capital: 1000.0, min_notional: 5.0 }
+    - { path: D, resize_fraction: 0.50, capital: 1000.0, min_notional: 10.0 }
+  mandatory_cells:
+    - { run_id: p23_blend_base_v2_r1, code: BL_28_R1, left: p23_lgbm_base_v2, right: p23_mlp_base_v2 }
+    - { run_id: p23_blend_base_v2_r2, code: BL_28_R2, left: p23_lgbm_base_v2, right: p23_mlp_base_v2_r2 }
+  conditional_cells:
+    batch2_blend:
+      trigger: "at least one family has a Track 1 Batch 2 run with delta_sr_vs_v2_base > 0 and recent_10fold_sr >= 0.80"
+      runs: [p23_blend_b2_r1, p23_blend_b2_r2]
+    regime_overlay:
+      trigger: "Track 0 passes promotion_rule"
+      runs: [p23_blend_best_regime]
+
+evaluation:
+  bootstrap:
+    block_days: 10
+    n_resamples: 10000
+    seed: 20261215
+    confidence: 0.90
+  g2_references:
+    registered: p13a_base
+    new_baseline: p18_or_g2_0_p0
+    t3_dev_reference: p23_ref_t3_dev
+  thresholds:
+    sharpe_gain: 0.15
+    recent_sharpe: 0.80
+    turnover_max: 90.0
+    abs_corr_t3: 0.20
+    identity_error_max: 1.0e-9
+  observation_targets:
+    dsr_n_eff_min: 0.95
+    phase_floor_min: 0.90
+    neff_breakout_baseline: 2.78
+    constrained_1000u_reject_notional_max: 0.01
+  gate1:
+    record_version: 4
+    pytest_cmd: "uv run pytest -m 'not historical' -n 3 --dist loadgroup -q -p no:cacheprovider"
+    ruff_allowed_only: "src/judge/ (6 pre-existing B905)"
