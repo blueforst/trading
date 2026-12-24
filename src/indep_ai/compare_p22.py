@@ -656,13 +656,14 @@ def cell_view(summary: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
-def cell_local_facts(root: Path, summary: Mapping[str, Any]) -> dict[str, Any] | None:
+def cell_local_facts(root: Path, summary: Mapping[str, Any], detail_dir: str = ce.DETAIL_DIR) -> dict[str, Any] | None:
     """一个格基准档的防空仓清单（与 :func:`src.indep_ai.compare_p20.local_facts` 同口径）：平均总敞口、持仓小时占比、最长空仓、按成交前权益
     折算的年化换手与成交明细行数（逐组 + 跨组中位数）。读本地账本 / 成交明细前先与入库汇总交叉核对（成交名义之和 = 入库换手的名义之和、
-    期末权益 − 初始权益 = 净损益、明细行数 = 入库成交笔数 + 缺线强平笔数），对不上直接报错；明细不在本机时返回 None。"""
+    期末权益 − 初始权益 = 净损益、明细行数 = 入库成交笔数 + 缺线强平笔数），对不上直接报错；明细不在本机时返回 None。
+    ``detail_dir`` 是本地明细目录（缺省阶段二十二自己的；阶段二十三的格在 :data:`cells.P23_DETAIL_DIR`）。"""
     cell_id, capital, base_tag = str(summary["cell"]), float(summary["capital"]), str(summary["cost"]["base_tag"])
     groups = [str(g) for g in summary["groups"]]
-    folder = root / ce.DETAIL_DIR / cell_id
+    folder = root / detail_dir / cell_id
     if not all((folder / f"{name}_{g}.csv").exists() for g in groups for name in ("ledger", "fills")):
         return None
     out: dict[str, Any] = {}

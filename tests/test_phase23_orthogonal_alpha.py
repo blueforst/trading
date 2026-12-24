@@ -815,7 +815,12 @@ def test_p23_cells_are_the_eleven_track0_cells_and_thirty_mlp_overlays_plus_five
         assert overlay[overlay.index(f"p23_d_{run}"): overlay.index(f"p23_d_{run}") + 5] == [
             f"p23_d_{run}", f"p23_a_{run}_k1000_u5", f"p23_a_{run}_k1000_u10", f"p23_d_{run}_k1000_u5", f"p23_d_{run}_k1000_u10",
         ], run  # K8：MLP 家族 6 套预测各 1 格 D + 4 格受限；LGBM 不跑叠加格
-    assert sum(cell.alt for cell in cells if cell.track == "1") == 15
+    # R2 的叠加格读 R2 评估场（p23_mlp_*_r2）自己落盘的 predictions_<组>.parquet：--reuse-alt 的运行把读到的并行选轮检查点当作主预测落盘，
+    # 自己的目录里没有 predictions_alt_<组>.parquet（阶段二十二已入库的 p22_r2_six 就是这样），登记的格没有一格读并行选轮文件
+    assert not any(cell.alt for cell in cells) and all(
+        ce.p23_prediction_source(REPO_ROOT, P23_MATRIX, cell) == (REPO_ROOT / ce.LOCAL_ROOT / cell.prediction_run, False) for cell in cells if cell.track == "1"
+    )
+    assert [cell.prediction_run for cell in cells if cell.track == "1"][::5] == ["p23_mlp_base_v2", "p23_mlp_base_v2_r2", "p23_mlp_p", "p23_mlp_p_r2", "p23_mlp_pm", "p23_mlp_pm_r2"]
     blends = ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_blend_base_v2_r1", "p23_blend_base_v2_r2"))
     assert len(blends) == 41 + 10 and [cell.id for cell in blends if cell.track == "2"][:5] == [
         "p23_d_blend_base_v2_r1", "p23_a_blend_base_v2_r1_k1000_u5", "p23_a_blend_base_v2_r1_k1000_u10", "p23_d_blend_base_v2_r1_k1000_u5", "p23_d_blend_base_v2_r1_k1000_u10",

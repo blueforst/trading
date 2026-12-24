@@ -106,10 +106,11 @@ CRITICAL_GLOBS: tuple[str, ...] = (
 CRITICAL_EXEMPT: dict[str, str] = {}  # 命中通配式、但有可以合法跳过的用例的测试文件 → 原因（空 = 没有豁免）
 
 
-def critical_files(root: Path) -> tuple[str, ...]:
-    """当前检出里的必测文件（:data:`CRITICAL_GLOBS` 命中的、去掉 :data:`CRITICAL_EXEMPT` 里写明原因的），按路径排序。"""
+def critical_files(root: Path, globs: Sequence[str] = CRITICAL_GLOBS) -> tuple[str, ...]:
+    """当前检出里的必测文件（:data:`CRITICAL_GLOBS` 命中的、去掉 :data:`CRITICAL_EXEMPT` 里写明原因的），按路径排序。``globs`` 只给复用本记录器的
+    其他阶段入口用（阶段二十三起：本通配式加该阶段自己的测试文件，口径 K13）；缺省就是阶段二十二的现状。"""
     files: set[str] = set()
-    for pattern in CRITICAL_GLOBS:
+    for pattern in globs:
         files.update(path.relative_to(root).as_posix() for path in root.glob(pattern) if path.is_file())
     return tuple(sorted(files - set(CRITICAL_EXEMPT)))
 
@@ -467,11 +468,12 @@ def _count_text(counts: Mapping[str, int]) -> str:
     return "、".join(f"{name} {counts[name]}" for name in OUTCOME_NAMES)
 
 
-def reconciliation_problems(record: dict[str, Any], *, root: Path | None) -> list[str]:
+def reconciliation_problems(record: dict[str, Any], *, root: Path | None, critical: Sequence[str] | None = None) -> list[str]:
     """「应收 = 实跑」那一半的全量交叉对账（第三轮独立验收 §5）。逐项结果**只**从记录里留档的脱敏 JUnit XML 重算——不再拿「实跑过、又不在任何
     非通过清单里」去推定通过；然后看记录里的每一张清单（应收 / 缺料 / 多跑 / 跳过 / xfail / 失败 / 错误 / 跳过原因 / historical / 覆盖 / 必测）、
     计数、汇总行、各清单的 SHA-256 是不是都与重算结果相符，任何一处对不上都是不符项。给了 ``root``（检出里确实有测试树）时，另对着当前源码把
-    应收清单、静态清点与必测范围重新清点一遍。"""
+    应收清单、静态清点与必测范围重新清点一遍（必测范围的通配式 ``critical`` 缺省是阶段二十二的现状）。"""
+    globs = CRITICAL_GLOBS if critical is None else critical
     tested = record["pytest"]
     counts = tested["counts"]
     problems: list[str] = []
@@ -556,7 +558,7 @@ def reconciliation_problems(record: dict[str, Any], *, root: Path | None) -> lis
             problems.append("记录里的静态清点与对着当前源码重新清点的结果对不上")
         if faults := scope_problems(root, expected, everything):
             problems.append(f"应收清单与当前源码的静态清点对不上：{'；'.join(faults[:2])}")
-    critical = critical_not_passed(expected, outcomes, reasons, critical_files(root) if root is not None else CRITICAL_FILES)
+    critical = critical_not_passed(expected, outcomes, reasons, critical_files(root if root is not None else _ROOT, globs))
     stored = tested.get("critical") or {}
     if {key: stored.get(key) for key in CRITICAL_KEYS} != critical:
         problems.append("记录里的必测项清单与应收 ID、JUnit XML 重算的逐项结果（或当前检出的必测范围）对不上")
@@ -565,13 +567,18 @@ def reconciliation_problems(record: dict[str, Any], *, root: Path | None) -> lis
     return problems
 
 
-def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dirty: bool, root: Path | None = None, sidecar: Path | None = None) -> list[str]:
+def record_problems(
+    record: Any, *, baseline: frozenset[Finding], head: str, dirty: bool, root: Path | None = None, sidecar: Path | None = None,
+    tool: str | None = None, critical: Sequence[str] | None = None,
+) -> list[str]:
     """一份测试记录撑不撑得起 ``Gate 1 = passed``：返回全部不符项（空列表 = 撑得起）。开始 / 结束时的提交与工作树读记录，消费时的提交与工作树
     由调用方当场查了传进来；``root`` 给出时（检出里确实有测试树）另对着当前源码重新清点，``sidecar`` 给出时（记录旁边留档的 JUnit XML 还在）
     另核对它与记录里内嵌的是同一份。判定只用记录里能相互对账的事实——应收 ID 清单、留档的脱敏 JUnit XML（逐项结果从这里独立重算）、各结果的
-    ID 清单、计数与汇总行、必测项清单、静态对账的结论——不看记录自报的 ``eligible``。"""
-    if not isinstance(record, dict) or record.get("tool") != RECORD_TOOL or record.get("record_version") != RECORD_VERSION:
-        return [f"不是 {RECORD_TOOL} 产出的第 {RECORD_VERSION} 版测试记录"]
+    ID 清单、计数与汇总行、必测项清单、静态对账的结论——不看记录自报的 ``eligible``。``tool`` / ``critical``（产出记录的入口名、必测范围的通配式）
+    只给复用本记录器的其他阶段入口用，缺省是阶段二十二自己的。"""
+    producer = RECORD_TOOL if tool is None else tool
+    if not isinstance(record, dict) or record.get("tool") != producer or record.get("record_version") != RECORD_VERSION:
+        return [f"不是 {producer} 产出的第 {RECORD_VERSION} 版测试记录"]
     problems: list[str] = []
     if record.get("kind") != "official":
         problems.append("不是官方范围的记录（诊断记录不能声明 passed）：" + "；".join(record.get("diagnostic_reasons") or ["没有标注范围"]))
@@ -598,7 +605,7 @@ def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dir
     elif not tested.get("n_expected"):
         problems.append("应收清单为空：这份记录没有经过一次可信的收集")
     else:
-        problems += reconciliation_problems(record, root=root if root is not None and (root / ANTI_LEAKAGE).is_file() else None)
+        problems += reconciliation_problems(record, root=root if root is not None and (root / ANTI_LEAKAGE).is_file() else None, critical=critical)
     if sidecar is not None:
         try:
             if sidecar.read_text(encoding="utf-8") != tested.get("junit_xml"):
@@ -612,16 +619,21 @@ def record_problems(record: Any, *, baseline: frozenset[Finding], head: str, dir
     return problems
 
 
-def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Runner = subprocess.run, ruff_baseline: frozenset[Finding] = RUFF_BASELINE) -> dict:
+def record_tests(
+    root: Path, path: Path, pytest_args: Sequence[str], *, run: Runner = subprocess.run, ruff_baseline: frozenset[Finding] = RUFF_BASELINE,
+    tool: str | None = None, critical: Sequence[str] | None = None,
+) -> dict:
     """在当前检出上实际跑一遍 pytest 与 Ruff，把结果连同提交哈希、应收 / 实跑的测试 ID、逐项结果、脱敏后的 JUnit XML（内嵌进记录，另在记录旁边
     留一份 ``*.junit.xml``）、必测项与生效配置写成测试记录（JSON）。只登记事实，不做判定——``eligible`` 与 ``ineligible_reasons`` 只是如实写下这份
     记录能不能用来声明 ``Gate 1 = passed``（判据见 :func:`record_problems`）。pytest 子进程一律用 :func:`child_environment` 净化过的环境；
-    应收清单只出自一次可信的收集（:func:`trusted_collection`），采不到就记收集异常。"""
+    应收清单只出自一次可信的收集（:func:`trusted_collection`），采不到就记收集异常。``tool`` / ``critical`` 是产出记录的入口名与必测范围的
+    通配式（复用本记录器的其他阶段入口给；缺省 = 阶段二十二自己的），记进记录的 ``tool`` 与必测项清单都按它们算。"""
+    producer, globs = RECORD_TOOL if tool is None else tool, CRITICAL_GLOBS if critical is None else critical
     head, dirty = git_head(root), git_dirty(root)
     kind, diagnostic = classify_command(pytest_args)
     _env, facts = child_environment(root)
     record: dict[str, Any] = {
-        "tool": RECORD_TOOL, "record_version": RECORD_VERSION, "kind": kind, "diagnostic_reasons": diagnostic,
+        "tool": producer, "record_version": RECORD_VERSION, "kind": kind, "diagnostic_reasons": diagnostic,
         "commit": head, "dirty": dirty, "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "environment": {"python": platform.python_version(), "platform": platform.platform(), "pytest": _pytest_version(),
                         "workers": next((pytest_args[index + 1] for index, arg in enumerate(pytest_args[:-1]) if arg == "-n"), "1"), **facts},
@@ -655,7 +667,7 @@ def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Run
     ran, expected = sorted(outcomes), list(collected.get("expected") or [])
     historical_ids = sorted(set(collected.get("everything") or []) - set(expected))
     everything = sorted([*expected, *historical_ids])
-    files = critical_files(root)
+    files = critical_files(root, globs)
     record["pytest"].update(
         exit_code=code, counts=counts, summary_error=summary_error or outcome_error, summary_line=lines[-1] if lines else "", tail=output.splitlines()[-3:],
         n_expected=len(expected), n_ran=len(ran), missing=sorted(set(expected) - set(ran)), extra=sorted(set(ran) - set(expected)),
@@ -677,7 +689,10 @@ def record_tests(root: Path, path: Path, pytest_args: Sequence[str], *, run: Run
                           "findings": [f"{p}:{line}:{col}: {code}" for p, line, col, code in findings]}
     except (OSError, ValueError) as error:  # uvx 不在 PATH 上等：Ruff 没有跑，不能当作通过
         record["ruff"] = {"status": "unavailable", "exit_code": None, "findings": [], "error": f"{type(error).__name__}: {error}"}
-    ineligible = record_problems(record, baseline=ruff_baseline, head=record["head_end"], dirty=record["dirty_end"], root=root if (root / ANTI_LEAKAGE).is_file() else None)
+    ineligible = record_problems(
+        record, baseline=ruff_baseline, head=record["head_end"], dirty=record["dirty_end"],
+        root=root if (root / ANTI_LEAKAGE).is_file() else None, tool=tool, critical=critical,
+    )
     record.update(eligible=not ineligible, ineligible_reasons=ineligible)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
@@ -691,26 +706,32 @@ def _pytest_version() -> str:
     return pytest.__version__
 
 
-def load_test_record(root: Path, path: Path, *, ruff_baseline: frozenset[Finding] = RUFF_BASELINE) -> dict:
+def load_test_record(
+    root: Path, path: Path, *, ruff_baseline: frozenset[Finding] = RUFF_BASELINE, tool: str | None = None, critical: Sequence[str] | None = None,
+) -> dict:
     """``--gate-1 passed`` 的依据核验：记录必须由本入口产出、是官方范围、应收 = 实跑且出自可信收集、逐项结果与各张清单 / 计数 / 汇总行 / 必测范围
     全部与留档的脱敏 JUnit XML 重算的结果相符（并对着当前源码重新清点）、退出码为零且无失败 / 错误、提交与工作树在开始 / 结束 / 消费三个时点都
-    对得上、Ruff 恰好只有锁定目录既有的告警。任何一项不符都拒绝（退出码 2），并说清楚缺的是什么。"""
+    对得上、Ruff 恰好只有锁定目录既有的告警。任何一项不符都拒绝（退出码 2），并说清楚缺的是什么。``tool`` / ``critical`` 与 :func:`record_tests`
+    同义（复用本记录器的其他阶段入口给；缺省 = 阶段二十二自己的）。"""
+    producer = RECORD_TOOL if tool is None else tool
     if not path.exists():
-        refuse(f"Gate 1 = passed 需要真实测试记录：{path.as_posix()} 不在（先跑 scripts/compare_phase22.py --record-tests）")
+        refuse(f"Gate 1 = passed 需要真实测试记录：{path.as_posix()} 不在（先跑 {producer}）")
     sidecar = path.with_suffix(".junit.xml")
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
         problems = record_problems(
-            record, baseline=ruff_baseline, head=git_head(root), dirty=git_dirty(root), sidecar=sidecar if sidecar.exists() else None
+            record, baseline=ruff_baseline, head=git_head(root), dirty=git_dirty(root), sidecar=sidecar if sidecar.exists() else None,
+            tool=tool, critical=critical,
         )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        problems = [f"{path.as_posix()} 不是 {RECORD_TOOL} 产出的完整测试记录（{type(error).__name__}: {error}）"]
+        problems = [f"{path.as_posix()} 不是 {producer} 产出的完整测试记录（{type(error).__name__}: {error}）"]
     if problems:
         refuse("测试记录不能用来声明 Gate 1 = passed：\n  - " + "\n  - ".join(problems))
     return record
 
 
-def gate_note(record: dict) -> str:
+def gate_note(record: dict, tool: str | None = None) -> str:
+    producer = RECORD_TOOL if tool is None else tool
     counts, pytest_block, coverage, environment = record["pytest"]["counts"], record["pytest"], record["pytest"]["coverage"], record["environment"]
     skipped = [f"{counts[name]} {name}" for name in ("skipped", "xfailed") if counts[name]]
     sanitised = environment.get("sanitised") or {}
@@ -726,7 +747,7 @@ def gate_note(record: dict) -> str:
         + f"；提交 {record['commit'][:12]}（开始、结束与消费时都是这个提交且工作区干净，{record['recorded_at']}）"
         + (f"；给 pytest 子进程的环境去掉了会改变选择范围的 {'、'.join(sorted(sanitised))}" if sanitised else "")
         + f"；Ruff 恰好只有锁定目录 src/judge/ 既有的 "
-        f"{len(ruff_findings(chr(10).join(f'{line} x' for line in record['ruff']['findings'])))} 条 B905；测试记录 scripts/compare_phase22.py --record-tests 产出"
+        f"{len(ruff_findings(chr(10).join(f'{line} x' for line in record['ruff']['findings'])))} 条 B905；测试记录 {producer} 产出"
     )
 
 def main(argv: list[str] | None = None) -> int:

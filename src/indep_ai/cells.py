@@ -868,7 +868,7 @@ class Cell23:
     mode: str = "off"  # Track 0：off / defensive / symmetric；Track 2 的 regime_overlay 两格：Track 0 的胜出模式
     defillama_lag: int = 1  # Track 0：1 = T−1（正式）、2 = T−2（滞后敏感性格）
     prediction_run: str = ""  # Track 1 / 2：预测集对应的运行名（p23_mlp_base_v2 / p23_blend_base_v2_r1 …）；读 outputs/<运行名>/
-    alt: bool = False  # 读 predictions_alt_<组>.parquet（并行选轮检查点 R2）
+    alt: bool = False  # 读 predictions_alt_<组>.parquet（并行选轮检查点）；登记的格都是 False——R2 的叠加格读 R2 评估场自己落盘的 predictions_<组>.parquet
     path: str = "A"
     capital: float | None = None
     min_notional: float | None = None
@@ -933,9 +933,11 @@ def p23_all_cells(
     lag = 2
     for mode, tag in ((REGIME_DEFENSIVE, "def"), (REGIME_SYMMETRIC, "sym")):
         cells.append(Cell23(f"p23_r0_{tag}_d_g3f3_t2", "0", "regime", anchor="d_g3f3", mode=mode, defillama_lag=lag, path=str(anchors["D-G3F3"].get("path", "A"))))
-    for run in matrix["track1_orthogonal_feature_expansion"]["families"]["mlp_six_phase"]["runs"]:  # K8：只对 MLP 家族 6 套预测
-        for run_id, alt in ((str(run["run_id"]), False), (str(run["alt_run_id"]), True)):
-            cells += _p23_overlay_cells(run_id, alt, track="1")
+    # K8：只对 MLP 家族 6 套预测。R2 的并行选轮预测读它自己那场评估（p23_mlp_*_r2）落盘的 predictions_<组>.parquet——--reuse-alt 的运行把读到的
+    # 并行选轮检查点当作主预测落盘（与训练目录里的 predictions_alt_<组>.parquet 逐值相同），自己的目录里没有 predictions_alt_<组>.parquet。
+    for run in matrix["track1_orthogonal_feature_expansion"]["families"]["mlp_six_phase"]["runs"]:
+        for run_id in (str(run["run_id"]), str(run["alt_run_id"])):
+            cells += _p23_overlay_cells(run_id, False, track="1")
     for run_id in blend_runs:
         cells += _p23_overlay_cells(str(run_id), False, track="2")
     if regime_blend is not None or regime_mode is not None:

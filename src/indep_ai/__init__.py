@@ -53,6 +53,10 @@ docs/PHASE10_AI_R15_SPEC.md）。
   统一账户分批执行扣费后改善了多少、1,000 U 实际有多少订单受阻、多时点奖励与选轮各自的增量；78 个格 + P1 三场入库运行的对照总览、主检验与
   诊断配对的 Bootstrap、受限对连续、G2 六项核心门槛两套参照 + 第七项观察门槛 + 6 相位下限、B / C / D 与 P1 的细节、逐折与稳健性复核）；
   只读 78 个格的入库汇总与配置快照、A 路径与 P1 的入库汇总、Phase 19 的 P0 重放、P0-A 的诊断汇总、本地明细与 21 折开发池的入库汇总，不重跑、不调参。
+* :mod:`src.indep_ai.compare_p23`：阶段二十三的横向对比与实验报告（Batch 2 正交扩维、因果 Regime 缩放与异构预测融合：首页四问——因果 Regime 缩放是否
+  有效及因果衰减、Batch 2 特征在 LGBM 与 MLP 上各自的增量与 `N_eff`、异构融合能否同时击穿夏普 / 极差 / 6 相位下限、哪些候选进复核名单；Track 0 的
+  K6、Track 1 / 2 的登记对照配对 Bootstrap、G2 六项核心门槛两套参照 + 第七项观察门槛、零重训叠加与 1,000 U 受限格、训练诊断与稳健性复核）；
+  只读九场入库运行、融合场、Track 0 / 1 / 2 的零重训格、参照、衰减审计与 21 折开发池的入库汇总，不重跑、不调参；入口 ``scripts/compare_phase23.py``。
 * :mod:`src.indep_ai.cells`：阶段二十二全部格的运行库（格清单 ``docs/phase22_matrix.yaml`` 的定义、规则构造、零训练重放、受限成交统计与落盘；入口
   ``scripts/run_phase22_cells.py``）。
 * :mod:`src.indep_ai.blend`：阶段二十三 Track 2 的异构预测级融合（两个源运行的同组预测在每个决策时点的截面上各做 Z-score 后 50 / 50 融合；
@@ -72,5 +76,5 @@ docs/PHASE10_AI_R15_SPEC.md）。
 """
 
 __all__ = ["backtester", "batch2_features", "blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p22",
-           "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
+           "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
            "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]
