@@ -3395,6 +3395,8 @@ def run_indep_ai(
     if blend_sources:  # 阶段二十三 Track 2：两个源运行各自的组级预测（与 --reuse-preds 同一道完整性闸：行数、决策时点、合约、折号、真实标签逐一对齐当前样本表）
         for source in blend_sources:
             groups, info = load_reused_groups(world, params, source, smoke=smoke, alt=reuse_alt)
+            prefix = "predictions_alt_" if reuse_alt else "predictions_"  # 登记第 3.4 节「附双源路径与 SHA-256 校验」：读到的每个组级预测文件的摘要随本场汇总登记
+            info["prediction_sha256"] = {group: sha256_file(source / f"{prefix}{group}.parquet") for group in groups}
             blend_groups.append((source, groups, info))
     if reused_groups:
         where = "、".join(source.as_posix() for source in sources)

@@ -699,6 +699,10 @@ def test_smoke_runs_carry_the_phase23_registrations_end_to_end(tmp_path: Path) -
     summary = json.loads((out / "blend" / "smoke_lgbm" / "summary.json").read_text(encoding="utf-8"))
     assert summary["stage"] == ai.STAGE_P23 and summary["blend"]["mode"] == bld.BLEND_MODE and [source["side"] for source in summary["blend"]["sources"]] == ["A", "B"]
     assert summary["model"]["label"].startswith("异构预测级融合") and (out / "blend" / "smoke_lgbm" / "predictions_g1.parquet").exists()
+    # 登记第 3.4 节「附双源路径与 SHA-256 校验」：两个源各自读到的组级预测文件的摘要随本场汇总登记，且等于源目录里那三个文件的 SHA-256
+    for source, folder in zip(summary["blend"]["sources"], (out / "smoke_lgbm", out / "smoke_mlp_multitask"), strict=True):
+        assert sorted(source["prediction_sha256"]) == ["g1", "g2", "g3"]
+        assert source["prediction_sha256"] == {group: ai.sha256_file(folder / f"predictions_{group}.parquet") for group in ("g1", "g2", "g3")}
     assert "异构预测级融合（零重训）" in (out / "blend" / "smoke_lgbm" / "summary.md").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="恰好给出两个源目录"):
         ai_cli(["--config", str(blend), "--smoke-test", "--no-save", "--no-reports", "--blend-preds", str(out / "smoke_lgbm")])
