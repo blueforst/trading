@@ -1,10 +1,20 @@
-"""阶段十七-ENG 补充包 S1：``T3_GUARD`` 对比的封存边界——降杠杆触发次数与交叉核对截到 ``2026-05-31 23:00 UTC``，
-封存区（``2026-06-01`` 起）的账本行一行都不读（docs/PHASE17_ENG_SUPPLEMENT_SPEC.md S1）。"""
+"""阶段十七-ENG 补充包 S1：``T3_GUARD`` 对比的封存边界——降杠杆触发次数与交叉核对的右端不超过 ``2026-05-31 23:00 UTC``，
+封存区（``2026-06-01`` 起）的账本行一行都不读（docs/PHASE17_ENG_SUPPLEMENT_SPEC.md S1）。
+
+阶段二十二-FIX 第三轮独立验收（封存隔离覆盖测试调用链）：生产入口与测试共用同一道来源核验（``compare_p12b.p14_source_verdicts``）——
+
+* 登记（入库配置快照的 ``config.data.end``）越过开发窗右端的来源在打开任何入库汇总之前拒绝（合成材料里把两个开发窗运行登记成 ``2026-11-30``，
+  与真机上这两场一样）；
+* 通过核验的来源登记在窗内，但文件可以物理越过封存线：账本一律只读到封存起点前最后一小时，封存区的行（缺省 / 垃圾 / 高杠杆合法行）与入库汇总里
+  封存月份的数字换成什么都不影响结果；
+* 真机上六场的逐字复现是真实归档复现：``historical`` 档，来源核验不通过即 skip 并写明每个来源的判词，不靠原机恰好有六份文件就去读。
+"""
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -13,23 +23,27 @@ import yaml
 
 from src.config import DEV_SEALED_FROM, REPO_ROOT, UTC
 from src.indep_ai import report as ar
+from src.indep_ai.eval_common import SealedSourceError
 from src.joint import compare_p12b as cb
+from landed_paths import needs_p14_sources, p14_source_refusal
 
 SEAL_END = DEV_SEALED_FROM - timedelta(hours=1)  # 2026-05-31 23:00 UTC
 HOURLY = {"timestamp": pl.Datetime("ms", "UTC"), "equity": pl.Float64, "perp_gross_notional": pl.Float64, "futures_equity": pl.Float64, "margin_ratio": pl.Float64, "margin_guard": pl.Boolean}
 GARBAGE = "2026-06-01T00:00:00.000+0000,SEALED\nnot,a,ledger\nthis,must,never,be,parsed\n"
-START_DEV, END_DEV, END_DEV_STORED = datetime(2023, 12, 1, tzinfo=UTC), DEV_SEALED_FROM - timedelta(hours=1), datetime(2026, 11, 30, 23, tzinfo=UTC)
-START_EARLY, END_EARLY_STORED = datetime(2021, 2, 1, tzinfo=UTC), datetime(2022, 11, 30, 23, tzinfo=UTC)
+START_DEV, END_DEV = datetime(2023, 12, 1, tzinfo=UTC), SEAL_END  # 开发对照窗：登记的回放终点恰是封存起点前最后一小时
+PHYSICAL_END = datetime(2026, 11, 30, 23, tzinfo=UTC)  # 开发窗三个运行的账本「物理上」一直写到封存线之后：合成的跨窗材料（真机上这两场的登记也到这里）
+START_EARLY, END_EARLY = datetime(2021, 2, 1, tzinfo=UTC), datetime(2022, 11, 30, 23, tzinfo=UTC)
 GUARD = {"mode": "all_perp_deleverage", "trigger_leverage": 2.5, "target_leverage": 2.0}
-# run_id -> (入库目录, 是否联合层多集成组, 回放起点, 入库回放终点, 有无保证金警戒, 重复单元)
+# run_id -> (入库目录, 是否联合层多集成组, 登记的回放起点, 登记的回放终点, 有无保证金警戒, 重复单元)；登记的终点都在开发窗内
 RUNS: dict[str, tuple[str, bool, datetime, datetime, bool, list[str]]] = {
-    "p9_ctrl_t3_acct_svol": ("reports/portfolio", False, START_DEV, END_DEV_STORED, False, ["rule"]),
+    "p9_ctrl_t3_acct_svol": ("reports/portfolio", False, START_DEV, END_DEV, False, ["rule"]),
     "p14_t3_guard_dev": ("reports/joint", False, START_DEV, END_DEV, True, ["rule"]),
-    "p12b_quad_q1_guard": ("reports/joint", True, START_DEV, END_DEV_STORED, True, ["g1", "g2", "g3"]),
-    "p12b_blind_t3": ("reports/joint", False, START_EARLY, END_EARLY_STORED, False, ["rule"]),
-    "p14_t3_guard_blind_early": ("reports/joint", False, START_EARLY, END_EARLY_STORED, True, ["rule"]),
-    "p12b_blind_q1_guard": ("reports/joint", True, START_EARLY, END_EARLY_STORED, True, ["g1", "g2", "g3"]),
+    "p12b_quad_q1_guard": ("reports/joint", True, START_DEV, END_DEV, True, ["g1", "g2", "g3"]),
+    "p12b_blind_t3": ("reports/joint", False, START_EARLY, END_EARLY, False, ["rule"]),
+    "p14_t3_guard_blind_early": ("reports/joint", False, START_EARLY, END_EARLY, True, ["rule"]),
+    "p12b_blind_q1_guard": ("reports/joint", True, START_EARLY, END_EARLY, True, ["g1", "g2", "g3"]),
 }
+DEV_RUNS = ("p9_ctrl_t3_acct_svol", "p14_t3_guard_dev", "p12b_quad_q1_guard")
 Rows = dict[str, list[datetime] | np.ndarray]
 
 
@@ -100,7 +114,8 @@ def _yearly(rows: Rows) -> list[dict]:
 
 
 def _landed(run_id: str, paths: dict[str, Rows], joint: bool, start: datetime, end: datetime, guard: bool) -> dict:
-    """一份伪造的入库汇总：全回放窗的指标、逐日收益（联合层逐集成组）、逐年净值（纯规则）与触发次数。"""
+    """一份伪造的入库汇总：登记的回放窗上的指标、逐日收益（联合层逐集成组；开发窗三个运行的账本物理上写到了封存线之后，逐日收益也随之越过）、
+    逐年净值（纯规则）与触发次数。"""
     summary: dict = {"run_id": run_id, "window": {"oos_start": start.isoformat(), "oos_end": end.isoformat()}}
     if joint:
         summary["units"], summary["median_unit"], summary["pillars"], summary["groups"] = list(paths), "g2", {"ai_pnl": 0.5}, {}
@@ -117,18 +132,25 @@ def _landed(run_id: str, paths: dict[str, Rows], joint: bool, start: datetime, e
     return summary
 
 
-def _tree(root: Path, sealed: str) -> dict[str, dict[str, Rows]]:
+def _snapshot(start: datetime, end: datetime, guard: bool) -> str:
+    resolved = {"carry": {"account": {"initial_equity": 1.0}}, "margin_guard": GUARD if guard else None}
+    return yaml.safe_dump({"config": {"data": {"start": start.date().isoformat(), "end": end.isoformat()}}, "resolved": resolved})
+
+
+def _tree(root: Path, sealed: str, *, registered: dict[str, datetime] | None = None) -> dict[str, dict[str, Rows]]:
+    """合成世界：每个运行的账本写到它的「物理终点」（开发窗三个运行一直写到封存线之后），入库汇总与配置快照登记的是开发窗内的回放窗。
+    ``registered`` 另给某些运行指定登记的数据右端（比如 ``2026-11-30``：越过开发窗右端的来源）。"""
     paths: dict[str, dict[str, Rows]] = {}
     for run_id, (folder, joint, start, end, guard, units) in RUNS.items():
-        paths[run_id] = {unit: _path([start + timedelta(hours=k) for k in range(int((end - start).total_seconds() // 3600) + 1)], 0.3 * i) for i, unit in enumerate(units)}
+        physical = PHYSICAL_END if start == START_DEV else end
+        paths[run_id] = {unit: _path([start + timedelta(hours=k) for k in range(int((physical - start).total_seconds() // 3600) + 1)], 0.3 * i) for i, unit in enumerate(units)}
         (root / folder / run_id).mkdir(parents=True)
         (root / "outputs" / run_id).mkdir(parents=True)
         for unit, rows in paths[run_id].items():
             name = "hourly_ledger.csv" if unit == ("g2" if joint else "rule") else f"{unit}_hourly_ledger_cost0.0800.csv"
             (root / "outputs" / run_id / name).write_text(_ledger_text(rows, sealed), encoding="utf-8", newline="\n")
         (root / folder / run_id / "summary.json").write_text(json.dumps(ar.jsonable(_landed(run_id, paths[run_id], joint, start, end, guard))), encoding="utf-8")
-        resolved = {"carry": {"account": {"initial_equity": 1.0}}, "margin_guard": GUARD if guard else None}
-        (root / folder / run_id / "config_snapshot.yaml").write_text(yaml.safe_dump({"resolved": resolved}), encoding="utf-8")
+        (root / folder / run_id / "config_snapshot.yaml").write_text(_snapshot(start, (registered or {}).get(run_id, end), guard), encoding="utf-8")
     return paths
 
 
@@ -151,6 +173,25 @@ def _without(text: str, prefix: str) -> str:
     return "\n".join(line for line in text.split("\n") if not line.startswith(prefix))
 
 
+class Probe(Exception):
+    """反例探针：有人打开入库汇总或本地账本时立刻抛出。"""
+
+
+def _probe(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """包住 ``Path.open``：记下每一次打开的文件；入库汇总（``summary.json``）与本地账本（``.csv``）一打开就抛 :class:`Probe`。"""
+    opened: list[str] = []
+    real = Path.open
+
+    def spy(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        opened.append(self.as_posix())
+        if self.name == "summary.json" or self.suffix == ".csv":
+            raise Probe(self.as_posix())
+        return real(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+    return opened
+
+
 def test_prefix_reader_stops_at_the_seal_and_never_parses_sealed_rows(tmp_path):
     stamps = [DEV_SEALED_FROM + timedelta(hours=k) for k in (-3, -2, -1, 0, 1, 2)]
     rows = _path(stamps, 0.0)
@@ -171,27 +212,23 @@ def test_prefix_reader_stops_at_the_seal_and_never_parses_sealed_rows(tmp_path):
 
 
 def _poison_landed(root: Path) -> None:
-    """入库汇总里覆盖封存月份的数字（全窗指标、2026-06-01 起的逐日收益、2026 年的逐年净值、全窗触发次数、四腿损益）一律换成垃圾。"""
-    for run_id, (folder, joint, _, end, _, _) in RUNS.items():
-        if end <= SEAL_END:
-            continue
+    """入库汇总里覆盖封存月份的数字（2026-06-01 起的逐日收益、结束在封存线之后的逐年净值）一律换成垃圾：它们不得影响结果。"""
+    for run_id, (folder, joint, *_rest) in RUNS.items():
         path = root / folder / run_id / "summary.json"
         summary = json.loads(path.read_text(encoding="utf-8"))
         if joint:
             for unit in summary["groups"].values():
-                level = unit["levels"][cb.P14_GUARD_BASE]
-                level["daily"]["returns"] = [None if date >= DEV_SEALED_FROM.date().isoformat() else value for date, value in zip(level["daily"]["dates"], level["daily"]["returns"], strict=True)]
-                level["metrics"], level["account"] = None, None
-            summary["metrics"], summary["pillars"] = None, None
+                daily = unit["levels"][cb.P14_GUARD_BASE]["daily"]
+                daily["returns"] = [None if date >= DEV_SEALED_FROM.date().isoformat() else value for date, value in zip(daily["dates"], daily["returns"], strict=True)]
         else:
             summary["yearly"] = [dict(item, nav=None) if str(item["end_date"]) >= DEV_SEALED_FROM.date().isoformat() else item for item in summary["yearly"]]
-            summary["metrics"] = None
         path.write_text(json.dumps(summary), encoding="utf-8")
 
 
 @pytest.mark.slow
 def test_t3_guard_comparison_never_reads_rows_at_or_after_the_seal(tmp_path, monkeypatch):
-    built: dict[str, tuple[dict, list]] = {}
+    """合成跨窗材料：开发窗三个运行的账本与入库逐日收益物理上越过了封存线；封存区的行换成什么都不影响结果，账本一律只读到封存起点前最后一小时。"""
+    built: dict[str, tuple[dict, list, dict]] = {}
     for sealed in ("clean", "absent", "garbage", "extreme"):
         root = tmp_path / sealed
         paths = _tree(root, sealed)
@@ -201,70 +238,123 @@ def test_t3_guard_comparison_never_reads_rows_at_or_after_the_seal(tmp_path, mon
         data = cb.build_p14_t3_guard_comparison(root)["data"]
         data.pop("created_at")
         built[sealed] = (json.loads(json.dumps(ar.jsonable(data))), list(seen), paths)
-    for sealed in ("absent", "garbage", "extreme"):  # 封存区的账本行与入库汇总里封存月份的数字换成什么都不影响结果
+    for sealed in ("absent", "garbage", "extreme"):
         assert built[sealed][0] == built["clean"][0], sealed
     data, seen, paths = built["extreme"]
+    assert {run_id: verdict["status"] for run_id, verdict in data["sources"].items()} == dict.fromkeys(RUNS, "within_dev_window")
     assert {run_id for run_id, _, _ in seen} == set(RUNS)
-    for run_id, until, last in seen:  # 读进来的每一本账本都不晚于封存起点前一小时；越过封存起点的运行显式带 until
-        assert last <= SEAL_END and (until == SEAL_END) == (RUNS[run_id][3] > SEAL_END), (run_id, until, last)
+    for run_id, until, last in seen:  # 每一本账本都显式截到封存起点前最后一小时；读进来的最后一小时不晚于登记的回放终点
+        assert until == SEAL_END and last == RUNS[run_id][3], (run_id, until, last)
+    for run_id in DEV_RUNS:  # 这些账本物理上一直写到了封存线之后
+        assert all(rows["timestamp"][-1] == PHYSICAL_END for rows in paths[run_id].values()), run_id
     for key in ("dev", "blind_early"):
         rows = data["windows"][key]["rows"]
         assert [row["label"] for row in rows] == ["T3_ASVOL", "T3_GUARD", "Q1_GUARD"]
         for row in rows:
-            crosses = row["crosses_seal"]
             _, joint, _, end, guard, units = RUNS[row["run_id"]]
-            assert crosses == (end > SEAL_END) and row["ledger_read_until"] == min(end, SEAL_END).isoformat()
+            assert row["ledger_read_until"] == end.isoformat() and "crosses_seal" not in row
+            triggers = row["deleverage_triggers_by_unit"]
             if guard:
-                assert row["deleverage_triggers_by_unit"] == {unit: _trigger_count(paths[row["run_id"]][unit], min(end, SEAL_END)) for unit in units}
+                assert triggers == {unit: _trigger_count(paths[row["run_id"]][unit], end) for unit in units}
             else:
-                assert row["deleverage_triggers_by_unit"] is None
-            assert {unit: part["scope"] for unit, part in row["cross_check"].items()} == dict.fromkeys(units, "sealed_truncated" if crosses else "full_window")
-            assert ("ai_pillars" in row) == (joint and not crosses)
+                assert triggers is None
+            assert {unit: part["scope"] for unit, part in row["cross_check"].items()} == dict.fromkeys(units, "full_window")
+            assert ("ai_pillars" in row) == joint
     assert data["seal_end"] == SEAL_END.isoformat()
-    assert "2026-05-31 23:00 UTC" in cb.build_p14_t3_guard_comparison(tmp_path / "clean")["markdown"]
+    markdown = cb.build_p14_t3_guard_comparison(tmp_path / "clean")["markdown"]
+    assert "2026-05-31 23:00 UTC" in markdown and "`p9_ctrl_t3_acct_svol` within_dev_window（登记的数据右端 2026-05-31）" in markdown
 
 
 @pytest.mark.slow
-def test_t3_guard_comparison_refuses_numbers_that_disagree_before_the_seal(tmp_path):
-    root = tmp_path / "tree"
-    _tree(root, "absent")
+def test_t3_guard_comparison_refuses_numbers_that_disagree_with_the_landed_summary(tmp_path):
+    def fresh(name: str) -> Path:
+        root = tmp_path / name  # 每个反例各建一棵新树：合成树的来源在首次核验时登记身份，改过的汇总要在登记之前改
+        _tree(root, "absent")
+        return root
 
-    def tamper(run_id: str, mutate, expected: str) -> None:
+    def tampered(run_id: str, mutate) -> Path:
+        root = fresh(f"summary-{run_id}")
         path = root / RUNS[run_id][0] / run_id / "summary.json"
-        text = path.read_text(encoding="utf-8")
-        summary = json.loads(text)
+        summary = json.loads(path.read_text(encoding="utf-8"))
         mutate(summary)
         path.write_text(json.dumps(summary), encoding="utf-8")
-        with pytest.raises(ValueError, match=expected):
-            cb.build_p14_t3_guard_comparison(root)
-        path.write_text(text, encoding="utf-8")
+        return root
 
     for run_id, mutate, expected in (
         ("p12b_quad_q1_guard", lambda s: s["groups"]["g1"]["levels"][cb.P14_GUARD_BASE]["daily"]["returns"].__setitem__(0, 0.5), "入库逐日收益"),
         ("p9_ctrl_t3_acct_svol", lambda s: s["yearly"][1].__setitem__("nav", 9.0), "入库逐年净值"),
         ("p14_t3_guard_dev", lambda s: s["account"].__setitem__("deleverage_n_triggers", 7), "降杠杆触发次数"),
     ):
-        tamper(run_id, mutate, expected)
-    ledger = root / "outputs" / "p12b_quad_q1_guard" / "hourly_ledger.csv"  # 越过封存起点的运行：账本必须覆盖到封存起点前的最后一小时
-    text = ledger.read_text(encoding="utf-8")
-    ledger.write_text("\n".join(text.rstrip("\n").split("\n")[:-3]) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="封存起点前的最后一小时"):
-        cb.build_p14_t3_guard_comparison(root)
+        with pytest.raises(ValueError, match=expected):
+            cb.build_p14_t3_guard_comparison(tampered(run_id, mutate))
+    for index, (run_id, longer) in enumerate((("p12b_quad_q1_guard", False), ("p14_t3_guard_blind_early", True))):  # 账本短了三小时 / 长于登记的回放窗三小时
+        root = fresh(f"ledger-{index}")
+        ledger = root / "outputs" / run_id / "hourly_ledger.csv"
+        text = ledger.read_text(encoding="utf-8")
+        extra = _frame(_path([END_EARLY + timedelta(hours=k) for k in (1, 2, 3)], 0.0)).write_csv().split("\n", 1)[1]
+        ledger.write_text(text + extra if longer else "\n".join(text.rstrip("\n").split("\n")[:-3]) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="最后一小时.*与入库汇总登记的回放终点.*对不上"):
+            cb.build_p14_t3_guard_comparison(root)
+    assert cb.build_p14_t3_guard_comparison(fresh("intact"))["data"]["windows"]["blind_early"]["rows"][1]["label"] == "T3_GUARD"
 
 
 @pytest.mark.slow
-def test_landed_t3_guard_report_is_reproduced_with_the_seal_truncated():
+def test_t3_guard_comparison_refuses_sources_registered_past_the_dev_window_before_opening_anything(tmp_path, monkeypatch):
+    """拒绝：两个开发窗运行登记的数据右端是 ``2026-11-30``（与真机上这两场一样）——入库汇总与本地账本一个都不打开，只解析配置快照。"""
+    root = tmp_path / "tree"
+    _tree(root, "absent", registered={"p9_ctrl_t3_acct_svol": PHYSICAL_END, "p12b_quad_q1_guard": PHYSICAL_END})
+    opened = _probe(monkeypatch)
+    with pytest.raises(SealedSourceError) as refused:
+        cb.build_p14_t3_guard_comparison(root)
+    text = str(refused.value)
+    assert "p9_ctrl_t3_acct_svol（sealed）" in text and "p12b_quad_q1_guard（sealed）" in text and "2026-11-30" in text and "p14_t3_guard_dev" not in text
+    assert opened and all(Path(name).name == "config_snapshot.yaml" for name in opened), opened
+
+
+def test_the_landed_reproduction_case_shares_the_source_gate_and_never_opens_a_sealed_summary(tmp_path, monkeypatch):
+    """任务书第 4 节的最小复现：空的对比文件、六个空账本占位（存在性检查通过）、合成 T3 配置（右端 ``2026-11-30``）、占位汇总。
+    生产入口与复现用例的装饰器先过同一道核验：第一个请求不再是 ``summary.json``。"""
+    root = tmp_path
+    (root / cb.P14_GUARD_DIR).mkdir(parents=True)
+    (root / cb.P14_GUARD_DIR / "comparison.json").write_text("{}", encoding="utf-8")
+    for run_id, (folder, _, start, end, guard, units) in RUNS.items():
+        (root / folder / run_id).mkdir(parents=True)
+        (root / "outputs" / run_id).mkdir(parents=True)
+        for unit in units:
+            name = "hourly_ledger.csv" if unit == "rule" else f"{unit}_hourly_ledger_cost0.0800.csv"
+            (root / "outputs" / run_id / name).write_text("", encoding="utf-8")
+        (root / folder / run_id / "summary.json").write_text("placeholder", encoding="utf-8")
+        (root / folder / run_id / "config_snapshot.yaml").write_text(
+            _snapshot(start, PHYSICAL_END if run_id in ("p9_ctrl_t3_acct_svol", "p12b_quad_q1_guard") else end, guard), encoding="utf-8"
+        )
+    opened = _probe(monkeypatch)
+    with pytest.raises(SealedSourceError):
+        cb.build_p14_t3_guard_comparison(root)
+    reason = p14_source_refusal(root)  # 复现用例的装饰器（skip 原因）出自同一个函数
+    assert reason.startswith("p9_ctrl_t3_acct_svol（sealed）") and "p12b_quad_q1_guard（sealed）" in reason
+    assert opened and all(Path(name).name == "config_snapshot.yaml" for name in opened), opened
+    marks = {mark.name for mark in test_landed_t3_guard_report_numbers_are_reproduced_from_verified_sources.pytestmark}
+    assert {"historical", "skipif"} <= marks  # 日常档与 Gate 1 档都不选它；来源核验不通过时是 skip、不是读
+
+
+def _numbers(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: row[key] for key in (
+        "label", "run_id", "units", "units_stats", "stored_window", "ledger_read_until", "sharpe", "max_drawdown", "min_margin_ratio", "max_leverage",
+        "n_deleverage_triggers", "deleverage_triggers_by_unit",
+    )}
+
+
+@needs_p14_sources()
+@pytest.mark.slow
+def test_landed_t3_guard_report_numbers_are_reproduced_from_verified_sources():
+    """真实归档复现（``historical`` 档）：六场的入库汇总与本地逐小时账本逐项复算，数字与已入库报告相同。只有六场都通过来源核验才会运行——
+    实际读取的来源逐个登记在 ``data["sources"]``；本机 ``p9_ctrl_t3_acct_svol`` 与 ``p12b_quad_q1_guard`` 登记到 ``2026-11-30``，按封存红线 skip。"""
     folder = REPO_ROOT / "reports" / "joint" / "phase14_t3_guard"
-    if not (folder / "comparison.json").exists() or not all((REPO_ROOT / "outputs" / run_id / "hourly_ledger.csv").exists() for run_id in RUNS):
-        pytest.skip("需要已入库的 phase14_t3_guard 对比与六场的本地账本（不入库明细）")
+    if not (folder / "comparison.json").exists():
+        pytest.skip("需要已入库的 phase14_t3_guard 对比报告")
     report = cb.build_p14_t3_guard_comparison(REPO_ROOT)
-    landed = json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
-    mine = json.loads(json.dumps(ar.jsonable(report["data"])))
-    mine.pop("created_at")
-    landed.pop("created_at")
-    assert mine == landed
-    assert _without(report["markdown"], "- 生成时间") == _without((folder / "comparison.md").read_text(encoding="utf-8"), "- 生成时间")
-    assert landed["seal_end"] == SEAL_END.isoformat()
-    for block in landed["windows"].values():
-        for row in block["rows"]:
-            assert row["crosses_seal"] == (row["stored_window"]["oos_end"] > SEAL_END.isoformat())
+    mine, landed = report["data"], json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
+    assert {run_id: verdict["status"] for run_id, verdict in mine["sources"].items()} == dict.fromkeys(RUNS, "within_dev_window")
+    for key, block in mine["windows"].items():
+        assert [_numbers(row) for row in block["rows"]] == [_numbers(row) for row in landed["windows"][key]["rows"]], key
+

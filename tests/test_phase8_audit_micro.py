@@ -70,6 +70,7 @@ from test_phase6_oi import SHORT_SIGNAL
 from test_phase6_oi import flat, run as oi_run, sig as oi_sig, signals as oi_signals
 from test_phase6_oi import tamper_metrics
 from test_phase6_tri_pillar import BRANCH_RULES
+from landed_paths import needs_dev_window_reports
 from landed_paths import normalize_text
 
 UTC = dt.timezone.utc
@@ -1535,7 +1536,10 @@ def verdicts_of(report: dict[str, Any]) -> tuple[str, str, str]:
 
 
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_path, monkeypatch, capsys):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     write_fake_root(root)
     report = c8.build_comparison(root, gate_1="passed", gate_1_note="全绿")
@@ -1588,7 +1592,10 @@ def test_comparison_reads_only_committed_summaries_and_applies_the_verdicts(tmp_
     ({"m2_stop": 40, "m2_nav": {2024: 1.0, 2026: 1.0}}, (c8.CONTINUE, c8.CONTINUE, c8.STOP)),
 ], ids=["all", "s1-gain-0.07", "s1-gain-0.03", "s1-dd", "s1-retain", "m1-leave", "m1-both", "m2-stop", "m2-nav", "m2-both"])
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, expected: tuple):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     write_fake_root(root, **overrides)
     report = c8.build_comparison(root)
@@ -1598,7 +1605,10 @@ def test_comparison_verdicts_move_with_the_numbers(tmp_path, overrides: dict, ex
 
 
 @pytest.mark.slow
+@needs_dev_window_reports(*REAL_REPORTS.values())
 def test_comparison_without_the_audit_json_cannot_adjudicate_m1_and_rejects_smoke_inputs(tmp_path):
+    """历史档 · 假仓库（``write_fake_root``）直接拷贝已入库的阶段五 ~ 七五场汇总当底：来源先过元数据核验（本机登记到 2026-11-30 → skip、不读取——
+    第三轮独立验收 §4）。要让它在合规检出之外的机器上重新可运行，须先把 ``write_fake_root`` 的底换成合成汇总。"""
     root = tmp_path / "fake"
     audit = write_fake_root(root)
     (root / c8.AUDIT_JSON).unlink()
@@ -1863,9 +1873,11 @@ def phase8_reports_ready() -> bool:
 
 
 @pytest.mark.skipif(not p8_reports_ready(), reason="阶段八的六场实验尚未运行")
+@needs_dev_window_reports(*(p8_report_dir(run_id).relative_to(REPO_ROOT).as_posix() for run_id in P8_RUNS))
 @pytest.mark.parametrize("run_id", sorted(P8_RUNS))
 @pytest.mark.slow
 def test_phase8_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
+    # 历史档 · 真实归档复现：来源先过元数据核验（本机六场登记到 2026-11-30，skip、不读取——第三轮独立验收 §4）
     """阶段八六场实验的三个汇总文件，用当前代码 + 已入库的 summary.json 重新生成后逐字节相同
     （检出目录的绝对路径归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。"""
     config, loader, writer = P8_RUNS[run_id]
@@ -1878,8 +1890,18 @@ def test_phase8_summaries_regenerate_byte_for_byte(run_id: str, tmp_path):
         assert mine == saved, f"{run_id} 的 {name}"
 
 
+P8_SOURCE_FOLDERS = (  # 阶段八两条入库复现用例读到的全部运行目录（仓内相对路径）：元数据核验只解析它们各自的配置快照
+    *(p8_report_dir(run_id).relative_to(REPO_ROOT).as_posix() for run_id in P8_RUNS),
+    *REAL_REPORTS.values(), "reports/carry/p7_carry_y2_broad", "reports/portfolio/p7_port_t4_rp_full", "reports/portfolio/p7_port_t5_rp_long_cta",
+)
+
+
 @pytest.mark.skipif(not phase8_reports_ready(), reason="阶段八的体检汇总与六场实验尚未入库")
+@needs_dev_window_reports(*P8_SOURCE_FOLDERS)
 def test_committed_comparison_matches_what_the_current_code_generates():
+    """历史档 · 真实归档复现：入库的阶段八对比报告与当前代码从入库汇总重新生成的逐行相同。适用范围：来源的配置快照都登记在开发窗内的检出上
+    才运行——本机登记到 2026-11-30（含封存期），按元数据核验 skip、不读取；对比模块的读取 / 裁决 / 排版另有合成输入上的用例
+    （``write_fake_root``，见上；第三轮独立验收 §4）。"""
     saved = json.loads((REPO_ROOT / c8.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     report = c8.build_comparison(REPO_ROOT, gate_1=saved["gate_1"], gate_1_note=saved["gate_1_note"])  # Gate 1 的状态以入库的为准
     assert saved["gate_1"] == "passed" and saved["gate_1_note"] and report["audit_source"] == c8.AUDIT_JSON == saved["audit_source"]
@@ -1913,7 +1935,10 @@ def test_research_window_note_marks_later_phases_whose_window_touches_the_resear
 
 
 @pytest.mark.skipif(not p8_reports_ready(), reason="阶段八的六场实验尚未运行")
+@needs_dev_window_reports(*P8_SOURCE_FOLDERS)
 def test_phase8_summaries_carry_the_research_window_label_and_earlier_phases_do_not():
+    """历史档 · 真实归档复现：入库的阶段八报告带「历史研究对照窗」标注、更早阶段的不带（窗口标注函数本身另有合成汇总上的用例，见上）。
+    适用范围同上一条：来源的配置快照都登记在开发窗内的检出上才运行，本机按元数据核验 skip、不读取。"""
     for run_id in P8_RUNS:
         lines = (p8_report_dir(run_id) / "summary.md").read_text(encoding="utf-8").splitlines()
         assert lines[4].startswith("- 面板读取：") and lines[5].startswith("- 窗口性质：历史研究对照窗"), run_id  # 紧跟「面板读取 / 样本外窗口」一行

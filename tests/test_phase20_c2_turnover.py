@@ -16,7 +16,10 @@ import dataclasses
 import numpy as np
 import polars as pl
 import pytest
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 
 import test_phase10_ai_r15 as T10
@@ -28,6 +31,8 @@ from src.indep_ai import cost_aware as ca
 from src.indep_ai import pipeline as ai
 from src.indep_ai import reject_model as rm
 from src.indep_ai import report as rp
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 P0_SWITCHES = ("deadband_post_scale", "order_risk_review", "order_review_conservative")
@@ -144,7 +149,10 @@ def test_weak_filter_config_wiring_keeps_the_off_paths_byte_identical():
     quiet = dataclasses.replace(base, rules=dataclasses.replace(base.rules, weak_entry_filter_lookback_days=99))  # 关闭时回看天数也不计入
     assert fingerprint == ai.world_fingerprint(world, ai.smoke_params(quiet))
     assert ai.world_fingerprint(world, ai.smoke_params(on)) != fingerprint
-    assert ai._reuse_signature(on) == ai._reuse_signature(base) == ai._reuse_signature(ai.load_params(_cfg("p20_t3_c2_f10")))
+    assert ai._reuse_signature(on) == ai._reuse_signature(base)  # 同一场训练、只换 trading 段（弱信号滤网）：复用照常放行
+    heavier, source = ai._reuse_signature(ai.load_params(_cfg("p20_t3_c2_f10"))), ai._reuse_signature(base)
+    assert {key for key in heavier if heavier[key] != source[key]} == {"model"} and heavier["model"]["cost_aware"] != source["model"]["cost_aware"]
+    # 阶段二十二-FIX P0-3：交易项权重（λ_fee 0.1 对 1.0）进了复用核对——T3 不能再拿 λ 不同的那一场的预测来复用
 
 
 def test_phase20_configs_match_the_registered_matrix():
@@ -348,6 +356,7 @@ def _chunk(dense, rules, cost, preds, state, trace):
 
 
 @pytest.mark.slow
+@needs_torch
 def test_differentiable_ledger_under_order_review_anchors_at_the_reviewed_weights():
     dense = T16._tiny(days=4)
     params = T16._loaded("p20_t1_c2_f03")

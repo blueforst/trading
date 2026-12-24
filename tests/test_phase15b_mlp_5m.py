@@ -20,6 +20,7 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 import test_phase10_ai_r15 as T10
@@ -54,7 +57,10 @@ try:
 
     CUDA_AVAILABLE = torch.cuda.is_available()
 except ImportError:  # 没装 indep_ai extra 时与 CUDA 相关的用例跳过
+    torch = None
     CUDA_AVAILABLE = False
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 quiet, flat_config = T10.quiet, T10.flat_config
@@ -117,6 +123,7 @@ def test_mlp_input_width_is_read_from_the_data_and_param_counts_match_the_spec()
         _fit((np.zeros((10, 2, 28)), np.zeros(10), None, np.arange(5), np.arange(5, 8), np.arange(8, 10)), mlp.MLP_SINGLE)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_unestimatable_columns_are_zeroed_for_every_row_and_reported():
     x, main, aux, fit, val, test = _mlp_data(width=34, seed=7)
     x[fit, 30] = np.nan  # 第 30 列在拟合段整列缺失，验证 / 测试段却有值
@@ -143,6 +150,7 @@ def test_unestimatable_columns_are_zeroed_for_every_row_and_reported():
     assert first.info["all_nan_feature_names"] != [] and _fit(_mlp_data(width=34, seed=7), feature_names=[f"f{i}" for i in range(34)]).info["all_nan_columns"] == []
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_same_basis_curves_are_recorded_in_eval_mode_without_touching_training():
     parts = _mlp_data(seed=9)
     plain = _fit(parts, curves=False)
@@ -206,7 +214,9 @@ def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_p
     before = ai.world_fingerprint(world, params)
     original = world.table.y[0]
     world.table.y[0] = original + 1.0  # 标签变了：旧标记一律作废
-    assert ai.world_fingerprint(world, params) != before and ai.FoldCache.open(tmp_path, world, params, False, False).load(42, 0) is None
+    moved = tmp_path / "moved"
+    shutil.copytree(folder, moved / ai.FOLD_CACHE_DIR)
+    assert ai.world_fingerprint(world, params) != before and ai.FoldCache.open(moved, world, params, False, False).load(42, 0) is None  # 在拷贝上读：原件不动
     world.table.y[0] = original
     assert ai.world_fingerprint(world, params) == before
     wider = dataclasses.replace(params, model_params=dataclasses.replace(params.model_params, hidden1=193))
@@ -214,11 +224,17 @@ def test_fold_cache_round_trip_is_keyed_by_an_input_fingerprint(p15_world, tmp_p
     assert ai.world_fingerprint(world, dataclasses.replace(params, training_curves=False)) != before
     assert ai.world_fingerprint(world, params, ("telemetry",)) != before
     path = folder / "seed42_fold01.npz"
-    path.write_bytes(path.read_bytes()[:64])  # 半截文件：当作没有，不抛异常
+    path.write_bytes(path.read_bytes()[:64])
+    with pytest.raises(ValueError, match="损坏或半截"):  # 阶段二十二-FIX P0-3：半截文件不再静默当作没有，直接拒绝续用
+        cache.load(42, 1)
+    path.rename(tmp_path / "quarantine.npz")  # 按报错提示移出之后：这一折没有完成标记
     assert cache.load(42, 1) is None
     (folder / "seed42_fold00.writing.npz").write_bytes(b"not an npz")  # 未完成的临时文件不算完成标记
     assert cache.load(42, 0) is not None
     (folder / "seed42_fold02.npz").write_bytes(b"not an npz")
+    with pytest.raises(ValueError, match="损坏或半截"):
+        cache.load(42, 2)
+    (folder / "seed42_fold02.npz").unlink()
     assert cache.load(42, 2) is None
     off = dataclasses.replace(params, fold_cache=False)
     assert ai.FoldCache.open(tmp_path, world, off) is None
@@ -421,7 +437,11 @@ def test_grid_export_smoke_and_cli_write_only_under_the_given_output(tmp_path: P
     script = REPO_ROOT / "scripts" / "build_p15_5m_grid.py"
     landed = REPO_ROOT / "reports" / "joint" / "phase15_5m_grid" / "adapter_audit.json"
     before = landed.read_bytes() if landed.exists() else None
-    done = subprocess.run([sys.executable, script.as_posix(), "--smoke-test", "--out", (tmp_path / "cli").as_posix()], capture_output=True, text=True, encoding="utf-8")
+    # 子进程按 UTF-8 写输出：这里用 UTF-8 解码，就不随机器的本地编码（GBK）与有没有设 PYTHONUTF8 而变（返工复验：无该变量的环境里这条用例会解码失败）
+    done = subprocess.run(
+        [sys.executable, script.as_posix(), "--smoke-test", "--out", (tmp_path / "cli").as_posix()], capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "cli" / ax.GRID_SUBDIR / "year=2024" / "month=03" / ax.GRID_FILE).exists() and not (tmp_path / "cli" / "reports").exists()
     assert (landed.read_bytes() if landed.exists() else None) == before  # 冒烟不碰入库的审计
@@ -460,6 +480,7 @@ def test_removing_the_2350_slot_masks_the_2355_difference(tmp_path: Path):
     assert masks[0, 0, 285] == 1 and masks[0, 0, 0] == 0 and masks[0, 0, 1] == 1  # 23:45 → 23:40 照常；窗口首槽仍屏蔽
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_minute_inputs_and_predictions_ignore_the_future(tmp_path: Path):
     grid, _ = _loaded(_day_metrics(), tmp_path / "grid")
     t = 48
@@ -687,6 +708,7 @@ def _dual_fit(parts, seed: int = 11, params: dict[str, Any] | None = None, **fla
     return dual.fit_predict_dual(*parts, spec, seed, label_clip=0.25, table_clip=5.0, **flags)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_dual_tcn_param_count_matches_trainable_tensors_and_the_locked_range():
     import torch
 
@@ -700,6 +722,7 @@ def test_dual_tcn_param_count_matches_trainable_tensors_and_the_locked_range():
             dual.DualParams(**bad)
 
 
+@needs_torch  # 没装 torch 的环境（Linux 核验）里跳过：用例体里才导入 torch，模块级 try 兜不住
 def test_dual_tcn_minute_branch_is_hard_zero_when_the_window_is_fully_masked():
     import torch
 
@@ -1084,17 +1107,22 @@ def _p15_snapshot(code: str) -> dict[str, Any]:
 
 def _p15_tree(root: Path, *, coverage: bool = True) -> dict[str, Any]:
     rng = np.random.default_rng(15)
+    # 规则序列先按原先的长度（到 2026-12-01）抽满再截到开发窗右端：随机流与各条模型序列和此前逐位相同；截断之后伪造的 T3 产物物理止于
+    # 2026-05-31，阶段二十二-FIX P0-2 的来源核验（tests/landed_paths.py）才认它是开发窗内的产物
     near_days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)]
     near_nav = 1.0 + np.cumsum(rng.normal(0.0005, 0.01, len(near_days)))
+    keep = sum(day < datetime(2026, 6, 1, tzinfo=UTC) for day in near_days)
+    near_days, near_nav = near_days[:keep], near_nav[:keep]
     rule_dates = [day.strftime("%Y-%m-%d") for day in near_days]
     rule_folder = root / cp.DETAILS_DIR / cp.P13_RULE_RUN
     rule_folder.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"date": rule_dates, cp.NAV_COLUMN: near_nav}).write_csv(rule_folder / "daily_nav.csv")
+    write_rule_source(root, cp.P13_RULE_RUN)
     (root / cp.RULE_DIR / cp.P13_RULE_RUN).mkdir(parents=True, exist_ok=True)
     (root / cp.RULE_DIR / cp.P13_RULE_RUN / "summary.json").write_text(json.dumps({
         "stress": [{"cost_one_way": 0.0008, "tag": "0.0800%", **{k: 0.1 for k in cp.METRIC_KEYS}}],
         "maker_stress": {"tag": "maker", **{k: 0.1 for k in cp.METRIC_KEYS}},
-        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00", "n_days": len(near_nav)},
+        "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(near_nav)},
         "config_line": "fixture", "metrics": {**{k: 0.1 for k in cp.METRIC_KEYS}, "total_return": float(near_nav[-1] - 1.0)}, "pillars": {}, "yearly": [],
     }), encoding="utf-8")
     rule = {day: value / prev - 1.0 for day, value, prev in zip(rule_dates[1:], near_nav[1:], near_nav[:-1], strict=True)}
@@ -1444,6 +1472,7 @@ def test_p15_comparison_closes_batch1_while_batch2_is_deferred(landed_p15, tmp_p
 
 @pytest.mark.skipif(not LANDED_P15.exists(), reason="阶段十五-B 的横向对比尚未入库")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p15_comparison_reproduces_byte_for_byte() -> None:
     if not (REPO_ROOT / "outputs/p9_ctrl_t3_acct_svol/daily_nav.csv").exists():
         pytest.skip("需要本地产物（T3_ASVOL 的本地逐日净值不入库）：干净的检出 / worktree 里没有")

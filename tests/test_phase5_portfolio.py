@@ -17,16 +17,19 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import polars as pl
 import pytest
 
+from landed_paths import needs_dev_window_reports
+from scripts import compare_phase5 as compare_script
 from scripts.compare_phase5 import main as compare_cli
 from scripts.run_phase5_portfolio import main as portfolio_cli
 from src.config import REPO_ROOT, load_config
@@ -439,7 +442,65 @@ def test_portfolio_cli_smoke_test(capsys):
     assert "冒烟模式" in capsys.readouterr().out
 
 
+# --------------------------------------------------------------------------------------
+# 四、横向对比（只读汇总）：合成输入上的读取 / 排版 / 拒绝 / 命令行；真实入库汇总的复现另列历史档（第三轮独立验收 §4）
+# --------------------------------------------------------------------------------------
+P5_KINDS = {"cta": "cta", "carry": "carry", "portfolio": "portfolio"}
+
+
+def fake_summary(folder: str, index: int) -> dict[str, Any]:
+    """一场实验的最小合成汇总：阶段六测试同一个生成器的输出（数值由序号决定），补上阶段五对比另要读的键——各腿的利润集中度审计、
+    两支柱相关系数里共同为负的占比。生成器在调用时才导入（阶段六的测试文件在模块级导入本文件，两边不能在模块级互相导入）。"""
+    from test_phase6_tri_pillar import fake_summary as p6_fake_summary
+
+    summary = p6_fake_summary(SimpleNamespace(code="P1", kind=P5_KINDS[folder]), index)
+    audit = p6_fake_summary(SimpleNamespace(code="T1", kind="oi_rev"), index)["concentration"]
+    if folder == "portfolio":
+        summary["concentration"] = {"cta": audit, "carry": audit}
+        summary["pillars"]["correlation"]["both_negative_share"] = 0.1
+    else:
+        summary["concentration"] = audit
+    return summary
+
+
+def write_fake_summaries(root) -> dict[str, Path]:
+    """六场实验的合成汇总写到 ``<root>/reports/<branch>/<run_id>/summary.json``（对比模块的取数位置）。"""
+    paths = {}
+    for index, (folder, run_id) in enumerate(SUMMARIES):
+        path = root / "reports" / folder / run_id / "summary.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(fake_summary(folder, index)), encoding="utf-8")
+        paths[run_id] = path
+    return paths
+
+
+def test_comparison_reads_synthetic_summaries_and_renders(tmp_path):
+    """对比模块只读汇总、不重跑：六场窗口一致、取数完整、各节标题齐全、表格排版无误、报告可落盘（合成输入）。"""
+    write_fake_summaries(tmp_path)
+    report = compare_p5.build_comparison(tmp_path, gate_1="unknown")
+    assert [run["code"] for run in report["runs"]] == ["R2", "C1", "C2", "Y1", "P1", "P2"]
+    assert len({(run["window"]["oos_start"], run["window"]["oos_end"], run["window"]["n_days"]) for run in report["runs"]}) == 1
+    assert report["btc_buy_and_hold"]["source_run"] == "p5_cta_c1_mature_r2" and report["btc_buy_and_hold"]["stress"]
+    for code in ("C1", "C2", "Y1", "P1", "P2"):
+        run = next(row for row in report["runs"] if row["code"] == code)
+        assert run["maker_stress"] is not None and run["concentration"] is not None and run["acceptance"] is not None
+    for code in ("P1", "P2"):
+        run = next(row for row in report["runs"] if row["code"] == code)
+        assert run["pillars"]["correlation"]["rho"] is not None and run["account"]["min_margin_ratio"] is not None
+    text = compare_p5.comparison_markdown(report)
+    for title in ("核心 OOS 绩效", "统一账户诊断", "成本压力测试与小资金 Maker 调仓专项档", "分年度净值倍数", "分年度两支柱贡献与相关性",
+                  "单币 / 单笔利润集中度审计", "Gate 3 正式判定"):
+        assert f"## {title}" in text, title
+    assert_tables_well_formed(text)
+    path = compare_p5.write_report(report, tmp_path / "comparison")
+    assert path.name == "comparison.md"
+    assert json.loads((tmp_path / "comparison" / "comparison.json").read_text(encoding="utf-8"))["title"] == report["title"]
+
+
+@needs_dev_window_reports(*(f"reports/{folder}/{run_id}" for folder, run_id in SUMMARIES))
 def test_comparison_reads_the_committed_summaries(tmp_path):
+    """历史档 · 真实归档复现：入库的六场正式汇总让同一个对比模块取数完整、排版无误。适用范围：六场入库运行的配置快照都登记在开发窗内的检出上
+    才运行——本机登记到 2026-11-30（含封存期），按 ``needs_dev_window_reports`` 的元数据核验 skip、不读取；skip 不计入 passed。"""
     report = compare_p5.build_comparison(REPO_ROOT, gate_1="unknown")
     assert [run["code"] for run in report["runs"]] == ["R2", "C1", "C2", "Y1", "P1", "P2"]
     assert len({(run["window"]["oos_start"], run["window"]["oos_end"], run["window"]["n_days"]) for run in report["runs"]}) == 1
@@ -461,30 +522,28 @@ def test_comparison_reads_the_committed_summaries(tmp_path):
 
 
 def test_comparison_rejects_smoke_or_missing_summaries(tmp_path):
-    root = tmp_path  # 仓库根目录的替身：对比模块按 <root>/reports/<branch>/<run_id>/summary.json 取数
-    for folder, run_id in SUMMARIES:
-        (root / "reports" / folder / run_id).mkdir(parents=True)
-        shutil.copy(REPO_ROOT / "reports" / folder / run_id / "summary.json", root / "reports" / folder / run_id / "summary.json")
+    root = tmp_path  # 仓库根目录的替身：对比模块按 <root>/reports/<branch>/<run_id>/summary.json 取数（合成汇总）
+    paths = write_fake_summaries(root)
     report = compare_p5.build_comparison(root)
     assert len(report["runs"]) == 6
     assert [row["summary_path"] for row in report["runs"]] == [f"reports/{folder}/{run_id}/summary.json" for folder, run_id in SUMMARIES]
-    smoke = root / "reports" / "carry" / "p5_carry_y1_baseline" / "summary.json"
+    smoke = paths["p5_carry_y1_baseline"]
     smoke.write_text(json.dumps({**json.loads(smoke.read_text(encoding="utf-8")), "smoke": True}), encoding="utf-8")
     with pytest.raises(ValueError, match="冒烟测试"):
         compare_p5.build_comparison(root)
     smoke.unlink()
     with pytest.raises(FileNotFoundError, match="缺少实验汇总"):
         compare_p5.build_comparison(root)
-    with pytest.raises(ValueError, match="gate_1"):
+    with pytest.raises(ValueError, match="gate_1"):  # gate_1 的取值检查在读任何汇总之前
         compare_p5.build_comparison(REPO_ROOT, gate_1="maybe")
 
 
-def test_comparison_cli_writes_into_a_given_directory(tmp_path, capsys):
-    assert compare_cli(["--out-dir", str(tmp_path / "cmp"), "--gate-1", "unknown"]) == 0
-    assert (tmp_path / "cmp" / "comparison.md").exists() and (tmp_path / "cmp" / "comparison.json").exists()
+def test_comparison_cli_writes_into_a_given_directory(tmp_path, capsys, monkeypatch):
+    write_fake_summaries(tmp_path)
+    monkeypatch.setattr(compare_script, "REPO_ROOT", tmp_path)  # 命令行入口只认模块里的 REPO_ROOT：指向合成汇总所在的替身根目录
+    assert compare_cli(["--out-dir", "comparison", "--gate-1", "unknown"]) == 0
+    assert (tmp_path / "comparison" / "comparison.md").exists() and (tmp_path / "comparison" / "comparison.json").exists()
     assert "对比报告已写入" in capsys.readouterr().out
-
-
 # ======================================================================================
 # 五、分支隔离（AST 静态断言）
 # ======================================================================================

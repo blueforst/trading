@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import yaml
 
 from scripts.compare_phase15_basis_ls import main as compare_cli
@@ -857,6 +858,7 @@ def test_p15a_cli_writes_the_report_under_the_registered_folder(landed_p15a, cap
         compare_cli(["--root", str(root.parent / "nowhere")])
 
 
+@needs_rule_sources(*T3_ONLY)
 def test_landed_phase15a_comparison_matches_a_fresh_rebuild() -> None:
     landed = REPO_ROOT / cp.OUT_DIR
     if not (landed / "comparison.json").exists():

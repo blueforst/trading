@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources, write_rule_source
 import yaml
 
 from src.config import REPO_ROOT
@@ -24,15 +25,32 @@ from src.indep_ai import turnover as tv
 GROUPS = ("g1", "g2", "g3")
 TEMPLATES = ("p13a_base", "p14_g2_p")
 needs_details = pytest.mark.skipif(
-    not all((REPO_ROOT / "outputs" / run_id / f"ledger_base_{group}.csv").exists() for run_id in TEMPLATES for group in GROUPS)
-    or not (REPO_ROOT / "outputs" / "p9_ctrl_t3_acct_svol" / "daily_nav.csv").exists(),
-    reason="需要本地产物（G2-0 / C0 的基准档明细与 T3_ASVOL 的本地逐日净值）",
+    not all((REPO_ROOT / "outputs" / run_id / f"ledger_base_{group}.csv").exists() for run_id in TEMPLATES for group in GROUPS),
+    reason="需要本地产物（G2-0 / C0 的基准档明细）",
 )
 
 
 def _write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", newline="\n")
+
+
+def _synthetic_rule(tree: Path) -> None:
+    """合成的 T3_ASVOL（阶段二十二-FIX P0-2）：入库配置快照登记的数据右端、入库汇总与本地逐日净值都止于 2026-05-31，只覆盖相关性用的重叠窗。
+    真实的入库产物延伸到 2026-11-30，按封存红线不能拷进来现切一段充当合规输入。"""
+    run_id = c9.P13_RULE_RUN
+    days = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 6, 1) - datetime(2023, 12, 1)).days)]
+    nav = 1.0 + np.cumsum(np.random.default_rng(9).normal(0.0005, 0.01, len(days)))
+    write_rule_source(tree, run_id)
+    _write_json(tree / "reports" / "portfolio" / run_id / "summary.json", {
+        "config_line": "fixture", "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(days)},
+        "metrics": {**{key: 0.0 for key in c9.METRIC_KEYS}, "total_return": float(nav[-1] - 1.0)},
+        "stress": [{**{key: 0.0 for key in c9.METRIC_KEYS}, "cost_one_way": 0.0005, "tag": "stress"}],
+        "maker_stress": {**{key: 0.0 for key in c9.METRIC_KEYS}, "cost_one_way": 0.0003, "tag": "maker"},
+        "pillars": {}, "yearly": [],
+    })
+    (tree / "outputs" / run_id).mkdir(parents=True)
+    pl.DataFrame({"date": [f"{day:%Y-%m-%d}" for day in days], c9.NAV_COLUMN: nav}).write_csv(tree / "outputs" / run_id / "daily_nav.csv")
 
 
 def _as_variant(code: str, run_id: str, summary: dict[str, Any], snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -65,7 +83,7 @@ def _as_variant(code: str, run_id: str, summary: dict[str, Any], snapshot: dict[
 
 
 def _cost_tree(tmp_path: Path) -> Path:
-    """伪造的仓库树：G2-0 / C0 / T3_ASVOL 直接复制真实入库产物；第一批四场由 C0 改写（汇总、快照与基准档明细的列子集）。"""
+    """伪造的仓库树：G2-0 / C0 直接复制真实入库产物（开发窗内的独立 AI 线产物），T3_ASVOL 是合成的合规参照；第一批四场由 C0 改写（汇总、快照与基准档明细的列子集）。"""
     root, tree = REPO_ROOT, tmp_path / "repo"
     for run_id in TEMPLATES:
         (tree / "outputs" / run_id).mkdir(parents=True)
@@ -75,10 +93,7 @@ def _cost_tree(tmp_path: Path) -> Path:
         for group in GROUPS:
             for stem in ("ledger", "fills"):
                 shutil.copy(root / "outputs" / run_id / f"{stem}_base_{group}.csv", tree / "outputs" / run_id / f"{stem}_base_{group}.csv")
-    (tree / "reports" / "portfolio" / "p9_ctrl_t3_acct_svol").mkdir(parents=True)
-    shutil.copy(root / "reports" / "portfolio" / "p9_ctrl_t3_acct_svol" / "summary.json", tree / "reports" / "portfolio" / "p9_ctrl_t3_acct_svol" / "summary.json")
-    (tree / "outputs" / "p9_ctrl_t3_acct_svol").mkdir(parents=True)
-    shutil.copy(root / "outputs" / "p9_ctrl_t3_acct_svol" / "daily_nav.csv", tree / "outputs" / "p9_ctrl_t3_acct_svol" / "daily_nav.csv")
+    _synthetic_rule(tree)
     if (root / tv.OUT_DIR / f"{cp.TURNOVER_REPORT}.json").exists():  # Step 1 的一页结论（首页问题 ① 读它）
         (tree / tv.OUT_DIR).mkdir(parents=True)
         shutil.copy(root / tv.OUT_DIR / f"{cp.TURNOVER_REPORT}.json", tree / tv.OUT_DIR / f"{cp.TURNOVER_REPORT}.json")
@@ -320,6 +335,7 @@ def test_registered_pairs_thresholds_and_run_ids() -> None:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_cost_report_is_reproduced_from_the_landed_runs() -> None:
     path = REPO_ROOT / tv.OUT_DIR / f"{cp.COST_REPORT}.json"
     if not path.exists():

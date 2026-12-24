@@ -20,6 +20,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 from src.config import DEV_SEALED_FROM, FORWARD_SEALED_FROM, REPO_ROOT, UTC, assert_sealed, load_config, sealed_end
@@ -1354,7 +1356,7 @@ def test_the_panel_export_script_stays_inside_the_joint_layer_and_never_touches_
 P13_TAGS = ("0.0500%", "0.0800%", "0.1000%", "0.1500%", "maker")
 P13_TAG_FACTOR = dict(zip(P13_TAGS, (0.9, 1.0, 0.85, 0.7, 1.1), strict=True))
 P13_DAYS = [datetime(2021, 3, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 6, 1) - datetime(2021, 3, 1)).days)]
-T3_DAYS = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)]
+T3_DAYS = [datetime(2023, 12, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2026, 6, 1) - datetime(2023, 12, 1)).days)]  # 登记在开发窗内的 T3 产物
 BLIND_DAYS = [datetime(2021, 2, 1, tzinfo=UTC) + timedelta(days=k) for k in range((datetime(2022, 12, 1) - datetime(2021, 2, 1)).days)]
 P13_MADE = {  # 每场的构造参数：三个集成组的净夏普目标、与规则日收益的 β（β = 0.315 时相关性约 0.3）、月度单边换手、LUNA 切片净收益
     "P13_BASE": {"sharpe": (0.80, 0.90, 1.00), "beta": 0.12, "turnover": 3.0, "luna": -0.10},
@@ -1398,7 +1400,8 @@ def _p13_tree(root: Path) -> dict[str, Any]:
     """伪造的「阶段十三-A 四场已入库」仓库：四场运行的汇总与配置快照、本地的逐笔防线事件，`T3_ASVOL` 的入库汇总与本地逐日净值，以及
     `B_A3` 的入库汇总。返回构造用的日收益与规则序列供手算核对。"""
     rng = np.random.default_rng(13)
-    near_nav = 1.0 + np.cumsum(rng.normal(0.0005, 0.01, len(T3_DAYS)))
+    # 规则序列先按原先的长度（到 2026-12-01）抽满再截到开发窗右端：随机流与其后的全部构造逐位相同；T3 产物的登记与物理边界都在开发窗内
+    near_nav = (1.0 + np.cumsum(rng.normal(0.0005, 0.01, (datetime(2026, 12, 1) - datetime(2023, 12, 1)).days)))[:len(T3_DAYS)]
     early_nav = 1.0 + np.cumsum(rng.normal(0.0003, 0.01, len(BLIND_DAYS)))
     rule_near = dict(zip([day.strftime("%Y-%m-%d") for day in T3_DAYS], near_nav.tolist(), strict=True))
     rule_early = dict(zip([day.strftime("%Y-%m-%d") for day in BLIND_DAYS], early_nav.tolist(), strict=True))
@@ -1456,10 +1459,11 @@ def _p13_tree(root: Path) -> dict[str, Any]:
                 rows = [(datetime(2022, 5, 10, tzinfo=UTC) + timedelta(hours=n), n, "X/USDT:USDT", "block_open" if n < crash["block"] else "degrade_reverse", 0.05, 0.05,
                         -0.3, -0.4, None, n < crash["block"], True, False) for n in range(crash["block"] + crash["degrade"])]
                 pl.DataFrame(rows, schema=bt.CRASH_SCHEMA, orient="row").write_csv(folder / f"crash_guard_events_{group}.csv")
-    # T3_ASVOL：入库汇总 + 本地逐日净值（2023-12-01 ~ 2026-11-30）
+    # T3_ASVOL：入库汇总 + 本地逐日净值（2023-12-01 ~ 2026-05-31，登记与物理边界都在开发窗内）
     nav = near_nav
+    write_rule_source(root, cp.P13_RULE_RUN)
     P9._write_json(root / cp.RULE_DIR / cp.P13_RULE_RUN / "summary.json", {
-        "config_line": "fixture", "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-11-30T23:00:00+00:00", "n_days": len(T3_DAYS)},
+        "config_line": "fixture", "window": {"oos_start": "2023-12-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "n_days": len(T3_DAYS)},
         "metrics": {**{key: 0.0 for key in cp.METRIC_KEYS}, "total_return": float(nav[-1] - 1.0)},
         "stress": [{**{key: 0.0 for key in cp.METRIC_KEYS}, "cost_one_way": 0.0005, "tag": "stress"}], "maker_stress": {**{key: 0.0 for key in cp.METRIC_KEYS}, "cost_one_way": 0.0003, "tag": "maker"},
         "pillars": {}, "yearly": [],
@@ -1682,6 +1686,7 @@ def p13_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not p13_comparison_ready(), reason="阶段十三-A 的对比报告尚未生成，或本地没有它要读的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase13_summaries_and_comparison_regenerate_byte_for_byte():
     for _code, run_id in cp.P13_RUNS:
         folder = REPO_ROOT / cp.AI_DIR / run_id

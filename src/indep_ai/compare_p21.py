@@ -332,6 +332,7 @@ def gradient_rows(views: Mapping[str, Mapping[str, Any]], training: Mapping[str,
 # --------------------------------------------------------------------------------------
 TABLE_CODES: tuple[str, ...] = (*CANDIDATES, *ANCHORS, "G2-0-new", REGISTERED)
 POOL_KEYS: tuple[str, ...] = ("n_runs", "n_raw", "n_eff", "sr_var_daily", "expected_max_sr")
+POOL_UNTIL = "阶段二十一"  # 第七项的试验池只计本阶段及更早入库的运行：之后入库的运行不改变已入库报告的逐字节复现
 
 
 def build_p21_report(
@@ -358,8 +359,8 @@ def build_p21_report(
     views["G2-0-new"] = c20.replay_view(replay_data["runs"][REF_RUNS["G2-0-new"]])
     registered = c20.summary_view(_summary(root, REGISTERED_RUN))
     views[REGISTERED] = registered
-    t3_data = c19.rule_daily_series(root) if t3 is None else t3
-    correlation = c20.correlation_facts(views, t3_data, CANDIDATES)
+    t3_data, t3_evidence = c19.rule_reference(root) if t3 is None else (t3, {"status": "ok", "reason": "", "label": None, "source": t3["source"]})
+    correlation = c20.correlation_facts(views, t3_data, CANDIDATES, evidence=t3_evidence)
     promotion = p21_promotion(views, registered, correlation, gate_1=gate_1, sealed=checked["sealed"])
 
     engines: dict[tuple[tuple[str, ...], str | None], dict[str, Any]] = {}
@@ -382,7 +383,7 @@ def build_p21_report(
     local.update({code: c20.local_facts(root, run_id, _summary(root, run_id)) for code, run_id in (*ANCHORS.items(), (REGISTERED, REGISTERED_RUN))})
     local.update({code: c20._replay_local(replay_data["runs"][run_id]) for code, run_id in (("C2-fix", TRAINING_RUNS["C2-fix"]), *REF_RUNS.items())})
     flat = {code: c20.anti_flat(views[code], local[code]) for code in (*TABLE_CODES, "C2-fix")}
-    scan_data = dsr.scan_dev_runs(root) if scan is None else scan
+    scan_data = dsr.scan_dev_runs(root, until=POOL_UNTIL) if scan is None else scan
     pool = dsr.trial_pool_summary(scan_data)
     gate7 = gate7_facts(scan_data, pool, {**RUNS, **ANCHORS})
     data: dict[str, Any] = {

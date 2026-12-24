@@ -42,6 +42,7 @@ indep_ai = [
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "pytest-xdist>=3.5",
 ]
 
 [tool.uv]
@@ -73,10 +74,11 @@ select = ["F", "E9", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
-addopts = "-ra"
-asyncio_default_fixture_loop_scope = "fixture-scope"
+addopts = "-ra -p no:asyncio"
 markers = [
     "slow: 耗时的端到端全窗回放、历史快照复现或重型训练测试（阶段十七-ENG 固定口径：基线全量 pytest 实测单函数耗时 >= 0.5 秒即打标；日常回归用 -m \"not slow\"，收工 Gate 1 仍跑全量）",
+    "historical: 已结案归档阶段（Phase 4 ~ 19）的历史报告逐字复现与重型全窗磁盘回放测试——只改核心共享模块 / 合并主干 / 启封盲测前的全量才跑（阶段二十二-FIX P2-4，docs/PHASE22FIX_TASK_SPEC.md）；依赖同一批纯规则参照的 Phase 20 ~ 22 落盘复现用例同样打这个标记；日常快跑与常规 Gate 1 用 -m \"not historical\" 排除；严禁给 tests/test_anti_leakage.py 打这个标记",
+    "xdist_group: pytest-xdist 的分组标记——tests/conftest.py 把会初始化 CUDA 的测试文件归入同一个分组（gpu）；在这里登记，禁用第三方插件自动加载（PYTEST_DISABLE_PLUGIN_AUTOLOAD=1）时用例的收集与运行照常",
 ]
 filterwarnings = [
     # 阶段十七-ENG 补充：本轮把全量 pytest 的所有告警逐条修掉（Polars is_in / assert_frame_equal 弃用参数、

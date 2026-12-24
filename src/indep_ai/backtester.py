@@ -134,6 +134,8 @@ import polars as pl
 
 from ..judge import metrics as mt
 from .dataset import AuxPanel
+from . import execution as ex
+from .execution import EXECUTION_EVENT_SCHEMA, DiscreteExecution, ExecRules
 from .order_review import (
     CUT, COMPRESSED, FORCED, FROZEN, ORDER_REVIEW_CONSERVATIVE_RULE, ORDER_REVIEW_RULE, REVIEW_COUNT_KEYS, REVIEW_TOL, RISK_REDUCE,
     SCENARIO_KEYS, effective_before_review, review_orders, review_orders_scenarios, scenario_audit,
@@ -182,6 +184,20 @@ PHASE18_TRADING_KEYS: tuple[str, ...] = ("order_risk_review", "decision_stride_d
 PHASE19_TRADING_KEYS: tuple[str, ...] = ("order_review_conservative",)
 # ---- 阶段二十：弱信号滤网（默认关闭；字段排在 decision_hours 之后、order_review_conservative 之前，旧键相对位置不变）----
 PHASE20_TRADING_KEYS: tuple[str, ...] = ("weak_entry_filter_quantile", "weak_entry_filter_lookback_days")
+# ---- 阶段二十二 P0-B：千 U 账户的离散数量成交（docs/PHASE22_REGISTER.md 第 3 节；全部默认关闭 = 连续数量账本 = 阶段二十一及以前的原行为）----
+PHASE22_TRADING_KEYS: tuple[str, ...] = ("min_notional", "qty_step", "margin_rate", "reduce_exempt", "min_notional_strict")
+# ---- 阶段二十二 P0-C：六时点组合账户（B）与部分调仓（D）（docs/PHASE22_REGISTER.md 第 4 节；全部默认关闭 = 阶段二十一及以前的原行为）----
+PHASE22C_TRADING_KEYS: tuple[str, ...] = ("phase_budget", "resize_fraction")
+P22FIX_TRADING_KEYS: tuple[str, ...] = ("execution_watch",)  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（默认关闭）
+PHASE_BUDGET_RULE = (
+    "六时点组合账户：每个相位一个子策略（等权风险预算 1/n），只更新到期的子策略，它的目标先过与单账户相同的限仓流水线（按它那份预算）；"
+    "订单复核在合并的有效账本上做（账户级上限按相位数放大判定，只压各道指令超出受保护基线的新增）；"
+    "同一合约上各子策略的指令先在内部净额，净额非零才有外部成交、只对净额计一次手续费；必要减仓是账户级指令、按子持仓数量等比回分"
+)
+RESIZE_FRACTION_RULE = (
+    "部分调仓：可选的同向调整（未被死区抑制的 resize 与出了防抖死区的 hold / kept）只执行目标差额的这一比例；"
+    "开仓、反手、平仓、退池与必要减仓不变"
+)
 WEAK_STAY, WEAK_EXIT = "weak_stay", "weak_exit"  # 弱信号滤网把空仓新开 / 反手降级（逐笔事件与决策追踪的 filter_action）
 WEAK_ENTRY_FILTER_RULE = (
     "有可选新腿候选的决策日，取 |score| 最小的候选；若它的 |score| 不高于过去 weak_entry_filter_lookback_days 个已完成决策日里同 kind 候选"
@@ -290,6 +306,17 @@ class TradingRules:
     stale_hours: int = 24
     initial_equity: float = 1.0
     periods_per_year: int = 365
+    # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
+    execution_watch: bool = False  # 打开时连续数量账本也在每个撮合小时全部成交之后量一次净 / 总敞口（与离散路径同一时点、同一决策权益）；只观测、不改任何成交
+    # ---- 阶段二十二 P0-C（默认关闭；排在 P0-B 的离散数量键之前）----
+    phase_budget: tuple[int, ...] | None = None  # B：六时点分批决策的子策略 UTC 小时（升序、等权风险预算）；None = 关闭
+    resize_fraction: float | None = None  # D：可选的同向调整只执行目标差额的这一比例；None = 关闭
+    # ---- 阶段二十二 P0-B：离散数量成交（默认关闭 = 连续数量账本；字段排在 decision_hours 之前：阶段二十的测试锁定弱信号滤网紧跟 decision_hours，旧键的相对位置全部不变）----
+    min_notional: float = 0.0  # 新增风险的最小名义（USDT；账户权益单位）；0 = 不模拟
+    qty_step: float | None = None  # 数量步长；None = 不模拟
+    margin_rate: float | None = None  # 全仓初始保证金率；None = 不模拟
+    reduce_exempt: bool = True  # 只减仓部分不受最小名义约束（币安过滤器的 reduceOnly 豁免；历史生效情况未核实）
+    min_notional_strict: bool = False  # 不豁免的敏感性格：只减仓同样受最小名义约束（要求 min_notional > 0 且 reduce_exempt = false）
     decision_hours: int = 4
     # ---- 阶段二十：弱信号滤网（默认关闭 = 阶段十九及以前的原行为；排在 order_review_conservative 之前，旧键相对位置不变）----
     weak_entry_filter_quantile: float = 0.0
@@ -374,6 +401,37 @@ class TradingRules:
             raise ValueError("需要 portfolio_vol_lookback_days >= 1 且 1 <= portfolio_vol_min_days <= portfolio_vol_lookback_days")
         if not 0.0 < self.portfolio_vol_scale_min <= self.portfolio_vol_scale_max:
             raise ValueError("需要 0 < portfolio_vol_scale_min <= portfolio_vol_scale_max")
+        if self.min_notional < 0.0 or isinstance(self.min_notional, bool):
+            raise ValueError("min_notional 必须 >= 0（0 = 不模拟最小名义）")
+        if self.qty_step is not None and not (self.qty_step > 0.0 and math.isfinite(self.qty_step)):
+            raise ValueError("qty_step 必须 > 0 且有限，或为 null")
+        if self.margin_rate is not None and self.margin_rate <= 0.0:
+            raise ValueError("margin_rate 必须 > 0 或为 null")
+        if self.min_notional_strict and (self.min_notional <= 0.0 or self.reduce_exempt):
+            raise ValueError("min_notional_strict（不豁免的敏感性格）要求 min_notional > 0 且 reduce_exempt: false")
+        if self.phase22 and not self.phase10:
+            raise ValueError("min_notional / qty_step / margin_rate（阶段二十二 P0-B 离散数量成交）只与阶段十交易映射同时使用")
+        if self.phase_budget is not None:
+            if not isinstance(self.phase_budget, tuple):  # YAML 里的列表统一成元组（冻结数据类）
+                object.__setattr__(self, "phase_budget", tuple(self.phase_budget))
+            if (
+                not self.phase_budget or tuple(sorted(set(self.phase_budget))) != tuple(self.phase_budget)
+                or any(isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour < 24 for hour in self.phase_budget)
+            ):
+                raise ValueError("phase_budget 必须是 0 ~ 23 互不相同的整数（升序）")
+            if not self.phase10:
+                raise ValueError("phase_budget（六时点组合账户）只与阶段十交易映射同时使用")
+            if self.resize_fraction is not None:
+                raise ValueError("phase_budget 不与 resize_fraction 同时使用（B 与 D 各自只相对 A 改一项）")
+            if self.crash_guard is not None or self.calibration is not None or self.no_reversal or self.decision_stride_days > 1 or self.phase20:
+                raise ValueError("phase_budget（六时点组合账户）不支持崩盘防线、D1 校准、弱信号滤网、不反手与主动调仓日历")
+            if self.signal_mode != CS_DEMEAN or self.weight_state_mode != MTM or self.decision_hours != 24:
+                raise ValueError("phase_budget（六时点组合账户）只配 cs_demean 信号、mtm 状态口径与 decision_hours = 24")
+        if self.resize_fraction is not None:
+            if not 0.0 < self.resize_fraction <= 1.0:
+                raise ValueError("resize_fraction 必须在 (0, 1] 内")
+            if not self.phase10:
+                raise ValueError("resize_fraction（部分调仓）只与阶段十交易映射同时使用")
 
     @property
     def phase10(self) -> bool:
@@ -422,6 +480,16 @@ class TradingRules:
     def phase20(self) -> bool:
         """阶段二十的弱信号滤网开启（``weak_entry_filter_quantile > 0``）。"""
         return self.weak_entry_filter_quantile > 0.0
+
+    @property
+    def phase22(self) -> bool:
+        """阶段二十二 P0-B 的离散数量成交开启（``min_notional > 0`` / ``qty_step`` / ``margin_rate`` 任一给出）。"""
+        return self.min_notional > 0.0 or self.qty_step is not None or self.margin_rate is not None
+
+    @property
+    def phase22c(self) -> bool:
+        """阶段二十二 P0-C 的开关开启（``phase_budget`` / ``resize_fraction`` 任一给出）。"""
+        return self.phase_budget is not None or self.resize_fraction is not None
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1009,6 +1077,10 @@ class BacktestResult:
     review: dict[str, Any] | None = None  # 阶段十八 P0：订单复核打开时的账本级汇总（有效订单组合的超限次数 / 最大值、复核计数、必要减仓的费用），否则 None
     calendar: dict[str, Any] | None = None  # 阶段十八：主动调仓日历（decision_stride_days > 1）的登记，否则 None
     weak_filter: dict[str, Any] | None = None  # 阶段二十：弱信号滤网开启时 {quantile, lookback_days, rule, events, counts}，否则 None
+    execution: dict[str, Any] | None = None  # 阶段二十二 P0-B：离散数量成交开启时 {min_notional, qty_step, margin_rate, reduce_exempt, min_notional_strict, events, counts}，否则 None
+    budget: dict[str, Any] | None = None  # 阶段二十二 P0-C 的 B：六时点组合账户的分子策略统计（逐子策略成交 / 持仓归因、净额与内部抵消、数量守恒误差），否则 None
+    watch_rows: list[dict[str, Any]] | None = None  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测行（trading.execution_watch 打开时才有；离散路径的行在 execution["watch"]）
+    watch_coverage: dict[str, int] | None = None  # 观测覆盖：窗口内小时数 / 实际量过的小时数 / 因权益不为正没量的小时数（开关打开时才有）
 
 
 @dataclass(frozen=True)
@@ -1113,6 +1185,11 @@ class _DecisionPlan:
     frozen: set[int]
 
 
+def _partial_resize(rules: TradingRules, weight: float, held: float) -> float:
+    """阶段二十二 P0-C 的 D（``trading.resize_fraction``）：可选的同向调整目标 = 当前权重 + 比例 × (目标 − 当前权重)。开关关闭时原样返回。"""
+    return weight if rules.resize_fraction is None else held + rules.resize_fraction * (weight - held)
+
+
 def _decision_plan(
     final: Mapping[int, float], kinds: Mapping[int, str], book: Mapping[int, float], positions: Mapping[int, _Pos], pending: Mapping[int, _Order],
     equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool],
@@ -1129,7 +1206,8 @@ def _decision_plan(
         suppressed = rules.deadband_post_scale and kind == RESIZE and j in book and abs(weight - held) <= rules.rebalance_deadband
         if kind not in (HOLD, STAY, KEPT) or resize:
             if not suppressed:
-                orders[j] = (RESIZE if resize and kind != RESIZE else kind, weight)
+                label_ = RESIZE if resize and kind != RESIZE else kind
+                orders[j] = (label_, _partial_resize(rules, weight, held) if label_ == RESIZE else weight)
             elif j in pending and pending[j].kind == RESIZE:
                 continue  # 顺延未成交的旧调仓指令一并撤销
         stale = pending.get(j)
@@ -1326,6 +1404,9 @@ def _phase10_decision(
             counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1  # 只在开关打开时出现这个计数键
         elif kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
+            if rules.resize_fraction is not None and label == RESIZE:  # 阶段二十二 P0-C 的 D：部分调仓（开关关闭时这一段不存在）
+                weight = _partial_resize(rules, weight, book.get(j, 0.0))
+                pos.w_cur = weight
         carried = False
         if reviewed is not None:
             # 阶段十八 P0：以复核结论改写这一笔（压缩 / 撤销 / 降级 / 追加必要减仓）。顺延的旧单没被改写就原样留着（追踪里仍记这道继续
@@ -1398,6 +1479,7 @@ def run_backtest(
     folds: Sequence[Any] | None = None, decision_trace: list[tuple] | None = None,
     init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
+    decision_hook: Callable[..., None] | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1418,9 +1500,20 @@ def run_backtest(
             ``return_state`` 为真时把窗口末的账户状态放在 :attr:`BacktestResult.state`。
         exposure_trace: 阶段十八 P0 的只读敞口追踪（缺省 None = 不记录、逐位不变）：给出一个 :class:`ExposureTrace` 时要求阶段十映射，
             每个决策点与每个小时各追加记录（模块文档），结果同时放在 :attr:`BacktestResult.exposure`；不改任何交易。
+        decision_hook: 阶段二十二 P0-A 的只读钩子（缺省 None = 不存在、逐位不变；docs/PHASE22_REGISTER.md 第 2.2 节第 3 步）：阶段十映射下
+            每个决策点在决策**之前**以 ``(小时下标, 时刻, 账户状态副本, 当月币池, 退池目标, 决策权益)`` 调用一次——副本是决策前账户状态的
+            深拷贝，钩子在副本上做的任何事都不回到这条回放（:mod:`src.indep_ai.divergence` 用它算同一时点换分数的反事实订单）。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
+    if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B 路径：六时点组合账户引擎（docs/PHASE22_REGISTER.md 第 4.1 节；缺省 None 时这一行不存在）
+        if phase_hours is not None:  # 只给一个相位的 B 就是 A 的单相位回放（测试锁定逐字节相同），不做单相位敏感性
+            raise ValueError("phase_budget（六时点组合账户）不做单相位重放：单相位回放请关掉它直接跑 A")
+        return ex.run_budget(
+            dense, pools, preds, rules, cost, phases=rules.phase_budget, start=start, end=end, init_state=init_state, return_state=return_state,
+            decision_trace=decision_trace, exposure_trace=exposure_trace, reward_probe=reward_probe, reward_reject=reward_reject,
+            decision_hook=decision_hook, flat_windows=flat_windows,
+        )
     if exposure_trace is not None and not rules.phase10:
         raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
     exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review else None)
@@ -1463,6 +1556,22 @@ def run_backtest(
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
     weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
+    discrete = None if not rules.phase22 else DiscreteExecution(ExecRules(  # 阶段二十二 P0-B：离散数量成交只在开关打开时接管「开盘成交」这一步
+        rules.min_notional, rules.qty_step, rules.margin_rate, not rules.min_notional_strict, rules.min_notional_strict, rules.net_exposure_cap,
+        rules.max_gross_leverage,
+    ))
+    # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（只观测）。离散路径的观测一直开着（P1-1），这里就是同一个对象
+    watch = discrete if discrete is not None else (
+        DiscreteExecution(ExecRules(0.0, None, None, True, False, rules.net_exposure_cap, rules.max_gross_leverage)) if rules.execution_watch else None
+    )
+    last_equity = rules.initial_equity if init_state is None else init_state.cash + _unrealized(positions)  # 上一小时末的权益（顺延指令在非决策小时成交时复核用）
+    start_index = dense.hour_index(start)
+
+    def validation_close(j: int, i: int) -> float:  # 阶段二十二 P0-B：撮合小时之前最后一根有效 K 线的收盘价（决策时点已知；窗口内没有就退回开盘价）
+        k = i - 1
+        while k >= start_index and not dense.valid[j, k]:
+            k -= 1
+        return float(dense.close[j, k]) if k >= start_index else float(dense.open[j, i])
     if rules.deadband_post_scale:  # 阶段十七-ENG：被抑制的状态机调仓次数（开关关闭时没有这个键，counts 与阶段十六逐字节相同）
         counts["n_suppressed_resize"] = 0
     cash = rules.initial_equity if init_state is None else init_state.cash
@@ -1508,6 +1617,10 @@ def run_backtest(
                     elif j not in current_set:
                         targets[j] = (0.0, EXIT_POOL)
             equity_dec = cash + _unrealized(positions)
+            if decision_hook is not None:  # 阶段二十二 P0-A 只读钩子（缺省 None 时这一行不存在）：决策之前交出账户状态的深拷贝，副本用完即弃
+                decision_hook(
+                    i, now, BacktestState(positions, pending, cash, tuple(day_equity)).copy(), list(current), dict(targets), equity_dec
+                )
             if rules.phase10:  # 阶段十交易映射：净敞口上限 → 组合波动缩放 → 总杠杆上限，目标权重被执行
                 decided = len(exposure.decisions) if exposure is not None else None
                 gross, row = _phase10_decision(
@@ -1577,17 +1690,42 @@ def run_backtest(
                             if kind == EXIT_POOL:
                                 counts["n_exit_pool"] += 1
         # 2) 开盘成交：缺线的合约顺延到之后第一根有效 1H open
-        for j in sorted(pending):
-            if not dense.valid[j, i]:
-                counts["n_deferred"] += 1
-                continue
-            order = pending.pop(j)
-            price = float(dense.open[j, i])
-            target_qty = order.target_notional / price  # 全平的目标名义为 0 → 目标数量精确为 0
-            notional = (target_qty - positions[j].qty) * price
-            if abs(notional) > 1e-12:  # 目标与现状无差的指令不产生成交
-                book(positions[j], j, order.kind, price, target_qty, cost.fee_one_way, "open", order.weight, flows)
-                counts["n_fills"] += 1
+        if discrete is None:  # 连续数量账本（缺省）：开盘按「目标名义 ÷ 开盘价」一步到位
+            equity_now = equity_dec if decided is not None else last_equity  # 返工 08：与离散路径同一决策权益（顺延指令在非决策小时成交时取上一小时末的权益）
+            mark = lambda j, hour=i: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price  # noqa: E731
+            before = watch.exposure(positions, equity_now, mark) if watch is not None and equity_now > 0.0 else None
+            deferred = opened = 0
+            for j in sorted(pending):
+                if not dense.valid[j, i]:
+                    counts["n_deferred"] += 1
+                    deferred += 1
+                    continue
+                order = pending.pop(j)
+                price = float(dense.open[j, i])
+                target_qty = order.target_notional / price  # 全平的目标名义为 0 → 目标数量精确为 0
+                notional = (target_qty - positions[j].qty) * price
+                if abs(notional) > 1e-12:  # 目标与现状无差的指令不产生成交
+                    if watch is not None and ex.split_order(positions[j].qty, target_qty)[1] != 0.0:
+                        opened += 1  # 这一笔带新增风险（与离散路径 opened 同一口径）
+                    book(positions[j], j, order.kind, price, target_qty, cost.fee_one_way, "open", order.weight, flows)
+                    counts["n_fills"] += 1
+            if watch is not None:  # 阶段二十二-FIX 返工 08：本小时全部成交之后、资金费结算与盯市之前（与离散路径同一时点）
+                watch.observe_hour(i, now, positions, equity_now, mark, opened=opened, deferred=deferred, before=before)
+        else:  # 阶段二十二 P0-B：离散数量成交（最小名义 / 步长 / 保证金 / 成交之后复核）接管这一步；缺线的指令照旧顺延
+            ready = [(j, pending[j]) for j in sorted(pending) if dense.valid[j, i]]
+            counts["n_deferred"] += len(pending) - len(ready)
+            for j, _ in ready:
+                del pending[j]
+            filled = len(fill_rows)
+            hour = i
+            discrete.fill_hour(  # 顺延指令在非决策小时成交时，复核用的权益取上一小时末的权益
+                hour, now, ready, positions, equity_dec if decided is not None else last_equity, cost.fee_one_way,
+                symbol_of=lambda j: dense.symbols[j], open_of=lambda j, hour=hour: float(dense.open[j, hour]),
+                mark_of=lambda j, hour=hour: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price,
+                validation_price=lambda j, hour=hour: validation_close(j, hour), book=book, flows=flows,
+                frozen=len(pending) - len(ready),  # 这一小时因缺线顺延的指令腿数（事后敞口观测的原因登记）
+            )
+            counts["n_fills"] += len(fill_rows) - filled
         if exposure is not None and decided is not None:  # 阶段十八 P0：真实成交后组合——同一小时开盘成交之后，按开盘价（缺线的沿用最后有效价）、同一决策权益
             opened = {
                 j: (float(dense.open[j, i]) if dense.valid[j, i] else pos.last_price)
@@ -1617,6 +1755,8 @@ def run_backtest(
             if pos.stale >= rules.stale_hours and (pos.qty != 0.0 or j in pending):
                 if pos.qty != 0.0:  # 按最后有效 close 强平并计 Taker 费用，留在真实账本里
                     book(pos, j, STALE_CLOSE, pos.last_price, 0.0, cost.taker_one_way, "last_close", 0.0, flows)
+                    if discrete is not None:  # 阶段二十二 P0-B：缺线强平不经过离散引擎，成交标记记 (NaN, None) 与成交明细逐行对齐
+                        discrete.notes.append((math.nan, None))
                     counts["n_stale_closes"] += 1
                 pending.pop(j, None)  # 缺线超过 stale_hours 的未成交指令作废
                 pos.w_cur = 0.0
@@ -1624,6 +1764,7 @@ def run_backtest(
         cash += flows[0]
         unrealized = _unrealized(positions)
         equity = cash + unrealized
+        last_equity = equity  # 阶段二十二 P0-B：下一小时顺延指令成交时复核用的权益（缺省路径上只是多一次赋值，不改任何数值）
         gross = math.fsum(abs(pos.qty) * pos.last_price for pos in positions.values() if pos.qty != 0.0)
         if equity > 0.0:
             max_mtm = max(max_mtm, gross / equity)
@@ -1725,8 +1866,22 @@ def run_backtest(
             "stride_days": rules.decision_stride_days, "day_phase": rules.decision_day_phase, "anchor": REBALANCE_ANCHOR.isoformat(),
             "n_decisions": int(counts["n_decisions"]), "n_skipped_decisions": int(counts.get("n_skipped_decisions", 0)),
         }
+    fills = pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")
+    if discrete is not None:  # 阶段二十二 P0-B：逐笔成交另带请求数量与执行标记（开关关闭时成交明细的列逐字节不变）
+        if len(discrete.notes) != fills.height:
+            raise AssertionError("离散成交引擎的执行标记与成交明细没有逐行对齐")
+        fills = fills.with_columns(
+            pl.Series("req_qty", [note[0] for note in discrete.notes], dtype=pl.Float64),
+            pl.Series("exec_note", [note[1] for note in discrete.notes], dtype=pl.String),
+        )
+    execution = None if discrete is None else {  # 开关关闭时没有这个键
+        "min_notional": rules.min_notional, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate,
+        "reduce_exempt": rules.reduce_exempt, "min_notional_strict": rules.min_notional_strict,
+        "events": pl.DataFrame(discrete.events, schema=EXECUTION_EVENT_SCHEMA, orient="row"), "counts": {key: float(value) for key, value in discrete.counts.items()},
+        "watch": ex.watch_frame(discrete.watch),  # 阶段二十二-FIX P1-1：结算之后仍超限的小时
+    }
     return BacktestResult(
-        start=start, end=end, cost=cost, rules=rules, ledger=ledger, fills=pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row"),
+        start=start, end=end, cost=cost, rules=rules, ledger=ledger, fills=fills,
         symbols=symbols, equity=equity, timestamps=ledger["timestamp"], counts=dict(counts), pnl=pnl,
         identity_error=abs(float(equity[-1]) - rules.initial_equity - pnl["net"]), max_target_leverage=max_target,
         max_mtm_leverage=max_mtm,
@@ -1738,7 +1893,9 @@ def run_backtest(
             "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
         },
         state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity)),
-        exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter,
+        exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter, execution=execution,
+        watch_rows=None if watch is None or discrete is not None else list(watch.watch),  # 阶段二十二-FIX 返工 08（开关关闭时两项都是 None）
+        watch_coverage=None if watch is None or not rules.execution_watch else dict(watch.coverage),
     )
 
 
@@ -1995,6 +2152,12 @@ def evaluate(
         "max_target_leverage": result.max_target_leverage, "max_mtm_leverage": result.max_mtm_leverage,
         "sum_price_pnl": result.pnl["sum_price_pnl"], "sum_funding": result.pnl["sum_funding"], "sum_fees": result.pnl["sum_fees"],
     }
+    if result.rules.phase22c:  # 阶段二十二 P0-C：D 的比例 / B 的分子策略统计（开关关闭时没有这个键）
+        out["phase22c"] = {
+            **({"resize_fraction": result.rules.resize_fraction} if result.rules.resize_fraction is not None else {}),
+            **({"phase_budget": {"phases": [int(hour) for hour in result.rules.phase_budget], **(result.budget or {})}}
+               if result.rules.phase_budget is not None else {}),
+        }
     if result.trace is not None:  # 阶段十映射：组合波动缩放的分布与约束后的净敞口
         scaled = result.trace["s_vol"].to_numpy()
         out["vol_scale"] = {
@@ -2017,6 +2180,10 @@ def evaluate(
         out["weak_entry_filter"] = {
             "quantile": result.weak_filter["quantile"], "lookback_days": result.weak_filter["lookback_days"], **result.weak_filter["counts"],
         }
+    if result.execution is not None:  # 阶段二十二 P0-B：离散数量成交的计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
+        out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts", "watch")} | result.execution["counts"]
+    if result.watch_coverage is not None:  # 阶段二十二-FIX 返工 08：事后敞口观测的覆盖（trading.execution_watch 打开时才有）
+        out["execution_watch_coverage"] = dict(result.watch_coverage)
     if with_series:
         out["daily_dates"] = [day.isoformat() for day in dates]
         out["daily_returns"] = returns.tolist()
@@ -2055,6 +2222,13 @@ def replay(
                 out["crash_guard_events"] = result.crash_guard["events"]
             if result.weak_filter is not None:  # 阶段二十：基准档的逐笔弱信号滤网事件（只读对账用，开关关闭时没有这个键）
                 out["weak_entry_filter_events"] = result.weak_filter["events"]
+            if result.execution is not None:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（拒单 / 舍入 / 部分成交 / 成交之后复核；开关关闭时没有这个键）
+                out["execution_events"] = result.execution["events"]
+                out["execution_watch"] = result.execution["watch"]  # 阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（只观测，只在有超限小时时有行）
+            elif result.watch_rows is not None:  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（trading.execution_watch 打开时才有）
+                out["execution_watch"] = ex.watch_frame(result.watch_rows)
+            if result.watch_coverage is not None:
+                out["execution_watch_coverage"] = dict(result.watch_coverage)
     base = levels[base_tag]
     for hour in phases:
         result = run_backtest(
@@ -2305,7 +2479,9 @@ __all__ = [
     "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
     "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
     "PHASE18_TRADING_KEYS", "PHASE19_TRADING_KEYS", "ORDER_REVIEW_CONSERVATIVE_RULE", "CONSERVATIVE_SCENARIOS", "REBALANCE_ANCHOR", "PHASE_SENSITIVITY_KEYS", "EXPOSURE_DECISION_SCHEMA", "EXPOSURE_CONTRACT_SCHEMA",
-    "PHASE20_TRADING_KEYS", "WEAK_STAY", "WEAK_EXIT", "WEAK_ENTRY_FILTER_RULE", "WEAK_FILTER_SCHEMA",
+    "PHASE20_TRADING_KEYS", "WEAK_STAY", "WEAK_EXIT", "WEAK_ENTRY_FILTER_RULE", "WEAK_FILTER_SCHEMA", "PHASE22_TRADING_KEYS",
+    "PHASE22C_TRADING_KEYS", "PHASE_BUDGET_RULE", "RESIZE_FRACTION_RULE", "P22FIX_TRADING_KEYS",
+    "EXECUTION_EVENT_SCHEMA",
     "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
     "CUT", "FORCED", "FROZEN", "review_orders", "SCENARIO_KEYS",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",

@@ -30,6 +30,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import needs_dev_window_reports
+from landed_paths import T3_ONLY
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase11 import main as compare_cli
@@ -1293,6 +1296,7 @@ def landed_p11(tmp_path: Path) -> Path:
     return _p11_land(tmp_path)
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     data = report["data"]
@@ -1363,6 +1367,7 @@ def test_p11_verdicts_and_attributions_sit_on_hand_computed_values(landed_p11: P
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_pairs_dispersion_buckets_and_diagnoses_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     assert list(data["pairs"]) == [name for name, _, _ in cp.P11_PAIRS]
@@ -1424,6 +1429,7 @@ def _rule_series(root: Path) -> tuple[list[str], np.ndarray]:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11: Path):
     data = cp.build_p11_comparison(landed_p11)["data"]
     first, last = cp.P11_APPENDIX_WINDOW
@@ -1482,6 +1488,7 @@ def test_p11_appendix_and_complementarity_sit_on_hand_computed_values(landed_p11
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_the_p11_report_is_labelled_well_formed_and_names_no_historical_date_as_a_rule(landed_p11: Path):
     report = cp.build_p11_comparison(landed_p11, gate_1="passed", gate_1_note="999 passed")
     markdown = report["markdown"]
@@ -1538,6 +1545,7 @@ VERDICT_KEYS = ("baseline", "pairs", "ensemble", "funding", "n3", "conclusions",
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_without_local_details_the_report_dashes_them_and_keeps_every_verdict(tmp_path: Path):
     root = _p11_land(tmp_path)
     full = cp.build_p11_comparison(root)["data"]
@@ -1565,6 +1573,7 @@ def _edit(root: Path, run_id: str, mutate: Any) -> None:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path: Path):
     base = _p11_land(tmp_path / "base")  # 一棵完整的树：逐例复制后再破坏，各例互不影响
 
@@ -1597,6 +1606,7 @@ def test_p11_comparison_refuses_runs_that_do_not_match_the_registration(tmp_path
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
     def appendix(root: Path, name: str, mutate: Any) -> Path:
         path = root / cp.DETAILS_DIR / cp.P11_RN2_APPENDIX / "summary.json"
@@ -1629,6 +1639,7 @@ def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed_p11: Path, capsys: pytest.CaptureFixture[str]):
     assert compare_cli(["--root", str(landed_p11), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed_p11 / cp.P11_OUT_DIR
@@ -1661,6 +1672,7 @@ def p11_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not p11_comparison_ready(), reason="阶段十一的对比报告尚未生成，或本地没有只读诊断要用的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
     for _code, run_id, inputs, funding in cp.P11_RUNS:
         folder = REPO_ROOT / cp.AI_DIR / run_id
@@ -1694,7 +1706,10 @@ def test_committed_phase11_summaries_and_comparison_regenerate_byte_for_byte():
 # ======================================================================================
 # 6b. 只在正式模式执行的读取与报告分支（用已入库的阶段八窗口与「正式化」的冒烟结果覆盖）
 # ======================================================================================
+@needs_dev_window_reports("reports/portfolio/phase8_p0_audit")
 def test_published_t3_windows_come_from_the_landed_phase8_audit_and_match_the_local_t3_ledger(tmp_path: Path):
+    """历史档 · 读已入库的阶段八 P0 审计（T3_ASVOL 的 OI 事件窗口；该目录没有配置快照、无法核验登记窗口 → 按 ``needs_dev_window_reports``
+    的元数据核验 skip、不读取——第三轮独立验收 §4；适用的检出上须先给它补一份登记数据窗口的配置快照）。"""
     assert ap.P0_AUDIT_JSON.as_posix() == "reports/portfolio/phase8_p0_audit/p0_audit.json" and (REPO_ROOT / ap.P0_AUDIT_JSON).is_file()
     shared = ap.published_t3_windows(REPO_ROOT)
     assert shared["source"] == "published" and shared["published_file"] == ap.P0_AUDIT_JSON.as_posix()
@@ -1719,7 +1734,10 @@ def test_published_t3_windows_come_from_the_landed_phase8_audit_and_match_the_lo
 
 
 @pytest.mark.slow
+@needs_dev_window_reports("reports/portfolio/phase8_p0_audit")
 def test_the_formal_only_report_branches_render(audit_smoke):
+    """历史档 · 正式分支的渲染拿已入库的阶段八窗口（reports/portfolio/phase8_p0_audit，没有配置快照、无法核验登记窗口）当输入：按
+    ``needs_dev_window_reports`` 的元数据核验 skip、不读取（第三轮独立验收 §4）；要让它重新可运行，须先给该目录补一份登记数据窗口的配置快照。"""
     result, _, _ = audit_smoke
     published = ap.published_t3_windows(REPO_ROOT)
     formal = copy.deepcopy(result)  # 把冒烟结果标成正式：有入库汇总、本地明细与阶段八已公布窗口可比

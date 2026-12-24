@@ -34,6 +34,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY
+from landed_paths import needs_dev_window_reports
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase12a import main as compare_cli
@@ -1136,11 +1139,23 @@ def test_research_window_note_recognises_phase_12a_run_ids():
 
 
 def test_zero_regression_reports_the_hourly_deviation_wherever_it_was_measured(tmp_path: Path):
-    summary = landed(QUAD_REPORT["Q0"])
+    """报告排版用合成输入（第三轮独立验收 §4）：冒烟运行的管线汇总 + 正式形状的零回归块——逐小时偏差取自本地账本那一段；本地明细不存在时
+    如实记为未核对，只剩入库指标的偏差。入库 Q0 汇总里那一块本身是正式且逐小时一致的，另见历史档用例
+    ``test_landed_q0_zero_regression_block_is_formal_and_matched_hour_by_hour``（入库汇总登记到 2026-11-30，这里不读）。"""
+    cfg = redirected(JOINT_CONFIGS[Q0], tmp_path)
+    summary = qd.run_phase12a_quad(cfg, smoke=True, save=False, run_id=Q0, console=ov.make_quiet_console())
+    summary["zero_regression"] = {  # 结构同管线正式运行的零回归块（qd.zero_regression(smoke=False) 且本地明细齐全）
+        "reference": f"T3_ASVOL（{qd.T3_ASVOL.run_id}）", "mode": "formal", "max_abs_metric_diff": 0.0, "committed_metrics_matched": True,
+        "metric_diff": {tag: {"sharpe": 0.0} for tag in TAGS},
+        "local": {
+            "hourly_ledger": {"max_abs_equity_diff": 0.0, "matched": True},
+            "daily_nav": {"file": "daily_nav.csv", "levels": {tag: {"max_abs_diff": 0.0, "matched": True} for tag in TAGS}, "matched": True},
+        },
+        "passed": True,
+    }
     zero = summary["zero_regression"]
     assert zero["passed"] and zero["mode"] == "formal" and "max_abs_equity_diff" not in zero  # 正式运行：逐小时偏差记在本地账本那一段
-    assert zero["local"]["hourly_ledger"]["max_abs_equity_diff"] == 0.0 and zero["local"]["hourly_ledger"]["matched"]
-    params = qd.load_quad_params(redirected(JOINT_CONFIGS[Q0], tmp_path))
+    params = qd.load_quad_params(cfg, run_id=Q0)
     row = [line for line in jr.summary_markdown(summary, params).splitlines() if "零回归自检 · 逐小时权益最大偏差" in line]
     assert row == ["| Q0 零回归自检 · 逐小时权益最大偏差 | 0.00e+00 |"]  # 抬头写着 0.00e+00，表里不能留一个 -
     assert "逐小时一致（最大偏差 0.00e+00；" in jr.summary_markdown(summary, params)
@@ -1150,6 +1165,15 @@ def test_zero_regression_reports_the_hourly_deviation_wherever_it_was_measured(t
     assert "| Q0 零回归自检 · 逐小时权益最大偏差 | - |" in text.splitlines()
     assert "| Q0 零回归自检 · 本地 hourly_ledger.csv / daily_nav.csv | hourly_ledger：未核对 / daily_nav：未核对 |" in text.splitlines()
     assert "逐小时一致（最大偏差 0.00e+00；" in text  # 只剩入库指标的偏差
+
+
+@needs_dev_window_reports(f"reports/joint/{Q0}")
+def test_landed_q0_zero_regression_block_is_formal_and_matched_hour_by_hour():
+    """历史档 · 真实归档复现（适用范围：只在入库 Q0 的配置快照登记的数据右端不晚于 2026-05-31 的检出上运行；本机登记到 2026-11-30，
+    按 ``needs_dev_window_reports`` 的元数据核验 skip、不读取）：入库 Q0 汇总里的零回归块是正式运行、与本地账本逐小时一致、偏差 0.00e+00。"""
+    zero = landed(QUAD_REPORT["Q0"])["zero_regression"]
+    assert zero["passed"] and zero["mode"] == "formal" and "max_abs_equity_diff" not in zero
+    assert zero["local"]["hourly_ledger"]["max_abs_equity_diff"] == 0.0 and zero["local"]["hourly_ledger"]["matched"]
 
 
 # ======================================================================================
@@ -1419,6 +1443,7 @@ def snapshot_tree(root: Path) -> dict[str, int]:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_builds_every_section_from_the_landed_summaries_and_changes_nothing(landed_tree: Path, tmp_path: Path):
     before = snapshot_tree(landed_tree)
     with pytest.raises(ValueError, match="gate_1 只能是"):
@@ -1529,6 +1554,7 @@ MISMATCHES: dict[str, tuple[str, Any, str]] = {  # 用例 → (入库汇总, 改
 
 @pytest.mark.parametrize("label", sorted(MISMATCHES))
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_refuses_landed_products_that_contradict_the_registration(landed_copy: Path, label: str):
     rel, mutate, message = MISMATCHES[label]
     edit_summary(landed_copy, rel, mutate)
@@ -1537,6 +1563,7 @@ def test_comparison_refuses_landed_products_that_contradict_the_registration(lan
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_missing_run(landed_copy: Path):
     path = landed_copy / "outputs" / qd.T3_ASVOL.run_id / "daily_nav.csv"
     frame = pl.read_csv(path)
@@ -1557,6 +1584,7 @@ def test_comparison_refuses_a_drifted_local_daily_nav_a_different_cap_and_a_miss
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: Path, capsys):
     assert compare_cli(["--root", str(landed_copy), "--gate-1", "passed", "--gate-1-note", "fabricated"]) == 0
     out = capsys.readouterr().out
@@ -1576,6 +1604,7 @@ def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: P
 
 
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_the_r_n2_flat_window_replay_comes_from_the_local_diagnostics_product_only_when_it_matches_the_landed_run(landed_copy: Path):
     rn2 = json.loads((landed_copy / "reports" / AI_REPORT["R_N2"]).read_text(encoding="utf-8"))
     replay = json.loads((landed_copy / "reports" / AI_REPORT["N2_F"]).read_text(encoding="utf-8"))["flat_window_replay"]
@@ -1695,6 +1724,7 @@ def p12a_ready() -> bool:
 
 @pytest.mark.skipif(not p12a_ready(), reason="阶段十二-A 的对比报告尚未生成，或本地没有横向对比要读的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase12a_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in cq.QUAD_RUNS:
         folder = REPO_ROOT / "reports" / "joint" / run_id

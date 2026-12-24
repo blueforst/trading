@@ -821,16 +821,15 @@ def build_p18_report(
         raise ValueError("近期子时代的登记变了")
     recent = {code: c9.p13_slices(model, (era,))[RECENT] for code, model in models.items()}
     recent[REGISTERED] = c9.p13_slices(registered, (era,))[RECENT]
-    rule_runs = {run.code: run for run in c9.RULE_RUNS}
-    if rule_runs[c9.P13_RULE_ANCHOR].run_id != c9.P13_RULE_RUN:
-        raise ValueError("T3_ASVOL 的 run_id 登记不符")
-    t3 = c9.load_rule_run(rule_runs[c9.P13_RULE_ANCHOR], root)
+    t3, t3_evidence = c9.rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
     rules: dict[str, Any] = {
-        c9.P13_RULE_SEGMENT: None if t3["daily"] is None else {
+        c9.P13_RULE_SEGMENT: None if t3 is None or t3["daily"] is None else {
             "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
         },
     }
     correlation = c9.p13_correlation(models, rules)
+    if t3_evidence["status"] != "ok":
+        correlation["evidence"] = t3_evidence  # 阶段二十二-FIX P0-2：缺证如实标注，第 ⑤ 项（相关性）暂停判定、不记通过
     promotion = p18_promotion({**models, REGISTERED: registered}, recent, correlation, gate_1=gate_1, sealed=checked["sealed"])
     engines: dict[tuple[tuple[str, ...], str | None], dict[str, Any]] = {}
 
@@ -888,9 +887,10 @@ def build_p18_report(
         "performance": perf, "facts": {code: {"median": item["median"], "extra_median": item["extra_median"], "review_median": item["review_median"]} for code, item in fact_data.items()},
         "training": training, "signals": {code: {"median": item["median"], "quantiles": item["quantiles"]} for code, item in signal_data.items()},
         "bootstrap": boot, "frequency": frequency, "promotion": promotion, "robustness": robust, "origin": origin,
-        "correlation": {"complete": correlation["complete"], "max_abs_median": dict(correlation["max_abs_median"])},
+        "correlation": {"complete": correlation["complete"], "max_abs_median": dict(correlation["max_abs_median"]),
+                       **({"evidence": t3_evidence} if t3_evidence["status"] != "ok" else {})},
         "risk": risk, "equivalence": None if equivalence is None else dict(equivalence), "p2": dict(P2_STATUS),
-        "rules": {c9.P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key != "daily"}},
+        "rules": {c9.P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key != "daily"}},
         "snapshots": checked["snapshots"],
         "caveats": list(P18_CAVEATS),
     }
@@ -1342,6 +1342,8 @@ def _promotion_table(data: Mapping[str, Any]) -> str:
             f"{'、'.join(CHECK_NAMES[key] for key in item['vs_new_baseline']) or '0 项'}" for code, item in promotion["divergence"].items()
         ) + "。来源：" + next(iter(promotion["divergence"].values()))["source"] + "。")
     lines.append("- 门槛：净夏普提升 ≥ +0.15、近 10 折净夏普 ≥ 0.80、种子组极差低于参照、年化单边换手 ≤ 90×、与 T3_ASVOL 日收益相关性 abs(ρ) ≤ 0.20、Gate 1 与封存检查通过；未舍入数值。")
+    if correlation.get("evidence"):
+        lines.append(ec.t3_evidence_line(correlation["evidence"]))
     return "\n".join(lines)
 
 

@@ -336,15 +336,14 @@ def build_deadband_report(
             model["side"] = side
             models[side][code] = model
     facts = check_p17_runs(models, root)
-    rule_runs = {run.code: run for run in c9.RULE_RUNS}
-    if rule_runs[c9.P13_RULE_ANCHOR].run_id != c9.P13_RULE_RUN:
-        raise ValueError("T3_ASVOL 的 run_id 登记不符")
-    t3 = c9.load_rule_run(rule_runs[c9.P13_RULE_ANCHOR], root)
+    t3, t3_evidence = c9.rule_reference(root)  # 来源越过封存起点 / 无法核验：不读，T3 相关性缺证（t3 为 None）
     rules: dict[str, Any] = {}
-    rules[c9.P13_RULE_SEGMENT] = None if t3["daily"] is None else {
+    rules[c9.P13_RULE_SEGMENT] = None if t3 is None or t3["daily"] is None else {
         "dates": t3["daily"]["dates"][1:], "returns": (t3["daily"]["nav"][1:] / t3["daily"]["nav"][:-1] - 1.0).tolist(), "source": t3["daily_source"],
     }
     correlation = c9.p13_correlation({(side, code): model for side in SIDES for code, model in models[side].items()}, rules)
+    if t3_evidence["status"] != "ok":
+        correlation["evidence"] = t3_evidence  # 阶段二十二-FIX P0-2：缺证如实标注，第 ⑤ 项（相关性）暂停判定、不记通过
     eras = {side: {code: c9.p13_slices(model, c9.P13_ERAS) for code, model in models[side].items()} for side in SIDES}
     promotion = p17_promotion(models, eras, correlation, gate_1=gate_1, sealed=facts["sealed"])
     boot: dict[str, Any] = {}
@@ -368,9 +367,10 @@ def build_deadband_report(
         "pairs": facts["pairs"], "kinds": facts["kinds"], "sealed": facts["sealed"],
         "performance": perf, "attribution": attribution, "mechanical": mechanical_verdict(attribution["before"], attribution["after"]),
         "eras": {side: {code: eras[side][code][P17_RECENT] for code in P17_CODES} for side in SIDES},
-        "correlation": {"complete": correlation["complete"], "max_abs_median": {f"{side}:{code}": value for (side, code), value in correlation["max_abs_median"].items()}},
+        "correlation": {"complete": correlation["complete"], "max_abs_median": {f"{side}:{code}": value for (side, code), value in correlation["max_abs_median"].items()},
+                       **({"evidence": t3_evidence} if t3_evidence["status"] != "ok" else {})},
         "bootstrap": boot, "promotion": promotion,
-        "rules": {c9.P13_RULE_ANCHOR: {key: value for key, value in t3.items() if key != "daily"}},
+        "rules": {c9.P13_RULE_ANCHOR: None if t3 is None else {key: value for key, value in t3.items() if key != "daily"}},
         "thresholds": {"promotion": P17_PROMOTION, "bootstrap": P17_BOOT},
         "caveats": list(P17_CAVEATS),
     }
@@ -537,5 +537,6 @@ def render_deadband_markdown(data: dict[str, Any]) -> str:
             cells = ["参照" if reference and key in ("sharpe_gain", "seed_range") else _check_cell(block["checks"][key], kinds[key]) for key in order]
             rows.append([f"`{code}`" if name == "vs_g2_0" else "", title, *cells, f"{block['n_core_passed']} / 6"])
     lines += [md_table(["模型", "参照", "① 净夏普提升 ≥ +0.15", f"② {c9.P15_RECENT_LABEL} 子时代净夏普 ≥ 0.80", "③ 种子组极差低于参照", "④ 年化换手 ≤ 90×", "⑤ 与 T3_ASVOL 相关性 ≤ 0.20", "⑥ Gate 1 与封存", "通过项"], rows), ""]
-    lines += ["## 口径说明", ""] + [f"- {item}" for item in data["caveats"]] + [""]
+    lines += ["## 口径说明", ""] + ([ec.t3_evidence_line(data["correlation"]["evidence"])] if data["correlation"].get("evidence") else [])
+    lines += [f"- {item}" for item in data["caveats"]] + [""]
     return "\n".join(lines)

@@ -21,7 +21,7 @@ import json
 import math
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 import polars as pl
@@ -1217,7 +1217,7 @@ def build_p12b_comparison(
 __all__ = [
     "BLOCK1", "BLOCKS", "SENS_BASE", "SENS_KINDS", "block1_block", "block1_tables", "blind_sections", "build_p12b_comparison", "check_blind_runs",
     "build_p14_t3_guard_comparison", "evaluate_candidate", "evaluate_unit", "header_lines", "judge", "ledger_name", "load_ai_run", "load_joint_run", "p12b_markdown", "pool_check",
-    "read_ledger", "sensitivity_block", "sensitivity_tables", "verdict_table", "window_metrics", "window_path",
+    "p14_refusal", "p14_source_verdicts", "read_ledger", "sensitivity_block", "sensitivity_tables", "verdict_table", "window_metrics", "window_path",
 ]
 
 
@@ -1285,34 +1285,45 @@ def _p14_deleverage_triggers(ledger: pl.DataFrame, trigger_leverage: float) -> i
     return int(ledger.filter(hit).height)
 
 
+def p14_source_verdicts(root: Path | str) -> dict[str, dict[str, Any]]:
+    """``T3_GUARD`` 对照六个来源的核验判词——:func:`build_p14_t3_guard_comparison` 打开任何入库汇总之前先做，复现用例的装饰器与反例探针用的是
+    同一个函数（生产与测试共用这一道边界）。纯规则参照走 :func:`src.indep_ai.compare_p9.rule_source_verdict` 的三道闸（元数据窗口、登记在册、
+    文件身份）；联合层五场走同一份元数据核验（入库配置快照登记的数据右端不晚于开发窗右端）。判词只解析配置快照；身份核对先比大小，
+    大小相符才读字节算摘要、不解析内容。"""
+    return {
+        run_id: cp.rule_source_verdict(Path(root), run_id, folder=folder, identity=folder == cp.RULE_DIR)
+        for spec in P14_GUARD_WINDOWS.values() for _, run_id, folder, _ in spec["rows"]
+    }
+
+
+def p14_refusal(verdicts: Mapping[str, Mapping[str, Any]]) -> str:
+    """没有通过核验的来源（逐个写明判词与原因；空串 = 全部通过）。"""
+    return "；".join(f"{run_id}（{verdict['status']}）：{verdict['reason']}" for run_id, verdict in verdicts.items() if verdict["status"] != "within_dev_window")
+
+
 def _p14_cross_check(
     ledger: pl.DataFrame, full: dict[str, Any], *, metrics: dict[str, Any], daily: dict[str, Any] | None, yearly: list[dict[str, Any]] | None,
-    start: datetime, end: datetime, initial_equity: float, crosses_seal: bool, label: str,
+    start: datetime, end: datetime, initial_equity: float, label: str,
 ) -> dict[str, Any]:
-    """本地账本与入库汇总的交叉核对，右端 ``end`` 不超过 ``P14_SEAL_END``；对不上直接报错。
-
-    * 入库回放窗整体在封存起点之前（``crosses_seal`` 为假）：在完整回放窗 ``[start, end]`` 上逐项核对基准档指标 ``metrics``（原口径）；
-    * 入库回放窗越过封存起点：入库汇总的全窗指标覆盖了 ``2026-06-01`` 起的封存月份，不读，只用 ``end`` 及之前的部分——联合层运行有
-      逐重复单元的入库逐日收益 ``daily``，与本地账本的日终权益逐日核对（首日以初始净值为前值）；纯规则运行的入库汇总只有逐年净值
-      ``yearly``，与本地账本的年末权益逐年核对（只取整年都在 ``end`` 之前结束的年份）。
-    """
-    if not crosses_seal:
-        gap = max(_gap(full[key], metrics.get(key)) for key in ("sharpe", "max_drawdown", "total_return", "ann_vol"))
-        if gap > 1e-8:
-            raise ValueError(f"{label} 的本地账本在完整回放窗口 {start.date()} ~ {end.date()} 上复算的指标与入库汇总对不上（最大偏差 {gap!r}）")
-        return {"scope": "full_window", "start": start.isoformat(), "end": end.isoformat(), "max_gap": gap, "n_hours": int(full["n_hours"])}
+    """本地账本与入库汇总的交叉核对（回放窗 ``[start, end]`` 整体在封存起点之前——越过封存起点的来源在 :func:`p14_source_verdicts` 就被拒绝了，
+    这里不存在「截到封存线再核对」）；对不上直接报错。基准档指标 ``metrics``（原口径）逐项核对；联合层运行另有逐重复单元的入库逐日收益
+    ``daily``，与本地账本的日终权益逐日核对（首日以初始净值为前值）；纯规则运行另有逐年净值 ``yearly``，与本地账本的年末权益逐年核对。"""
+    gap = max(_gap(full[key], metrics.get(key)) for key in ("sharpe", "max_drawdown", "total_return", "ann_vol"))
+    if gap > 1e-8:
+        raise ValueError(f"{label} 的本地账本在回放窗口 {start.date()} ~ {end.date()} 上复算的指标与入库汇总对不上（最大偏差 {gap!r}）")
+    out: dict[str, Any] = {"scope": "full_window", "start": start.isoformat(), "end": end.isoformat(), "max_gap": gap, "n_hours": int(full["n_hours"])}
     days = ledger.sort("timestamp").group_by(pl.col("timestamp").dt.date().alias("date"), maintain_order=True).agg(pl.col("equity").last())
-    equity = days["equity"].to_numpy()
-    if daily is not None:  # 联合层：逐重复单元的入库逐日收益，只取 end 及之前的日期
+    if daily is not None:
         dates = [str(item) for item in daily["dates"]]
         keep = [k for k, item in enumerate(dates) if item <= end.date().isoformat()]
         if len(keep) != days.height or dates[keep[0]] != str(days["date"][0]):
-            raise ValueError(f"{label} 截到 {end.date()} 的入库逐日收益天数（{len(keep)}）与本地账本（{days.height}）对不上")
+            raise ValueError(f"{label} 的入库逐日收益天数（{len(keep)}）与本地账本（{days.height}）对不上")
+        equity = days["equity"].to_numpy()
         mine = np.concatenate([[equity[0] / initial_equity - 1.0], equity[1:] / equity[:-1] - 1.0])
-        gap = float(np.max(np.abs(mine - np.asarray([float(daily["returns"][k]) for k in keep]))))
-        if gap > 1e-9:
-            raise ValueError(f"{label} 截到 {end.date()} 的入库逐日收益与本地账本的日终权益对不上（最大偏差 {gap!r}）")
-        return {"scope": "sealed_truncated", "basis": "daily_returns", "end": end.isoformat(), "n_days": int(days.height), "max_gap": gap}
+        daily_gap = float(np.max(np.abs(mine - np.asarray([float(daily["returns"][k]) for k in keep]))))
+        if daily_gap > 1e-9:
+            raise ValueError(f"{label} 的入库逐日收益与本地账本的日终权益对不上（最大偏差 {daily_gap!r}）")
+        return out | {"basis": "daily_returns", "n_days": int(days.height), "daily_gap": daily_gap}
     gaps, years = [], [item for item in (yearly or []) if str(item["end_date"])[:10] <= end.date().isoformat()]
     for item in years:  # 纯规则：入库逐年净值 = 年末权益 / 上一年末权益（首个年份以初始净值为前值）
         year = int(item["year"])
@@ -1322,11 +1333,11 @@ def _p14_cross_check(
         base = float(opening["equity"].to_numpy()[-1]) if opening.height else initial_equity
         gaps.append(abs(float(item["nav"]) - float(closing["equity"].to_numpy()[-1]) / base))
     if not years:
-        raise ValueError(f"{label} 截到 {end.date()} 没有整年都在其之前结束的入库逐年净值可核对")
-    gap = max(gaps)
-    if gap > 1e-6:  # 入库逐年净值只存 6 位小数
-        raise ValueError(f"{label} 截到 {end.date()} 的入库逐年净值与本地账本的年末权益对不上（最大偏差 {gap!r}）")
-    return {"scope": "sealed_truncated", "basis": "yearly_nav", "end": end.isoformat(), "years": [int(item["year"]) for item in years], "max_gap": gap}
+        raise ValueError(f"{label} 没有整年都在回放窗口之前结束的入库逐年净值可核对")
+    yearly_gap = max(gaps)
+    if yearly_gap > 1e-6:  # 入库逐年净值只存 6 位小数
+        raise ValueError(f"{label} 的入库逐年净值与本地账本的年末权益对不上（最大偏差 {yearly_gap!r}）")
+    return out | {"basis": "yearly_nav", "years": [int(item["year"]) for item in years], "yearly_gap": yearly_gap}
 
 
 def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any]:
@@ -1337,13 +1348,20 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
     （跨 3 个集成组的中位数 [min, max]）、日线最大回撤、最低保证金率、最高盘后杠杆（Perp_Gross / Futures_Equity）与窗口内降杠杆触发
     次数；另给「纯风控贡献（T3_GUARD − T3_ASVOL）/ AI 腿贡献（Q1_GUARD − T3_GUARD）」的差值表。
 
-    每个单元的数字由本地逐小时账本在窗口上截窗重算（前值取窗口起点前最后一小时的权益）。封存边界（阶段十七-ENG 补充包 S1）：本地账本
-    只读到 ``P14_SEAL_END``（2026-05-31 23:00 UTC）为止，降杠杆触发次数在这一段上按引擎同一规则重数，交叉核对的右端同样不超过
-    ``P14_SEAL_END``——入库回放窗整体在封存起点之前的运行在完整回放窗口上逐项核对基准档指标、触发次数与入库汇总逐单元相等；
-    越过封存起点的运行只用入库汇总里 ``P14_SEAL_END`` 及之前的逐日 / 逐年数字核对（对不上直接报错）。返回 ``{"markdown", "data"}``。
-    """
+    **先核验来源，再打开任何文件**（阶段二十二-FIX 第三轮独立验收）：六个来源逐个过 :func:`p14_source_verdicts`，有一个不通过就抛
+    :class:`src.indep_ai.eval_common.SealedSourceError`——登记的数据右端越过 ``2026-05-31`` 的来源含封存期，它的入库汇总与本地账本
+    一个字节都不读，也不现场截一段来补证。通过核验的来源，其回放窗整体在封存起点之前：每个单元的数字由本地逐小时账本在窗口上截窗重算
+    （前值取窗口起点前最后一小时的权益），账本一律只读到 ``P14_SEAL_END``（2026-05-31 23:00 UTC）——登记在窗内、文件却物理越过封存线的
+    账本在这一道被截住，封存区一行都不解析；账本最后一小时必须恰好是登记的回放终点。降杠杆触发次数在账本上按引擎同一规则重数，
+    与入库汇总逐项核对。返回 ``{"markdown", "data"}``，``data["sources"]`` 记下每个来源的核验判词（它实际读了什么）。"""
     root = Path(root)
-    data: dict[str, Any] = {"created_at": datetime.now(tz=UTC).isoformat(), "seal_end": P14_SEAL_END.isoformat(), "windows": {}, "notes": []}
+    verdicts = p14_source_verdicts(root)
+    if refusal := p14_refusal(verdicts):
+        raise cp.SealedSourceError(f"T3_GUARD 对照的来源核验没有通过，入库汇总与本地账本一个都不打开：{refusal}", code="sealed")
+    data: dict[str, Any] = {
+        "created_at": datetime.now(tz=UTC).isoformat(), "seal_end": P14_SEAL_END.isoformat(), "windows": {}, "notes": [],
+        "sources": {run_id: {key: verdict[key] for key in ("status", "config_start", "config_end", "reads")} for run_id, verdict in verdicts.items()},
+    }
     sections: list[tuple[str, str, list[str], list[list[str]]]] = []
     for key, spec in P14_GUARD_WINDOWS.items():
         start, end = datetime.fromisoformat(spec["start"]), datetime.fromisoformat(spec["end"])
@@ -1359,8 +1377,10 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
             median = str(summary["median_unit"]) if joint else "rule"
             stored_start = datetime.fromisoformat(str(summary["window"]["oos_start"]))
             stored_end = datetime.fromisoformat(str(summary["window"]["oos_end"]))
-            crosses_seal = stored_end > P14_SEAL_END  # 入库回放越过封存起点：账本只读到 P14_SEAL_END，交叉核对只用入库汇总里其之前的逐日 / 逐年数字
-            read_end = min(stored_end, P14_SEAL_END)
+            if stored_end > P14_SEAL_END:
+                raise cp.SealedSourceError(
+                    f"{run_id} 的入库汇总登记的回放终点 {summary['window']['oos_end']} 越过封存起点前的最后一小时 {P14_SEAL_END.isoformat()}：不使用", code="late_last_date",
+                )
             guard = resolved.get("margin_guard") or {}
             per_unit: dict[str, dict[str, Any]] = {}
             cross: dict[str, Any] = {}
@@ -1369,38 +1389,41 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
                 path = _p14_base_ledger(root, run_id, unit, median=median, joint=joint)
                 if not path.exists():
                     raise FileNotFoundError(f"缺少本地逐小时账本 {path.as_posix()}（不入库明细，须在跑过该场的机器上做横向对比）")
-                ledger = read_ledger(path, until=P14_SEAL_END if crosses_seal else None)
-                if crosses_seal and (ledger.height == 0 or ledger["timestamp"].max() != P14_SEAL_END):
-                    raise ValueError(f"{run_id} {unit} 的本地账本没有覆盖到封存起点前的最后一小时 {P14_SEAL_END.isoformat()}")
+                ledger = read_ledger(path, until=P14_SEAL_END)  # 一律只读到封存起点前最后一小时：封存区的行连解析都不解析
+                last = ledger["timestamp"].max() if ledger.height else None
+                if last != stored_end:
+                    raise ValueError(
+                        f"{run_id} {unit} 的本地账本最后一小时 {last.isoformat() if last is not None else '（没有数据行）'} 与入库汇总登记的回放终点 "
+                        f"{stored_end.isoformat()} 对不上（账本短了，或长于登记的回放窗）"
+                    )
                 level = summary["groups"][unit]["levels"][P14_GUARD_BASE] if joint else None
-                full = _p14_window_stats(ledger, stored_start, read_end, initial)
+                full = _p14_window_stats(ledger, stored_start, stored_end, initial)
                 cross[unit] = _p14_cross_check(
                     ledger, full, metrics=level["metrics"] if joint else summary["metrics"], daily=level["daily"] if joint else None,
-                    yearly=None if joint else summary["yearly"], start=stored_start, end=read_end, initial_equity=initial, crosses_seal=crosses_seal,
-                    label=f"{run_id} {unit}",
+                    yearly=None if joint else summary["yearly"], start=stored_start, end=stored_end, initial_equity=initial, label=f"{run_id} {unit}",
                 )
                 per_unit[unit] = _p14_window_stats(ledger, start, end, initial)
-                if guard.get("mode") == "all_perp_deleverage":  # 触发次数在（截到 P14_SEAL_END 的）本地账本上重数
+                if guard.get("mode") == "all_perp_deleverage":  # 触发次数在本地账本上重数
                     triggers = {**(triggers or {}), unit: _p14_deleverage_triggers(ledger, guard["trigger_leverage"])}
-            if triggers is not None and not crosses_seal:  # 回放窗整体在封存起点之前：重数结果与入库汇总逐单元相等
+            if triggers is not None:  # 重数结果与入库汇总逐单元相等
                 for unit, count in triggers.items():
                     landed = int((summary["groups"][unit]["levels"][P14_GUARD_BASE]["account"] if joint else summary["account"]).get("deleverage_n_triggers"))
                     if landed != count:
                         raise ValueError(f"{run_id} {unit} 在本地账本上重数的降杠杆触发次数（{count}）与入库汇总（{landed}）对不上")
 
-            def spread(key: str, unit_stats: dict[str, Any] = per_unit) -> dict[str, Any]:
+            def spread(key: str, unit_stats: dict[str, dict[str, Any]] = per_unit) -> dict[str, Any]:
                 return _stats([part.get(key) for part in unit_stats.values()])
 
             row = {
                 "label": label, "run_id": run_id, "folder": folder, "joint": joint, "units": units, "median_unit": median,
                 "units_stats": per_unit, "stored_window": dict(summary["window"]),
-                "cross_check": cross, "ledger_read_until": read_end.isoformat(), "crosses_seal": crosses_seal,
+                "cross_check": cross, "ledger_read_until": stored_end.isoformat(),
                 "sharpe": spread("sharpe"), "max_drawdown": spread("max_drawdown"),
                 "min_margin_ratio": spread("min_margin_ratio"), "max_leverage": spread("max_leverage"),
                 "n_deleverage_triggers": None if triggers is None else _stats(list(triggers.values())),
                 "deleverage_triggers_by_unit": triggers,
             }
-            if joint and not crosses_seal:  # 入库的四腿损益是全回放窗的合计：越过封存起点的运行不读它
+            if joint:  # 入库的四腿损益是整个回放窗的合计：回放窗整体在封存起点之前，才读它
                 row["ai_pillars"] = {k: (summary.get("pillars") or {}).get(k) for k in ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl", "ai_share_of_pnl")}
             rows_out.append(row)
         data["windows"][key] = {"label": spec["label"], "start": spec["start"], "end": spec["end"], "rows": rows_out}
@@ -1417,20 +1440,22 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
             f"窗口：{spec['label']}",
             "每格是跨重复单元的中位数 [min, max]（只有 1 个重复单元的运行直接写取值）；最低保证金率 = Futures_Equity / Perp_Gross_Notional "
             "在窗口内（有永续仓位的盘后小时）的最小值；最高盘后杠杆 = Perp_Gross_Notional / Futures_Equity 在窗口内的最大值；降杠杆触发次数"
-            "是各重复单元在本地账本上按引擎同一规则重数的触发小时数（`中位 [min, max]`，账本右端不超过 2026-05-31 23:00 UTC；纯规则基准没有"
-            "这个机制，记「-」）。绩效数字由本地逐小时账本在窗口上截窗重算（前值取窗口起点前最后一小时权益），并与入库汇总里右端同样不超过"
-            " 2026-05-31 23:00 UTC 的基准档数字逐项核对。",
+            "是各重复单元在本地账本上按引擎同一规则重数的触发小时数（`中位 [min, max]`；纯规则基准没有这个机制，记「-」）。绩效数字由本地"
+            "逐小时账本在窗口上截窗重算（前值取窗口起点前最后一小时权益），并与入库汇总的基准档数字逐项核对。",
             ["行", "run_id", "0.08% 档中位净夏普", "日线最大回撤", "最低保证金率", "最高盘后杠杆", "降杠杆触发次数"], table,
         ))
         t3, tg, q1 = rows_out
 
         def paired(key: str, kind: str, rows: tuple[dict[str, Any], ...] = (t3, tg, q1)) -> str:
             a, b, c = (float(r[key]["median"]) if r[key]["median"] is not None else None for r in rows)
+
             def fmt_d(x: Any, y: Any) -> str:
                 if x is None or y is None:
                     return DASH
                 return f"{(y - x) * 100:+.2f}%" if kind == "pct" else f"{y - x:+.4f}"
+
             return f"{fmt_d(a, b)} / {fmt_d(b, c)}"
+
         diff_rows = [[label, paired(key, kind)] for key, label, kind in (
             ("sharpe", "净夏普", "num"), ("max_drawdown", "日线最大回撤", "pct"),
             ("min_margin_ratio", "最低保证金率", "pct"), ("max_leverage", "最高盘后杠杆", "num"),
@@ -1445,19 +1470,19 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
         "只读入库汇总与本地逐小时账本，不重跑、不重训、不调参；`T3_GUARD` 在 `T3_ASVOL` 原锁定配置上只加与 `Q1_GUARD` 完全一致的三个 "
         "`carry.account` 保证金键（`margin_guard_mode: all_perp_deleverage`、`deleverage_trigger_leverage: 2.50`、`deleverage_target_leverage: 2.00`），"
         "`ai.enabled: false`。",
-        "开发对照窗（2023-12-01 ~ 2026-05-31）= 历史研究对照窗（2023-12 ~ 2026-11）的前半段，与独立 AI 线开发验证窗同右端；`T3_ASVOL` 与 `Q1_GUARD` 的入库汇总"
-        "跑满 2023-12 ~ 2026-11，本表在本地账本上截到 2026-05-31 23:00 UTC 后与同窗的 `T3_GUARD` 对照。封存边界按阶段十七-ENG 补充包 S1：封存区"
-        "（2026-06-01 起）一行都不读——越过封存起点的账本只读到 2026-05-31 23:00 UTC，降杠杆触发次数在这一段上重数，交叉核对只用入库汇总里"
-        " 2026-05-31 及之前的逐日收益（`Q1_GUARD`，逐集成组与本地账本的日终权益逐日核对）或整年都在其之前结束的逐年净值（`T3_ASVOL`，与本地账本的年末权益逐年核对）。",
+        "开发对照窗（2023-12-01 ~ 2026-05-31）= 历史研究对照窗（2023-12 ~ 2026-11）的前半段，与独立 AI 线开发验证窗同右端。来源核验（阶段二十二-FIX）："
+        "六个来源在打开任何入库汇总之前先过同一份元数据核验——入库配置快照登记的数据右端不晚于 2026-05-31（纯规则参照另须登记在册、文件身份相符）；"
+        "登记右端越过开发窗右端的来源含封存期，一个字节都不读，也不现场截一段来补证。本地账本一律只读到 2026-05-31 23:00 UTC"
+        "（登记在窗内、文件却物理越过封存线的账本在这一道被截住），账本最后一小时必须恰好是登记的回放终点；降杠杆触发次数在这一段上重数，"
+        "交叉核对用入库汇总里逐集成组的逐日收益（`Q1_GUARD`，与本地账本的日终权益逐日核对）或逐年净值（`T3_ASVOL`，与本地账本的年末权益逐年核对）。",
         "早期历史窗（2021-02-01 ~ 2022-10-31 主计分窗）三个运行的入库回放跨度为 2021-02-01 ~ 2022-11-30（最末一段只供 FTX 补充观察），"
         "本表按主计分窗截到 2022-10-31 23:00 UTC。",
         "开发对照窗里 `T3_GUARD` 的净夏普 / 回撤 / 保证金率 / 杠杆与 `T3_ASVOL` 相同：该窗内纯规则三腿的最高盘后杠杆（2.34×）低于 2.50× 的触发线、最低保证金率（42.77%）高于 30% 的下限，整窗零次触发，"
         "同一道保证金警戒在开发窗里没有介入；早期历史窗里它被触发 4 次（净夏普 1.09 → 1.16，最低保证金率 28.89% → 36.64%），"
         "所以两窗的 `T3_GUARD` 都按同一定义列出。",
         "`Q1_GUARD` 的数字是 3 个集成组的中位数 [min, max]，与纯规则单单元的值不能逐位相减，差值行只用中位数；"
-        "降杠杆触发次数由本地账本重数：回放窗整体在封存起点之前的运行（早期历史窗三个运行、开发窗的 `T3_GUARD`）与入库汇总里各重复单元账户小节的 "
-        "`deleverage_n_triggers` 逐单元相等（对不上直接报错）；入库回放越过封存起点的运行（开发窗的 `Q1_GUARD`）只报 2026-05-31 23:00 UTC 及之前的次数，"
-        "入库汇总里的全窗次数与全窗指标覆盖了封存月份，不读。「纯风控贡献」与「AI 腿贡献」只是算术拆解，不是统计检验，也不构成验收。",
+        "降杠杆触发次数由本地账本重数，与入库汇总里各重复单元账户小节的 `deleverage_n_triggers` 逐单元相等（对不上直接报错）。"
+        "「纯风控贡献」与「AI 腿贡献」只是算术拆解，不是统计检验，也不构成验收。",
     ]
     lines = [
         "# 阶段十四-G2 · 纯规则同风控对照 `T3_GUARD`（T3_ASVOL vs T3_GUARD vs Q1_GUARD）",
@@ -1466,6 +1491,7 @@ def build_p14_t3_guard_comparison(root: Path | str = REPO_ROOT) -> dict[str, Any
         "- 数据来源：只读入库汇总与本地逐小时账本（`reports/portfolio/p9_ctrl_t3_acct_svol/`、`reports/joint/p14_t3_guard_dev/`、"
         "`reports/joint/p14_t3_guard_blind_early/`、`reports/joint/p12b_blind_t3/`、`reports/joint/p12b_quad_q1_guard/`、"
         "`reports/joint/p12b_blind_q1_guard/` 与 `outputs/<run_id>/`）；不重跑、不重训、不调参，没有任何新的回测。",
+        "- 来源核验：" + "；".join(f"`{run_id}` {verdict['status']}（登记的数据右端 {verdict['config_end']}）" for run_id, verdict in data["sources"].items()) + "。",
         "- 守则：两个窗口都是历史对照窗，本报告的读数只是研究对照，不构成验收。",
     ]
     for title, note, header_, table_rows in sections:

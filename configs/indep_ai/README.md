@@ -84,6 +84,17 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 
 只读入口：`scripts/compare_phase21.py`（横向对比 → `reports/indep_ai/phase21_grad_balance/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
 
+## 本轮验证（阶段二十二：千 U 永续合约执行与 AI 稳定性修复；各只跑一次）
+
+2 份配置都以 `p21_g03_f03.yaml` 为骨架（`mlp_multitask` 9,637 参数、λ_fee 0.30 / λ_gross 0.03、db03 执行档 entry 0.0020 / exit 0.0004 / 死区 0.03、统一 P0 执行基线四开关全开、`run.fold_cache: true`、弱信号滤网关闭），只新增 `model.params.trade_phases`（六时点交易项：每个 UTC 相位各一条独立的日频训练账本，交易项 = 六条等权平均）与 `model.params.select_by_trade`（并行保留一份按交易项选轮的检查点 `predictions_alt_<组>.parquet`）；早停仍只看 Huber 选轮。78 个执行格不带配置文件——格清单在 `docs/phase22_matrix.yaml`，全部零训练（只复用已入库的组级预测或 `p22_r1_six` 的预测），由 `scripts/run_phase22_cells.py` 落盘到 `reports/indep_ai/phase22_execution_stability/runs/<格>/`。结论见 `reports/indep_ai/phase22_execution_stability/comparison.{md,json}` 与 `docs/PHASE22_REGISTER.md` 文末的追加记录：**只提交复核建议**——对正式参照 G2 六项全过、进入复核名单的是 `B-T2`（同一份 `T2-db06` 预测换六时点组合账户执行）与 `R1-db03`，两个对各自对照（`T2-db06` / `R0`）的配对增量都证据不足（区间跨 0）；db06 复验档上 `R1` / `R2` 对同执行档的 A 稳定退步；现役路线不因本报告改变。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p22_r1_six` | P1 训练：六时点交易项 + 并行选轮检查点同一场（R1 = Huber 选轮的 db03 评估）；启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p22_r1_six.yaml --workers 3`（189 次拟合只跑一次，墙钟约 4.3 小时、训练合计 12.25 小时）。`R1`：净夏普 1.192、近 10 折 1.361、种子组极差 0.045、年化单边换手 77.6×（对 `R0` 全期净夏普差 -0.028 [-0.326, +0.365]，含 0——证据不足（区间跨 0）） |
+| `p22_r2_six` | 同一场训练的并行选轮检查点在 db03 执行档上的零重训评估（`uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p22_r2_six.yaml --reuse-preds outputs/p22_r1_six --reuse-alt`，约 3 分钟）。`R2`：净夏普 1.371、近 10 折 1.815、种子组极差 0.365、年化单边换手 78.1×（对 `R1` +0.179 [-0.063, +0.533]，含 0） |
+
+只读入口：`scripts/compare_phase22.py`（横向对比 → `reports/indep_ai/phase22_execution_stability/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

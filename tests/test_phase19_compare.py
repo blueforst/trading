@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
+from landed_paths import write_rule_source
 import yaml
 
 import test_phase14_g2 as T14
@@ -481,6 +483,7 @@ def _fixture_tree(root: Path) -> dict[str, dict[str, list[float]]]:
     detail = root / cp.c9.DETAILS_DIR / cp.c9.P13_RULE_RUN
     detail.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"date": dates, cp.c9.NAV_COLUMN: nav}).write_csv(detail / "daily_nav.csv")
+    write_rule_source(root, cp.c9.P13_RULE_RUN)
     rule_folder = root / cp.c9.RULE_DIR / cp.c9.P13_RULE_RUN
     rule_folder.mkdir(parents=True, exist_ok=True)
     (rule_folder / "summary.json").write_text(json.dumps({
@@ -718,5 +721,6 @@ def _assert_landed_p19_rebuild_matches(root: Path, *, boot: dict[str, Any] | Non
     reason="阶段十九横向对比报告尚未入库，或十一场运行的入库汇总 / 本地 T3_ASVOL 逐日净值不齐（缺一不可复现）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p19_report_is_reproduced_from_the_landed_runs() -> None:
     _assert_landed_p19_rebuild_matches(REPO_ROOT)

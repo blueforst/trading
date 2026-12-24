@@ -36,6 +36,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import RULE_RUNS_ALL
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase10 import main as compare_cli
@@ -73,7 +75,7 @@ LOCKED_TRADING: dict[str, Any] = {
 }
 P10_SWITCH_KEYS = {"run.name", "window.label_mode", *(f"trading.{key}" for key in LOCKED_TRADING)}
 SHARED = {"src", "src.config", "src.data", "src.judge"}
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "dsr.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "cells.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p22.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "divergence.py", "dsr.py", "execution.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
 START, N_HOURS = ai.SMOKE_PANEL["start"], ai.SMOKE_PANEL["n_hours"]
 FIT_START, OOS_START, OOS_END = ai.SMOKE_FIT_START, ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
 CUTOFFS = (dt.datetime(2024, 7, 5, 12, tzinfo=UTC), dt.datetime(2024, 8, 1, 4, tzinfo=UTC), dt.datetime(2024, 9, 12, 20, tzinfo=UTC))
@@ -372,17 +374,26 @@ def test_p10_params_carry_the_locked_mapping_and_config_line(name: str):
     assert snapshot["resolved"]["window"]["label_mode"] == params.window.label_mode
 
 
-@pytest.mark.skipif(
-    not all((REPO_ROOT / "reports" / "indep_ai" / run_id / "summary.json").exists() for _, run_id in cp.AI_RUNS),
-    reason="阶段九的六组 AI 模型尚未运行",
-)
+# 阶段九六组模型的配置行（最小黄金样本；第三轮独立验收 §4）：2026-12-24 在基线提交 603b808 的检出上只用锁定配置 configs/indep_ai/p9_ai_*.yaml
+# 算出（``ai.load_params(...).config_line()``），不打开任何入库汇总。它与入库汇总里的 ``config_line`` 相等这一点由该提交上的正式 Gate 1 测试记录
+# （outputs/_gate1/p22fix_rework2.json：本用例 6 个 ID 当时对照入库汇总全部实际通过）作证；入库汇总登记的数据右端是 2026-11-30、含封存期，
+# 日常档从此不再为了取一行配置行去打开它。
+PHASE9_CONFIG_LINES: dict[str, str] = {
+    "p9_ai_b1_ridge": "B1 岭回归（alpha=100，折内中位数填补 + 标准化 + 截断 ±5）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_b2_lgbm": "B2 LightGBM（Huber(alpha=0.05)，lr=0.03，leaves=15，depth=5，≤1000 轮，早停 50）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_b3_catboost": "B3 CatBoost（Huber:delta=0.05，lr=0.03，depth=5，l2=10，≤1500 轮，早停 50）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n1_tcn30k": "因果 TCN（C=30，29,971 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n2_tcn100k": "因果 TCN（C=56，102,537 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+    "p9_ai_n3_tcn300k": "因果 TCN（C=96，298,657 个可训练参数，AdamW lr=0.001 / wd=0.01，batch=256，≤30 轮，早停耐心 6）；种子 [42, 1024, 2026]；交易映射：4H 决策，开仓/反手门槛 ±0.2000%、维持门槛 ±0.0400%、防抖死区 0.03，单币波动率定仓（目标波动 15%、N_eff 6、单币上限 0.15），账户总杠杆上限 1.00，缺线 24h 强平",
+}
+
+
 @pytest.mark.parametrize("run_id", [run_id for _, run_id in cp.AI_RUNS])
 def test_phase9_params_are_untouched_and_render_the_committed_config_line(run_id: str):
     params = ai.load_params(load_config(P10_DIR / f"{run_id}.yaml"), run_id=run_id)
-    committed = json.loads((REPO_ROOT / "reports" / "indep_ai" / run_id / "summary.json").read_text(encoding="utf-8"))
     assert not params.rules.phase10 and not params.phase10
     assert (params.window.label_mode, params.rules.decision_hours) == ("absolute", 4)
-    assert params.config_line() == committed["config_line"]
+    assert params.config_line() == PHASE9_CONFIG_LINES[run_id]
 
 
 @pytest.mark.slow
@@ -849,10 +860,15 @@ def test_reuse_preds_reproduces_the_full_run_bit_for_bit_without_retraining(tmp_
     reused = ai.run_indep_ai(cfg, smoke=True, console=console, reuse_preds=source)
     assert sum("未重新训练" in line for line in console.lines) == 3 and not any("拟合" in line for line in console.lines)
     assert "六段配置逐键一致" in " ".join(console.lines) and "reused_predictions_from" not in trained
-    assert reused["reused_predictions_from"] == {
+    info = reused["reused_predictions_from"]
+    assert {key: info[key] for key in ("dir", "run_id", "created_at", "n_predictions_per_seed", "config_sections")} == {
         "dir": source.as_posix(), "run_id": "smoke_ridge", "created_at": trained["created_at"],
         "n_predictions_per_seed": trained["inventory"]["totals"]["test"]["n_windows"], "config_sections": list(ai.REUSE_SECTIONS),
     }
+    # 阶段二十二-FIX P0-3：登记里显式区分训练配置与执行配置（同一份执行参数回放：没有差异）
+    assert info["mode"] == ai.REUSE_MODE == "frozen_predictions_replay" and info["execution_differences"] == {}
+    assert info["train_config"]["model"]["kind"] == "ridge" and info["train_config"]["cost_aware"] is None and info["train_config"]["training_cost"] is None
+    assert info["eval_config"]["fee_one_way"] == 0.0008 and isinstance(info["eval_config"]["rules"], dict)
     assert ai.REUSE_SECTIONS == ("data", "universe", "folds", "window", "model", "seeds")
 
     def stable(summary: dict[str, Any]) -> str:
@@ -1147,6 +1163,7 @@ def landed(tmp_path: Path) -> Path:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
     data = cp.build_p10_comparison(landed, gate_1="passed", gate_1_note="999 passed")["data"]
     assert data["codes"] == [code for code, _ in cp.P10_RUNS] and data["mapping"] == LOCKED_TRADING and data["strongest"] == "R_B2"
@@ -1204,6 +1221,7 @@ def test_registered_verdicts_sit_on_hand_computed_values(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(landed: Path):
     data = cp.build_p10_comparison(landed)["data"]
     comp = data["complementarity"]
@@ -1248,6 +1266,7 @@ def test_complementarity_with_the_rule_benchmark_and_the_equal_volatility_blend(
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_there_is_no_blend(tmp_path: Path):
     root = _landed(tmp_path)
     (root / cp.DETAILS_DIR / "p9_ctrl_t3_acct_svol" / "daily_nav.csv").unlink()  # 缺 T3_ASVOL 的本地逐日净值
@@ -1266,6 +1285,7 @@ def test_without_rule_daily_nav_the_context_is_dashed_and_without_a_valid_model_
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_refuses_unregistered_or_inconsistent_inputs(landed: Path):
     def patch(run_id: str, mutate: Any) -> None:
         path = landed / cp.AI_DIR / run_id / "summary.json"
@@ -1352,6 +1372,7 @@ def test_equal_vol_blend_hand_case():
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed / cp.P10_OUT_DIR
@@ -1390,6 +1411,7 @@ def phase10_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not phase10_comparison_ready(), reason="阶段十的对比报告尚未生成，或本地没有纯规则两场的逐日净值")
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_committed_phase10_summaries_and_comparison_regenerate_byte_for_byte():
     for code, run_id in (*cp.P10_RUNS, *P9_RUNS):
         folder = REPO_ROOT / cp.AI_DIR / run_id

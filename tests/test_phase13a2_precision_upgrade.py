@@ -25,6 +25,7 @@ from typing import Any, Iterator
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import yaml
 
 import test_phase10_ai_r15 as T10  # noqa: E402
@@ -1170,6 +1171,7 @@ def p13a2_comparison_ready() -> bool:
 
 @pytest.mark.skipif(not p13a2_comparison_ready(), reason="阶段十三-A2 的对比报告尚未生成，或本地没有它要读的明细")
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_committed_phase13a2_comparison_regenerates_byte_for_byte():
     saved = json.loads((REPO_ROOT / cp.P13A2_OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     report = cp.build_p13a2_comparison(REPO_ROOT, gate_1=saved["gate_1"], gate_1_note=saved["gate_1_note"])  # Gate 1 的状态与备注以入库的为准

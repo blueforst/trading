@@ -22,10 +22,14 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import test_phase9_indep_ai as T9
 import test_phase10_ai_r15 as T10
 import test_phase20_compare as T20C
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 from test_phase4_meta_ai import imported_modules, src_roots
 from test_phase5_carry import assert_tables_well_formed
@@ -38,6 +42,8 @@ from src.indep_ai import backtester as bt
 from src.indep_ai import compare_p21 as cp
 from src.indep_ai import dsr
 from src.indep_ai import pipeline as ai
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 DOC_DIR = REPO_ROOT / "docs"
@@ -99,7 +105,7 @@ def _cfg(root: Path, **model_params: Any) -> dict[str, Any]:
 
 
 def _cuda() -> bool:
-    return torch.cuda.is_available()
+    return torch is not None and torch.cuda.is_available()
 
 
 # ======================================================================================
@@ -320,7 +326,7 @@ def test_compare_p21_is_registered_and_stays_inside_the_ai_line() -> None:
     assert src_roots(imported_modules(script)) <= T20C.SHARED | {"src.indep_ai"}
     assert cp.OUT_DIR == "reports/indep_ai/phase21_grad_balance" and cp.REPORT == "comparison" and cp.STAGE.startswith("阶段二十一")
     assert len(QUESTIONS) == len(LABELS) == 4 and tuple(cp.p21_answers.__code__.co_varnames[:1]) == ("data",)
-    assert dsr.PHASES[-1] == ("p21_", "阶段二十一") and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.phase_of("p20_t2_c2_f06") == "阶段二十"
+    assert dsr.PHASES[-2] == ("p21_", "阶段二十一") and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.phase_of("p20_t2_c2_f06") == "阶段二十"
 
 
 # ======================================================================================
@@ -651,6 +657,7 @@ def test_compare_phase21_cli_writes_the_report_under_the_registered_folder(
     reason="本机没有阶段二十一的入库汇总与对比报告（依赖不入库的本地明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p21_report_is_reproduced_from_the_landed_runs() -> None:
     from src.indep_ai.report import jsonable
 

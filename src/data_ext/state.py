@@ -7,8 +7,12 @@
 """
 from __future__ import annotations
 
+import hashlib
+import shutil
 import sqlite3
+import tempfile
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -53,6 +57,17 @@ class StateStore:
             r[0]: {"status": r[1], "size": r[2], "n_rows": r[3], "sha256": r[4], "checksum_verified": bool(r[5]), "error": r[6], "etag": r[7]}
             for r in rows
         }
+
+    def all_keys(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """全部数据集的状态记录：``dataset → key → 记录``（与 :meth:`ok_keys` 同一形状）。"""
+        with self._lock:
+            rows = self._con.execute(f"select dataset, {', '.join(COLUMNS)} from archives").fetchall()
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(r[0], {})[r[1]] = {
+                "status": r[2], "size": r[3], "n_rows": r[4], "sha256": r[5], "checksum_verified": bool(r[6]), "error": r[7], "etag": r[8]
+            }
+        return out
 
     def upsert(self, dataset: str, records: Iterable[dict[str, Any]]) -> int:
         """批量写入 / 更新状态记录（``key`` / ``status`` 必填，其余可省）。"""
@@ -103,3 +118,65 @@ class StateStore:
     def close(self) -> None:
         with self._lock:
             self._con.close()
+
+
+# --------------------------------------------------------------------------------------
+# 只读快照（阶段二十二-FIX 返工 01）
+# --------------------------------------------------------------------------------------
+class StateMissing(RuntimeError):
+    """状态库不在，或库是空的 / 没有 ``archives`` 表：没有任何登记可供核对——这是缺证，不是「核对 0 项、一切正常」。"""
+
+
+class StateBusy(RuntimeError):
+    """复制期间状态库被别的进程改写：这份快照前后不一致，不能当证据。"""
+
+
+SIDECARS = ("-wal", "-shm", "-journal")  # SQLite 的伴生文件：WAL / 共享内存 / 回滚日志（掉盘或被杀之后可能留在盘上）
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    """状态库某一时刻的只读快照：全部记录 + 读到的每个文件的身份（大小与 SHA-256）。原件一个字节没有被打开过写句柄。"""
+
+    records: dict[str, dict[str, dict[str, Any]]]
+    identity: dict[str, dict[str, int | str]] = field(default_factory=dict)
+
+
+def read_snapshot(path: str | Path, *, workdir: Path | None = None) -> StateSnapshot:
+    """只读地取一份状态库快照：把 ``path`` 与它的 ``-wal`` / ``-shm`` / ``-journal`` 伴生文件复制到临时目录，在**副本**上打开并读出全部记录。
+
+    :class:`StateStore` 的构造函数会建库、设 WAL、迁移表结构——直接在原库上打开就等于写恢复依据。这里原文件只被顺序读取两遍
+    （复制前后各取一次大小与修改时间，变了即 :class:`StateBusy`），WAL 回放只发生在副本上，所以掉盘后留下的 ``-wal`` 里的记录同样读得到。
+    库不在、是空库或没有 ``archives`` 表即 :class:`StateMissing`；不是 SQLite 文件则原样抛 ``sqlite3.DatabaseError``。"""
+    path = Path(path)
+    if not path.exists():
+        raise StateMissing(f"状态库不在：{path.as_posix()}")
+    with tempfile.TemporaryDirectory(prefix="batch2-state-", dir=workdir) as temp:
+        copies: dict[str, Path] = {}
+        identity: dict[str, dict[str, int | str]] = {}
+        for suffix in ("", *SIDECARS):
+            source = path.with_name(path.name + suffix)
+            if not source.exists():
+                continue
+            before = source.stat()
+            blob = source.read_bytes()
+            after = source.stat()
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns) or len(blob) != after.st_size:
+                raise StateBusy(f"状态库 {source.name} 在复制期间被改写：快照前后不一致")
+            copies[suffix] = Path(temp) / source.name
+            copies[suffix].write_bytes(blob)
+            identity[suffix or "db"] = {"size": len(blob), "sha256": hashlib.sha256(blob).hexdigest(), "mtime_ns": after.st_mtime_ns}
+        probe = sqlite3.connect(str(copies[""]))  # 先看副本里本来有什么表：下面的构造函数会建表，不能让它把「空库」补成「有表」
+        try:
+            tables = {row[0] for row in probe.execute("select name from sqlite_master where type = 'table'")}
+        finally:
+            probe.close()
+        if "archives" not in tables:
+            raise StateMissing(f"状态库 {path.as_posix()} 是空库（没有 archives 表）：没有任何登记")
+        store = StateStore(copies[""])  # 只在副本上打开
+        try:
+            records = store.all_keys()
+        finally:
+            store.close()
+            shutil.rmtree(temp, ignore_errors=True)  # Windows：句柄全部关闭之后再清，副本不留在临时盘
+    return StateSnapshot(records=records, identity=identity)

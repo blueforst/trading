@@ -9,7 +9,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # 只装 CPU 依赖组合的环境（uv sync --group dev，没有 --extra indep_ai）：用到张量自动求导的用例按 needs_torch 跳过，助手照常可导入
+    torch = None
 import yaml
 
 from src.config import DEV_SEALED_FROM, REPO_ROOT
@@ -17,6 +20,8 @@ from src.indep_ai import backtester as bt
 from src.indep_ai import cost_aware as ca
 from src.indep_ai import pipeline as ai
 from src.indep_ai.dataset import split_indices
+
+needs_torch = pytest.mark.skipif(torch is None, reason="没有安装 torch（可选依赖组 indep_ai）：用到张量自动求导的用例跳过")
 
 HOUR = timedelta(hours=1)
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
@@ -159,6 +164,7 @@ def d0() -> tuple[bt.TradingRules, Any]:
 # ======================================================================================
 # 一、可导账本对原始回测器：零成交、开平反手、资金费只记一次、延迟成交、退池、缺线强平、跨块持仓
 # ======================================================================================
+@needs_torch
 def test_zero_fills_give_exactly_zero_cost_and_zero_gradient(d0):
     rules, cost = d0
     dense, pools = _tiny(3), _pools(_tiny(3))
@@ -169,6 +175,7 @@ def test_zero_fills_give_exactly_zero_cost_and_zero_gradient(d0):
     assert scores.grad is not None and float(scores.grad.abs().sum()) == 0.0
 
 
+@needs_torch
 def test_open_reverse_exit_match_hand_accounting_and_funding_is_booked_once(d0):
     rules, cost = d0
     dense = _tiny(4)
@@ -188,6 +195,7 @@ def test_open_reverse_exit_match_hand_accounting_and_funding_is_booked_once(d0):
     assert float(scores.grad.abs().sum()) > 0.0
 
 
+@needs_torch
 def test_deferred_fill_is_booked_at_the_later_valid_open_and_stays_decision_driven(d0):
     rules, cost = d0
     dense = _tiny(3, holes={AAA: (24, 25)})  # 决策小时与下一根 K 线都缺：指令顺延到第 26 小时的开盘
@@ -203,6 +211,7 @@ def test_deferred_fill_is_booked_at_the_later_valid_open_and_stays_decision_driv
     assert float(scores.grad.abs().sum()) > 0.0
 
 
+@needs_torch
 def test_pool_exit_is_booked_as_a_forced_action_without_decision_gradient(d0):
     rules, cost = d0
     dense = _tiny(33)  # 1 月 1 日 ~ 2 月 2 日
@@ -220,6 +229,7 @@ def test_pool_exit_is_booked_as_a_forced_action_without_decision_gradient(d0):
     assert scores.grad is not None and float(scores.grad.abs().sum()) == 0.0
 
 
+@needs_torch
 def test_stale_close_is_booked_at_the_last_valid_close_with_the_taker_fee(d0):
     rules, cost = d0
     dense = _tiny(4, holes={AAA: tuple(range(48, 72))})  # 连续缺线 24 小时
@@ -239,6 +249,7 @@ def test_stale_close_is_booked_at_the_last_valid_close_with_the_taker_fee(d0):
     assert float(scores.grad.abs().sum()) == 0.0
 
 
+@needs_torch
 def test_carried_position_is_a_constant_term_and_chunks_are_bit_identical_to_a_continuous_run(d0):
     rules, cost = d0
     dense, pools = _tiny(6), None
@@ -262,6 +273,7 @@ def test_carried_position_is_a_constant_term_and_chunks_are_bit_identical_to_a_c
     assert abs(total - whole_g) <= 1e-12 * max(1.0, abs(whole_g))
 
 
+@needs_torch
 def test_perturbing_everything_after_the_chunk_leaves_its_ledger_cost_and_gradient_unchanged(d0):
     rules, cost = d0
     dense = _tiny(6)
@@ -287,6 +299,7 @@ def test_perturbing_everything_after_the_chunk_leaves_its_ledger_cost_and_gradie
     assert torch.equal(base[1].grad, other[1].grad)
 
 
+@needs_torch
 def test_cost_terms_carry_gradient_and_a_zero_fee_coefficient_is_bitwise_c2_gross(d0):
     rules, cost = d0
     dense = _tiny(4)
@@ -431,7 +444,7 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）
 
 
 @pytest.mark.slow
@@ -453,6 +466,7 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
         "p21_g03_f02.yaml", "p21_g03_f02_db06.yaml", "p21_g03_f03.yaml", "p21_g03_f03_db06.yaml",
         "p21_g05_f03.yaml", "p21_g05_f03_db06.yaml", "p21_g05_f05.yaml", "p21_g05_f05_db06.yaml",
     ]
+    assert [name for name in with_block if name.startswith("p22_")] == ["p22_r1_six.yaml", "p22_r2_six.yaml"]  # 阶段二十二 P1：一场训练 + 它的并行选轮 db03 评估
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
     assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置

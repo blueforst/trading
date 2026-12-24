@@ -37,6 +37,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import RULE_RUNS_ALL
+from landed_paths import needs_dev_window_reports
+from landed_paths import needs_rule_sources
 import yaml
 
 from scripts.compare_phase9 import main as compare_cli
@@ -75,7 +78,7 @@ OTHER_BRANCH_TOKENS = ("src/cta", "src/carry", "src/oi_rev", "src/meta_ai", "src
 PORTFOLIO_TOKENS = ("src/portfolio", "src.portfolio", "reports/portfolio", "outputs/")
 COMPARISON_MODULE = "compare_p9.py"
 ENTRY_SCRIPTS = ("compare_phase9.py", "run_phase9_indep_ai.py", "run_phase9_sample_inventory.py")
-INDEP_MODULES = {"__init__.py", "backtester.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "dsr.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "cells.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p22.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "divergence.py", "dsr.py", "execution.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_mlp.py", "models_tcn.py", "models_tcn_dual.py", "models_tree.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
 AI_DIR = REPO_ROOT / "configs" / "indep_ai"
 AI_CONFIGS = ("p9_ai_b1_ridge.yaml", "p9_ai_b2_lgbm.yaml", "p9_ai_b3_catboost.yaml", "p9_ai_n1_tcn30k.yaml", "p9_ai_n2_tcn100k.yaml",
               "p9_ai_n3_tcn300k.yaml")
@@ -1137,6 +1140,7 @@ def landed(tmp_path: Path) -> Path:
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_path: Path):
     reports = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")
     data = reports["rule"]["data"]
@@ -1177,6 +1181,7 @@ def test_rule_comparison_factors_the_2x2_and_its_interaction(landed: Path, tmp_p
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_ai_comparison_bootstraps_correlates_and_rules_as_registered(landed: Path):
     reports = cp.build_comparison(landed)
     data, markdown = reports["ai"]["data"], reports["ai"]["markdown"]
@@ -1287,6 +1292,7 @@ def test_expansion_and_capacity_verdicts_need_every_clause(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="缺少实验汇总"):
         cp.build_comparison(tmp_path / "empty")
@@ -1327,6 +1333,7 @@ def test_comparison_refuses_missing_smoke_or_inconsistent_inputs(landed: Path, t
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
     """对比表每格是 3 个种子的中位数 [min, max]：不得再写成会与中位种子混淆的「中位种子 [min, max]」。"""
     markdown = cp.build_comparison(landed, gate_1="passed", gate_1_note="999 passed")["ai"]["markdown"]
@@ -1336,6 +1343,7 @@ def test_comparison_cells_are_labelled_as_cross_seed_medians(landed: Path):
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only(landed: Path):
     """净损益不为正的种子没有占比：全部种子都不为正时整格记 -，只有 1 个种子为正时区间是一个点；表里写明参与计算的种子数。"""
     for run_id, nets in (("p9_ai_n1_tcn30k", (-0.5, 0.2, -0.3)), ("p9_ai_n2_tcn100k", (-0.5, -0.2, -0.3))):  # N1 只有种子 1024 为正；N2 全不为正
@@ -1364,6 +1372,7 @@ def test_concentration_shares_are_computed_over_the_seeds_with_positive_net_only
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Path):
     """空仓的区间记「空仓」（不报复利收益与为正的天数占比）；T3 亏损日不连续，只报平均日收益与为正的天数占比。"""
     path = landed / cp.AI_DIR / "p9_ai_b2_lgbm" / "summary.json"
@@ -1390,6 +1399,7 @@ def test_context_tables_render_a_flat_stretch_and_non_contiguous_days(landed: Pa
 
 
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_compare_cli_writes_both_reports_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     for folder in (cp.RULE_OUT_DIR, cp.AI_OUT_DIR):
@@ -1429,10 +1439,15 @@ def phase9_comparison_ready() -> bool:
 
 
 @pytest.mark.skipif(not phase9_ai_ready(), reason="阶段九的六组 AI 模型尚未运行")
+@needs_dev_window_reports(*(f"{cp.AI_DIR}/{run_id}" for run_id in PHASE9_AI_RUNS))
 @pytest.mark.parametrize("run_id", PHASE9_AI_RUNS)
 def test_phase9_ai_summaries_regenerate_byte_for_byte(run_id: str):
     """六组模型入库的 summary.md 与 config_snapshot.yaml，用当前代码 + 已入库的 summary.json / 锁定配置重新生成后逐字节相同
-    （快照里的检出目录归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。"""
+    （快照里的检出目录归一成仓内相对路径后比对，任意 ``git worktree`` 下结论相同）。
+
+    历史档（第三轮独立验收 §4）：入库汇总登记的数据右端是 2026-11-30、含封存期——来源先过元数据核验（``needs_dev_window_reports``），
+    不合规即 skip、一个字节都不读。只依赖锁定配置的那一半（配置快照逐字节复现）另有日常档用例
+    ``test_phase9_config_snapshots_regenerate_from_the_locked_configs_alone``；报告排版另有合成汇总上的用例（冒烟运行与 ``rp.summary_markdown``）。"""
     committed = REPO_ROOT / cp.AI_DIR / run_id
     summary = json.loads((committed / "summary.json").read_text(encoding="utf-8"))
     assert summary["run_id"] == run_id and summary["smoke"] is False
@@ -1442,7 +1457,17 @@ def test_phase9_ai_summaries_regenerate_byte_for_byte(run_id: str):
     assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((committed / "config_snapshot.yaml").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("run_id", PHASE9_AI_RUNS)
+def test_phase9_config_snapshots_regenerate_from_the_locked_configs_alone(run_id: str):
+    """六组模型入库的 config_snapshot.yaml 只由锁定配置决定：用当前代码 + ``configs/indep_ai/<run_id>.yaml`` 重新生成后逐字节相同。
+    只读入库配置快照（纯配置，不含任何行情或指标），不打开 summary.json / summary.md——它们登记的数据右端是 2026-11-30，
+    日常档不读取（真实汇总的逐字节复现是上一条历史档用例）。"""
+    config = load_config(AI_DIR / f"{run_id}.yaml")
+    assert ai.snapshot(config, ai.load_params(config, run_id=run_id)) == normalize_text((REPO_ROOT / cp.AI_DIR / run_id / "config_snapshot.yaml").read_text(encoding="utf-8"))
+
+
 @pytest.mark.skipif(not (REPO_ROOT / cp.AI_DIR / ai.INVENTORY_RUN_ID / "sample_inventory.json").exists(), reason="阶段九的样本盘点尚未运行")
+@needs_dev_window_reports(f"{cp.AI_DIR}/{ai.INVENTORY_RUN_ID}")
 def test_phase9_sample_inventory_regenerates_byte_for_byte():
     folder = REPO_ROOT / cp.AI_DIR / ai.INVENTORY_RUN_ID
     payload = json.loads((folder / "sample_inventory.json").read_text(encoding="utf-8"))
@@ -1456,6 +1481,7 @@ def test_phase9_sample_inventory_regenerates_byte_for_byte():
 
 @pytest.mark.skipif(not phase9_comparison_ready(), reason="阶段九的两张对比报告尚未生成，或本地没有各场纯规则实验的逐日净值")
 @pytest.mark.slow
+@needs_rule_sources(*RULE_RUNS_ALL)
 def test_committed_phase9_comparisons_match_what_the_current_code_generates():
     for part, folder in (("rule", cp.RULE_OUT_DIR), ("ai", cp.AI_OUT_DIR)):
         saved = json.loads((REPO_ROOT / folder / "comparison.json").read_text(encoding="utf-8"))

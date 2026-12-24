@@ -65,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
              "取并集后恰好覆盖 run.seeds，任何一项不满足立即报错拒绝",
     )
     parser.add_argument(
+        "--reuse-alt", action="store_true",
+        help="阶段二十二 P1：与 --reuse-preds 的单源组级复用一起用，改读源目录的 predictions_alt_<组>.parquet（并行选轮检查点的组级预测）；"
+             "不新增配置键、不改配置快照，汇总登记 reused_alt",
+    )
+    parser.add_argument(
         "--read-only-diagnostics", action="store_true",
         help="另算只读诊断（不改任何交易）：基准档持仓段按历史 24h 方向资金费负担分桶的损益归因、TCN 逐折训练损失、"
              "资金费过滤开启时逐笔反事实的过滤专项对账",
@@ -87,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg, smoke=args.smoke_test, save=not args.no_save, run_id=args.run_id, console=make_console(), write_report=not args.no_reports,
         reuse_preds=args.reuse_preds, read_only=args.read_only_diagnostics,
         flat_windows=parse_flat_windows(args.flat_window_replay) if args.flat_window_replay else (), workers=args.workers,
+        reuse_alt=args.reuse_alt,
     )
     return 0
 

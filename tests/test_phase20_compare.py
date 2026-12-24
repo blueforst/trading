@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from landed_paths import T3_ONLY, needs_rule_sources
 import yaml
 
 import test_phase14_g2 as T14
@@ -524,6 +525,10 @@ def _fixture_tree(root: Path) -> None:
     pl.DataFrame({"date": [day.strftime("%Y-%m-%d") for day in near_days], cp.c9.NAV_COLUMN: nav}).write_csv(detail / "daily_nav.csv")
     rule_folder = root / cp.c9.RULE_DIR / cp.c9.P13_RULE_RUN
     rule_folder.mkdir(parents=True, exist_ok=True)
+    # 合成树的 T3_ASVOL 登记在开发窗内（配置快照的数据右端 2026-05-31）：来源核验只认这份快照，没有它对照器按「无法核验」拒绝读取
+    (rule_folder / "config_snapshot.yaml").write_text(yaml.safe_dump({
+        "note": "fixture", "config": {"data": {"start": "2022-11-01", "end": "2026-05-31 23:00:00", "oos_start": "2023-12-01", "oos_end": "2026-05-31 23:00:00"}},
+    }, sort_keys=False), encoding="utf-8")
     (rule_folder / "summary.json").write_text(json.dumps({
         "stress": [{"cost_one_way": 0.0008, "tag": TAG, **{key: 0.1 for key in cp.c9.METRIC_KEYS}}],
         "maker_stress": {"tag": "maker", **{key: 0.1 for key in cp.c9.METRIC_KEYS}},
@@ -736,6 +741,7 @@ def test_compare_phase20_cli_writes_the_report_under_the_registered_folder(lande
     reason="本机没有阶段二十的入库汇总与对比报告（依赖不入库的本地明细）",
 )
 @pytest.mark.slow
+@needs_rule_sources(*T3_ONLY)
 def test_landed_p20_report_is_reproduced_from_the_landed_runs() -> None:
     from src.indep_ai.report import jsonable
 

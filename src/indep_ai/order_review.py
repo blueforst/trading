@@ -88,7 +88,7 @@ def effective_before_review(
 def review_orders(
     plan: Mapping[int, tuple[str, float]], *, retained: Mapping[int, float], pending: Mapping[int, tuple[str, float]],
     frozen: Collection[int], net_cap: float | None, gross_cap: float, exit_kinds: tuple[str, ...], exit_label: str,
-    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL, conservative: bool = False,
+    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL, conservative: bool = False, bases: Mapping[int, float] | None = None,
 ) -> tuple[dict[int, ReviewItem], dict[str, Any]]:
     """对一个决策点的最后一版订单做复核，返回 ``({合约: 复核结论}, 诊断)``。
 
@@ -100,13 +100,17 @@ def review_orders(
             （平仓 / 减仓单按保留仓位计，同向加仓与反手的新腿按目标计）。
         net_cap / gross_cap: 净敞口上限（None = 没有这道约束）与总名义上限。
         exit_kinds: 有效权重为 0 的平仓类动作（受保护）。``exit_label``: 反手的新腿被压到 0 时的动作（只平旧仓）。
+        bases: 阶段二十二 B 路径（六时点组合账户）给出的逐合约**受保护基线**——这道指令成交后合约上一定还保留的合并权重
+            （其余子策略的保留仓位 + 自己不退出的旧仓位）。给出时平仓 / 同向减仓成交后的有效权重是基线而不是 0，其余指令只压
+            「目标 − 基线」这一段新增（反手的新腿压到 0 即降级为只平旧仓、落在基线上）；缺省 None = 按动作自行推断（A 的口径，逐位不变）。
+            诊断里另带 ``forced``：必要减仓的统一缩放系数与各可减仓合约缩放之前的有效权重。
 
     诊断里有复核前后的 ``(总名义, 净敞口)``、冻结仓位自己的合计、各类计数与无解原因；没有冻结仓位却仍超限说明算法有错，直接报错。
     """
     if conservative:  # 阶段十九 P0：保守订单复核（不读当小时有效性；最坏上 / 下侧与总名义最坏情形）
         return _review_orders_conservative(
             plan, retained=retained, pending=pending, net_cap=net_cap, gross_cap=gross_cap, exit_kinds=exit_kinds,
-            exit_label=exit_label, risk_reduce=risk_reduce, tol=tol,
+            exit_label=exit_label, risk_reduce=risk_reduce, tol=tol, bases=bases,
         )
     every = sorted(set(retained) | set(plan) | set(pending))
     frozen = set(frozen)
@@ -117,6 +121,8 @@ def review_orders(
     sign: dict[int, float] = {}
     factor: dict[int, float] = {}  # 新增部分的压缩系数（1 = 未压缩）；只有带新增风险的指令在这里
     whole: set[int] = set()  # 反手的新腿：压到 0 时降级为只平旧仓
+    base_of: dict[int, float] = {}  # bases 给出时逐合约带符号的受保护基线；新增 = 目标 − 基线（带符号）
+    add_of: dict[int, float] = {}
     for j in every:
         held = retained.get(j, 0.0)
         if j in plan:
@@ -127,6 +133,19 @@ def review_orders(
             effect[j] = held
             continue
         kind_of[j], target[j] = kind, weight
+        if bases is not None and j in bases:  # 调用方给定受保护基线：平仓 / 同向减仓之后合约上剩下基线，其余只压「目标 − 基线」这一段
+            base = float(bases[j])
+            if kind in exit_kinds or weight - base == 0.0:
+                effect[j] = held if j in frozen else base  # 冻结：平仓单排队，仓位这一小时还在
+                continue
+            base_of[j], add_of[j] = base, weight - base
+            sign[j] = 1.0 if add_of[j] > 0.0 else -1.0  # 新增加重哪一侧由新增自己的方向定
+            factor[j] = 1.0
+            if kind == "reverse":
+                whole.add(j)
+            # 冻结合约这一小时成交不了：指令成交后合并仓位更重就按目标计，否则按保留仓位计
+            effect[j] = weight if j not in frozen or abs(weight) >= abs(held) else held
+            continue
         if kind in exit_kinds:
             effect[j] = held if j in frozen else 0.0  # 冻结：平仓单排队，仓位这一小时还在
             continue
@@ -153,12 +172,17 @@ def review_orders(
 
     def squeeze(candidates: list[int], over: float) -> None:
         """把 ``candidates`` 的新增部分等比压掉 ``over``（压到 0 为止）。"""
-        room = math.fsum(factor[j] * (abs(target[j]) - kept[j]) for j in candidates)
+        room = math.fsum(
+            factor[j] * abs(add_of[j]) if j in base_of else factor[j] * (abs(target[j]) - kept[j]) for j in candidates
+        )
         if room > 0.0:
             share = max(0.0, 1.0 - over / room)
             for j in candidates:
                 factor[j] *= share
-                effect[j] = sign[j] * (kept[j] + factor[j] * (abs(target[j]) - kept[j]))
+                effect[j] = (
+                    base_of[j] + factor[j] * add_of[j] if j in base_of
+                    else sign[j] * (kept[j] + factor[j] * (abs(target[j]) - kept[j]))
+                )
 
     net_over, gross_over = breach()
     if net_over > tol:
@@ -183,6 +207,7 @@ def review_orders(
         return True
 
     reasons: list[str] = []
+    before_force = dict(effect) if bases is not None else None  # bases 给出时：必要减仓之前各合约的有效权重（调用方拆回各子指令用）
     for _ in range(2):  # 先净敞口、后总名义；减仓同时改变两者，所以过两遍
         net_over, _ = breach()
         if net_over > tol and "net" not in reasons:
@@ -208,13 +233,13 @@ def review_orders(
                 counts["n_review_cut"] += 1
                 note = CUT
                 if j in whole:
-                    label, weight = exit_label, 0.0
+                    label, weight = exit_label, base_of.get(j, 0.0)
                 else:
                     label = None
             else:
                 counts["n_review_compressed"] += 1
                 note = COMPRESSED
-        if forced.get(j, 0.0) > 0.0 and (label is None or j not in factor or abs(effect[j]) < kept[j]):
+        if forced.get(j, 0.0) > 0.0 and (label is None or j not in factor or abs(effect[j]) < (abs(base_of[j]) if j in base_of else kept[j])):
             label, note = risk_reduce, FORCED  # 减到了保留仓位本身：穿过死区的必要减仓
             counts["n_review_forced"] += 1
             counts["n_risk_reduce"] += 1
@@ -222,11 +247,12 @@ def review_orders(
         items[j] = ReviewItem(label, weight, effect[j], note, carried=unchanged, cancel=label is None and j in pending and not unchanged)
     counts["n_review_frozen"] = int(bool(reasons))
     after_gross, after_net = exposure_of(effect)
+    split = {} if before_force is None or not forced else {"forced": {"before": {j: before_force[j] for j in sorted(forced)}}}
     return items, {
         "net_cap": net_cap, "gross_cap": gross_cap, "tol": tol,
         "before": {"net": before_net, "gross": before_gross}, "after": {"net": after_net, "gross": after_gross},
         "frozen": {"net": frozen_net, "gross": frozen_gross, "n": len(frozen)},
-        "infeasible": bool(reasons), "reasons": reasons, "note": FROZEN if reasons else None, **counts,
+        "infeasible": bool(reasons), "reasons": reasons, "note": FROZEN if reasons else None, **counts, **split,
     }
 
 
@@ -318,7 +344,7 @@ def _over(net_plus: float, net_minus: float, gross: float, net_cap: float | None
 def _review_orders_conservative(
     plan: Mapping[int, tuple[str, float]], *, retained: Mapping[int, float], pending: Mapping[int, tuple[str, float]],
     net_cap: float | None, gross_cap: float, exit_kinds: tuple[str, ...], exit_label: str,
-    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL,
+    risk_reduce: str = RISK_REDUCE, tol: float = REVIEW_TOL, bases: Mapping[int, float] | None = None,
 ) -> tuple[dict[int, ReviewItem], dict[str, Any]]:
     every = sorted(set(retained) | set(plan) | set(pending))
     states: dict[int, _ConservativeOrder] = {}
@@ -335,7 +361,19 @@ def _review_orders_conservative(
             continue
         target = float(target)
         state = _ConservativeOrder(retained=held, kind=kind, target=target, base=target, add=0.0, carry=carry)
-        if kind in exit_kinds:  # 受保护平仓 / 退池 / 不反手平仓：目标 0，不压缩
+        if bases is not None and j in bases:  # 阶段二十二 B：调用方给定受保护基线——只压「目标 − 基线」这一段新增，基线本身不动
+            state.base = float(bases[j])
+            state.add = target - state.base
+            if kind in exit_kinds:
+                state.exit_order = True  # 平仓之后合约上剩下的就是基线（其余子策略的仓位）
+            elif kind == "reverse":
+                state.reverse_order = True  # 旧仓退出受保护，新腿从基线起算、可压
+                state.add_order = abs(state.add) > DUST
+            elif abs(state.add) > DUST:
+                state.add_order = True
+            else:
+                state.exit_order = True  # 同向减仓 / 维持：受保护
+        elif kind in exit_kinds:  # 受保护平仓 / 退池 / 不反手平仓：目标 0，不压缩
             state.exit_order, state.base = True, 0.0
         elif kind == "reverse" or (held != 0.0 and held * target < 0.0):  # 反手：旧仓退出 + 新方向建仓（新腿可压）
             state.reverse_order, state.base, state.add = True, 0.0, target
@@ -466,10 +504,18 @@ def _review_orders_conservative(
         n_plus, n_minus, gross = worst()
         net_over, gross_over, max_over = over(n_plus, n_minus, gross)
         if max_over > tol:
-            candidates = [j for j, leg in states.items() if abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order]
+            # 可减仓合约：有保留仓位且不是受保护平仓 / 反手；bases 给出时受保护平仓之后合约上剩下的基线（其余子策略的仓位）同样可减——
+            # 它是账户级的必要减仓。A 的平仓基线为 0，不进候选，逐位不变
+            candidates = [
+                j for j, leg in states.items()
+                if (abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order) or (leg.exit_order and abs(leg.base) > DUST)
+            ]
 
             def scaled(s: float) -> dict[int, tuple[float, float]]:
-                return {j: (s * states[j].retained, s * states[j].weight()) for j in candidates}
+                return {
+                    j: (s * states[j].base, s * states[j].base) if states[j].exit_order else (s * states[j].retained, s * states[j].weight())
+                    for j in candidates
+                }
 
             def feasible(s: float) -> bool:
                 p_, m_, g_ = worst(scaled(s))
@@ -536,15 +582,21 @@ def _review_orders_conservative(
     shifts: dict[int, tuple[float, float]] | None = None
     if forced_scale is not None and forced_scale < 1.0:
         shifts = {}
+    forced_info: dict[str, Any] | None = None
+    if bases is not None and shifts is not None:  # 调用方拆回各子指令用：统一缩放系数与缩放之前各可减仓合约的有效权重
+        forced_info = {"scale": forced_scale, "before": {j: states[j].weight() for j in candidates}}
     items: dict[int, ReviewItem] = {}
     counts = dict.fromkeys(REVIEW_COUNT_KEYS, 0)
     for j in every:
         leg = states[j]
         effective = leg.weight()
-        if shifts is not None and abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order:
-            shifts[j] = (forced_scale * leg.retained, forced_scale * effective)
-            reduced_target = forced_scale * effective
-            if abs(reduced_target - effective) > tol:
+        if shifts is not None and (
+            (abs(leg.retained) > DUST and not leg.exit_order and not leg.reverse_order) or (leg.exit_order and abs(leg.base) > DUST)
+        ):
+            floor = leg.base if leg.exit_order else effective  # 受保护平仓之后合约上剩下的是基线（其余子策略的仓位），账户级减仓只动它
+            shifts[j] = (forced_scale * floor, forced_scale * floor) if leg.exit_order else (forced_scale * leg.retained, forced_scale * effective)
+            reduced_target = forced_scale * floor
+            if abs(reduced_target - floor) > tol:
                 counts["n_review_forced"] += 1
                 counts["n_risk_reduce"] += 1
                 items[j] = ReviewItem(risk_reduce, reduced_target, reduced_target, FORCED, carried=False, cancel=False)
@@ -557,9 +609,9 @@ def _review_orders_conservative(
             continue
         changed = abs(effective - leg.target) > tol
         if leg.is_reverse:
-            if abs(effective) <= DUST:
+            if abs(effective - leg.base) <= DUST:  # 新腿压到 0：降级为只平旧仓，合约落在基线上（A 的基线为 0）
                 counts["n_review_cut"] += 1
-                items[j] = ReviewItem(exit_label, 0.0, 0.0, CUT, carried=False, cancel=leg.carry)
+                items[j] = ReviewItem(exit_label, leg.base, leg.base, CUT, carried=False, cancel=leg.carry)
             else:
                 if changed:
                     counts["n_review_compressed"] += 1
@@ -601,6 +653,7 @@ def _review_orders_conservative(
         "worst": {"net_plus": final_plus, "net_minus": final_minus, "gross": final_gross},
         "frozen": {"net": 0.0, "gross": 0.0, "n": 0},
         "infeasible": bool(reasons), "reasons": reasons, "note": FROZEN if reasons else None, **counts,
+        **({"forced": forced_info} if forced_info is not None else {}),
     }
 
 

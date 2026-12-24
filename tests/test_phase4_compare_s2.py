@@ -2,7 +2,8 @@
 
 用结构与 ``pipeline.build_summary`` / ``build_diagnostics`` 一致的假汇总搭出六场实验（四场纯规则 + 两场 AI），逐格核对
 核心 OOS 指标、成本压力测试与夏普弹性、分年度净值、AI 专项诊断四张表，以及最低交易线、Gate 3 与双分支优胜裁决；
-另有命令行入口、各种拒绝条件，以及“入库的对比报告与入库的汇总相符”的一致性检查。
+另有命令行入口、各种拒绝条件，以及“入库的对比报告与入库的汇总相符”的一致性检查（历史档：入库汇总登记到 2026-11-30、含封存期，
+来源不合规时按元数据核验 skip、不读取——第三轮独立验收 §4）。
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import json
 from pathlib import Path
 
 import pytest
+from landed_paths import needs_dev_window_reports
 
 from scripts.compare_phase4_s2 import main as s2_cli
 from src.config import REPO_ROOT
@@ -370,8 +372,10 @@ def test_cli_writes_the_report(matrix, tmp_path, capsys):
         s2_cli(["--reports-dir", str(matrix / "cta"), "--ai-reports-dir", str(tmp_path / "none")])
 
 
+@needs_dev_window_reports(*(f"{c2.CTA_REPORTS_DIR if run.branch == c2.RULE else c2.AI_REPORTS_DIR}/{run.run_id}" for run in c2.RUNS))
 def test_committed_stage2_reports_match_the_committed_comparison():
-    """入库的双分支对比报告必须与入库的六场汇总相符（实验跑完后才存在；重跑了实验就要重新生成对比）。"""
+    """历史档 · 入库的双分支对比报告必须与入库的六场汇总相符（真实归档复现；适用范围：六场入库运行的配置快照都登记在开发窗内的检出上才运行——
+    本机登记到 2026-11-30，按 ``needs_dev_window_reports`` 的元数据核验 skip、不读取。重跑了实验就要重新生成对比）。"""
     committed = REPO_ROOT / c2.OUT_DIR / "comparison.json"
     if not committed.exists():
         pytest.skip("双分支对比报告尚未生成")

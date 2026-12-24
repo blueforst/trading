@@ -511,7 +511,8 @@ def robustness_facts(run: Mapping[str, Any]) -> dict[str, Any]:
 # 与 T3_ASVOL 的相关性（重叠窗 2023-12 ~ 2026-05）
 # --------------------------------------------------------------------------------------
 def rule_daily_series(root: Path) -> dict[str, Any] | None:
-    """T3_ASVOL 的本地逐日净值（读前经 ``compare_p9.load_rule_run`` 与入库汇总交叉核对；文件不在时返回 None）。"""
+    """T3_ASVOL 的本地逐日净值（读前经 ``compare_p9.load_rule_run`` 做来源核验并与入库汇总交叉核对；文件不在时返回 None；来源越过封存起点
+    即抛 :class:`SealedSourceError`，一个字节都不读）。"""
     rule_runs = {run.code: run for run in c9.RULE_RUNS}
     if rule_runs[c9.P13_RULE_ANCHOR].run_id != c9.P13_RULE_RUN:
         raise ValueError("T3_ASVOL 的 run_id 登记不符")
@@ -523,9 +524,31 @@ def rule_daily_series(root: Path) -> dict[str, Any] | None:
     return {"dates": dates[1:], "returns": (nav[1:] / nav[:-1] - 1.0).tolist(), "source": t3["daily_source"]}
 
 
-def correlation_facts(replay: Mapping[str, Any], t3: Mapping[str, Any] | None, codes: Sequence[str] = CANDIDATES) -> dict[str, Any]:
-    """各候选与 T3_ASVOL 的日收益相关系数（只在重叠窗 2023-12 ~ 2026-05 上）：逐集成组 ρ、跨组中位数与 max abs。"""
-    out: dict[str, Any] = {"complete": t3 is not None, "segment": c9.P13_RULE_SEGMENT, "by_code": {}}
+T3_MISSING_EVIDENCE = c9.T3_MISSING_EVIDENCE  # 常量与判据都定义在 compare_p9（阶段十三 ~ 十八的横向对比走同一个读取口）
+T3_UNAVAILABLE_LABELS: dict[str, str] = c9.T3_UNAVAILABLE_LABELS
+
+
+def rule_reference(root: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """T3_ASVOL 作为相关性参照的 (逐日序列, 证据状态)，判据与 :func:`src.indep_ai.compare_p9.rule_reference` 是同一个。任何读取之前先核验来源
+    数据窗口）：登记右端越过 ``2026-05-31``、无法核验、入库汇总 / 本地文件的物理边界越过封存起点或本地文件不在，都返回 ``(None, 证据)``，
+    证据的 ``label`` 是「T3 相关性缺证（无合规开发窗产物）」——严禁从跨窗文件现切一段充当合规输入。只有 ``status == "ok"`` 才有序列。"""
+    t3, evidence = c9.rule_reference(root)
+    if t3 is None or t3["daily"] is None:
+        return None, evidence
+    nav, dates = t3["daily"]["nav"], list(t3["daily"]["dates"])
+    return {"dates": dates[1:], "returns": (nav[1:] / nav[:-1] - 1.0).tolist(), "source": t3["daily_source"]}, evidence
+
+
+def correlation_facts(
+    replay: Mapping[str, Any], t3: Mapping[str, Any] | None, codes: Sequence[str] = CANDIDATES, evidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """各候选与 T3_ASVOL 的日收益相关系数（只在重叠窗 2023-12 ~ 2026-05 上）：逐集成组 ρ、跨组中位数与 max abs。``evidence`` 是参照的证据状态
+    （:func:`rule_reference`）；没有合规参照时 ``complete`` 为 False、各项为 None，依赖它的门禁只能暂停判定。"""
+    out: dict[str, Any] = {
+        "complete": t3 is not None, "segment": c9.P13_RULE_SEGMENT, "by_code": {},
+        "evidence": (dict(evidence) if evidence else {"status": "missing", "reason": "没有提供合规的 T3 参照", "label": T3_MISSING_EVIDENCE, "source": None})
+        if t3 is None else {"status": "ok", "reason": "", "label": None, "source": t3.get("source")},
+    }
     if t3 is None:
         for code in codes:
             out["by_code"][code] = {"median": None, "max_abs": None, "n_days": 0}
@@ -650,8 +673,8 @@ def build_p19_report(
     p2_data = _read_json(root / P2_DIR / f"{P2_REPORT}.json", "P2 报告") if p2 is None else p2
     settings = {key: int(value) if key != "confidence" else float(value) for key, value in (BOOT if boot is None else boot).items()}
     checked = check_runs(root, replay_data)
-    t3_data = rule_daily_series(root) if t3 is None else t3
-    correlation = correlation_facts(replay_data, t3_data)
+    t3_data, t3_evidence = rule_reference(root) if t3 is None else (t3, {"status": "ok", "reason": "", "label": None, "source": t3["source"]})
+    correlation = correlation_facts(replay_data, t3_data, evidence=t3_evidence)
     registered = c9.load_p15_run(REGISTERED, REGISTERED_RUN, root)
     promotion = p19_promotion(replay_data, registered, correlation, gate_1=gate_1, sealed=checked["sealed"])
 
@@ -1110,5 +1133,5 @@ __all__ = [
     "OUT_DIR", "P19_CAVEATS", "P1A_CANDIDATES", "P1B_CANDIDATES", "P2_DIR", "P2_REPORT", "RECENT", "RECENT_END", "RECENT_START", "REGISTERED", "REGISTERED_RUN", "REPORT",
     "REVIEW_ACTION_LABELS", "RUNS", "STAGE", "TRAIN_CODES", "build_p19_report", "check_runs", "correlation_facts", "cost_table", "load_p0_records",
     "load_p0_replay", "p19_answers", "p19_promotion", "paired_contrast", "performance_facts", "phase_table", "recent_sharpe", "render_p19_markdown",
-    "robustness_facts", "rule_daily_series", "sharpe_median", "sharpe_spread", "slice_tables", "stable_gain", "training_facts", "turnover_annual",
+    "robustness_facts", "rule_daily_series", "rule_reference", "T3_MISSING_EVIDENCE", "sharpe_median", "sharpe_spread", "slice_tables", "stable_gain", "training_facts", "turnover_annual",
 ]
