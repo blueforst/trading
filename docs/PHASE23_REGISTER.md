@@ -648,4 +648,11 @@ $$s^{\text{blend}}_{t,i} = \bar{\sigma}_t \cdot \left(0.5\,z^{(A)}_{t,i} + 0.5\,
   9. `compare_p23.overlay_facts` 对缺 `execution_watch` 的格记空字典（由 `check_cell` 统一拒绝）；`docs/PHASE15B_G2_TCN_72H_SPEC.md` 仍是
      未跟踪文件，按既定处理不提交、不删除。
 
+### 2026-12-26 · 追加 5：全量档结果
+
+- 全量档（最终检出 `00d1e98`，计划任务、运行期间仓库不动）2,454 passed、107 skipped，pytest 1,478.47 秒（24 分 38 秒），墙钟 01:08:22 ~ 01:33:02（24 分 40 秒）。107 个 skipped 都是依赖登记到 `2026-11-30` 的越窗纯规则参照、按封存红线不读取的 `historical` 复现用例，不计入 passed；`historical` 层实际运行的只有阶段二十三的入库复现用例
+  （带上库报告的生成时刻与 Gate 结论逐字节重建），通过。
+- 全量档 = Gate 1 档的 2,453 条 + `historical` 层的 108 条；用于报告的 Gate 1 记录仍是 `e41f2dd` 上的那一份（`00d1e98` 与本提交只含 `reports/` 与文档，
+  记录器监视的路径零改动）。
+
 <!-- APPEND-MARKER -->
