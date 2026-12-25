@@ -51,6 +51,13 @@
    不开任何仓。逐笔记录的 ``mechanism`` 记 ``"T"``；
 2. **现货承接** ``rules.require_spot_absorb``：机制 A 另要求触发柱上现货 ``spot_delta_ratio > 0``（信号表表尾的可选列，
    :func:`src.oi_rev.signals.add_spot_delta`）；该柱现货缺失（NaN）一律不触发。币池不变。
+
+阶段二十四 Track 2 可选规则（docs/PHASE24_REGISTER.md 第 3.5 节；默认关闭，关闭时账本与阶段六 ~ 二十三逐字节相同）
+--------------------------------------
+**外部体制叠加**：统一账户持有 ``regime_overlay``（外部因果 Regime 的逐小时乘数序列 ``m_t ∈ [0.50, 1.00]`` + 目标支柱）且
+``"oi"`` 在目标里时，每个 4H 决策点把**新开仓**的目标权重乘以 ``m_t``（与 ``s_vol`` 同一乘数口径）；EMA20 均值回归止盈、
+硬止损、72h 时间止损与缺线强平一律不碰。账户没有 ``regime_overlay`` 属性（独立账本）或该属性为 ``None``（关闭）时读不到
+乘数，账本逐字节不变。
 """
 from __future__ import annotations
 
@@ -435,6 +442,7 @@ class OiResult:
     max_alloc_gross_leverage: float  # 有新开仓的决策时点“已有持仓 + 本批新开仓”的名义杠杆最大值（无开仓时为 0）
     max_mtm_gross_leverage: float  # 逐小时盯市名义杠杆的最大值（不随行情再平衡，会漂移）
     n_expired_opens: int
+    regime_scaled_entries: int | None = None  # 阶段二十四 Track 2：被外部体制乘数缩放过的新开仓指令数（叠加对本腿关闭时为 None）
 
     @property
     def dates(self) -> pl.Series:
@@ -503,6 +511,11 @@ class OiEngine:
         self.flow_fees = 0.0
         self.flow_funding = 0.0
         self.flow_traded = 0.0
+        # 阶段二十四 Track 2 的外部体制叠加（默认关闭：账户没有 regime_overlay 属性 / 属性为 None / 本腿不在目标里时全程不被
+        # 读取，账本与阶段六 ~ 二十三逐字节相同；账户可经 bind_account 晚于构造挂载，所以两处都探针一次）
+        self.regime_entries = 0  # 被体制乘数缩放过的新开仓指令数（只读计数）
+        overlay = getattr(account, "regime_overlay", None) if account is not None else None
+        self.regime_overlay_on = overlay is not None and "oi" in overlay.targets
         # 阶段八的两个开关（默认关闭：下面这些状态全程不被读写，账本与阶段六 / 七逐字节相同）
         self.spot_on = rules.require_spot_absorb
         if self.spot_on:
@@ -537,6 +550,8 @@ class OiEngine:
         """挂载统一账户：独立账本与统一账户的权益 / 现金读法不同，两者一起换。"""
         self.account = account
         self._own = _is_standalone(account)
+        overlay = getattr(account, "regime_overlay", None)  # 阶段二十四 Track 2：晚挂的账户也要重新探针一次
+        self.regime_overlay_on = overlay is not None and "oi" in overlay.targets
 
     def equity(self) -> float:
         """定仓用的总权益：独立账本是自身权益；接入统一账户时是账户总权益（现金 + 现货市值 + 全部永续浮盈）。"""
@@ -556,6 +571,15 @@ class OiEngine:
         """本腿总名义 / 总权益 的上限：``max_gross_leverage × s_vol``；接入统一账户时再受账户级期货保证金额度约束。"""
         cap = self.sizing.max_gross_leverage * self.scale_now
         return cap if self._own else min(cap, self.account.oi_leverage_cap(self))
+
+    def _regime_factor(self, i: int) -> float | None:
+        """阶段二十四 Track 2：统一账户的外部体制叠加对本腿新开仓的乘数 ``m_t``（关闭 / 本腿不是目标 → ``None`` = 原路径）。
+
+        每个决策点探针一次（账户可能经 :meth:`bind_account` 晚于构造挂载）；乘数序列与回放小时轴同一原点，``i`` 即决策点的小时下标。"""
+        overlay = getattr(self.account, "regime_overlay", None)
+        if overlay is None or "oi" not in overlay.targets:
+            return None
+        return float(overlay.scale.multipliers[i])
 
     # ---- 成交 ----
     def open_position(self, order: _Order, t: datetime, price: float) -> None:
@@ -700,11 +724,13 @@ class OiEngine:
         """(c) 当月币池内、空仓的合约上的入场信号：先过同向冷静期，再按 ``|dist_ema20_atr|`` 降序分配名额与杠杆。
 
         阶段八 ``rules.timing_mode: btc_eth_breadth`` 时候选改由 :meth:`_timing_candidates` 给出（单币上限换成择时上限），其余相同。
+        阶段二十四 Track 2：叠加命中时新开仓目标权重再乘以外部体制乘数 ``m_t``（只动新开仓）。
         """
         rules, sizing, counts = self.rules, self.sizing, self.counts
         equity = self.equity()
         if not self.current_pool or equity <= 0:
             return
+        regime_m = self._regime_factor(i)
         candidates: list[tuple[float, int, str, int, dict[str, np.ndarray], int]] = []
         cap_single, mechanism = sizing.max_single_weight, MECH_LONG
         if rules.timing_mode == BTC_ETH_BREADTH:  # 阶段八：纯大盘择时（默认 per_coin 不走这一支）
@@ -748,6 +774,9 @@ class OiEngine:
                 counts["n_blocked_zero_atr"] += 1
                 continue
             target = min(sizing.risk_per_trade / (rules.stop_k_atr * atr_pct), cap_single) * self.scale_now
+            if regime_m is not None:  # 阶段二十四 Track 2：新开仓目标权重 × 外部体制乘数（只动新开仓，不碰止盈 / 止损 / 时间止损）
+                target *= regime_m
+                self.regime_entries += 1
             avail = cap - gross - allocated
             if avail <= 0.0:
                 counts["n_blocked_leverage"] += 1
@@ -870,7 +899,7 @@ class OiEngine:
             ledger=ledger, trades=pl.DataFrame(self.trade_rows, schema=TRADE_SCHEMA, orient="row"),
             vol_history=pl.DataFrame(self.vol_rows, schema=VOL_HISTORY_SCHEMA, orient="row"), counts=dict(self.counts),
             max_alloc_gross_leverage=self.max_alloc_gross, max_mtm_gross_leverage=float(finite.max()) if finite.size else float("nan"),
-            n_expired_opens=self.n_expired,
+            n_expired_opens=self.n_expired, regime_scaled_entries=self.regime_entries if self.regime_overlay_on else None,
         )
 
 

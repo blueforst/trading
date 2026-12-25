@@ -21,6 +21,14 @@ CTA 腿的 ``universe.require_spot_match`` / ``rules.require_spot_delta_confirm`
 该腿才拿到 ``data.spot_panel_dir`` 并用自己分支的读取逻辑读现货（Carry 的读取器不取主动买入成交额）；汇总多出
 ``spot_flow`` / ``oi_timing`` / ``oi_spot_absorb`` 三个可选键，各沿用单支柱报告的小节。OI 腿的 ``rules.timing_mode``
 只是规则常数，不需要额外的数据。
+
+阶段二十四 Track 2（外部体制叠加，默认关闭，关闭时汇总 / 快照 / 报告文本与阶段六 ~ 二十三逐字节相同）
+------------------------------------------------------------------------
+``portfolio.regime_scale_mode``（缺省 ``"off"``；允许 ``"defensive"`` = R0_DEF）打开时，:func:`build_regime_overlay`
+读市场级面板（:data:`src.portfolio.regime.MARKET_PANEL` 缺省，``portfolio.regime_market_panel`` 可改）生成与回放窗口
+同一小时轴的逐小时乘数序列，交给统一账户；``portfolio.regime_targets``（缺省空；``["cta"]`` 或 ``["cta", "oi_rev"]``）
+决定乘数命中哪几条腿的**新开仓**目标权重（Carry 不动）。叠加打开时汇总多出 ``regime_overlay`` 键（模式、目标、市场
+面板身份、样本外窗口决策小时的系数统计、被缩放的开仓数），报告头部与配置快照同步登记；关闭时这些键一律不出现。
 """
 from __future__ import annotations
 
@@ -31,6 +39,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 import polars as pl
 import yaml
 from rich.console import Console
@@ -40,13 +50,14 @@ from ..carry import metrics as cm
 from ..carry import pipeline as lv
 from ..carry import report as cr
 from ..carry.spot_data import SMOKE_HOURS, make_synthetic_markets, read_spot_panel
-from ..config import UTC, resolve_path
+from ..config import UTC, repo_path_text, resolve_path
 from ..cta import pipeline as cp
 from ..cta import universe as cu
 from ..data.panel_builder import read_panel
 from ..oi_rev import pipeline as ov
 from ..oi_rev import universe as ou
 from ..oi_rev.metrics_data import METRICS_COLUMNS, make_synthetic_metrics, read_metrics_panel
+from . import regime as rg
 from . import tri_pillar as tp
 from .pipeline import research_window_note, synthetic_leg_spot
 
@@ -54,7 +65,11 @@ SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节）
 MAX_DRAWDOWN_FLOOR = -0.20
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 TOP_KEYS: tuple[str, ...] = ("run", "data", "cost", "cta", "carry", "oi_rev", "portfolio")  # portfolio 段是阶段七新增的（可省略）
-PORTFOLIO_KEYS: tuple[str, ...] = ("s_vol_source",)
+PORTFOLIO_KEYS: tuple[str, ...] = ("s_vol_source", "regime_scale_mode", "regime_targets", "regime_market_panel")  # 后三个是阶段二十四 Track 2（可省略）
+REGIME_MODES: tuple[str, ...] = (rg.REGIME_OFF, rg.REGIME_DEFENSIVE)  # Track 2 只登记 off / defensive（R0_DEF）
+REGIME_TARGETS: tuple[str, ...] = ("cta", "oi_rev")  # 配置里的目标支柱名（账户支柱名是 cta / oi，见 REGIME_TARGET_PILLARS）
+REGIME_TARGET_PILLARS: dict[str, str] = {"cta": "cta", "oi_rev": "oi"}
+REGIME_TARGET_LABELS: dict[str, str] = {"cta": "CTA", "oi_rev": "OI_Rev"}
 CTA_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "sizing", "engine", "continuous")
 CARRY_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "account")
 OI_SECTION_KEYS: tuple[str, ...] = ("universe", "signals", "rules", "sizing", "engine")  # OI 腿的 run / data / cost 与另两条腿共用
@@ -86,6 +101,10 @@ class TriParams:
     oi: ov.OiParams | None  # OI 反转腿；None = 不挂（此时账户退回阶段五的双支柱）
     cta_maker_cost: cp.MakerCost | None = None  # CTA 腿的 Maker 专项档费率（取自 cost.maker 的永续费率）
     s_vol_source: str = "account"  # 阶段七：CTA 与 OI_Rev 的 s_vol 用账户总权益（默认）还是各支柱自身的归因日收益（"pillar"）
+    # 阶段二十四 Track 2（默认关闭；新字段只追加在末位，不打乱既有字段顺序）：
+    regime_scale_mode: str = rg.REGIME_OFF  # 外部体制叠加：off = 关闭（缺省）；defensive = R0_DEF
+    regime_targets: tuple[str, ...] = ()  # 配置里的目标支柱（cta / oi_rev）子集；非空只在模式打开时允许
+    regime_market_panel: Path = Path(rg.MARKET_PANEL)  # 市场级面板路径（只在叠加打开时读取；load_tri_params 解析成绝对路径）
 
     @property
     def n_months(self) -> int:
@@ -122,6 +141,23 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
         raise ValueError(f"portfolio.s_vol_source 只能是 {tp.S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
     if s_vol_source == "pillar" and not oi_section:
         raise ValueError("portfolio.s_vol_source = 'pillar'（独立波动率定仓）需要配置 oi_rev 段")
+    # 阶段二十四 Track 2：外部体制叠加（默认关闭；取值与组合口径见模块文档）
+    regime_mode = str(portfolio.get("regime_scale_mode", rg.REGIME_OFF))
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"portfolio.regime_scale_mode 只能是 {REGIME_MODES} 之一，得到 {regime_mode!r}")
+    targets_raw = portfolio.get("regime_targets", [])
+    if isinstance(targets_raw, str) or not isinstance(targets_raw, list):
+        raise ValueError(f"portfolio.regime_targets 必须是 {REGIME_TARGETS} 的子集列表，得到 {targets_raw!r}")
+    regime_targets = tuple(str(item) for item in targets_raw)
+    if len(set(regime_targets)) != len(regime_targets):
+        raise ValueError(f"portfolio.regime_targets 不能重复，得到 {list(regime_targets)!r}")
+    if unknown := sorted(set(regime_targets) - set(REGIME_TARGETS)):
+        raise ValueError(f"portfolio.regime_targets 只能是 {REGIME_TARGETS} 的子集，含不认识的支柱 {unknown}")
+    if regime_targets and regime_mode == rg.REGIME_OFF:
+        raise ValueError("portfolio.regime_targets 只在 regime_scale_mode 打开时允许非空（off = 全关）")
+    if regime_mode != rg.REGIME_OFF and not regime_targets:
+        raise ValueError("portfolio.regime_scale_mode 打开时必须给出至少一个 regime_targets 目标支柱")
+    regime_panel = resolve_path(portfolio.get("regime_market_panel") or rg.MARKET_PANEL)
     # 阶段八：CTA / OI 腿启用了现货开关时才把 data.spot_panel_dir 交给该腿（没启用时两腿的解析结果与阶段六 / 七相同）
     cta_spot = bool(
         (cta_section.get("universe") or {}).get("require_spot_match") or (cta_section.get("rules") or {}).get("require_spot_delta_confirm")
@@ -186,6 +222,9 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
         oi=oi_params,
         cta_maker_cost=None if maker is None else cp.MakerCost(fee_one_way=maker.perp_one_way, fee_taker_one_way=maker.perp_taker_one_way),
         s_vol_source=s_vol_source,
+        regime_scale_mode=regime_mode,
+        regime_targets=regime_targets,
+        regime_market_panel=regime_panel,
     )
 
 
@@ -223,12 +262,17 @@ def config_line(params: TriParams) -> str:
         f"；各支柱独立波动率定仓（CTA 目标 {params.cta.sizing.vol_target_ann:.0%}、OI_Rev 目标 {params.oi.sizing.vol_target_ann:.0%}）"
         if params.s_vol_source == "pillar" and params.oi is not None else ""
     )
+    regime = (
+        f"；外部体制叠加 {rg.REGIME_CODE[params.regime_scale_mode]}（目标 "
+        f"{'、'.join(REGIME_TARGET_LABELS[target] for target in params.regime_targets)} 的新开仓目标权重 × m_t；{rg.REGIME_RULE}）"
+        if params.regime_scale_mode != rg.REGIME_OFF else ""
+    )
     return (
         f"统一账户：{cta_line}（Top {params.cta.universe.top_n}，上市满 {params.cta.universe.min_list_bars // 24} 天，"
         f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×{cta_note}）+ 期现套利（Top {params.carry.universe.top_n}，"
         f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}{pricing}）+ {oi_line}；"
         f"账户级永续名义上限 {params.carry.account.max_futures_leverage:g}×，保证金率 < {params.carry.account.margin_ratio_floor:.0%} 减半 Carry"
-        f"{parity}"
+        f"{parity}{regime}"
     )
 
 
@@ -260,13 +304,13 @@ class TriLevel:
 def run_tri_level(
     cta_inputs: cp.CtaInputs, params: TriParams, carry_inputs: lv.CarryInputs, carry_cost: cb.CarryCost, oi_inputs: ov.OiInputs | None = None,
     *, cta_cost: float, cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None,
-    tag: str = "stress",
+    tag: str = "stress", regime_overlay: rg.RegimeOverlay | None = None,
 ) -> TriLevel:
     """用给定费率跑一遍三支柱统一账户回放并计算绩效指标。"""
     carry_params = params.carry
     result = tp.run_tri_pillar(
         cta_inputs, params.cta, carry_inputs, carry_params, carry_cost, oi_inputs, params.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
-        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, s_vol_source=params.s_vol_source,
+        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, s_vol_source=params.s_vol_source, regime_overlay=regime_overlay,
     )
     metrics = cm.evaluate(
         result.timestamps, result.equity, cta_inputs.btc_ret, initial_equity=carry_params.account.initial_equity,
@@ -276,12 +320,13 @@ def run_tri_level(
 
 
 def run_tri_levels(
-    cta_inputs: cp.CtaInputs, params: TriParams, carry_inputs: lv.CarryInputs, oi_inputs: ov.OiInputs | None = None
+    cta_inputs: cp.CtaInputs, params: TriParams, carry_inputs: lv.CarryInputs, oi_inputs: ov.OiInputs | None = None,
+    *, regime_overlay: rg.RegimeOverlay | None = None,
 ) -> tuple[dict[float, TriLevel], TriLevel | None]:
     """四档成本各跑一遍完整回放，外加（配置了的话）小资金 Maker 专项档。"""
     cost = params.carry.cost
     levels = {
-        level: run_tri_level(cta_inputs, params, carry_inputs, cost.at(level), oi_inputs, cta_cost=level, oi_cost=level)
+        level: run_tri_level(cta_inputs, params, carry_inputs, cost.at(level), oi_inputs, cta_cost=level, oi_cost=level, regime_overlay=regime_overlay)
         for level in cost.all_levels
     }
     maker_cost, maker_cta = cost.maker_cost, params.cta_maker_cost
@@ -289,16 +334,68 @@ def run_tri_levels(
     if maker_cost is not None and maker_cta is not None:
         maker = run_tri_level(
             cta_inputs, params, carry_inputs, maker_cost, oi_inputs, cta_cost=maker_cta.fee_one_way, cta_fee_taker=maker_cta.fee_taker_one_way,
-            oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
+            oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker", regime_overlay=regime_overlay,
         )
     return levels, maker
+
+
+def build_regime_overlay(params: TriParams, bars: Any, *, smoke: bool = False) -> tuple[rg.RegimeOverlay | None, dict[str, Any]]:
+    """阶段二十四 Track 2：解析叠加开关 → ``(RegimeOverlay, 市场面板登记)``；关闭时 ``(None, {})``。
+
+    正式运行只读 :func:`src.portfolio.regime.load_market_panel`（读入前硬断言封存）；冒烟用合成市场级面板。
+    乘数序列的起点与小时数取自回放窗口的 1H K 线数组（与三条腿的窗口完全一致）。"""
+    if params.regime_scale_mode == rg.REGIME_OFF:
+        return None, {}
+    if smoke:
+        market, registry = rg.synthetic_market(bars.start, bars.n_hours, seed=params.seed), {"source": "synthetic", "sha256": None, "size": None}
+    else:
+        market = rg.load_market_panel(params.regime_market_panel)
+        registry = {"source": repo_path_text(params.regime_market_panel), **rg.file_identity(params.regime_market_panel)}
+    scale = rg.regime_scale(market, params.regime_scale_mode, start=bars.start, n_hours=bars.n_hours)
+    targets = tuple(REGIME_TARGET_PILLARS[target] for target in params.regime_targets)
+    return rg.RegimeOverlay(scale=scale, targets=targets), registry
+
+
+def regime_summary_block(
+    params: TriParams, levels: dict[float, TriLevel], overlay: rg.RegimeOverlay | None, registry: dict[str, Any], *, bar_hours: int = 4
+) -> dict[str, Any] | None:
+    """叠加打开时的汇总登记（``summary.json`` 的 ``regime_overlay`` 键；关闭时 ``None`` = 不出现这个键）。
+
+    统计只读：样本外窗口内全部 4H 决策小时上的系数均值 / 分位 / 贴上下限占比 / 中性得分占比，以及基准档账本里
+    被乘数缩放过的新开仓指令数（两条腿各自的引擎只读计数）。"""
+    if overlay is None:
+        return None
+    base = levels[params.carry.cost.fee_perp_one_way]
+    timestamps = base.result.timestamps
+    if timestamps.len() and timestamps.len() == overlay.scale.n_hours:
+        mask = (
+            (timestamps >= params.carry.oos_start) & (timestamps <= params.carry.oos_end) & (timestamps.dt.hour() % bar_hours == 0)
+        ).to_numpy()
+    else:  # 空账本的退化情形：按整段窗口的决策小时兜底
+        mask = np.zeros(overlay.scale.n_hours, dtype=bool)
+    scaled = {
+        "cta": getattr(base.result.cta_result, "regime_scaled_entries", None),
+        "oi": getattr(base.result.oi_result, "regime_scaled_entries", None) if base.result.oi_result is not None else None,
+    }
+    return {
+        "mode": params.regime_scale_mode,
+        "code": rg.REGIME_CODE[params.regime_scale_mode],
+        "targets": list(params.regime_targets),
+        "market_panel": registry,
+        "window": rg.decision_stats(overlay.scale, mask),
+        "n_scaled_entries": scaled,
+    }
 
 
 def build_summary(
     params: TriParams, cta_inputs: cp.CtaInputs, carry_inputs: lv.CarryInputs, levels: dict[float, TriLevel], data_info: dict[str, Any],
     elapsed_sec: float, oi_inputs: ov.OiInputs | None = None, maker: TriLevel | None = None, listing: pl.DataFrame | None = None,
+    *, regime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。"""
+    """一次运行的汇总字典（``summary.json`` 的内容；报告与对比脚本都从它取数）。
+
+    ``regime`` 是阶段二十四 Track 2 的叠加登记块（:func:`regime_summary_block`）；``None`` = 关闭（缺省，
+    ``summary.json`` 不出现 ``regime_overlay`` 键，与阶段六 ~ 二十三逐字节相同）。"""
     base = levels[params.carry.cost.fee_perp_one_way]
     result = base.result
     ledger, cta_res, carry_res, oi_res = result.ledger, result.cta_result, result.carry_result, result.oi_result
@@ -359,6 +456,7 @@ def build_summary(
             "oi_leg_enabled": oi_res is not None,
         },
         "config_line": config_line(params),
+        **({"regime_overlay": regime} if regime is not None else {}),  # 阶段二十四 Track 2：叠加打开时才有这个键
         "cost": {
             "fee_perp_one_way": params.carry.cost.fee_perp_one_way,
             "fee_spot_one_way": params.carry.cost.at(params.carry.cost.fee_perp_one_way).spot_one_way,
@@ -453,6 +551,13 @@ def _write_summary_files(folder: Path, params: TriParams, summary: dict[str, Any
         resolved[OI] = ov.resolved_params(params.oi)
     if params.s_vol_source != tp.S_VOL_SOURCES[0]:  # 阶段七的独立波动率定仓写进快照；缺省的 account 模式不写
         resolved["portfolio"] = {"s_vol_source": params.s_vol_source}
+    if params.regime_scale_mode != rg.REGIME_OFF:  # 阶段二十四 Track 2 的叠加写进快照；关闭时不写（键集与阶段六 ~ 二十三相同）
+        resolved["portfolio"] = {
+            **resolved.get("portfolio", {}),
+            "regime_scale_mode": params.regime_scale_mode,
+            "regime_targets": list(params.regime_targets),
+            "regime_market_panel": repo_path_text(params.regime_market_panel),
+        }
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验）",
         "config": cr.yamlable(cfg),
@@ -637,10 +742,19 @@ def run_phase6_tri_pillar(
         oi_inputs = prepare_oi_leg(perp, metrics, params, console=con, spot=oi_spot)
     tiers = len(params.carry.cost.all_levels) + (1 if params.cta_maker_cost is not None else 0)
     con.print(f"[4/6] 统一账户逐小时联合回放 × {tiers} 档费率（{params.carry.oos_start:%Y-%m-%d} ~ {params.carry.oos_end:%Y-%m-%d}）...")
-    levels, maker = run_tri_levels(cta_inputs, params, carry_inputs, oi_inputs)
+    overlay, regime_registry = build_regime_overlay(params, carry_inputs.bars, smoke=smoke)  # 阶段二十四 Track 2（关闭时 None）
+    if overlay is not None:
+        con.print(
+            f"      外部体制叠加 {rg.REGIME_CODE[params.regime_scale_mode]}：目标 {'、'.join(params.regime_targets)}"
+            f"（市场面板 {params.regime_market_panel.name}）"
+        )
+    levels, maker = run_tri_levels(cta_inputs, params, carry_inputs, oi_inputs, regime_overlay=overlay)
     con.print("[5/6] 汇总完成")
     listing = cp.listing_table(perp) if params.audit_concentration else None
-    summary = build_summary(params, cta_inputs, carry_inputs, levels, data_info, time.perf_counter() - started, oi_inputs, maker, listing)
+    summary = build_summary(
+        params, cta_inputs, carry_inputs, levels, data_info, time.perf_counter() - started, oi_inputs, maker, listing,
+        regime=regime_summary_block(params, levels, overlay, regime_registry, bar_hours=params.cta.signals.bar_hours),
+    )
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
     con.print("[6/6] 报告完成")
     for table in cr.rich_tables(report_sections(summary, params)):
@@ -1005,8 +1119,9 @@ def summary_markdown(summary: dict[str, Any], params: TriParams) -> str:
 
 
 __all__ = [
-    "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "OI", "OI_SECTION_KEYS", "PORTFOLIO_KEYS", "REPORT_FILES",
-    "TOP_KEYS", "TriLevel", "TriParams", "build_summary", "config_line", "cta_legs_section", "load_tri_params", "prepare_oi_leg",
-    "report_sections", "run_phase6_tri_pillar", "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "spot_legs",
-    "stress_row", "summary_markdown", "vol_parity_section", "yearly_table",
+    "ACCOUNT_KEYS", "CTA_SECTION_KEYS", "CARRY_SECTION_KEYS", "DATA_KEYS", "OI", "OI_SECTION_KEYS", "PORTFOLIO_KEYS", "REGIME_MODES",
+    "REGIME_TARGETS", "REPORT_FILES", "TOP_KEYS", "TriLevel", "TriParams", "build_regime_overlay", "build_summary", "config_line",
+    "cta_legs_section", "load_tri_params", "prepare_oi_leg", "regime_summary_block", "report_sections", "run_phase6_tri_pillar",
+    "run_tri_level", "run_tri_levels", "save_outputs", "save_report", "spot_legs", "stress_row", "summary_markdown",
+    "vol_parity_section", "yearly_table",
 ]

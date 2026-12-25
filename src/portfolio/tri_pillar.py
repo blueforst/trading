@@ -44,6 +44,14 @@
 :meth:`TriPillarAccount.pillar_returns` 取到**本支柱**已结束的完整日的日收益序列，再用与自己单支柱引擎完全相同的
 ``vol_scale``（最近 ``vol_lookback_days`` 个日收益的样本标准差 × √365，``clip(vol_target_ann / sigma, min, max)``）定仓。
 完整日的判定与引擎一致：不从 00:00 起的头一天不算，窗口的最后一个小时即使不到 23:00 也按日界处理。Carry 腿不做波动率定仓。
+
+阶段二十四 Track 2：外部体制叠加（docs/PHASE24_REGISTER.md 第 3.5 节；默认关闭）
+--------------------------------------------------------------------------------
+``regime_overlay`` 缺省 ``None`` = 关闭：引擎读不到任何新状态，本类与阶段五 ~ 二十三的每个钩子、每条公式逐字节
+相同。打开时它是一个 :class:`src.portfolio.regime.RegimeOverlay`（外部因果 Regime 的逐小时乘数序列 + 目标支柱
+``("cta", "oi")`` 的子集），引擎在自己的 4H 决策点通过 ``account.regime_overlay``（属性探针）取本支柱目标小时
+``i`` 的乘数 ``m_t``，只乘在**新开仓**的目标权重上（与 ``entry_multipliers`` / ``s_vol`` 同一乘数口径）；已有持仓
+的止损、保本、止盈、衰减退出与缺线保护一律不碰，Carry 腿没有新开仓乘数。
 """
 from __future__ import annotations
 
@@ -61,6 +69,7 @@ from ..carry.signals import HOUR
 from ..cta import backtester as cta
 from ..oi_rev import backtester as ob
 from .dual_pillar import UNIFIED_LEDGER_SCHEMA
+from .regime import RegimeOverlay
 
 NAN = float("nan")
 OI_LEDGER_COLUMNS: dict[str, pl.DataType] = {
@@ -99,10 +108,12 @@ class TriPillarAccount:
     ``s_vol_source``（阶段七）：``"account"``（默认）时 CTA 与 OI_Rev 各自按账户总权益的日收益算 ``s_vol``，本类不提供
     :meth:`pillar_returns`（返回 ``None``）；``"pillar"`` 时在每个完整 UTC 日的 23:00 收盘后为两条腿分别记一条归因日收益，
     引擎在决策点通过 :meth:`pillar_returns` 取用。``n_hours`` 是回放窗口的小时数（判定末日是否完整）。
+    ``regime_overlay``（阶段二十四 Track 2）：外部体制叠加包，``None`` = 关闭（缺省；引擎按属性探针读取，关闭时零改动）。
     """
 
     def __init__(
-        self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, *, s_vol_source: str = "account", n_hours: int | None = None
+        self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, *, s_vol_source: str = "account", n_hours: int | None = None,
+        regime_overlay: RegimeOverlay | None = None,
     ) -> None:
         if s_vol_source not in S_VOL_SOURCES:
             raise ValueError(f"s_vol_source 只能是 {S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
@@ -121,6 +132,17 @@ class TriPillarAccount:
         self._pillar_prev: dict[str, float] = dict.fromkeys(DIRECTIONAL_PILLARS, 0.0)  # 上一日收盘时的累计损益（含浮动）
         self._day_close_prev = params.initial_equity  # 上一日收盘的总权益（首日的前值取初始净值）
         self._day_is_full = False  # 当前自然日是否从 00:00 起完整落在窗口里
+        # 阶段二十四 Track 2：外部体制叠加（None = 关闭；两个引擎在各自 4H 决策点按属性探针读取，关闭时零改动）
+        self.regime_overlay = regime_overlay
+
+    def regime_multiplier(self, pillar: str, i: int) -> float | None:
+        """阶段二十四 Track 2：小时 ``i``（相对回放窗口起点）目标支柱的体制乘数 ``m_t``。
+
+        叠加关闭、或 ``pillar``（``"cta"`` / ``"oi"``）不在叠加目标里 → ``None``（引擎按原路径，一个比特都不变）。"""
+        overlay = self.regime_overlay
+        if overlay is None or pillar not in overlay.targets:
+            return None
+        return float(overlay.scale.multipliers[i])
 
     def bind_runner(self, runner: Any) -> None:
         self.cta = runner
@@ -361,6 +383,7 @@ def run_tri_pillar(
     oi_fee_taker: float | None = None,
     with_cta: bool = True,
     s_vol_source: str = "account",
+    regime_overlay: RegimeOverlay | None = None,
 ) -> TriPillarResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放三条腿（不挂 OI 腿即阶段五的双支柱）。
 
@@ -376,6 +399,8 @@ def run_tri_pillar(
         with_cta: ``False`` = 不带 CTA 腿（由本函数自己的循环推进钩子）。
         s_vol_source: CTA 与 OI_Rev 的 ``s_vol`` 用哪条日收益序列（阶段七）——``"account"``（默认，账户总权益）或
             ``"pillar"``（各支柱自身的归因日收益；需要挂 OI 腿，且只在离散 CTA 模式下实现）。
+        regime_overlay: 阶段二十四 Track 2 的外部体制叠加包（:class:`src.portfolio.regime.RegimeOverlay`）；
+            ``None`` = 关闭（缺省，逐字节原路径）。打开时其缩放序列必须与回放窗口同一小时轴（起点与小时数一致）。
     """
     if s_vol_source not in S_VOL_SOURCES:
         raise ValueError(f"s_vol_source 只能是 {S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
@@ -399,6 +424,12 @@ def run_tri_pillar(
         or oi_params.engine.initial_equity != carry_params.account.initial_equity
     ):
         raise ValueError("OI_Rev 腿的样本外窗口与初始净值必须与 Carry 腿相同")
+    if regime_overlay is not None:  # 阶段二十四 Track 2：小时轴必须与回放窗口一致（起点与小时数）
+        scale = regime_overlay.scale
+        if scale.n_hours != bars.n_hours or scale.start != bars.start:
+            raise ValueError(
+                f"Regime 缩放序列的小时轴（起点 {scale.start}，{scale.n_hours} 小时）必须与回放窗口（起点 {bars.start}，{bars.n_hours} 小时）一致"
+            )
     carry = cb.CarryEngine(bars, carry_inputs.pools, carry_params.rules, carry_params.account, carry_cost)
     oi_engine = None
     if oi_inputs is not None:
@@ -406,7 +437,9 @@ def run_tri_pillar(
             oi_inputs.bars, oi_inputs.signals, oi_inputs.pools, oi_params.rules, oi_params.sizing, oi_params.engine, oi_cost or 0.0,
             bar_hours=oi_params.signals.bar_hours, fee_taker=oi_fee_taker,
         )
-    account = TriPillarAccount(carry, carry_params.account, oi_engine, s_vol_source=s_vol_source, n_hours=bars.n_hours)
+    account = TriPillarAccount(
+        carry, carry_params.account, oi_engine, s_vol_source=s_vol_source, n_hours=bars.n_hours, regime_overlay=regime_overlay
+    )
     carry.account = account
     if oi_engine is not None:
         oi_engine.bind_account(account)

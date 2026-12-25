@@ -906,8 +906,8 @@ def test_importing_the_phase6_modules_never_loads_another_strategy_branch():
 
 
 def test_phase6_modules_have_no_hardcoded_absolute_paths_or_data_writes():
-    modules = sorted((REPO_ROOT / "src" / "oi_rev").rglob("*.py")) + [REPO_ROOT / "src" / "portfolio" / name for name in ("tri_pillar.py", "tri_pipeline.py", "compare_p6.py")]
-    assert len(modules) == 11
+    modules = sorted((REPO_ROOT / "src" / "oi_rev").rglob("*.py")) + [REPO_ROOT / "src" / "portfolio" / name for name in ("tri_pillar.py", "tri_pipeline.py", "compare_p6.py", "regime.py")]  # regime.py：阶段二十四 Track 2
+    assert len(modules) == 12
     for path in modules:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):

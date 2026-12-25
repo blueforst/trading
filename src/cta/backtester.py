@@ -56,6 +56,13 @@ Stage 2 可选规则（docs/PHASE4_STAGE2_SPEC.md 第 1–2 节；默认全部�
 * **现货主动订单流确认** ``require_spot_delta_confirm``：信号表表尾带可选列 ``spot_delta_ratio``（:func:`src.cta.signals.add_spot_delta`，
   刚闭合 4H 柱上的现货 ``(2 · 主动买入成交额 − 成交额) / 成交额``）时，做多另要求它 ``> 0``、做空另要求它 ``< 0``；该柱现货缺失（null）
   一律不放行。只在离散模式下可用；开关关闭时引擎不读这一列。
+
+阶段二十四 Track 2 可选规则（docs/PHASE24_REGISTER.md 第 3.5 节；默认关闭，关闭时账本与阶段四 ~ 二十三逐字节相同）
+----------------------------------------------------------------------------------------------------
+* **外部体制叠加**：统一账户持有 ``regime_overlay``（外部因果 Regime 的逐小时乘数序列 ``m_t ∈ [0.50, 1.00]`` + 目标支柱）时，
+  CTA 腿在每个 4H 决策点把**本批新开仓**的目标权重乘以 ``m_t``——与 ``entry_multipliers`` / ``s_vol`` 同一乘数口径（``target *= m_t``）；
+  已有持仓的吊灯止损、保本、分批止盈、趋势衰减退出与缺线强平一律不碰。账户没有 ``regime_overlay`` 属性（独立账本与阶段五 ~ 二十三
+  的统一账户）或该属性为 ``None``（关闭）时读不到乘数，账本逐字节不变。连续模式（``mode = "continuous"``）不实现，叠加命中即报错。
 """
 from __future__ import annotations
 
@@ -490,6 +497,7 @@ class EngineResult:
     entry_counts: dict[str, int] | None = None  # 候选开仓数与各道过滤拦截的数量（ENTRY_COUNT_KEYS）
     fills: pl.DataFrame | None = None  # 连续模式（阶段五）的逐笔成交明细；离散模式为 None
     short_gate: dict[str, Any] | None = None  # 阶段七大盘门控的决策点计数（``short_btc_regime_gate`` 开启时才有，否则为 None）
+    regime_scaled_entries: int | None = None  # 阶段二十四 Track 2：被外部体制乘数缩放过的新开仓指令数（叠加对本腿关闭时为 None）
 
     @property
     def dates(self) -> pl.Series:
@@ -606,6 +614,11 @@ class _Runner:
         self.spot_on = rules.require_spot_delta_confirm
         if self.spot_on:
             self.counts["n_blocked_spot"] = 0
+        # 阶段二十四 Track 2 的外部体制叠加（默认关闭：账户没有 regime_overlay 属性 / 属性为 None / 本腿不在目标里时全程不被读取，
+        # 账本与阶段四 ~ 二十三逐字节相同）
+        self.regime_entries = 0  # 被体制乘数缩放过的新开仓指令数（只读计数）
+        overlay = getattr(account, "regime_overlay", None) if account is not None else None
+        self.regime_on = overlay is not None and "cta" in overlay.targets
 
     # ---- 现金、权益与名义 ----
     def _post(self, amount: float) -> None:
@@ -720,16 +733,27 @@ class _Runner:
             elif not decay and symbol in self.pending_exits:
                 self.pending_exits.remove(symbol)
 
+    def _regime_factor(self, i: int) -> float | None:
+        """阶段二十四 Track 2：统一账户的外部体制叠加对本腿新开仓的乘数 ``m_t``（关闭 / 本腿不是目标 → ``None`` = 原路径）。
+
+        每个决策点探针一次（账户可能晚于引擎构造才挂叠加）；乘数序列与回放小时轴同一原点，``i`` 即决策点的小时下标。"""
+        overlay = getattr(self.account, "regime_overlay", None) if self.account is not None else None
+        if overlay is None or "cta" not in overlay.targets:
+            return None
+        return float(overlay.scale.multipliers[i])
+
     def _size_entries(self, t: datetime, i: int) -> None:
         """(b) 空仓且在当月币池内的合约：新闭合柱上的开仓信号，按 ADV 降序分配剩余杠杆。
 
         Stage 2：候选先过冷静期与微观结构 / 体制过滤，再查外部入场权重乘数；目标权重与有效杠杆上限都乘以 ``s_vol(t)``。
+        阶段二十四 Track 2：叠加命中时目标权重再乘以外部体制乘数 ``m_t``（只动本批新开仓）。
         """
         rules, sizing = self.rules, self.sizing
         equity = self.equity()
         if not self.current_pool or equity <= 0:
             return
         scale, counts = self.scale_now, self.counts
+        regime_m = self._regime_factor(i)
         cap = sizing.max_gross_leverage * scale
         if self.account is not None:  # 统一账户：再受账户级期货保证金上限约束（已折算成相对总权益的权重）
             cap = min(cap, self.account.cta_leverage_cap())
@@ -803,6 +827,9 @@ class _Runner:
             if self.entry_mult is not None:
                 target *= mult
             target *= scale
+            if regime_m is not None:  # 阶段二十四 Track 2：新开仓目标权重 × 外部体制乘数（只动新开仓，不碰已有持仓）
+                target *= regime_m
+                self.regime_entries += 1
             avail = cap - gross - allocated
             if avail < sizing.min_alloc_weight:
                 continue
@@ -972,6 +999,7 @@ class _Runner:
             entry_counts=dict(self.counts),
             short_gate={"ema_bars": self.rules.short_btc_ema_bars, **self.gate, "n_blocked": self.counts["n_blocked_btc_regime"]}
             if self.btc_gate is not None else None,
+            regime_scaled_entries=self.regime_entries if self.regime_on else None,
         )
 
 
@@ -1008,13 +1036,17 @@ def run_engine(
         entry_multipliers: 外部入场权重乘数（:func:`entry_multiplier_map`）；``None`` = 不启用。
         account: 统一账户（阶段五；``src/portfolio/dual_pillar.py``）。``None`` = 独立账本。接入后现金收支记入共享现金池、
             定仓用账户总权益，并在每个小时的固定位置调用账户钩子；此时 ``ledger`` 的权益 / 现金两列是账户口径，
-            持仓与流量各列只含本 CTA 腿。
+            持仓与流量各列只含本 CTA 腿。账户持有 ``regime_overlay``（阶段二十四 Track 2 的外部体制叠加）时本腿的
+            新开仓目标权重按其逐小时乘数缩放（只支持离散模式；关闭 / 属性缺失时零改动）。
         fee_taker: 止损 / 缺线强平这类紧急平仓的费率（阶段五的小资金 Maker 档）；``None`` = 与 ``fee`` 相同。
         continuous: 连续模式的常数（仅 ``rules.mode == "continuous"`` 时使用）。
     """
     if rules.mode == "continuous":
         from .continuous import ContinuousParams, ContinuousRunner  # 惰性导入：continuous 依赖本模块的类型，避免循环导入
 
+        overlay = getattr(account, "regime_overlay", None) if account is not None else None
+        if overlay is not None and "cta" in overlay.targets:  # 阶段二十四 Track 2 只在离散模式下实现
+            raise ValueError("外部体制叠加（阶段二十四 Track 2）只在离散 CTA 模式（mode = discrete）下实现")
         return ContinuousRunner(
             bars, signals, pools, rules, sizing, engine, fee, continuous or ContinuousParams(), bar_hours,
             account=account, fee_taker=fee_taker,
