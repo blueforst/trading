@@ -657,7 +657,7 @@ def overlay_facts(
             cell_id = f"p23_{path}_{short}_k1000_u{unit}"
             summary, view = cell_summaries[cell_id], cell_views[cell_id]
             stats = summary["execution"]
-            watch = {group: stats[group]["exposure_watch"] for group in stats}
+            watch = {group: stats[group].get("exposure_watch") or {} for group in stats}
             reject = _median([stats[group]["rejected"]["share_of_requested"] for group in stats])
             drawdown = None if view["sharpe"] is None or continuous["sharpe"] is None else continuous["sharpe"] - view["sharpe"]
             complete = all(bool(watch[group].get("observed")) and bool(watch[group].get("complete")) for group in watch)

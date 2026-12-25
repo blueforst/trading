@@ -16,6 +16,7 @@ import ast
 import dataclasses
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -706,6 +707,53 @@ def test_smoke_runs_carry_the_phase23_registrations_end_to_end(tmp_path: Path) -
     assert "异构预测级融合（零重训）" in (out / "blend" / "smoke_lgbm" / "summary.md").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="恰好给出两个源目录"):
         ai_cli(["--config", str(blend), "--smoke-test", "--no-save", "--no-reports", "--blend-preds", str(out / "smoke_lgbm")])
+    # K8：Track 2 的叠加格（D 连续 / 1,000 U 受限 / Regime 叠加）经组级复用闸读融合运行自己的组级预测。融合汇总的成员登记是「两个源的成员
+    # 各带源运行名」（共 2 × 组内种子数个），闸按 blend.sources 的两个源 × 组内种子逐键核对——2026-12-25 正式运行的第一轮 Track 2 就是在这里
+    # 被按单源运行（3 个成员）的口径拒绝的（零格落盘）。
+    blend_dir = out / "blend" / "smoke_lgbm"
+    blend_params = ai.smoke_params(ai.load_params(yaml.safe_load(blend.read_text(encoding="utf-8"))))
+    world = ai.build_world(blend_params, smoke=True)
+    members, info = ai.load_reused_groups(world, blend_params, blend_dir, smoke=True)
+    sides = [source["run_id"] for source in summary["blend"]["sources"]]
+    assert [list(block["member_folds"]) for block in members.values()] == [
+        [f"{seed}（{run_id}）" for run_id in sides for seed in group] for group in blend_params.ensemble_groups
+    ] and list(members) == ["g1", "g2", "g3"] and info["run_id"] == summary["run_id"]
+    assert all(len(block["member_info"]) == 6 and [item["seed"] for item in block["member_info"]] == [*group, *group]
+               for block, group in zip(members.values(), blend_params.ensemble_groups, strict=True))
+
+    def broken(name: str, edit: Any) -> Path:
+        """融合目录的一份副本：预测文件原样，汇总按 ``edit`` 改坏。"""
+        folder = out / "broken" / name
+        folder.mkdir(parents=True)
+        for path in blend_dir.glob("predictions_*.parquet"):
+            shutil.copy(path, folder / path.name)
+        text = json.loads((blend_dir / "summary.json").read_text(encoding="utf-8"))
+        edit(text)
+        (folder / "summary.json").write_text(json.dumps(text, ensure_ascii=False), encoding="utf-8")
+        return folder
+
+    registry = lambda text, group="g2": text["runs"][group]["training"]["members"]  # noqa: E731
+    one_short = broken("one_short", lambda text: registry(text).pop(f"{blend_params.ensemble_groups[1][0]}（{sides[1]}）"))
+    with pytest.raises(ValueError, match="predictions_g2.parquet 未通过完整性校验：源汇总里没有完整的集成员折训练诊断（融合运行应为两个源的成员各带源运行名）"):
+        ai.load_reused_groups(world, blend_params, one_short, smoke=True)  # 少一个成员：整道闸拒绝，不做部分复用
+    wrong_side = broken("wrong_side", lambda text: registry(text).update({f"{blend_params.ensemble_groups[1][0]}（{sides[1]}）": registry(text).pop(f"{blend_params.ensemble_groups[1][0]}（{sides[0]}）")}))
+    with pytest.raises(ValueError, match="两个源的成员各带源运行名"):
+        ai.load_reused_groups(world, blend_params, wrong_side, smoke=True)  # 成员的源运行名与 blend.sources 登记的对不上
+    single_source_look = broken("single_source_look", lambda text: text.pop("blend"))
+    with pytest.raises(ValueError, match=r"源汇总里没有完整的集成员折训练诊断$"):  # 不带 blend 登记的运行仍按单源口径核对：6 个成员 ≠ 3 个
+        ai.load_reused_groups(world, blend_params, single_source_look, smoke=True)
+    # 闸的产物直接喂给叠加格（正式路径 P23Worlds.groups → divergence.load_groups → 这道闸；冒烟经伪造预测的注入口交进去）：能落盘、来源与 SHA-256 登记正确
+    cell = next(item for item in ce.p23_all_cells(P23_MATRIX, blend_runs=("p23_blend_base_v2_r1",)) if item.id == "p23_d_blend_base_v2_r1")
+    worlds = ce.P23Worlds(REPO_ROOT, smoke=True, out_root=tmp_path / "cells_from_blend")
+    _, _, label = worlds.source_label(cell, P23_MATRIX)
+    worlds.fabricated[label] = members
+    worlds.sha[label] = {group: ai.sha256_file(blend_dir / f"predictions_{group}.parquet") for group in members}
+    ce.p23_land_cell(REPO_ROOT, P23_MATRIX, cell, worlds)
+    landed = json.loads((tmp_path / "cells_from_blend" / ce.P23_RUNS_DIR / cell.id / "summary.json").read_text(encoding="utf-8"))
+    assert landed["prediction_run"] == "p23_blend_base_v2_r1" and landed["track"] == "2" and landed["path"] == "D" and landed["constrained"] is False
+    assert landed["n_rows"] == sum(int(np.asarray(block["rows"]).size) for block in members.values())
+    assert landed["prediction_sha256"] == worlds.sha[label] and set(landed["cost"]["levels"]) == {"0.0500%", "0.0800%", "0.1000%", "0.1500%", "maker"}
+    assert len(landed["groups"]["g1"]["levels"]["0.0800%"]["daily_dates"]) > 0 and set(landed["groups"]["g1"]["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
 
 
 # ======================================================================================

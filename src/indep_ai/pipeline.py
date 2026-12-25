@@ -3079,6 +3079,8 @@ def load_reused_groups(
     登记信息)``，结构与 :func:`seed_predictions` + :func:`ensemble_predictions` 的产物同构。
 
     ``alt`` 为真（阶段二十二 P1 的 ``--reuse-alt``）时读并行选轮检查点的 ``predictions_alt_<组>.parquet``（其余校验相同），登记信息另带 ``alt``。
+    源是融合运行时（汇总带 ``blend``，阶段二十三 Track 2）：成员登记是两个源的成员各带自己的源运行名，按 ``blend.sources`` 的两个源 × 组内种子
+    逐键核对（:func:`src.indep_ai.blend.blend_members`），其余校验相同——Track 2 的零重训叠加格（D 路径 / 1,000 U 受限 / Regime 叠加）从这里读融合预测。
     """
     path = source / "summary.json"
     if not path.exists():
@@ -3136,7 +3138,15 @@ def load_reused_groups(
                 problems += [f"{name} 有 {int((~np.isfinite(values)).sum()):,} 个非有限值" for name, values in (("y_hat", pred), ("sigma_day", sigma)) if not np.isfinite(values).all()]
         block = (summary.get("runs") or {}).get(rep) or {}
         training, members = block.get("training") or {}, (block.get("training") or {}).get("members")
-        if not isinstance(members, dict) or len(members) != len(params.ensemble_groups[params.repetitions.index(rep)]):
+        blend = summary.get("blend") or None
+        if blend is not None:
+            # 阶段二十三 Track 2：融合运行的成员登记是两个源的成员各带自己的源运行名（blend.blend_members：「<种子>（<源运行名>）」，
+            # 共 2 × 组内种子数个）——按汇总登记的两个源逐键核对，不多不少
+            sides = [str(item.get("run_id")) for item in blend.get("sources") or []]
+            wanted = sorted(f"{seed}（{run_id}）" for run_id in sides for seed in params.ensemble_groups[params.repetitions.index(rep)])
+            if blend.get("mode") != bld.BLEND_MODE or len(sides) != 2 or not isinstance(members, dict) or sorted(members) != wanted:
+                problems.append("源汇总里没有完整的集成员折训练诊断（融合运行应为两个源的成员各带源运行名）")
+        elif not isinstance(members, dict) or len(members) != len(params.ensemble_groups[params.repetitions.index(rep)]):
             problems.append("源汇总里没有完整的集成员折训练诊断")
         if problems:
             raise ValueError(f"--reuse-preds 拒绝：{path.name} 未通过完整性校验：" + "；".join(problems))
