@@ -655,4 +655,32 @@ $$s^{\text{blend}}_{t,i} = \bar{\sigma}_t \cdot \left(0.5\,z^{(A)}_{t,i} + 0.5\,
 - 全量档 = Gate 1 档的 2,453 条 + `historical` 层的 108 条；用于报告的 Gate 1 记录仍是 `e41f2dd` 上的那一份（`00d1e98` 与本提交只含 `reports/` 与文档，
   记录器监视的路径零改动）。
 
+### 2026-12-26 · 追加 6：合并记录与登记册身份勘误
+
+- **合并**：研发团队 2026-12-26 同意合并。`feat/p23-batch2-orthogonal-alpha`（`3f1b383`，基点 `main` = `3f133d9`）以 `--no-ff` 合入 `main`，合并提交 `67e39a8`
+  （父提交 `3f133d9` + `3f1b383`；合并后的树与分支尖相同，锁定区对旧 `main` 零改动）。合并前核对：`origin/main` 仍是 `3f133d9`，没有别的会话、工作树或
+  计划任务在使用检出。合并后另有两个只含文档的提交：`74a6008` 归档 `docs/PHASE15B_G2_TCN_72H_SPEC.md`、`95e1d64` 在 `AGENTS.md` / `PROGRESS.md`
+  记录合并。
+- **合并后的全量档暴露一处缺陷（`main` 当时还没有推送）**：`95e1d64` 上全量档 1 failed / 2,452 passed / 108 skipped（pytest 1,519.32 秒，
+  墙钟 03:31:27 ~ 03:56:48）。`test_the_registered_dev_window_rule_reference_resolves_and_the_cross_window_one_stays_sealed` 报 `blocked_source`，入库复现用例因同一原因
+  被跳过。根因：`compare_p9.RULE_DEV_SOURCES` 里 `p23_ref_t3_dev` 的 `config_snapshot.yaml` / `summary.json` 的大小与 SHA-256，2026-12-24 首次登记时
+  取的是工作区副本的字节——Windows 上写出的 CRLF 版本（10,699 / 174,535 字节）；git 按 `.gitattributes`（`* text=auto eol=lf`）存的是 LF 版本
+  （10,262 / 167,756 字节）。原始副本一直留在工作区，所以分支上的测试与报告都相符；`git checkout main` 加合并第一次重新写出这两个文件，身份核对即失败。
+- **影响**：在任何一个全新检出上（研发团队的机器、新工作树、CI），`p23_ref_t3_dev` 会被判 `blocked_source` → T3 相关性缺证 → G2 第 5 项暂停 →
+  `BL_28_R1` 不再是双参照 6/6、复核提名名单为空，入库报告无法逐字节复现。追加 4 里「第 5 项用 `p23_ref_t3_dev` 合规恢复」只在原始工作区里成立。
+- **修法（`76a4a29`，合并后的修复提交：只改登记字面量与注释，加一条回归用例）**：按提交字节重新登记这两个文件——`config_snapshot.yaml`
+  10,262 字节 / `cb1eaffff4d88157fb93a438f4eff2a8a28ff9338f86f242c045192a0d7997d7`、`summary.json` 167,756 字节 /
+  `636c2e7a684b82e570f3644bc0d9c6498052654fe38e95d1f809a98d952661b9`；内容不变、只差行尾（把现在的文件逐行换成 CRLF，得到的正是原来登记的两个摘要）；
+  `daily_nav.csv` 在 `outputs/` 不入库，登记不变。回归用例 `test_the_registered_identity_is_the_committed_bytes_not_a_working_copy` 用
+  `git cat-file blob HEAD:<路径>` 逐字节核对登记身份（修前在 `95e1d64` 的字面上失败：10,262 ≠ 10,699）。入库的对比报告一个字节都没有变：
+  入库复现用例在重新检出的文件上通过（152 秒）。
+- **验证**：定向 11 条通过；日常档 1813 passed、117 秒；修复后全量档（`main` 头 `76a4a29`，计划任务、运行期间仓库不动）2,455 passed、107 skipped，pytest 1,651.67 秒（27 分 32 秒），墙钟 04:08:01 ~ 04:35:35。
+- **口径说明（请研发团队确认）**：登记册的身份以「提交里的字节」为准（检出恒为 LF），不能用工作区副本算；本次只换了行尾口径，三个文件的内容与
+  2026-12-24 登记时逐行相同，登记册注释里「经研发团队确认、随代码评审入库」的那一场运行不变。用于报告的 Gate 1 记录仍是 `e41f2dd` 上的那一份
+  （报告未变，修复由合并后的全量档作证）。
+- 同批入库的 `docs/PHASE15B_G2_TCN_72H_SPEC.md`（Phase 15-B 的第二份规格书原件，6,503 字节，内容最后修改于 2026-12-19 14:46；此前一直是主检出里的
+  未跟踪文件，见 `docs/PHASE19_REGISTER.md` 第 7 条）内容原样、一字未改；它点名的 `p15b_g2_*` 配置与 `reports/indep_ai/phase15b_ai_next/` 在仓库里
+  不存在，从未按它执行——归档不改变任何已登记的口径，是否按它立项留研发团队裁定。
+- 复核提名名单（`BL_28_R1` / `REGIME_A` / `REGIME_D`）与追加 4 的 8 条口径说明不因合并而变化；封存盲测集与实盘前瞻封存区一个字节都没有读。
+
 <!-- APPEND-MARKER -->
