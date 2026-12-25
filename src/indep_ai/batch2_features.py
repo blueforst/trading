@@ -1,7 +1,7 @@
 """【独立 AI 线 · 阶段二十三】Batch 2 开发特征面板的只读加载、特征组拼接与因果 Regime 缩放序列。
 
 面板由联合层的数据适配器导出到 ``outputs/p23_dev_batch2_panel/``（两份只读 Parquet；docs/PHASE23_REGISTER.md 第 3.5 节与口径 K10），
-本模块是独立 AI 线里唯一的读取者：读入时硬断言 ``max(timestamp) < DEV_SEALED_FROM``。AST 双向隔离——不导入 ``src.data_ext`` / ``src.joint``。
+本模块是独立 AI 线里唯一的读取者：读入时硬断言 ``max(timestamp) < DEV_SEALED_FROM``。AST 双向隔离——不导入数据扩展线与联合层的任何模块。
 
 * **Track 1 特征拼接**（口径 K9）：开关 ``window.batch2_feature_groups``（缺省 ``null`` = 关闭；``["pack_p"]`` 或 ``["pack_p", "pack_m"]``）
   由 :func:`parse_groups` 解析，:func:`attach` 把逐币种列按 ``(合约, 决策小时)``、市场级列按决策小时对齐到样本表的行，追加在
