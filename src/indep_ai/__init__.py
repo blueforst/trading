@@ -72,9 +72,15 @@ docs/PHASE10_AI_R15_SPEC.md）。
   取日收益相关矩阵特征值的有效秩 ``N_eff = (Σλ)² / Σλ²``、:func:`deflated_sharpe_ratio`）；:func:`summarize_dev_trial_pool` 只读扫描入库汇总
   （每场先读 ``config_snapshot.yaml`` 认定 21 折开发窗，认定了才打开 ``summary.json``；Phase 9 ~ 12 的旧汇总一个字节都不打开），输出
   ``n_raw`` / ``n_eff`` / ``sr_var_daily`` 与纳入清单；:func:`build_dsr_audit` 是 Phase 9 ~ 22 的只读历史体检报告（入口
-  ``scripts/audit_dsr_history.py``）。评估函数经 :mod:`src.indep_ai.eval_common` re-export。
+  ``scripts/audit_dsr_history.py``)。评估函数经 :mod:`src.indep_ai.eval_common` re-export。
+* :mod:`src.indep_ai.capital_blend`：阶段二十四 Track 1A 的双腿资金级融合（两条腿各 50% 风险预算、各自独立的信号状态机读同一批冻结的组级预测，
+  同一小时开盘做账户内净额抵消、只对净变动收手续费；n = 1 时与单账户回测逐字节相同；格落盘在 :mod:`src.indep_ai.cells`，入口
+  ``scripts/run_phase24_cells.py``）。
+* :mod:`src.indep_ai.models_cs_attn`：阶段二十四 Track 1B 的横截面注意力多任务网络 ``mlp_cs_attn``（同一决策时点的入池合约作为一个无序集合，
+  1 层 pre-LN 多头自注意力 + 与 ``M0`` 相同的 5 个任务头，31,781 个可训练参数；``torch`` 只在构网与预测的函数里惰性导入）。
 """
 
-__all__ = ["backtester", "batch2_features", "blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21", "compare_p22",
-           "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution", "exposure_audit", "grid_5m",
-           "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model", "report", "train_schedule", "turnover", "universe"]
+__all__ = ["backtester", "batch2_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
+           "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution",
+           "exposure_audit", "grid_5m", "models_cs_attn", "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model",
+           "report", "train_schedule", "turnover", "universe"]

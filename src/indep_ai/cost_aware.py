@@ -863,6 +863,12 @@ def _aggregate_grad_terms(history: list[dict[str, Any]]) -> dict[str, Any] | Non
     }
 
 
+def _training_switches_off(params: Any) -> bool:
+    """阶段十八的三个训练开关是否全关（``boundary_version`` 只是切分口径，不算在内：只写 strict_v2 的训练安排对象在这里也算关闭）。"""
+    schedule = getattr(params, "train_schedule", None)
+    return schedule is None or (schedule.sample_order == ts.SAMPLE_SHUFFLE and schedule.label_horizon_hours is None and not schedule.shuffle_chunks)
+
+
 def fit_predict_cost_aware(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None,
     trade_phases: TradePhases | None = None,
@@ -880,6 +886,7 @@ def fit_predict_cost_aware(
     import torch
     import torch.nn.functional as F
 
+    from . import models_cs_attn as csa
     from . import models_mlp as mlp
 
     ca = params.cost_aware
@@ -888,10 +895,23 @@ def fit_predict_cost_aware(
             "fit_predict_cost_aware 只在 model.params.cost_aware 声明时调用"
         )
     rules, spec = params.rules, params.model_params
-    if params.model_kind != mlp.MLP_MULTITASK:
+    cs_attn = params.model_kind == csa.CS_ATTN  # 阶段二十四 Track 1B：横截面注意力多任务网络（口径 K11：只定义在单时点、28 维、交易项打开的时间块路径上）
+    if params.model_kind != mlp.MLP_MULTITASK and not cs_attn:
         raise ValueError(
-            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架），得到 {params.model_kind!r}"
+            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架）或 mlp_cs_attn（阶段二十四 Track 1B），得到 {params.model_kind!r}"
         )
+    if cs_attn:
+        unsupported = [
+            name for name, given in (
+                ("trade_phases / select_by_trade（多时点）", trade_phases is not None), ("cs_loss（横截面损失）", cs_loss is not None),
+                ("训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）", not _training_switches_off(params)),
+                ("diagnostics.training_curves", curves),
+                ("弱信号滤网", rules.phase20), ("主动调仓日历", rules.decision_stride_days > 1),
+                ("λ_f = λ_g = 0 的纯监督路径", not ca.enabled),
+            ) if given
+        ]
+        if unsupported:
+            raise ValueError(f"mlp_cs_attn 不支持：{'、'.join(unsupported)}")
     # 阶段二十四 Track 0：训练 / 验证回放里的逐小时事后敞口观测是只读的，交易项的算式不读它——训练内回放把它关掉（Phase 23 登记追加 4：
     # 它让训练内回放的单块耗时多 20% ~ 50%）；最终的样本外评估回放在 pipeline 里继续用 params.rules（观测照常产出、覆盖完整）
     train_rules = dataclasses.replace(rules, execution_watch=False) if rules.execution_watch else rules
@@ -998,12 +1018,35 @@ def fit_predict_cost_aware(
             (y_aux[:n_fit].numpy(), mask_fit[:n_fit]),
             (y_aux[n_fit : n_fit + n_val].numpy(), mask_fit[n_fit : n_fit + n_val]),
         )
-    model = mlp.build_mlp(mlp.MLP_MULTITASK, spec, in_features=in_features).to(device)
-    n_params = mlp.trainable_params(model)
-    if n_params != mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec):
-        raise RuntimeError(
-            f"mlp_multitask 的实际参数量 {n_params} 与闭式 {mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec)} 不一致"
-        )
+    if cs_attn:  # 阶段二十四 Track 1B：构网时断言实际参数量与闭式一致；每行记下自己所在的截面号（同一个决策时点的入池合约是一个截面）
+        model = csa.build_cs_attn(spec, in_features=in_features).to(device)
+        n_params = mlp.trainable_params(model)
+    else:
+        model = mlp.build_mlp(mlp.MLP_MULTITASK, spec, in_features=in_features).to(device)
+        n_params = mlp.trainable_params(model)
+        if n_params != mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec):
+            raise RuntimeError(
+                f"mlp_multitask 的实际参数量 {n_params} 与闭式 {mlp.param_count(mlp.MLP_MULTITASK, tab.shape[1], spec)} 不一致"
+            )
+    splits: dict[str, tuple[Any, np.ndarray]] = {"fit": (x_fit, fit), "val": (x_val, val), "test": (x_test, test)}
+
+    def forward_rows(part: str, selector: "torch.Tensor") -> "torch.Tensor":
+        """按行组织的一次前向（``selector`` 在 ``part`` 这一段里选行）：``mlp_cs_attn`` 连同每行的截面号一起交给模型（它自己补零拼成 [T, N, D]）。"""
+        x_part = splits[part][0]
+        return model(x_part[selector], sections[part][selector]) if cs_attn else model(x_part[selector])
+
+    def predict_part(part: str) -> np.ndarray:
+        """``eval`` 模式、不带梯度地预测一整段：``mlp_cs_attn`` 按截面补零拼批（一个截面永不拆开；结果与批的切法无关）。"""
+        x_part = splits[part][0]
+        if not cs_attn:
+            return _predict(model, x_part, device)
+        return csa.predict_sections(model, x_part, section_ids[part], device)
+
+    section_ids: dict[str, np.ndarray] = {}
+    sections: dict[str, Any] = {}
+    if cs_attn:
+        section_ids = {name: csa.section_ids(table.hour_idx[rows_of]) for name, (_, rows_of) in splits.items()}
+        sections = {name: torch.from_numpy(values).to(device) for name, values in section_ids.items()}
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=spec.lr, weight_decay=spec.weight_decay
     )
@@ -1134,7 +1177,7 @@ def fit_predict_cost_aware(
         for chunk_i, item in enumerate(chunks if order_rng is None else [chunks[k] for k in ts.chunk_order(order_rng, len(chunks), shuffle=True)]):  # 阶段十八 P1：可打乱块序
             model.train()
             index = item.index
-            out = model(x_fit[index])
+            out = forward_rows("fit", index)
             if cs is None:
                 pred_loss = loss = loss_of(out, index, item.picks)
             else:
@@ -1146,7 +1189,7 @@ def fit_predict_cost_aware(
                 model.eval()  # 交易项的预测不经过 Dropout：不消耗随机数，四场的随机数流逐位相同
                 fee_terms, gross_terms, phase_sums = [], [], {}
                 for ph in item.phase_inputs:  # 单时点：只有相位 0 一个输入，与阶段十六的路径逐步相同；六时点：各相位自己的账本与账户状态，交易项等权平均
-                    raw = model(x_fit[ph.decisions])[:, 0].double() * std_main + mu_main
+                    raw = forward_rows("fit", ph.decisions)[:, 0].double() * std_main + mu_main
                     means = (
                         torch.zeros(
                             int(ph.counts.numel()), dtype=torch.float64, device=device
@@ -1211,7 +1254,7 @@ def fit_predict_cost_aware(
                     sums["phases"] = _merge_phase_sums(sums.get("phases"), phase_sums)
             optimizer.zero_grad(set_to_none=True)
             if slope_fixed:  # 阶段十九 P0 只读梯度诊断：裁剪前，三项对共享层最后一层（trunk.fc2 的权重与偏置）的梯度
-                shared = list(model.trunk.fc2.parameters())
+                shared = list((csa.last_shared_layer(model) if cs_attn else model.trunk.fc2).parameters())
 
                 def _flat(loss_term, _shared=shared, _device=device):
                     if loss_term is None:
@@ -1233,7 +1276,7 @@ def fit_predict_cost_aware(
             if slope_fixed and float(pre_clip) > spec.grad_clip:
                 sums["grad"]["n_clipped"] += 1
             optimizer.step()
-        val_out = _predict(model, x_val, device)
+        val_out = predict_part("val")
         val_loss = huber_loss(val_out[:, 0], y_val_main.numpy(), spec.smooth_l1_beta)
         entry: dict[str, Any] = {
             "epoch": epoch,
@@ -1337,7 +1380,7 @@ def fit_predict_cost_aware(
             name: tensor.detach().clone() for name, tensor in model.state_dict().items()
         }
     model.load_state_dict(best_state)
-    pred_test = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+    pred_test = predict_part("test")[:, 0] * std_main + mu_main
     cs_alt_pred: np.ndarray | None = None
     cs_info: dict[str, Any] | None = None
     trade_info: dict[str, Any] | None = None

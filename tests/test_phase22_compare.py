@@ -92,7 +92,7 @@ def test_compare_p22_is_registered_and_stays_inside_the_ai_line() -> None:
     assert cp.STAGE.startswith("阶段二十二") and cp.OUT_DIR == "reports/indep_ai/phase22_execution_stability"
     assert len(QUESTIONS) == len(LABELS) == 4 and QUESTIONS == ("seed", "budget", "blocked", "reward")
     assert tuple(cp.p22_answers.__code__.co_varnames[:1]) == ("data",) and tuple(cp.p22_decisions.__code__.co_varnames[:1]) == ("data",)
-    assert dsr.phase_of("p22_r1_six") == "阶段二十二" and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.PHASES.index(("p22_", "阶段二十二")) == len(dsr.PHASES) - 2
+    assert dsr.phase_of("p22_r1_six") == "阶段二十二" and dsr.phase_of("p21_g05_f03") == "阶段二十一" and dsr.PHASES.index(("p22_", "阶段二十二")) == dsr.PHASES.index(("p23_", "阶段二十三")) - 1
     assert ce.DETAIL_DIR == f"{cp.c9.DETAILS_DIR}/p22_cells" and ce.RUNS_DIR == cp.RUNS_DIR
 
 
