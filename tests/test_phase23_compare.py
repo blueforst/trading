@@ -815,7 +815,9 @@ def test_compare_phase23_cli_writes_the_report_under_the_registered_folder(
 )
 @pytest.mark.slow
 @needs_rule_sources(cp.RULE_RUN)
-def test_landed_p23_report_is_reproduced_from_the_landed_runs() -> None:
+def test_landed_p23_report_is_reproduced_from_the_landed_runs(production_rule_sources: Any) -> None:
+    # 真实检出里的纯规则参照 p23_ref_t3_dev 只能按生产登记册核验：session 级 autouse 夹具把登记册换成了合成树那一份，
+    # 不申请 production_rule_sources 的话 T3 相关性会被判 blocked_source（缺证），G2 第 5 项暂停、六项全过名单清空，重建结果与入库报告不同
     landed = json.loads((REPO_ROOT / cp.OUT_DIR / f"{cp.REPORT}.json").read_text(encoding="utf-8"))
     assert landed["gate_1"] in ("passed", "failed"), "入库报告必须带 Gate 1 结论（unknown 的报告不能入库）"
     built = cp.build_p23_report(  # 带上入库报告的生成时间：Markdown 的「生成时刻」一行也必须逐字节复现
