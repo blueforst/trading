@@ -477,10 +477,13 @@ def run_cell(
 
 
 def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
-    """汇总里的 ``rules``：返工 08 的观测开关关闭时不登记（与登记落盘时逐字节相同），打开时才出现。"""
+    """汇总里的 ``rules``：返工 08 的观测开关关闭时不登记（与登记落盘时逐字节相同），打开时才出现；阶段二十三的 Regime 两个键同理。"""
     out = dataclasses.asdict(rules)
     if not rules.execution_watch:
         out.pop("execution_watch")
+    if not rules.phase23:
+        for key in bt.PHASE23_TRADING_KEYS:
+            out.pop(key, None)
     return out
 
 
@@ -823,3 +826,499 @@ def land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell, worlds: Worlds,
     log(f"[{cell.id}] {cell.obj}，路径 {cell.path}，资金 {cell.capital}，最小名义 {cell.min_notional}{'（不豁免）' if cell.strict else ''}")
     summary, details = run_cell(root, matrix, cell, worlds, log=log)
     return write_cell(worlds.out_root, summary, details, cell_snapshot(root, matrix, summary))
+
+
+# ======================================================================================
+# 阶段二十三 · 零重训格（docs/PHASE23_REGISTER.md 第 4 节、口径 K14；格清单 docs/phase23_matrix.yaml）
+# ======================================================================================
+# Track 0（因果 Regime 风险缩放，11 格）与 Track 1 / 2 的叠加格（D 路径与 1,000 U 受限格）共用这一套运行库：
+# 汇总写 reports/indep_ai/phase23_orthogonal_alpha/runs/<格>/，逐单明细留 outputs/p23_cells/<格>/（不入库）；落盘状态机与阶段二十二
+# 的 78 格同一套（cell_state / _seal_cell）。格清单与规则构造全部取自 docs/phase23_matrix.yaml 与本节的锁定常数，零调参。
+from . import batch2_features as b2f  # noqa: E402  阶段二十三：Batch 2 市场级面板（Regime 序列）与模式常数
+
+REGIME_OFF, REGIME_DEFENSIVE, REGIME_SYMMETRIC = b2f.REGIME_OFF, b2f.REGIME_DEFENSIVE, b2f.REGIME_SYMMETRIC
+P23_OUT_DIR = "reports/indep_ai/phase23_orthogonal_alpha"
+P23_RUNS_DIR = f"{P23_OUT_DIR}/runs"
+P23_DETAIL_DIR = f"{LOCAL_ROOT}/p23_cells"
+P23_STAGE = "阶段二十三 Batch 2 正交扩维、因果 Regime 缩放与异构预测融合"
+P23_ANCHOR_SHORT: dict[str, str] = {"G2-0-new": "g2", "D-G3F3": "d_g3f3", "R2-db03": "r2"}  # 锚点 → 格名里的短码（K14）
+# K3：锚点的预测目录（preds_from → outputs/<运行名>）、六段核对用的配置、规则来源（G2-0-new 的预测来自 p13a_base，六段核对用
+# p18_or_g2_0；规则取 p18_or_c0_seq 并打开保守订单复核——沿用阶段二十二 cells.object_rules 的做法）
+P23_ANCHOR_FILES: dict[str, dict[str, Any]] = {
+    "G2-0-new": {"predictions": "p13a_base", "params_config": "configs/indep_ai/p18_or_g2_0.yaml", "rules_config": "configs/indep_ai/p18_or_c0_seq.yaml", "conservative": True},
+    "D-G3F3": {"predictions": "p21_g03_f03_db06", "params_config": "configs/indep_ai/p21_g03_f03_db06.yaml", "rules_config": "configs/indep_ai/p21_g03_f03_db06.yaml", "conservative": False},
+    "R2-db03": {"predictions": "p22_r1_six", "params_config": "configs/indep_ai/p22_r1_six.yaml", "rules_config": "configs/indep_ai/p22_r1_six.yaml", "conservative": False},
+}
+P23_TIER_DB06_P21: tuple[float, float, float] = (0.0030, 0.0006, 0.06)  # K2：db06_p21 = Phase 21 的 db06（p21_g03_f03_db06.yaml）
+P23_BASE_TOL = 1e-12  # K4：基准格对已入库来源的基准档日收益最大绝对差上限（同一规则 / 预测 / 面板逐位重放）
+P23_REGIME_OVERLAY_RUN = "p23_blend_best_regime"  # K7 的 regime_overlay：胜出融合 + 胜出模式，A / D 两格连续数量（K14 的格名）
+P23_BASE_REFERENCES: dict[str, str] = {  # K4：基准格的基准档日收益与已入库来源核对（锚点短码 → 来源文件）
+    "g2": "reports/indep_ai/phase19_reward/p0_replay.json", "d_g3f3": f"{RUNS_DIR}/p22_d_g3f3/summary.json", "r2": "reports/indep_ai/p22_r2_six/summary.json",
+}
+
+
+@dataclass(frozen=True)
+class Cell23:
+    """阶段二十三的一个零重训格：``kind`` 是 ``regime``（Track 0）或 ``overlay``（Track 1 / 2 的 D 与 1,000 U 格）。"""
+
+    id: str
+    track: str
+    kind: str
+    anchor: str = ""  # Track 0：锚点短码（g2 / d_g3f3 / r2）
+    mode: str = "off"  # Track 0：off / defensive / symmetric；Track 2 的 regime_overlay 两格：Track 0 的胜出模式
+    defillama_lag: int = 1  # Track 0：1 = T−1（正式）、2 = T−2（滞后敏感性格）
+    prediction_run: str = ""  # Track 1 / 2：预测集对应的运行名（p23_mlp_base_v2 / p23_blend_base_v2_r1 …）；读 outputs/<运行名>/
+    alt: bool = False  # 读 predictions_alt_<组>.parquet（并行选轮检查点）；登记的格都是 False——R2 的叠加格读 R2 评估场自己落盘的 predictions_<组>.parquet
+    path: str = "A"
+    capital: float | None = None
+    min_notional: float | None = None
+
+    @property
+    def constrained(self) -> bool:
+        return self.min_notional is not None
+
+
+def _p23_anchors(matrix: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    return {str(item["code"]): item for item in matrix["track0_causal_regime_scaling"]["anchors"]}
+
+
+def p23_anchor_tier(matrix: Mapping[str, Any], anchor: Mapping[str, Any]) -> tuple[float, float, float]:
+    """锚点执行档（entry, exit, deadband）：``db03`` 取矩阵 ``tier_db03``；``db06_p21`` 按 K2 取 Phase 21 的 db06 三个数。"""
+    tier = str(anchor["tier"])
+    if tier == "db03":
+        block = matrix["common_execution_baseline"]["tier_db03"]
+        return float(block["entry_thresh"]), float(block["exit_thresh"]), float(block["rebalance_deadband"])
+    if tier == "db06_p21":
+        return P23_TIER_DB06_P21
+    raise ValueError(f"未登记的锚点执行档：{tier!r}")
+
+
+def _p23_short(run_id: str) -> str:
+    """预测集 / 融合的短名（K14 的格名由它拼出）：去掉 ``p23_`` 前缀，如 p23_mlp_base_v2 → mlp_base_v2。"""
+    return run_id[len("p23_"):] if run_id.startswith("p23_") else run_id
+
+
+def _p23_overlay_cells(run_id: str, alt: bool, *, track: str) -> list[Cell23]:
+    name = _p23_short(run_id)
+    out = [Cell23(f"p23_d_{name}", track, "overlay", prediction_run=run_id, alt=alt, path="D")]
+    for path in ("A", "D"):
+        for min_notional in (5.0, 10.0):
+            out.append(Cell23(
+                f"p23_{path.lower()}_{name}_k1000_u{int(min_notional)}", track, "overlay", prediction_run=run_id, alt=alt, path=path,
+                capital=1000.0, min_notional=min_notional,
+            ))
+    return out
+
+
+def p23_all_cells(
+    matrix: Mapping[str, Any], *, blend_runs: tuple[str, ...] = (), regime_blend: str | None = None, regime_mode: str | None = None
+) -> list[Cell23]:
+    """登记的 Phase 23 零重训格（顺序固定）：Track 0 的 11 格 → Track 1 的 30 格 → 给定融合场各自的 5 格 → （K7 触发时）Regime 叠加 2 格。
+
+    ``blend_runs`` 是已经落盘的融合场运行名（必跑两场与条件触发的场次由调用方按登记判定后传入）；A 连续数量的主评估就是融合场
+    自己的入库汇总（reports/indep_ai/<运行名>/），这里只列 D 连续与 4 格受限。
+    ``regime_blend`` / ``regime_mode``（K7 的 ``regime_overlay``）：Track 0 放行后，在已跑融合里主评估全期净夏普最高的一场（胜出融合，
+    必须是 ``blend_runs`` 之一）上叠加胜出模式，另列 A 路径与 D 路径连续数量两格 ``p23_blend_best_regime_a`` / ``_d``（db03）。"""
+    cells: list[Cell23] = []
+    anchors = _p23_anchors(matrix)
+    for code in anchors:
+        short = P23_ANCHOR_SHORT[code]
+        path = str(anchors[code].get("path", "A"))  # D-G3F3 锚点是 D 路径（resize_fraction 取锚点登记的 0.5）
+        cells.append(Cell23(f"p23_r0_base_{short}", "0", "regime", anchor=short, mode=REGIME_OFF, defillama_lag=1, path=path))
+        for mode, tag in ((REGIME_DEFENSIVE, "def"), (REGIME_SYMMETRIC, "sym")):
+            cells.append(Cell23(f"p23_r0_{tag}_{short}", "0", "regime", anchor=short, mode=mode, defillama_lag=1, path=path))
+    sensitivity = matrix["track0_causal_regime_scaling"]["sensitivity_t2_lag"]
+    if str(sensitivity["defillama_lag"]) != "T-2_utc_day" or str(sensitivity["anchor"]) not in P23_ANCHOR_SHORT:
+        raise ValueError(f"T−2 滞后敏感性格的登记变了：{sensitivity!r}（登记是 D-G3F3 × 两模式 × T−2）")
+    lag = 2
+    for mode, tag in ((REGIME_DEFENSIVE, "def"), (REGIME_SYMMETRIC, "sym")):
+        cells.append(Cell23(f"p23_r0_{tag}_d_g3f3_t2", "0", "regime", anchor="d_g3f3", mode=mode, defillama_lag=lag, path=str(anchors["D-G3F3"].get("path", "A"))))
+    # K8：只对 MLP 家族 6 套预测。R2 的并行选轮预测读它自己那场评估（p23_mlp_*_r2）落盘的 predictions_<组>.parquet——--reuse-alt 的运行把读到的
+    # 并行选轮检查点当作主预测落盘（与训练目录里的 predictions_alt_<组>.parquet 逐值相同），自己的目录里没有 predictions_alt_<组>.parquet。
+    for run in matrix["track1_orthogonal_feature_expansion"]["families"]["mlp_six_phase"]["runs"]:
+        for run_id in (str(run["run_id"]), str(run["alt_run_id"])):
+            cells += _p23_overlay_cells(run_id, False, track="1")
+    for run_id in blend_runs:
+        cells += _p23_overlay_cells(str(run_id), False, track="2")
+    if regime_blend is not None or regime_mode is not None:
+        if regime_blend is None or regime_mode not in b2f.REGIME_MODES or regime_blend not in blend_runs:
+            raise ValueError("regime_overlay：胜出融合必须是已落盘的融合场之一（blend_runs），模式必须是 defensive / symmetric")
+        cells.append(Cell23(f"{P23_REGIME_OVERLAY_RUN}_a", "2", "overlay", mode=regime_mode, prediction_run=str(regime_blend), path="A"))
+        cells.append(Cell23(f"{P23_REGIME_OVERLAY_RUN}_d", "2", "overlay", mode=regime_mode, prediction_run=str(regime_blend), path="D"))
+    ids = [cell.id for cell in cells]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"Phase 23 格清单里有重复的格：{sorted({name for name in ids if ids.count(name) > 1})}")
+    return cells
+
+
+def p23_find_cell(
+    matrix: Mapping[str, Any], cell_id: str, *, blend_runs: tuple[str, ...] = (), regime_blend: str | None = None, regime_mode: str | None = None
+) -> Cell23:
+    for cell in p23_all_cells(matrix, blend_runs=blend_runs, regime_blend=regime_blend, regime_mode=regime_mode):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 23 登记的格清单里")
+
+
+def _p23_anchor_code(short: str) -> str:
+    for code, tag in P23_ANCHOR_SHORT.items():
+        if tag == short:
+            return code
+    raise KeyError(f"未知的锚点短码 {short!r}")
+
+
+def p23_params_config(cell: Cell23) -> str:
+    """这一格六段核对所用的配置路径（锚点见 :data:`P23_ANCHOR_FILES`；叠加格用预测集自己的配置）。"""
+    if cell.kind == "regime":
+        return P23_ANCHOR_FILES[_p23_anchor_code(cell.anchor)]["params_config"]
+    return f"configs/indep_ai/{cell.prediction_run}.yaml"
+
+
+def p23_rules_config(cell: Cell23) -> str:
+    """这一格的规则来源（锚点见 :data:`P23_ANCHOR_FILES`；叠加格用预测集自己的配置）。"""
+    if cell.kind == "regime":
+        return P23_ANCHOR_FILES[_p23_anchor_code(cell.anchor)]["rules_config"]
+    return f"configs/indep_ai/{cell.prediction_run}.yaml"
+
+
+def p23_prediction_source(root: Path, matrix: Mapping[str, Any], cell: Cell23) -> tuple[Path, bool]:
+    """(预测目录, 是否读 ``predictions_alt_<组>.parquet``)。锚点的预测目录是 ``outputs/<preds_from>``；叠加格是 ``outputs/<运行名>``。"""
+    if cell.kind == "regime":
+        anchor = _p23_anchors(matrix)[_p23_anchor_code(cell.anchor)]
+        return root / LOCAL_ROOT / str(anchor["preds_from"]), bool(anchor.get("reuse_alt", False))
+    return root / LOCAL_ROOT / cell.prediction_run, cell.alt
+
+
+def p23_params(root: Path, cell: Cell23) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数。"""
+    return ai.load_params(yaml.safe_load((root / p23_params_config(cell)).read_text(encoding="utf-8")), run_id=cell.id)
+
+
+def p23_rules(root: Path, matrix: Mapping[str, Any], cell: Cell23) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：登记的规则来源 + 执行档 + 路径（D 的 resize_fraction）+ 资金档 + 统一 P0 基线（含 execution_watch）。"""
+    rules = ai.load_params(yaml.safe_load((root / p23_rules_config(cell)).read_text(encoding="utf-8")), run_id=cell.id).rules
+    if cell.kind == "regime":
+        code = _p23_anchor_code(cell.anchor)
+        anchor = _p23_anchors(matrix)[code]
+        entry, exit_thresh, deadband = p23_anchor_tier(matrix, anchor)
+        rules = dataclasses.replace(rules, entry_thresh=entry, exit_thresh=exit_thresh, rebalance_deadband=deadband)
+        if P23_ANCHOR_FILES[code]["conservative"] and not rules.order_review_conservative:
+            rules = dataclasses.replace(rules, order_review_conservative=True)
+        rules = dataclasses.replace(rules, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag))
+        if cell.path == "D":
+            resize = anchor.get("resize_fraction")
+            if resize is None:
+                raise ValueError(f"{cell.id}：锚点 {anchor['code']} 登记为 D 路径却没有 resize_fraction")
+            rules = dataclasses.replace(rules, resize_fraction=float(resize))
+    elif cell.path == "D":
+        rules = dataclasses.replace(rules, resize_fraction=float(matrix["common_execution_baseline"]["path_d_resize_fraction"]))
+    if cell.kind != "regime":  # 叠加格的 Regime 开关：缺省 off / T−1 与不写相同；K7 的 regime_overlay 两格在这里带上胜出模式
+        rules = dataclasses.replace(rules, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag))
+    rules = dataclasses.replace(rules, execution_watch=True)
+    if cell.constrained:
+        rules = dataclasses.replace(
+            rules, initial_equity=float(cell.capital), min_notional=float(cell.min_notional), reduce_exempt=True, min_notional_strict=False
+        )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    if rules.phase_budget is not None:
+        raise ValueError(f"{cell.id}：Phase 23 只登记 A / D 两条路径")
+    return rules
+
+
+class P23Worlds:
+    """Phase 23 全部格共用的样本世界（data / universe / folds / window 在全部锚点与预测集上逐键一致）与预测 / Regime 缓存。"""
+
+    def __init__(self, root: Path, *, smoke: bool = False, out_root: Path | None = None) -> None:
+        self.root, self.smoke = root, smoke
+        self.out_root = root if out_root is None else out_root
+        self.cache: dict[str, ai.World] = {}
+        self.members: dict[str, dict[str, dict[str, Any]]] = {}
+        self.sha: dict[str, dict[str, str]] = {}
+        self.fabricated: dict[str, dict[str, dict[str, Any]]] = {}
+        self.regimes: dict[tuple[str, int], Any] = {}
+
+    @staticmethod
+    def key(params: ai.AiParams) -> str:
+        return json.dumps(
+            {
+                "data": [params.panel_dir.as_posix(), params.data_start.isoformat(), params.data_end.isoformat(), params.btc_symbol],
+                "universe": dataclasses.asdict(params.universe), "folds": dataclasses.asdict(params.folds), "window": dataclasses.asdict(params.window),
+            },
+            sort_keys=True, default=str,
+        )
+
+    def world(self, params: ai.AiParams) -> ai.World:
+        use = ai.smoke_params(params) if self.smoke else params
+        key = self.key(params)
+        if self.cache and key not in self.cache:
+            raise ValueError("Phase 23 各格的 data / universe / folds / window 四段不一致，不能共用一个世界")
+        if key not in self.cache:
+            self.cache[key] = ai.build_world(use, smoke=self.smoke)
+        return self.cache[key]
+
+    def source_label(self, cell: Cell23, matrix: Mapping[str, Any]) -> tuple[Path, bool, str]:
+        source, alt = p23_prediction_source(self.root, matrix, cell)
+        return source, alt, f"{source.as_posix()}{'^alt' if alt else ''}"
+
+    def groups(self, cell: Cell23, params: ai.AiParams, world: ai.World, matrix: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any]], Path]:
+        source, alt, label = self.source_label(cell, matrix)
+        if label in self.fabricated:
+            return self.fabricated[label], source
+        if self.smoke:
+            raise ValueError("Phase 23 冒烟必须先登记伪造的组级预测（scripts/run_phase23_cells.py --smoke-test）")
+        if label not in self.members:
+            self.members[label] = dg.load_groups(world, params, source, alt=alt)
+            prefix = "predictions_alt_" if alt else "predictions_"
+            self.sha[label] = {group: ai.sha256_file(source / f"{prefix}{group}.parquet") for group in self.members[label]}
+        return self.members[label], source
+
+    def regime(self, cell: Cell23, world: ai.World) -> Any:
+        """这一格消费的 Regime 序列（``off`` 返回 None）。系数只由模式与 DefiLlama 滞后决定，与锚点无关：正式只读市场级面板。"""
+        if cell.mode == b2f.REGIME_OFF:
+            return None
+        key = (cell.mode, int(cell.defillama_lag))
+        if key not in self.regimes:
+            market = b2f.synthetic_batch2(world.dense)[1] if self.smoke else b2f.load_market(b2f.default_panel_dir())
+            self.regimes[key] = b2f.regime_scale(market, cell.mode, start=world.dense.start, n_hours=world.dense.n_hours, defillama_lag=key[1])
+        return self.regimes[key]
+
+
+def p23_load_base_reference(root: Path, anchor: str) -> dict[str, dict[str, Any]]:
+    """K4 已入库来源里锚点基准档（8 bp）逐集成组的日收益与日期：``{组: {"dates": [...], "returns": [...]}}``。"""
+    path = root / P23_BASE_REFERENCES[anchor]
+    if not path.exists():
+        raise FileNotFoundError(f"K4 核对：缺少已入库来源 {path.as_posix()}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    out: dict[str, dict[str, Any]] = {}
+    if anchor == "g2":  # Phase 19 P0 重放的 p18_or_g2_0：aggregate.per_group.<组>
+        for group, item in data["runs"]["p18_or_g2_0"]["aggregate"]["per_group"].items():
+            out[group] = {"dates": list(item["daily_dates"]), "returns": list(item["daily_returns"])}
+    elif anchor == "d_g3f3":  # Phase 22 格 p22_d_g3f3：groups.<组>.levels["0.0800%"]
+        for group, item in data["groups"].items():
+            level = item["levels"]["0.0800%"]
+            out[group] = {"dates": list(level["daily_dates"]), "returns": list(level["daily_returns"])}
+    else:  # r2 → 入库运行 p22_r2_six：runs.<组>.levels["0.0800%"]
+        for group, item in data["runs"].items():
+            level = item["levels"]["0.0800%"]
+            out[group] = {"dates": list(level["daily_dates"]), "returns": list(level["daily_returns"])}
+    return out
+
+
+def p23_cross_check_base(root: Path, anchor: str, groups: Mapping[str, Mapping[str, Any]], base_tag: str) -> dict[str, Any]:
+    """K4：基准格的基准档日收益与已入库来源逐组核对——日期逐项相同、日收益最大绝对差 ≤ :data:`P23_BASE_TOL`（否则报错）。"""
+    reference = p23_load_base_reference(root, anchor)
+    out: dict[str, Any] = {"anchor": anchor, "reference": P23_BASE_REFERENCES[anchor], "groups": {}, "max_abs_diff": 0.0}
+    for group, block in groups.items():
+        mine, refund = block["levels"][base_tag], reference.get(group)
+        if refund is None:
+            raise RuntimeError(f"K4 核对：来源里没有集成组 {group}")
+        if list(mine["daily_dates"]) != refund["dates"]:
+            raise RuntimeError(f"K4 核对：{anchor} 组 {group} 的日收益日期向量与已入库来源不一致")
+        diff = float(np.max(np.abs(np.asarray(mine["daily_returns"], dtype=np.float64) - np.asarray(refund["returns"], dtype=np.float64))))
+        out["groups"][group] = {"max_abs_diff": diff, "n_days": len(refund["dates"])}
+        out["max_abs_diff"] = max(out["max_abs_diff"], diff)
+    if out["max_abs_diff"] > P23_BASE_TOL:
+        raise RuntimeError(f"K4 核对失败：{anchor} 基准档日收益与已入库来源最大绝对差 {out['max_abs_diff']:.3e} > {P23_BASE_TOL:g}")
+    return out
+
+
+def p23_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell23, worlds: P23Worlds, *, log: Callable[[str], None] = print
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 23 格（每格只跑一次）：返回 (入库汇总, 逐单明细)。"""
+    started = time.perf_counter()
+    params = p23_params(root, cell)
+    world = worlds.world(params)
+    rules = p23_rules(root, matrix, cell)
+    members, source = worlds.groups(cell, params, world, matrix)
+    source_alt = worlds.source_label(cell, matrix)[1]
+    base_tag = params.cost.base_tag
+    single = cell.constrained
+    levels = {base_tag: params.cost.levels[base_tag]} if single else params.cost.levels
+    phases = () if single else bt.PHASE_HOURS
+    start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
+    regime_scale = worlds.regime(cell, world)
+    summary: dict[str, Any] = {
+        "cell": cell.id, "stage": P23_STAGE, "track": cell.track, "kind": cell.kind, "path": cell.path,
+        "anchor": cell.anchor or None, "mode": cell.mode, "defillama_lag": int(cell.defillama_lag),
+        "prediction_run": cell.prediction_run or None,
+        "constrained": single, "identity": False, "capital": float(rules.initial_equity), "min_notional": rules.min_notional,
+        "min_notional_strict": rules.min_notional_strict, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate, "reduce_exempt": rules.reduce_exempt,
+        "predictions": source.relative_to(worlds.root).as_posix(), "reused_predictions_from": source.relative_to(worlds.root).as_posix(),
+        "rules_source": p23_rules_config(cell),
+        "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
+        "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
+        "cost": {"base_tag": base_tag, "fee_one_way": params.cost.levels[base_tag].fee_one_way, "levels": list(levels)},
+        "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
+        "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
+        "prediction_sha256": worlds.sha.get(f"{source.as_posix()}{'^alt' if source_alt else ''}", {}),
+        "rules": _rules_dict(rules), "groups": {}, "execution": {},
+        "path_switch": {"phase_budget": None, "resize_fraction": rules.resize_fraction},
+    }
+    if single:
+        summary["path_switch"]["min_notional"] = {"capital": float(rules.initial_equity), "min_notional": float(rules.min_notional)}
+    details: dict[str, pl.DataFrame] = {}
+    for group, member in members.items():
+        replayed = bt.replay(
+            world.dense, world.universe.pools, dg.predictions_of(world, member), rules, levels, base_tag=base_tag, start=world.oos_start,
+            end=world.oos_end, btc_ret=world.btc_ret, phases=phases, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
+            folds=world.folds, regime_scale=regime_scale,
+        )
+        for level in replayed["levels"].values():  # 换手按初始权益归一化（G2 第 4 项口径）
+            level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
+            level["traded_multiple"] = level["turnover"]["one_way_traded_multiple"] / float(rules.initial_equity)
+        summary["groups"][group] = {"levels": replayed["levels"], "phases": replayed["phases"]}
+        if "regime" in replayed:
+            summary["regime"] = {
+                "mode": cell.mode, "code": bt.REGIME_CODE[cell.mode], "defillama_lag": int(cell.defillama_lag), "rule": bt.REGIME_RULE, **replayed["regime"],
+            }
+        details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
+        if "execution_events" in replayed:
+            details[f"execution_events_{group}"] = replayed["execution_events"]
+            if replayed.get("execution_watch") is not None and replayed["execution_watch"].height:
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
+            summary["execution"][group] = execution_stats(
+                world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][base_tag]["execution"],
+                min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=replayed.get("execution_watch"), coverage=replayed.get("execution_watch_coverage"),
+            )
+        elif "execution_watch" in replayed:
+            summary.setdefault("execution_watch", {})[group] = exposure_watch_stats(replayed.get("execution_watch"), replayed.get("execution_watch_coverage"))
+            if replayed["execution_watch"].height:
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
+        log(f"  {group}: 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}，成交 {replayed['fills'].height} 笔")
+    if cell.kind == "regime" and cell.mode == REGIME_OFF and not worlds.smoke:
+        summary["base_cross_check"] = p23_cross_check_base(root, cell.anchor, summary["groups"], base_tag)
+    summary["elapsed_sec"] = time.perf_counter() - started
+    return summary, details
+
+
+def _p23_num(value: Any, digits: int = 4) -> str:
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def _p23_pct(value: Any, digits: int = 2) -> str:
+    return "—" if value is None else f"{value:.{digits}%}"
+
+
+def p23_cell_markdown(summary: Mapping[str, Any]) -> str:
+    base_tag = summary["cost"]["base_tag"]
+    lines = [
+        f"# 阶段二十三格 {summary['cell']}（Track {summary['track']}，{summary['kind']}，路径 {summary['path']}）", "",
+        "> 窗口性质：历史研究对照窗——21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 属于开发与内部验证池。"
+        " 零训练、零调参：只复用已入库的组级预测重放一次；封存盲测集与实盘前瞻封存区一个字节都没有读。", "",
+        f"- 预测来源 `{summary['predictions']}`；规则来源 `{summary['rules_source']}`；执行档 entry {summary['tier']['entry']:.4f} / exit {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:g}",
+    ]
+    if summary["kind"] == "regime":
+        lines.append(
+            f"- 锚点 {summary['anchor']}；Regime 模式 `{summary['mode']}`，DefiLlama 滞后 T−{summary['defillama_lag']}；"
+            + ("基准格（`regime_scale_mode: off`）" if summary["mode"] == REGIME_OFF else "因果 Regime 风险缩放（裁决 K5 的 `map_targets` 内部落点）")
+        )
+    else:
+        regime = "" if summary["mode"] == REGIME_OFF else f"；叠加 Regime 模式 `{summary['mode']}`（Track 0 的胜出模式，DefiLlama 滞后 T−{summary['defillama_lag']}）"
+        what = "受限数量成交" if summary["constrained"] else ("A 路径连续数量" if summary["path"] == "A" else "D 路径部分调仓连续数量")
+        lines.append(f"- 预测集 `{summary['prediction_run']}`；叠加格（{what}）{regime}")
+    if summary["constrained"]:
+        lines.append(f"- 资金档 {summary['capital']:g} USDT；最小名义 {summary['min_notional']:g} U（只减仓豁免）")
+    if summary.get("regime"):
+        block = summary["regime"]
+        lines.append(
+            f"- Regime 系数（回放窗口）：均值 {_p23_num(block.get('mean'))}，P10 / P50 / P90 {_p23_num(block.get('p10'))} / {_p23_num(block.get('p50'))} / {_p23_num(block.get('p90'))}，"
+            f"贴下限 {_p23_pct(block.get('share_at_low'))}、贴上限 {_p23_pct(block.get('share_at_high'))}、中性得分 {_p23_pct(block.get('share_neutral'))}"
+        )
+    lines.append("")
+    if summary["constrained"]:
+        lines += [
+            "| 组 | 净夏普 | 累计净收益 | 日线最大回撤 | 年化单边换手 | 手续费 | 请求订单 | 成交笔数 | 拒单（名义占比） | 舍到 0 | 阻止 | 复核减仓 / 减不动 | 残仓小时（段） | 平均总名义 / 权益 |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for group, block in summary["groups"].items():
+            level, stats = block["levels"][base_tag], summary["execution"][group]
+            lines.append(
+                f"| {group} | {_p23_num(level['metrics']['sharpe'])} | {_p23_pct(level['metrics']['total_return'])} | {_p23_pct(level['metrics']['max_drawdown'])} | "
+                f"{_p23_num(level['turnover_annual'], 1)}× | {_p23_num(level['pnl']['sum_fees'])} | {stats['n_orders_requested']} | {stats['fills']['count']} | "
+                f"{stats['rejected']['count']}（{_p23_pct(stats['rejected']['share_of_requested'])}） | {stats['rounded']['count']} | {stats['blocked']['count']} | "
+                f"{stats['post_fill']['reduce']} / {stats['post_fill']['stuck']} | {stats['residual']['hours']}（{stats['residual']['episodes']}） | "
+                f"{_p23_num(stats['effective']['gross_mean'], 3)} |"
+            )
+        lines += ["", "拒单按名义校验价判定；保证金不足" + ("按引擎计数。" if summary["margin_rate"] else "按 0 计、标「未模拟」。"), ""]
+    else:
+        lines += ["| 组 | 成本档 | 净夏普 | 累计净收益 | 日线最大回撤 | 年化单边换手 | 手续费 |", "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |"]
+        for group, block in summary["groups"].items():
+            lines += [
+                f"| {group} | {tag} | {_p23_num(level['metrics']['sharpe'])} | {_p23_pct(level['metrics']['total_return'])} | {_p23_pct(level['metrics']['max_drawdown'])} | "
+                f"{_p23_num(level['turnover_annual'], 1)}× | {_p23_num(level['pnl']['sum_fees'])} |" for tag, level in block["levels"].items()
+            ]
+        if any(block["phases"] for block in summary["groups"].values()):
+            lines += ["", "| 组 | " + " | ".join(f"UTC {hour:02d}" for hour in bt.PHASE_HOURS) + " |", "| :--- | " + " | ".join("---:" for _ in bt.PHASE_HOURS) + " |"]
+            for group, block in summary["groups"].items():
+                lines.append(f"| {group} | " + " | ".join(_p23_num(block["phases"][str(hour)]["metrics"]["sharpe"]) if str(hour) in block["phases"] else "—" for hour in bt.PHASE_HOURS) + " |")
+        lines.append("")
+    if summary.get("execution_watch"):
+        lines += [
+            "", "结算之后全账户敞口观测（`trading.execution_watch: true`；只观测）：", "",
+            "| 组 | 覆盖完整 | 量过 / 总小时 | 超限小时（净 / 总） | 最长连续 | 最大越限 |", "| :--- | :--- | ---: | ---: | ---: | ---: |",
+        ]
+        for group, block in summary["execution_watch"].items():
+            cov = block.get("coverage") or {}
+            lines.append(
+                f"| {group} | {'是' if block.get('complete') else '否'} | {cov.get('hours_observed', '—')} / {cov.get('hours_total', '—')} | "
+                f"{block.get('hours_net', '—')} / {block.get('hours_gross', '—')} | {block.get('longest_hours', '—')} | {_p23_num(block.get('max_excess'))} |"
+            )
+        lines.append("")
+    if summary.get("base_cross_check"):
+        block = summary["base_cross_check"]
+        lines.append(f"K4 基准核对（对 `{block['reference']}`）：逐组日收益最大绝对差 {block['max_abs_diff']:.3e}（上限 {P23_BASE_TOL:g}）。")
+        lines.append("")
+    lines += [f"单格汇总只描述，不构成提名或晋级判定；逐单明细在本地 `{P23_DETAIL_DIR}/{summary['cell']}/`（不入库）。", ""]
+    return "\n".join(lines)
+
+
+def _p23_cell_from_summary(summary: Mapping[str, Any]) -> Cell23:
+    return Cell23(
+        id=str(summary["cell"]), track=str(summary["track"]), kind=str(summary["kind"]), anchor=str(summary.get("anchor") or ""),
+        mode=str(summary.get("mode") or "off"), defillama_lag=int(summary.get("defillama_lag") or 1),
+        prediction_run=str(summary.get("prediction_run") or ""),
+        path=str(summary["path"]), capital=summary.get("capital") if summary.get("constrained") else None,
+        min_notional=summary.get("min_notional") if summary.get("constrained") else None,
+    )
+
+
+def p23_cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    resolved = yaml.safe_load(ai.snapshot(cfg, p23_params(root, _p23_cell_from_summary(summary))))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    cell = {key: summary[key] for key in ("cell", "track", "kind", "path", "anchor", "mode", "defillama_lag", "prediction_run", "capital", "min_notional", "min_notional_strict")}
+    cell["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": cell, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p23_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 23 格落盘（与阶段二十二同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+    runs = root / P23_RUNS_DIR / str(summary["cell"])
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
+        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
+    detail = root / P23_DETAIL_DIR / str(summary["cell"])
+    detail.mkdir(parents=True, exist_ok=True)
+    for name, frame in details.items():
+        frame.write_csv(detail / f"{name}.csv")
+    runs.mkdir(parents=True, exist_ok=True)
+    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(
+        runs / SOURCE_MARK,
+        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                   ensure_ascii=False, indent=1) + "\n",
+    )
+    (runs / "summary.md").write_text(p23_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
+    return _seal_cell(runs)
+
+
+def p23_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell23, worlds: P23Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 23 格并落盘（已落盘的格拒绝覆盖）。"""
+    extra = f" 模式 {cell.mode}（lag T−{cell.defillama_lag}）" if cell.kind == "regime" else f" 预测集 {cell.prediction_run}"
+    log(f"[{cell.id}] Track {cell.track} {cell.kind} 路径 {cell.path}{extra}" + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}"))
+    summary, details = p23_run_cell(root, matrix, cell, worlds, log=log)
+    return p23_write_cell(worlds.out_root, summary, details, p23_cell_snapshot(root, matrix, summary))

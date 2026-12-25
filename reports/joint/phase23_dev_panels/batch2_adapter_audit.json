@@ -1,0 +1,231 @@
+{
+  "generated_at": "2026-12-24T07:29:34+00:00",
+  "stage": "阶段二十三 Step 1：Batch 2 开发特征面板（docs/PHASE23_REGISTER.md 口径 K10）",
+  "data_ext": "E:/E_workspace/trading/data_ext",
+  "dev_panel_dir": "E:/E_workspace/trading/outputs/p13a_dev_panels",
+  "out_dir": "E:/E_workspace/trading/outputs/p23_dev_batch2_panel",
+  "window": {
+    "start": "2020-01-01T00:00:00+00:00",
+    "end": "2026-05-31T23:00:00+00:00",
+    "sealed_from": "2026-06-01T00:00:00+00:00"
+  },
+  "publication_check": [
+    {
+      "source": "premium",
+      "exit_code": 0,
+      "basis": "raw"
+    },
+    {
+      "source": "coinbase",
+      "exit_code": 0,
+      "basis": "raw"
+    },
+    {
+      "source": "defillama",
+      "exit_code": 0,
+      "basis": "raw"
+    },
+    {
+      "source": "deribit",
+      "exit_code": 0,
+      "basis": "raw"
+    }
+  ],
+  "per_symbol": {
+    "file": "per_symbol_1h.parquet",
+    "rows": 12468006,
+    "n_symbols": 667,
+    "window": {
+      "n_rows": 12468006,
+      "first": "2020-01-01T00:00:00+00:00",
+      "last": "2026-05-31T23:00:00+00:00",
+      "n_rows_outside_window": 0
+    },
+    "columns": [
+      "symbol",
+      "timestamp",
+      "prem_close_1h",
+      "prem_mean_24h",
+      "prem_z_168h",
+      "prem_chg_24h",
+      "prem_range_24h",
+      "hl_mean_24h",
+      "prem_range_rel_hl"
+    ],
+    "definitions": {
+      "premium_source": "Batch 1 月度归档 + REST 回补（与 P13 开发面板导出同一段代码、同一套 _OLD 断层改名）；as-of 槽位 = [t − 1h, t) 及更早最后一根有效的溢价 K 线",
+      "premium_features": "batch2_audit.premium_features（阶段二十二-A 审计的锁定定义）",
+      "hl_mean_24h": "batch2_reference.table_features 的同名列（锁定 28 维定义的逐位复刻）：[t − 24h, t) 内有效永续 K 线的 (high − low) / close 均值",
+      "prem_range_rel_hl": "clip(ln((prem_range_24h + 1e-06) / (hl_mean_24h + 0.0001)), -6, 2)；两侧有效槽位各需 >= 16"
+    },
+    "aux_cross_check": {
+      "n_common_rows": 12467145,
+      "columns": {
+        "premium_close": {
+          "max_abs_diff": 0.0,
+          "n_null_mismatch": 0
+        },
+        "premium_high": {
+          "max_abs_diff": 0.0,
+          "n_null_mismatch": 0
+        },
+        "premium_low": {
+          "max_abs_diff": 0.0,
+          "n_null_mismatch": 0
+        }
+      },
+      "n_aux_only_rows": 861,
+      "n_premium_only_rows": 439367
+    },
+    "missing_premium": {
+      "n_rows_without_premium": 924,
+      "pairs_fully_missing": [
+        {
+          "symbol": "AIGENSYN/USDT:USDT",
+          "month": "2026-04",
+          "n_rows": 34
+        },
+        {
+          "symbol": "JUP/USDT:USDT",
+          "month": "2024-01",
+          "n_rows": 6
+        }
+      ],
+      "pairs_fully_missing_n_rows": 40,
+      "pairs_partially_missing": 646,
+      "n_premium_rows_outside_panel": 1009,
+      "note": "按裁决 0.3.2 不给两个缺失的 Batch 2 归档（AIGENSYNUSDT 2026-04、JUPUSDT 2024-01）补 REST；这里按 Batch 1 月度归档 + REST 回补口径如实记下面板里没有溢价指数的 (合约, 自然月)（缺失 = prem_close_1h 非有限，含 NaN）"
+    },
+    "coverage": {
+      "prem_close_1h": {
+        "n_finite": 12467082,
+        "share_finite": 0.9999258903147785,
+        "n_null": 0,
+        "n_nan": 924,
+        "first_finite": "2020-01-01T01:00:00+00:00"
+      },
+      "prem_mean_24h": {
+        "n_finite": 12456789,
+        "share_finite": 0.9991003372953141,
+        "n_null": 0,
+        "n_nan": 11217,
+        "first_finite": "2020-01-02T00:00:00+00:00"
+      },
+      "prem_z_168h": {
+        "n_finite": 12391848,
+        "share_finite": 0.9938917257498914,
+        "n_null": 0,
+        "n_nan": 76158,
+        "first_finite": "2020-01-08T00:00:00+00:00"
+      },
+      "prem_chg_24h": {
+        "n_finite": 12440324,
+        "share_finite": 0.9977797572442618,
+        "n_null": 0,
+        "n_nan": 27682,
+        "first_finite": "2020-01-03T00:00:00+00:00"
+      },
+      "prem_range_24h": {
+        "n_finite": 12456789,
+        "share_finite": 0.9991003372953141,
+        "n_null": 0,
+        "n_nan": 11217,
+        "first_finite": "2020-01-02T00:00:00+00:00"
+      },
+      "hl_mean_24h": {
+        "n_finite": 12466782,
+        "share_finite": 0.9999018287286676,
+        "n_null": 0,
+        "n_nan": 1224,
+        "first_finite": "2020-01-08T00:00:00+00:00"
+      },
+      "prem_range_rel_hl": {
+        "n_finite": 12456122,
+        "share_finite": 0.9990468403688609,
+        "n_null": 0,
+        "n_nan": 11884,
+        "first_finite": "2020-01-08T00:00:00+00:00"
+      }
+    },
+    "identity": {
+      "size": 589643952,
+      "sha256": "c52e8dc254fb1bcebf29358be52e906bf96186401fad58166d570c9a2fc19b6e"
+    }
+  },
+  "market": {
+    "file": "market_1h.parquet",
+    "rows": 56232,
+    "window": {
+      "n_rows": 56232,
+      "first": "2020-01-01T00:00:00+00:00",
+      "last": "2026-05-31T23:00:00+00:00",
+      "n_rows_outside_window": 0
+    },
+    "columns": [
+      "timestamp",
+      "stable_mcap_chg_30d",
+      "btc_iv_rv_spread",
+      "btc_dvol_chg_24h",
+      "cb_btc_vol_share_24h",
+      "dvol_avail",
+      "stable_mcap_chg_30d_lag2d"
+    ],
+    "definitions": {
+      "a_class": "batch2_audit.market_grids / market_features（阶段二十二-A 审计的锁定定义；available_time <= t：小时频源取 [t − 1h, t) 已闭合 K 线，DefiLlama 取 snap_date <= t.date() − 1d）",
+      "dvol_avail": "btc_dvol_level 在 t 可得时 1.0，否则 0.0（Deribit 自 2021-03-24 起；此前全部 0.0，DVOL 特征保持 NaN 不回填）",
+      "stable_mcap_chg_30d_lag2d": "与 stable_mcap_chg_30d 同一公式，可用快照日换成 snap_date <= t.date() − 2d（Track 0 的 T−2 滞后敏感性对照列）"
+    },
+    "dvol_first_available": "2021-03-24T01:00:00+00:00",
+    "dvol_share_hours_available": 0.8087743633518282,
+    "stable_snapshots": 3106,
+    "coverage": {
+      "stable_mcap_chg_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "n_null": 0,
+        "n_nan": 0,
+        "first_finite": "2020-01-01T00:00:00+00:00"
+      },
+      "btc_iv_rv_spread": {
+        "n_finite": 45479,
+        "share_finite": 0.8087743633518282,
+        "n_null": 0,
+        "n_nan": 10753,
+        "first_finite": "2021-03-24T01:00:00+00:00"
+      },
+      "btc_dvol_chg_24h": {
+        "n_finite": 45455,
+        "share_finite": 0.8083475601081235,
+        "n_null": 0,
+        "n_nan": 10777,
+        "first_finite": "2021-03-25T01:00:00+00:00"
+      },
+      "cb_btc_vol_share_24h": {
+        "n_finite": 51848,
+        "share_finite": 0.9220372741499502,
+        "n_null": 0,
+        "n_nan": 4384,
+        "first_finite": "2020-07-01T16:00:00+00:00"
+      },
+      "dvol_avail": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "n_null": 0,
+        "n_nan": 0,
+        "first_finite": "2020-01-01T00:00:00+00:00"
+      },
+      "stable_mcap_chg_30d_lag2d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "n_null": 0,
+        "n_nan": 0,
+        "first_finite": "2020-01-01T00:00:00+00:00"
+      }
+    },
+    "identity": {
+      "size": 1053165,
+      "sha256": "e95e8a63321625b663be47917c2a8ad58c07e5a97ad3d15c5b9b445a758e140c"
+    }
+  },
+  "elapsed_sec": 367.11225809995085
+}

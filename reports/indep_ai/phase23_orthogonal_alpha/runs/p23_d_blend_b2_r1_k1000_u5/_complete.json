@@ -1,0 +1,21 @@
+{
+ "artifacts": {
+  "summary.json": {
+   "sha256": "d042fd0e0940361d2e993644d132d706b6d34114a4c63eb9db1a352266d2fca5",
+   "size": 318112
+  },
+  "summary.md": {
+   "sha256": "6e7ec2ba54591f6331cb7f6349d4df7847724682b74623e5c004a562e72e09c1",
+   "size": 1588
+  },
+  "config_snapshot.yaml": {
+   "sha256": "f5d712eb71ed803623c39b6e8a91dfe1dd1267183ed4c4b795751e2c6d3b60cf",
+   "size": 6091
+  }
+ },
+ "source": {
+  "sha256": "d042fd0e0940361d2e993644d132d706b6d34114a4c63eb9db1a352266d2fca5",
+  "size": 318112
+ },
+ "sealed_at": "2026-12-25T14:32:17+00:00"
+}

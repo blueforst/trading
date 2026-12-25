@@ -37,10 +37,19 @@
 ``aux_panel/``（溢价指数 K 线、指数价格、5m metrics 的小时微结构聚合，:func:`aggregate_micro_hourly`）——右端硬性截在
 ``2026-05-31 23:00 UTC``（开发与内部验证池的边界，AGENTS.md 第 6 节），落盘前后都断言 ``max(timestamp) < DEV_SEALED_FROM``。
 入口脚本 ``scripts/build_p13a_dev_panels.py``；独立 AI 线只读 ``outputs/`` 下的导出结果，自己不碰 ``data_ext``。
+
+阶段二十三：纯开发窗 T3_ASVOL 参照面板 + Batch 2 开发特征面板（docs/PHASE23_REGISTER.md 第 3.5 节、口径 K10）
+----------------------------------------------------------------------------------------------
+:func:`build_p23_dev_t3_panels` 用 :func:`build_panels` 的同一段导出代码只导出 ``2022-11-01 ~ 2026-05-31 23:00 UTC`` 的三套面板
+（给唯一一场物理止于开发窗的 ``p23_ref_t3_dev`` 用，合规恢复 G2 第 5 项的相关性判定）；:func:`build_p23_dev_batch2_panel` 在
+Batch 2 发布完整性核验通过之后，把逐币种溢价衍生特征（对齐开发面板的 ``(symbol, timestamp)``）与市场级 A 类特征（小时轴）导出成
+两份只读 Parquet。全部落盘前后都断言 ``max(timestamp) < DEV_SEALED_FROM``；``outputs/p13a_dev_panels/`` 只读、一个字节都不改写。
+入口脚本 ``scripts/build_p23_dev_panels.py``；独立 AI 线只读导出结果，自己不碰 ``data_ext``。
 """
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import math
 import shutil
@@ -50,12 +59,16 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 
 from ..carry.spot_data import SPOT_SCHEMA, pair_candidates, read_spot_panel
 from ..config import DEV_SEALED_FROM, assert_sealed, parse_utc
 from ..config import sealed_end as config_sealed_end  # 本模块另有阶段十二-B 的单参数 sealed_end(end)：通用版用别名，避免同名遮蔽
 from ..data.panel_builder import PANEL_SCHEMA, read_panel
+from ..data_ext import batch2 as b2  # 阶段二十三：Batch 2 的发布核验、常量与已审计的特征函数（本模块仍是全仓库唯一允许导入 src.data_ext 的模块）
+from ..data_ext import batch2_audit as b2a
+from ..data_ext import batch2_reference as b2r
 from ..data_ext.build import schema_of
 from ..data_ext.parsers import METRIC_COLUMNS
 from ..data_ext.reader import HOUR_MS, WINDOW_LAST_MINUTE, DataExtReader
@@ -451,14 +464,18 @@ PANEL_SUBDIRS: tuple[str, ...] = ("panel", "spot_panel", "metrics_panel")
 
 def build_panels(
     data_ext: Path | str, out_dir: Path | str, *, start: datetime = PANEL_START, end: datetime | None = None, orig_data: Path | str | None = None,
+    dev_window: bool = False,
 ) -> dict[str, Any]:
     """导出三套面板到 ``out_dir``（``panel/``、``spot_panel/``、``metrics_panel/``），返回 ``adapter_audit.json`` 的内容。
 
     ``orig_data`` 给出现有数据根目录（如 ``data``）时另做重叠窗核验。右端 ``end`` 不得超过封存起点；导出目录里原有的三套面板子目录
     会先清掉再写（面板只写到 ``outputs/`` 一类的不入库目录，绝不覆盖现有数据）。
+
+    ``dev_window=True``（阶段二十三，默认关闭）：右端改按开发与内部验证池硬截（:func:`dev_sealed_end`，不得超过 ``2026-05-31 23:00 UTC``），
+    三套面板落盘前另断言 ``max(timestamp) < DEV_SEALED_FROM``；关闭时逐行走阶段十二-B 的原路径。
     """
     start = start.replace(tzinfo=UTC) if start.tzinfo is None else start.astimezone(UTC)
-    end = sealed_end(end)
+    end = dev_sealed_end(end) if dev_window else sealed_end(end)
     root, out = Path(data_ext), Path(out_dir)
     data_root = Path(orig_data).resolve() if orig_data is not None else Path("data").resolve()
     for guarded in (root.resolve(), *([data_root / name for name in ("", "panel", "spot_panel", "metrics_panel")])):
@@ -468,7 +485,7 @@ def build_panels(
     reader = DataExtReader(root)
     audit: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "data_ext": root.as_posix(), "out_dir": out.as_posix(),
-        "window": {"start": start.isoformat(), "end": end.isoformat(), "sealed_from": SEALED_FROM.isoformat()},
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "sealed_from": (DEV_SEALED_FROM if dev_window else SEALED_FROM).isoformat()},
         "conventions": {
             "zombie_rows": "永续成交 K 线逐行 volume > 0（只读该行自身）；被剔除的行即缺线，由各引擎既有的 stale_hours 保护处理",
             "funding": "每条结算按自身 calc_time 向下取整到所在 UTC 小时挂到 funding_rate，非结算小时 0.0；不读任何事后反推的周期或异常标注",
@@ -528,8 +545,10 @@ def build_panels(
         outside = int(frame.filter((pl.col("timestamp") > end) | (pl.col("timestamp") < start)).height)
         if first is None or last is None or first < start or last > end or outside:
             raise RuntimeError(f"{name} 面板的时间范围 {first} ~ {last} 越出导出窗口 [{start}, {end}]（窗口外 {outside} 行，封存被破坏）")
+        if dev_window:  # 阶段二十三：开发窗面板落盘前的逐表断言（关闭时这一行不存在）
+            assert_dev_sealed(frame, f"{name} 面板")
         seal[name] = {"n_rows": int(frame.height), "n_symbols": int(frame[symbol_col].n_unique()), "first": first, "last": last, "n_rows_outside_window": outside}
-    audit["seal"] = {**_jsonable(seal), "sealed_from": SEALED_FROM.isoformat(), "sealed_rows_read": n_sealed}
+    audit["seal"] = {**_jsonable(seal), "sealed_from": (DEV_SEALED_FROM if dev_window else SEALED_FROM).isoformat(), "sealed_rows_read": n_sealed}
     # ---- 1000 倍合约的换算方向 ----
     audit["multiplier_check"] = multiplier_check(perp_panel, spot_panel, start=max(start, OVERLAP_START), end=end)
     # ---- 重叠窗核验 ----
@@ -1257,14 +1276,360 @@ def smoke_p15_5m_grid(out_dir: Path | str) -> dict[str, Any]:
     })
 
 
+# --------------------------------------------------------------------------------------
+# 阶段二十三：纯开发窗 T3_ASVOL 参照的三套面板 + Batch 2 开发特征面板（docs/PHASE23_REGISTER.md 第 3.5 节与口径 K10）
+# --------------------------------------------------------------------------------------
+T3_DEV_START = datetime(2022, 11, 1, tzinfo=UTC)  # p23_ref_t3_dev 的面板读取起点（与 p9_ctrl_t3_acct_svol 相同：给上市门槛与 13 个月预热留足空间，不计入绩效）
+P23_T3_RUN, P23_T3_CONFIG = "p23_ref_t3_dev", "configs/portfolio/p23_ref_t3_dev.yaml"
+P23_T3_SKELETON = "configs/portfolio/p9_ctrl_t3_acct_svol.yaml"
+P23_PER_SYMBOL_FILE, P23_MARKET_FILE = "per_symbol_1h.parquet", "market_1h.parquet"
+P23_PREMIUM_FEATURES: tuple[str, ...] = b2a.COIN_FEATURES  # 阶段二十二-A 审计的五个溢价候选（列序 = batch2_audit.premium_features 的输出列序）
+P23_DERIVED: tuple[str, ...] = ("prem_z_168h", "prem_chg_24h", "prem_range_rel_hl")  # 登记第 3.5 节的三个衍生列
+P23_PER_SYMBOL_SCHEMA: dict[str, pl.DataType] = {
+    "symbol": pl.String, "timestamp": pl.Datetime("ms", "UTC"), **{name: pl.Float64 for name in (*P23_PREMIUM_FEATURES, "hl_mean_24h", "prem_range_rel_hl")},
+}
+P23_A_CLASS: tuple[str, ...] = ("stable_mcap_chg_30d", "btc_iv_rv_spread", "btc_dvol_chg_24h", "cb_btc_vol_share_24h")  # A 类 4 维（登记 3.5 节）
+P23_DVOL_AVAIL, P23_STABLE_LAG2 = "dvol_avail", "stable_mcap_chg_30d_lag2d"
+P23_MARKET_COLUMNS: tuple[str, ...] = ("timestamp", *P23_A_CLASS, P23_DVOL_AVAIL, P23_STABLE_LAG2)
+P23_MARKET_SCHEMA: dict[str, pl.DataType] = {"timestamp": pl.Datetime("ms", "UTC"), **{name: pl.Float64 for name in P23_MARKET_COLUMNS[1:]}}
+P23_BTC = "BTC/USDT:USDT"
+P23_DERIBIT_START = datetime(2021, 3, 24, tzinfo=UTC)  # Deribit DVOL 的历史起点：此前 dvol_avail = 0.0、DVOL 特征保持 NaN
+P23_REL_NUM_EPS, P23_REL_DEN_EPS = 1e-6, 1e-4  # prem_range_rel_hl 分子 / 分母的平滑常数（登记公式 (A)）
+P23_REL_CLIP = (-6.0, 2.0)
+P23_MIN_VALID_24H = 16  # prem_range_24h 与 hl_mean_24h 各自的有效槽位下限
+P23_CHUNK_ROWS = 100_000
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _guard_p23_out(out: Path, data_ext: Path, *protected: Path) -> None:
+    """阶段二十三导出目录的闸门：不能是数据目录（``data_ext/``、``data/`` 及各自的三套面板子目录），也不能落在受保护的只读面板目录里面
+    （开发面板 ``outputs/p13a_dev_panels`` 一个字节都不改写）。"""
+    target = out.resolve()
+    guarded = [data_ext.resolve(), Path("data").resolve(), *protected]
+    guarded += [base / name for base in (data_ext.resolve(), Path("data").resolve()) for name in ("panel", "spot_panel", "metrics_panel")]
+    for folder in guarded:
+        if target == folder or folder in target.parents:
+            raise ValueError(f"导出目录不能是数据目录或受保护的面板目录 {out.as_posix()}（{folder.as_posix()}）：面板只写到一个新的输出目录")
+
+
+def prem_range_rel_hl(prem_range_24h: np.ndarray, hl_mean_24h: np.ndarray, n_valid_hl: np.ndarray) -> np.ndarray:
+    """登记公式 (A)：``clip(ln((prem_range_24h + 1e-6) / (hl_mean_24h + 1e-4)), -6.0, 2.0)``；两侧有效槽位各需 ≥ 16，否则 NaN。
+
+    ``prem_range_24h`` 自身的有效槽位不足 16 时它已经是 NaN（阶段二十二-A 的 ``ROLL_MIN_VALID[24]``）；``n_valid_hl`` 是
+    ``[t − 24h, t)`` 内的有效永续 K 线数。两个平滑常数各自与输入同量纲（溢价指数 K 线是比率，``hl_mean_24h`` 是 ``(high − low) / close``）。
+    """
+    ok = np.isfinite(prem_range_24h) & np.isfinite(hl_mean_24h) & (n_valid_hl >= P23_MIN_VALID_24H)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        value = np.clip(np.log((prem_range_24h + P23_REL_NUM_EPS) / (hl_mean_24h + P23_REL_DEN_EPS)), *P23_REL_CLIP)
+    return np.where(ok, value, np.nan)
+
+
+def build_p23_dev_t3_panels(data_ext: Path | str, out_dir: Path | str, *, start: datetime = T3_DEV_START, end: datetime | None = None) -> dict[str, Any]:
+    """阶段二十三 Step 1：导出纯开发窗 ``T3_ASVOL`` 参照（``p23_ref_t3_dev``）用的三套面板 ``{panel, spot_panel, metrics_panel}/``，返回审计字典。
+
+    与阶段十二-B 的 :func:`build_panels` 是同一段导出代码（``dev_window=True``）：因果 ``volume > 0`` 过滤、``_OLD`` 断层改名、标记价与资金费挂接、
+    严格因果的 1H metrics 聚合。右端 ``end`` 硬性不超过 ``DEV_PANEL_END``（2026-05-31 23:00 UTC；缺省就是它），三套面板落盘前后都断言
+    ``max(timestamp) < DEV_SEALED_FROM``，读回的行数与落盘前一致。不做重叠窗核验（那要读 ``data/panel``，它的右端越过开发窗）。
+    """
+    start, end = _utc(start), dev_sealed_end(end)
+    if end < start:
+        raise ValueError("读取右端不能早于起点")
+    out = Path(out_dir)
+    _guard_p23_out(out, Path(data_ext), Path("outputs/p13a_dev_panels").resolve())
+    started = time.perf_counter()
+    inner = build_panels(data_ext, out, start=start, end=end, dev_window=True)
+    read_back: dict[str, Any] = {}
+    for name, folder, reader, label in (
+        ("perp", "panel", read_panel, "永续"), ("spot", "spot_panel", read_spot_panel, "现货"), ("metrics", "metrics_panel", read_metrics_panel, "metrics"),
+    ):
+        frame = reader(out / folder)  # 整表读回（不带窗口过滤）：落盘之后的封存断言
+        assert_dev_sealed(frame, f"读回的{label}面板 {folder}")
+        first, last = frame["timestamp"].min(), frame["timestamp"].max()
+        outside = int(frame.filter((pl.col("timestamp") > end) | (pl.col("timestamp") < start)).height)
+        if first is None or last is None or first < start or last > end or outside or frame.height != inner["seal"][name]["n_rows"]:
+            raise RuntimeError(f"读回的{label}面板与落盘前不一致或越出导出窗口 [{start}, {end}]：{frame.height} 行（落盘前 {inner['seal'][name]['n_rows']}），窗口外 {outside} 行")
+        read_back[name] = {"n_rows": int(frame.height), "first": first, "last": last, "n_rows_outside_window": outside}
+        del frame
+    return _jsonable({
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "stage": "阶段二十三 Step 1：纯开发窗 T3_ASVOL 参照的三套面板（研发团队裁决 0.2.1）",
+        "data_ext": Path(data_ext).as_posix(), "out_dir": out.as_posix(),
+        "window": {
+            "start": start.isoformat(), "end": end.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat(),
+            "reference_run": P23_T3_RUN, "config": P23_T3_CONFIG, "skeleton": P23_T3_SKELETON,
+            "note": "p9_ctrl_t3_acct_svol 登记的数据右端是 2026-11-30，越过开发窗；这一场物理止于 2026-05-31 23:00 UTC，只供 Phase 23 的相关性判定",
+        },
+        "export_path": "build_panels(dev_window=True)：与阶段十二-B 同一段导出代码；不做重叠窗核验（不读 data/panel）",
+        "conventions": inner["conventions"], "frozen_rows": inner["frozen_rows"], "reuse_breaks": inner["reuse_breaks"],
+        "multiplier_check": inner["multiplier_check"], "partitions": inner["partitions"],
+        "seal_before_write": inner["seal"], "read_back": read_back, "elapsed_sec": time.perf_counter() - started,
+    })
+
+
+def build_p23_dev_batch2_panel(
+    data_ext: Path | str, dev_panel_dir: Path | str, out_dir: Path | str, *, start: datetime = PANEL_START, end: datetime | None = None,
+) -> dict[str, Any]:
+    """阶段二十三 Step 1：导出 Batch 2 开发特征面板（``per_symbol_1h.parquet`` 与 ``market_1h.parquet``），返回审计字典。
+
+    * ``per_symbol_1h.parquet``：按 ``(symbol, timestamp)`` 与 ``<dev_panel_dir>/panel`` 逐行对齐（面板有多少行就有多少行）。溢价指数取自
+      Batch 1 月度归档 + REST 回补（与 P13 开发面板导出同一段代码、同一套断层改名），与 ``aux_panel`` 的共有行断言最大绝对差 0；
+      ``prem_z_168h`` / ``prem_chg_24h`` / ``prem_range_24h`` 等五个溢价候选直接调用阶段二十二-A 审计的 :func:`batch2_audit.premium_features`，
+      ``hl_mean_24h`` 调用锁定 28 维定义的逐位复刻 :func:`batch2_reference.table_features`，``prem_range_rel_hl`` 见 :func:`prem_range_rel_hl`。
+    * ``market_1h.parquet``：开发窗小时轴逐小时一行；A 类 4 维直接调用 :func:`batch2_audit.market_grids` / ``market_features``
+      （``available_time ≤ t``）；``dvol_avail`` 取 ``btc_dvol_level`` 在 ``t`` 可得时 1.0、否则 0.0；``stable_mcap_chg_30d_lag2d``
+      与主列同一公式、只把可用快照日换成 ``snap_date ≤ t.date() − 2d``。
+    * 导出之前先做 Batch 2 发布完整性核验（四个源的正式目录都必须是验证过的完整版本，否则报错退出、什么都不写）；
+      两份 Parquet 落盘前后都断言 ``max(timestamp) < DEV_SEALED_FROM``，读回的行数、列与落盘前一致。``<dev_panel_dir>`` 只读。
+    """
+    start, end = _utc(start), dev_sealed_end(end)
+    if end < start:
+        raise ValueError("读取右端不能早于起点")
+    root, panels, out = Path(data_ext), Path(dev_panel_dir), Path(out_dir)
+    _guard_p23_out(out, root, panels.resolve())
+    for name in P13_SUBDIRS:
+        if not (panels / name).is_dir():
+            raise FileNotFoundError(f"开发面板目录 {panels.as_posix()} 下没有 {name}/（先跑 scripts/build_p13a_dev_panels.py）")
+    started = time.perf_counter()
+    # ---- 1. 发布完整性前置核验（研发团队裁决 0.2.4）----
+    batch2 = b2.batch2_root(root)
+    checks = [b2.check_publication(batch2, b2.DATASET_OF[source]) for source in b2.SOURCES]
+    failed = [{"source": c.source, "exit_code": c.exit_code, "detail": c.detail} for c in checks if c.exit_code != 0]
+    if failed:
+        raise RuntimeError(f"Batch 2 发布核验未通过，不能导出开发特征面板（先跑 scripts/data_ext/ingest_batch2.py --check-publication）：{failed}")
+    publication = [{"source": c.source, "exit_code": c.exit_code, "basis": c.basis} for c in checks]
+    # ---- 2. 开发面板（只读）→ 稠密数组 ----
+    panel = read_panel(panels / "panel", start=start, end=end)
+    assert_dev_sealed(panel, "开发面板 panel")
+    dense = b2r.build_dense(panel, start, end)
+    # ---- 3. 溢价指数：Batch 1 月度归档 + REST 回补（与 P13 开发面板导出同一段代码、同一套断层改名）----
+    reader = DataExtReader(root)
+    spot_raw = read_klines(reader, "spot_klines_1h", start=start, end=end, columns=SPOT_COLUMNS)
+    breaks = reuse_breaks(price_jumps(spot_raw))
+    detected = sorted(set(breaks["symbol"].to_list()))
+    if not set(detected) <= KNOWN_REUSE_SYMBOLS:
+        raise ValueError(f"检测到质量报告没有点名的现货同名复用 / 面值变更断层 {sorted(set(detected) - KNOWN_REUSE_SYMBOLS)}，请先逐个核对再决定是否拆分")
+    perp_breaks = _rename_break_symbols(breaks, ":USDT")
+    del spot_raw, breaks
+    premium = split_reuse(read_klines(reader, "um_premium_index_1h", start=start, end=end, columns=PREMIUM_COLUMNS), perp_breaks, symbol_col="symbol", time_col="open_time")
+    del perp_breaks
+    if premium.select(pl.struct(["symbol", "open_time"]).n_unique()).item() != premium.height:
+        raise RuntimeError("溢价指数长表里同一合约同一小时出现多行，无法一对一挂接")
+    # ---- 4. 与 aux_panel 共有行的交叉核对：最大绝对差必须是 0 ----
+    aux = pl.scan_parquet(aux_glob(panels / "aux_panel")).select("symbol", "timestamp", "premium_close", "premium_high", "premium_low").collect()
+    assert_dev_sealed(aux, "扩展面板 aux_panel")
+    left = premium.rename({"open_time": "timestamp"}).select("symbol", "timestamp", "close", "high", "low")
+    right = aux.rename({name: f"{name}_aux" for name in ("premium_close", "premium_high", "premium_low")})
+    common = left.join(right, on=KEY, how="inner")
+    cross: dict[str, Any] = {}
+    for ours, theirs in (("close", "premium_close"), ("high", "premium_high"), ("low", "premium_low")):
+        mismatch = int(common.filter((pl.col(ours).is_null()) != (pl.col(f"{theirs}_aux").is_null())).height)
+        max_abs = common.select((pl.col(ours) - pl.col(f"{theirs}_aux")).abs().max()).item() if common.height else 0.0
+        cross[theirs] = {"max_abs_diff": None if max_abs is None else float(max_abs), "n_null_mismatch": mismatch}
+        if mismatch or (max_abs is not None and max_abs != 0.0):
+            raise RuntimeError(f"溢价指数与 aux_panel 的共有行不一致：{theirs} 最大绝对差 {max_abs}、空值不匹配 {mismatch} 行")
+    n_common = int(common.height)
+    aux_keys, prem_keys = aux.select(KEY), left.select(KEY)
+    n_aux_only, n_premium_only = int(aux_keys.join(prem_keys, on=KEY, how="anti").height), int(prem_keys.join(aux_keys, on=KEY, how="anti").height)
+    del common, right, left, aux, aux_keys, prem_keys
+    # ---- 5. 溢价 → 小时轴网格；逐行特征（分块，只用 [t − 168h, t − 1h] 的槽位）----
+    order = {symbol: k for k, symbol in enumerate(dense.symbols)}
+    j = premium.select(pl.col("symbol").replace_strict(order, default=-1, return_dtype=pl.Int64)).to_series().to_numpy()
+    hour_p = premium.select(((pl.col("open_time") - pl.lit(dense.start)).dt.total_hours()).cast(pl.Int64)).to_series().to_numpy()
+    if hour_p.size and (hour_p.min() < 0 or hour_p.max() >= dense.n_hours):
+        raise RuntimeError("溢价 K 线落在开发窗小时轴之外")
+    keep = j >= 0  # 面板里没有这个合约的月份：没有行可以对齐，如实计数、不进网格
+    close_g, high_g, low_g = (np.full((dense.n_symbols, dense.n_hours), np.nan) for _ in range(3))
+    for grid, column in zip((close_g, high_g, low_g), ("close", "high", "low"), strict=True):
+        grid[j[keep], hour_p[keep]] = premium[column].to_numpy()[keep]
+    n_premium_rows_outside_panel = int((~keep).sum())
+    del premium, j, hour_p, keep
+    asof_grid = b2a.last_valid_index(np.isfinite(close_g))
+    symbols = panel["symbol"]
+    hour_rows = panel.select(((pl.col("timestamp") - pl.lit(dense.start)).dt.total_hours()).cast(pl.Int64)).to_series().to_numpy()
+    del panel
+    n_rows, epoch_ms = symbols.len(), round(dense.start.timestamp() * 1000)
+    hl_col, range_col = b2r.TABLE_FEATURES.index("hl_mean_24h"), P23_PREMIUM_FEATURES.index("prem_range_24h")
+    chunks: list[pl.DataFrame] = []
+    for lo in range(0, n_rows, P23_CHUNK_ROWS):
+        hi = min(lo + P23_CHUNK_ROWS, n_rows)
+        hour, part = hour_rows[lo:hi], symbols[lo:hi]
+        sym = part.replace_strict(order, return_dtype=pl.Int64).to_numpy()
+        hl, n_valid_hl = np.full(hi - lo, np.nan), np.zeros(hi - lo, dtype=np.int64)
+        ready = np.flatnonzero(hour >= b2r.WINDOW_BARS)  # 输入窗口不完整的行（面板最初的 168 小时）没有 hl_mean_24h
+        with np.errstate(all="ignore"):  # 历史不足或整窗缺线的行得到 NaN（库函数内部的除零是预期行为）
+            feats = b2a.premium_features(close_g, high_g, low_g, sym, hour, asof=asof_grid[sym, hour])  # 历史不足时窗口列自动 NaN
+            if ready.size:
+                hl[ready] = b2r.table_features(dense, sym[ready], hour[ready])[:, hl_col]
+        if ready.size:
+            n_valid_hl[ready] = dense.cum_valid[sym[ready], hour[ready] - 1] - dense.cum_valid[sym[ready], hour[ready] - 25]
+        chunks.append(pl.DataFrame({
+            "symbol": part, "timestamp": pl.from_epoch(epoch_ms + hour * 3_600_000, time_unit="ms").dt.replace_time_zone("UTC"),
+            **{name: feats[:, k] for k, name in enumerate(P23_PREMIUM_FEATURES)}, "hl_mean_24h": hl,
+            "prem_range_rel_hl": prem_range_rel_hl(feats[:, range_col], hl, n_valid_hl),
+        }).with_columns([pl.col(name).cast(dtype) for name, dtype in P23_PER_SYMBOL_SCHEMA.items()]))
+    del close_g, high_g, low_g, asof_grid, hour_rows
+    per_symbol = pl.concat(chunks, how="vertical")
+    del chunks
+    assert_dev_sealed(per_symbol, "Batch 2 逐币种开发特征面板")
+    stamped = per_symbol.with_columns(_month=pl.col("timestamp").dt.strftime("%Y-%m"))
+    # 缺失的溢价用浮点 NaN 表示（不是 null）：按有限值判定，与 _coverage 同一口径
+    lacks_premium = ~pl.col("prem_close_1h").is_finite()
+    lacking = stamped.filter(lacks_premium)
+    by_pair = stamped.group_by("symbol", "_month").agg(pl.len().alias("n_rows"), lacks_premium.sum().alias("n_lacking"))
+    assert_dev_sealed(lacking, "Batch 2 逐币种开发特征面板（缺溢价行）")
+    missing = {
+        "n_rows_without_premium": int(lacking.height),
+        "pairs_fully_missing": [
+            {"symbol": symbol, "month": month, "n_rows": int(n)} for symbol, month, n, lack in by_pair.iter_rows() if lack == n
+        ],
+        "pairs_fully_missing_n_rows": int(sum(int(n) for _, _, n, lack in by_pair.iter_rows() if lack == n)),
+        "pairs_partially_missing": int(by_pair.filter((pl.col("n_lacking") > 0) & (pl.col("n_lacking") < pl.col("n_rows"))).height),
+        "n_premium_rows_outside_panel": n_premium_rows_outside_panel,
+        "note": "按裁决 0.3.2 不给两个缺失的 Batch 2 归档（AIGENSYNUSDT 2026-04、JUPUSDT 2024-01）补 REST；这里按 Batch 1 月度归档 + REST 回补口径如实记下面板里没有溢价指数的 (合约, 自然月)（缺失 = prem_close_1h 非有限，含 NaN）",
+    }
+    per_coverage = _coverage(per_symbol, (*P23_PREMIUM_FEATURES, "hl_mean_24h", "prem_range_rel_hl"))
+    per_window = _window_bounds(per_symbol, start, end, "Batch 2 逐币种开发特征面板")
+    out.mkdir(parents=True, exist_ok=True)
+    per_path, market_path = out / P23_PER_SYMBOL_FILE, out / P23_MARKET_FILE
+    per_symbol.write_parquet(per_path, compression="zstd", statistics=True)
+    del per_symbol, stamped, lacking, by_pair
+    _check_written(per_path, n_rows, pl.Schema(P23_PER_SYMBOL_SCHEMA), "Batch 2 逐币种开发特征面板")
+    # ---- 6. 市场级特征：恒在完整的开发窗小时轴上计算（market_grids / market_features 的约定：槽位 h = 2020-01-01 00:00 UTC + h·1h），输出时再按窗口过滤 ----
+    btc = pl.scan_parquet(f"{(panels / 'panel').resolve().as_posix()}/*/*/data.parquet").filter(pl.col("symbol") == P23_BTC).select(*b2a.PANEL_COLUMNS).collect()
+    market_dense = b2r.build_dense(btc, b2.DEV_START, b2.DEV_END)
+    grids = b2a.market_grids(batch2, root, market_dense.n_hours)
+    axis = np.arange(market_dense.n_hours, dtype=np.int64)
+    with np.errstate(all="ignore"):  # 历史不足的槽位是 NaN（库函数内部的除零是预期行为）
+        market = b2a.market_features(grids, market_dense, axis)
+    col = {name: k for k, name in enumerate(b2a.MARKET_FEATURES)}
+    day_ms = grids.stable_day * b2a.DAY_MS
+
+    def stable_change(lag_days: int) -> np.ndarray:  # market_features 里 stable_mcap_chg_30d 的同一算式，可用快照日 = snap_date + lag_days <= t
+        position = np.searchsorted(day_ms + lag_days * b2a.DAY_MS, grids.t_ms[axis], side="right") - 1
+        has = position >= 0
+        day = grids.stable_day[np.maximum(position, 0)]
+        value = np.where(has, grids.stable_value[np.maximum(position, 0)], np.nan)
+        index = np.minimum(np.searchsorted(grids.stable_day, day - 30), grids.stable_day.size - 1)
+        earlier = np.where(has & (grids.stable_day[index] == day - 30), grids.stable_value[index], np.nan)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            change = value / earlier - 1.0
+        return np.where(has & np.isfinite(change), change, np.nan)
+
+    lag1, lag2 = stable_change(1), stable_change(2)
+    main = market[:, col["stable_mcap_chg_30d"]]
+    if not (np.array_equal(np.isnan(lag1), np.isnan(main)) and np.array_equal(np.nan_to_num(lag1, nan=0.0), np.nan_to_num(main, nan=0.0))):
+        raise RuntimeError("stable_mcap_chg_30d 的本地复刻与 batch2_audit.market_features 不一致：T−2 对照列不能导出")
+    market_frame = pl.DataFrame({
+        "timestamp": pl.from_epoch(grids.t_ms, time_unit="ms").dt.replace_time_zone("UTC"),
+        **{name: market[:, col[name]] for name in P23_A_CLASS},
+        P23_DVOL_AVAIL: np.where(np.isfinite(market[:, col["btc_dvol_level"]]), 1.0, 0.0), P23_STABLE_LAG2: lag2,
+    }).filter((pl.col("timestamp") >= start) & (pl.col("timestamp") <= end)).select(tuple(P23_MARKET_COLUMNS)).with_columns(
+        [pl.col(name).cast(dtype) for name, dtype in P23_MARKET_SCHEMA.items()]
+    )
+    assert_dev_sealed(market_frame, "Batch 2 市场级开发特征面板")
+    market_window = _window_bounds(market_frame, start, end, "Batch 2 市场级开发特征面板")
+    market_coverage = _coverage(market_frame, (*P23_A_CLASS, P23_DVOL_AVAIL, P23_STABLE_LAG2))
+    market_frame.write_parquet(market_path, compression="zstd", statistics=True)
+    n_market_rows = int(market_frame.height)
+    dvol_share = float(market_frame[P23_DVOL_AVAIL].mean()) if n_market_rows else None  # 落盘的那一份表上的可得占比（先算后释放）
+    del market_frame
+    _check_written(market_path, n_market_rows, pl.Schema(P23_MARKET_SCHEMA), "Batch 2 市场级开发特征面板")
+    return _jsonable({
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "stage": "阶段二十三 Step 1：Batch 2 开发特征面板（docs/PHASE23_REGISTER.md 口径 K10）",
+        "data_ext": root.as_posix(), "dev_panel_dir": panels.as_posix(), "out_dir": out.as_posix(),
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat()},
+        "publication_check": publication,
+        "per_symbol": {
+            "file": P23_PER_SYMBOL_FILE, "rows": n_rows, "n_symbols": len(order), "window": per_window, "columns": list(P23_PER_SYMBOL_SCHEMA),
+            "definitions": {
+                "premium_source": "Batch 1 月度归档 + REST 回补（与 P13 开发面板导出同一段代码、同一套 _OLD 断层改名）；as-of 槽位 = [t − 1h, t) 及更早最后一根有效的溢价 K 线",
+                "premium_features": "batch2_audit.premium_features（阶段二十二-A 审计的锁定定义）",
+                "hl_mean_24h": "batch2_reference.table_features 的同名列（锁定 28 维定义的逐位复刻）：[t − 24h, t) 内有效永续 K 线的 (high − low) / close 均值",
+                "prem_range_rel_hl": f"clip(ln((prem_range_24h + {P23_REL_NUM_EPS:g}) / (hl_mean_24h + {P23_REL_DEN_EPS:g})), {P23_REL_CLIP[0]:g}, {P23_REL_CLIP[1]:g})；两侧有效槽位各需 >= {P23_MIN_VALID_24H}",
+            },
+            "aux_cross_check": {"n_common_rows": n_common, "columns": cross, "n_aux_only_rows": n_aux_only, "n_premium_only_rows": n_premium_only},
+            "missing_premium": missing, "coverage": per_coverage, "identity": _file_identity(per_path),
+        },
+        "market": {
+            "file": P23_MARKET_FILE, "rows": n_market_rows, "window": market_window, "columns": list(P23_MARKET_COLUMNS),
+            "definitions": {
+                "a_class": "batch2_audit.market_grids / market_features（阶段二十二-A 审计的锁定定义；available_time <= t：小时频源取 [t − 1h, t) 已闭合 K 线，DefiLlama 取 snap_date <= t.date() − 1d）",
+                P23_DVOL_AVAIL: f"btc_dvol_level 在 t 可得时 1.0，否则 0.0（Deribit 自 {P23_DERIBIT_START:%Y-%m-%d} 起；此前全部 0.0，DVOL 特征保持 NaN 不回填）",
+                P23_STABLE_LAG2: "与 stable_mcap_chg_30d 同一公式，可用快照日换成 snap_date <= t.date() − 2d（Track 0 的 T−2 滞后敏感性对照列）",
+            },
+            "dvol_first_available": _first_finite(market[:, col["btc_dvol_level"]], grids.t_ms),
+            # DVOL 可得的小时占比 = 导出表 dvol_avail 列的均值（btc_dvol_level 有限）；各列的 n_null / share_finite 只说明有没有值，不是可得率
+            "dvol_share_hours_available": dvol_share,
+            "stable_snapshots": int(grids.stable_day.size), "coverage": market_coverage, "identity": _file_identity(market_path),
+        },
+        "elapsed_sec": time.perf_counter() - started,
+    })
+
+
+def _coverage(frame: pl.DataFrame, columns: Sequence[str]) -> dict[str, Any]:
+    """若干列的覆盖（只汇报）：有限值行数、有限值占比、空值与 NaN 行数、第一个有限值的小时。
+
+    导出的特征用浮点 NaN 表示缺失（历史不足、数据源尚未上线），Polars 的 ``is_not_null`` 把 NaN 行也算作非空——所以这里按**有限值**统计
+    （第一次落盘的审计用 ``is_not_null`` 写成了「每列 100% 非空」，那是统计口径的错误，不是数据的错误：改按有限值统计后重新导出）。"""
+    out: dict[str, Any] = {}
+    for name in columns:
+        finite = int(frame.select(pl.col(name).is_finite().sum()).item()) if frame.height else 0
+        out[name] = {
+            "n_finite": finite, "share_finite": finite / frame.height if frame.height else None,
+            "n_null": int(frame[name].null_count()), "n_nan": int(frame.select(pl.col(name).is_nan().sum()).item()) if frame.height else 0,
+            "first_finite": frame.select(pl.col("timestamp").filter(pl.col(name).is_finite()).min()).item() if frame.height else None,
+        }
+    return out
+
+
+def _window_bounds(frame: pl.DataFrame, start: datetime, end: datetime, name: str) -> dict[str, Any]:
+    """一张导出表的窗口核对：时间戳必须全部落在 ``[start, end]`` 里（越出即 ``RuntimeError``，封存被破坏）。"""
+    first, last = frame["timestamp"].min(), frame["timestamp"].max()
+    outside = int(frame.filter((pl.col("timestamp") > end) | (pl.col("timestamp") < start)).height) if frame.height else 0
+    if frame.height and (first is None or last is None or first < start or last > end or outside):
+        raise RuntimeError(f"{name}的时间范围 {first} ~ {last} 越出导出窗口 [{start}, {end}]（窗口外 {outside} 行，封存被破坏）")
+    return {"n_rows": int(frame.height), "first": first, "last": last, "n_rows_outside_window": outside}
+
+
+def _check_written(path: Path, n_rows: int, schema: pl.Schema, name: str) -> None:
+    """落盘之后的读回核对：整表读回，断言 ``max(timestamp) < DEV_SEALED_FROM``、行数与列都和落盘前一致。"""
+    frame = pl.read_parquet(path)
+    assert_dev_sealed(frame, f"读回的{name}")
+    if frame.height != n_rows or frame.schema != schema:
+        raise RuntimeError(f"读回的{name}与落盘前不一致：{frame.height} 行（落盘前 {n_rows} 行），读回的列 {dict(frame.schema)}，落盘前 {dict(schema)}")
+
+
+def _file_identity(path: Path) -> dict[str, Any]:
+    """文件的大小与 SHA-256（独立 AI 线把它并入折缓存指纹，读面板时再核对一次）。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return {"size": path.stat().st_size, "sha256": digest.hexdigest()}
+
+
+def _first_finite(values: np.ndarray, stamps_ms: np.ndarray) -> str | None:
+    """一列里第一个有限值的时刻（ISO 字符串；整列都缺失时 None）。"""
+    hits = np.flatnonzero(np.isfinite(values))
+    return None if hits.size == 0 else datetime.fromtimestamp(stamps_ms[hits[0]] / 1000, tz=UTC).isoformat()
+
+
 __all__ = [
     "AUX_FILE", "AUX_SCHEMA", "AUX_VALUE_COLUMNS", "DEV_PANEL_END", "DEV_SEALED_FROM", "GRID_FILE", "GRID_MASK_COLUMNS", "GRID_MIN_VALID_OI",
     "GRID_SCHEMA", "GRID_SLOT_MS", "GRID_SLOTS_PER_HOUR", "GRID_STATS_KEYS", "GRID_SUBDIR", "GRID_VALUE_COLUMNS", "KNOWN_REUSE_SYMBOLS",
     "MICRO_COLUMNS", "M5_MIN_SAMPLES",
     "OLD_SUFFIX", "OVERLAP_START", "P13_SUBDIRS", "PANEL_END", "PANEL_START", "SEALED_FROM",
+    "P23_A_CLASS", "P23_DERIBIT_START", "P23_DERIVED", "P23_DVOL_AVAIL", "P23_MARKET_COLUMNS", "P23_MARKET_FILE", "P23_PER_SYMBOL_FILE",
+    "P23_PER_SYMBOL_SCHEMA", "P23_PREMIUM_FEATURES", "P23_STABLE_LAG2", "P23_T3_CONFIG", "P23_T3_RUN", "P23_T3_SKELETON",
+    "T3_DEV_START",
     "aggregate_micro_hourly", "assert_dev_sealed", "assemble_kept_panel",
     "assemble_perp_panel",
     "attach_aux", "attach_funding", "attach_mark", "aux_coverage", "aux_glob", "build_panels", "build_p13a_dev_panels",
+    "build_p23_dev_batch2_panel", "build_p23_dev_t3_panels", "prem_range_rel_hl",
     "build_p15_5m_grid", "build_revision_variants", "covered_months", "dev_sealed_end", "drop_frozen_rows",
     "engine_valid_row", "funding_read_end", "grid_from_metrics",
     "multiplier_check", "old_symbol", "overlap_audit", "price_jumps", "read_klines", "read_metrics", "read_micro_hourly", "reuse_breaks",

@@ -225,13 +225,25 @@ def config_diff(root: Path, base: RuleRun, other: RuleRun) -> dict[str, Any]:
 
 RULE_SOURCE_FILES: tuple[str, ...] = ("config_snapshot.yaml", "summary.json", "daily_nav.csv")  # 一场纯规则实验的三个文件：前两件在入库目录，逐日净值在本地明细目录
 # 可信的开发期专用来源登记册（阶段二十二-FIX 返工 05）：``run_id → {文件名: {"sha256": …, "size": …}}``。只有「确认只读到 ``2026-05-31`` 的专用运行」
-# 落盘之后、经研发团队确认、把三件文件的大小与 SHA-256 写进这里（随代码评审入库）的那一场，才是可信来源；登记册缺省是空的——本机唯一的 T3 产物
-# ``p9_ctrl_t3_acct_svol`` 登记到 2026-11-30，含封存期，按封存红线不读。没有登记、或文件身份与登记不符的来源，在打开 ``summary.json`` /
-# ``daily_nav.csv`` 的任何字节之前就拒绝（``blocked_source``），不靠对可疑文件扫一遍日期来证明安全。
+# 落盘之后、经研发团队确认、把三件文件的大小与 SHA-256 写进这里（随代码评审入库）的那一场，才是可信来源。没有登记、或文件身份与登记不符的来源，
+# 在打开 ``summary.json`` / ``daily_nav.csv`` 的任何字节之前就拒绝（``blocked_source``），不靠对可疑文件扫一遍日期来证明安全。
+# 阶段二十二-FIX 落地时登记册是空的：本机原来的 T3 产物 ``p9_ctrl_t3_acct_svol`` 登记到 2026-11-30，含封存期，按封存红线不读——它至今没有登记。
+# 阶段二十三 Step 1.3（docs/PHASE23_REGISTER.md 第 3.5 节、研发团队裁决 0.2.1）：唯一一场物理止于开发窗的 T3_ASVOL 参照 ``p23_ref_t3_dev``
+# （三套面板由 scripts/build_p23_dev_panels.py --target t3 导出到 2026-05-31 23:00 UTC；逐日净值恰为 2023-12-01 ~ 2026-05-31 的 913 天，
+# 归因恒等式误差 5.6e-15）核验通过后登记在这里，只供阶段二十三的 G2 第 5 项（相关性）使用；阶段九 ~ 二十二-FIX 的对比照旧读 ``p9_ctrl_t3_acct_svol``
+# 的登记（必然 ``sealed`` / ``blocked_source``），已入库报告不因这条登记而改变。
 # 返工复验 E：身份核对先比对大小（``stat``，不读内容）——没登记、或大小不符的，三件文件一个都不打开；大小都相符才读字节算 SHA-256（只读字节、
 # 不解析）。对来历不明的文件做哈希证明不了「从未打开」，所以判词把「没有打开」与「读了字节、没有解析」分开说（``reads`` / ``blocked_because``）。
 # 往后若要连这一步哈希都免掉：可信的开发窗专用来源应放在单独的、不会被覆盖的位置（届时按位置 + 身份登记，另行立项）。
-RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}
+RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {
+    "p23_ref_t3_dev": {  # 阶段二十三：纯开发窗的 T3_ASVOL 参照（configs/portfolio/p23_ref_t3_dev.yaml，正式只跑一次，2026-12-24）
+        "config_snapshot.yaml": {"sha256": "08ae84ef39e39834b89c3cdc2a55e94b719734dcd09ee901c8c21073f7a1f110", "size": 10699},
+        "summary.json": {"sha256": "a176503ef57817c9be2721418e6bddc29ecd5c8fbc57f091b758c1e2c6ffafee", "size": 174535},
+        "daily_nav.csv": {"sha256": "d859e64983a7aa3e753cb9701fd2828548e80658bd03aa3a962332d3d228abda", "size": 95719},
+    },
+}
+P23_RULE_RUN = "p23_ref_t3_dev"  # 阶段二十三登记在册的纯开发窗 T3_ASVOL 参照（rule_reference 显式点名时才读）
+_PRODUCTION_RULE_DEV_SOURCES = RULE_DEV_SOURCES  # 生产登记册的本体：pytest 会话把它换成合成树的空登记册，需要读真实登记产物的用例经夹具换回它
 
 
 def rule_source_files(root: Path, run_id: str, folder: str = RULE_DIR) -> dict[str, Path]:
@@ -396,22 +408,26 @@ T3_UNAVAILABLE_LABELS: dict[str, str] = {
 }
 
 
-def rule_reference(root: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def rule_reference(root: Path, run_id: str | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """T3_ASVOL 作为相关性参照的 (:func:`load_rule_run` 的读数, 证据状态)——阶段十三 ~ 十八的横向对比共用（阶段十九起另有同一判据的封装）。
 
     任何读取之前先核验来源（:func:`rule_source_verdict`）：登记右端越过 ``2026-05-31``、无法核验（``missing_config_data``）、没有登记为可信的
     开发期专用来源或文件身份与登记不符（``blocked_source``），都返回 ``(None, 证据)``；过了身份核对之后，入库汇总登记的右端或逐日净值完整
     日期向量里的任何一天越过开发窗右端（``late_last_date`` / ``middle_date``）同样如此。证据的 ``label`` 是「T3 相关性缺证（无合规开发窗产物）」
     ——严禁从跨窗文件现切一段充当合规输入，依赖它的门禁只能暂停判定，报告其余部分照常。本地逐日净值不在本机时读数照给（``daily`` 为 None，
-    同样缺证）。"""
+    同样缺证）。
+
+    ``run_id`` 缺省是 ``p9_ctrl_t3_acct_svol``（阶段九 ~ 二十二-FIX 的对比照旧：它登记到 2026-11-30，必然 ``sealed``，已入库报告不因新的登记而改变）；
+    阶段二十三的横向对比显式点名 :data:`P23_RULE_RUN`（纯开发窗的 ``p23_ref_t3_dev``），规则代号、参数与变更说明沿用 T3_ASVOL 的那一条。"""
     rule_runs = {run.code: run for run in RULE_RUNS}
     if rule_runs[P13_RULE_ANCHOR].run_id != P13_RULE_RUN:
         raise ValueError(f"T3_ASVOL 的 run_id 登记不符：{rule_runs[P13_RULE_ANCHOR].run_id} != {P13_RULE_RUN}")
-    verdict = rule_source_verdict(root, P13_RULE_RUN)
+    target = P13_RULE_RUN if run_id is None else str(run_id)
+    verdict = rule_source_verdict(root, target)
     if verdict["status"] != "within_dev_window":
         return None, {"status": verdict["status"], "reason": verdict["reason"], "label": T3_MISSING_EVIDENCE, "source": None}
     try:
-        t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR], root)
+        t3 = load_rule_run(rule_runs[P13_RULE_ANCHOR] if target == P13_RULE_RUN else dataclasses.replace(rule_runs[P13_RULE_ANCHOR], run_id=target), root)
     except SealedSourceError as error:  # 身份核对通过的来源，内容里却有越过开发窗右端的日期（末日 / 中段）或汇总登记的右端越界
         return None, {"status": error.code or "sealed", "reason": str(error), "label": T3_MISSING_EVIDENCE, "source": None}
     if t3["daily"] is None:
@@ -6392,7 +6408,7 @@ __all__ = [
     # 阶段十三-A 特征、币池与风控升级
     "P13_BASE", "P13_CANDIDATES", "P13_CRASHES", "P13_CRASH_GUARD", "P13_DEV_END", "P13_DEV_START", "P13_ERAS",
     "P13_FEATURE_GROUPS", "P13_N_FOLDS", "P13_OUT_DIR", "P13_PROMOTION", "P13_RUNS", "P13_RULE_ANCHOR",
-    "P13_RULE_RUN", "P13_RULE_SEGMENT", "P13_BLIND_AI", "P13_AUX_COLUMNS", "P13_AUX_DIR", "P13_TRAIN_POOL", "P13_TREND_WINDOWS", "build_p13_comparison", "check_p13_runs",
+    "P13_RULE_RUN", "P13_RULE_SEGMENT", "P23_RULE_RUN", "P13_BLIND_AI", "P13_AUX_COLUMNS", "P13_AUX_DIR", "P13_TRAIN_POOL", "P13_TREND_WINDOWS", "build_p13_comparison", "check_p13_runs",
     "load_aux_coverage", "load_crash_events", "load_flat_facts", "load_p13_run", "p13_correlation", "p13_crash_blocks", "p13_importance", "p13_markdown",
     "p13_promotion", "p13_slices", "p13_trend",
     # 阶段十三-A2 独立 AI 线三点精准手术

@@ -95,6 +95,20 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 
 只读入口：`scripts/compare_phase22.py`（横向对比 → `reports/indep_ai/phase22_execution_stability/comparison.{md,json}`；`--gate-1`、`--gate-1-note`、`--root`）。
 
+## 本轮验证（阶段二十三：Batch 2 正交扩维 + 因果 Regime 缩放 + 异构预测融合；各只跑一次）
+
+13 份配置共同的底：`model.params.boundary_version: strict_v2`（严格边界切分）、统一 P0 执行基线四开关全开、`trading.execution_watch: true`、db03 执行档（entry 0.0020 / exit 0.0004 / 死区 0.03）、`run.fold_cache: true`、弱信号滤网显式写 0.0；Track 1 的六场训练只改 `window.batch2_feature_groups`（显式 `null` / `[pack_p]` 3 维 / `[pack_p, pack_m]` 8 维），六时点成本感知 MLP 沿用 `p22_r1_six` 的骨架（λ_fee 0.30 / λ_gross 0.03、`trade_phases` 六时点、`select_by_trade` 并行选轮）。63 个零重训格不带配置文件——格清单在 `docs/phase23_matrix.yaml`（Track 0 的 11 格、Track 1 的 30 格、Track 2 的 20 格 + Regime 叠加 2 格），由 `scripts/run_phase23_cells.py` 落盘到 `reports/indep_ai/phase23_orthogonal_alpha/runs/<格>/`。结论见 `reports/indep_ai/phase23_orthogonal_alpha/comparison.{md,json}` 与 `docs/PHASE23_REGISTER.md` 文末的追加记录：Track 0 的因果 Regime 缩放通过 `promotion_rule`（胜出模式 `R0_DEF`）；Batch 2 特征在 LGBM 上 Pack P+M 对 28 维基线 +0.326 [-0.036, +0.860]（近 10 折 +0.781 [+0.070, +1.661]），在 MLP 上为负（Pack P -0.213、Pack P+M -0.138），试验池 `N_eff` 2.7360 没有突破 2.78；异构预测级融合里只有 28 维 LGBM × 28 维 MLP（`BL_28_R1`，净夏普 1.552、种子组极差 0.116）对两套参照六项全过，连同叠加 Regime 的两格进「复核提名名单」（只描述，封存盲测集不解封）。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p23_lgbm_base_v2` / `p23_lgbm_p` / `p23_lgbm_pm` | Track 1 的 LGBM 三场（B2 LightGBM，`boundary_version: strict_v2`；输入宽度 28 / 31 / 36）；启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/<名称>.yaml`（各约 8 分钟）。`L0_v2`：净夏普 1.248、近 10 折 1.502、种子组极差 0.361、年化单边换手 60.8×；`L_P`：1.277 / 1.770 / 0.304 / 59.4×；`L_PM`：1.574 / 2.283 / 0.449 / 64.3×（对 `L0_v2` 全期净夏普差 +0.326 [-0.036, +0.860]，近 10 折 +0.781 [+0.070, +1.661]） |
+| `p23_mlp_base_v2` / `p23_mlp_p` / `p23_mlp_pm` | Track 1 的六时点成本感知 MLP 三场（G2-P 多任务 MLP，输入宽度 28 / 31 / 36、9,637 / 9,925 / 10,405 参数）；启动命令同上加 `--workers 3`（189 次拟合只跑一次；2026-12-25 实测墙钟 8.7 / 8.6 / 9.0 小时，比登记按 `p22_r1_six` 外推的 4.3 小时慢一倍，原因记录在登记追加 4）。`M0_v2`：净夏普 1.244、近 10 折 1.533、种子组极差 0.099、年化单边换手 76.0×；`M_P`：1.032 / 1.097 / 0.563 / 70.2×；`M_PM`：1.107 / 0.936 / 0.155 / 79.7×（对 `M0_v2` 全期净夏普差 -0.213 / -0.138） |
+| `p23_mlp_base_v2_r2` / `p23_mlp_p_r2` / `p23_mlp_pm_r2` | 上面三场各自的并行选轮检查点在 db03 上的零重训评估（`uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/<名称>.yaml --reuse-preds outputs/<源运行> --reuse-alt`，各约 4.5 分钟；本场把并行选轮检查点作为自己的 `predictions_<组>.parquet` 落盘，供 R2 叠加格与融合场读取）。`M0_v2_R2`：净夏普 1.204、近 10 折 1.470、种子组极差 0.370、年化单边换手 68.2×；`M_P_R2`：1.147 / 1.313 / 0.280 / 74.0×；`M_PM_R2`：0.964 / 0.668 / 0.259 / 69.7× |
+| `p23_blend_base_v2_r1` / `p23_blend_base_v2_r2` | Track 2 必跑的两场异构预测级融合（零重训；正文 = `p23_lgbm_base_v2.yaml`，只改运行名；`--blend-preds outputs/p23_lgbm_base_v2,outputs/p23_mlp_base_v2` 与 `…,outputs/p23_mlp_base_v2_r2`，各约 4.5 分钟）。`BL_28_R1`：净夏普 1.552、近 10 折 1.862、种子组极差 0.116、年化单边换手 64.4×（对左侧 LGBM +0.305 [-0.154, +0.901]、对右侧 MLP +0.308 [-0.110, +0.744]，都证据不足）；`BL_28_R2`：1.362 / 1.730 / 0.300 / 58.6× |
+| `p23_blend_b2_r1` / `p23_blend_b2_r2` | Track 2 的 K7 `batch2_blend` 条件触发的两场（触发判定由 `scripts/compare_phase23.py --plan` 产出：LGBM 一侧达标的最佳版本是 `L_PM`、MLP 一侧不达标回落到 28 维基线；`--blend-preds outputs/p23_lgbm_pm,outputs/p23_mlp_base_v2` 与 `…,outputs/p23_mlp_base_v2_r2`）。`BL_B2_R1`：净夏普 1.409、近 10 折 1.843、种子组极差 0.611、年化单边换手 67.8×；`BL_B2_R2`：1.435 / 1.781 / 0.552 / 65.4×（对同 R 的 28 维融合 -0.144 / +0.073，都证据不足） |
+
+只读入口：`scripts/compare_phase23.py`（`--plan` 只打印 K6 / K7 的触发判定与应有的落盘清单；横向对比 → `reports/indep_ai/phase23_orthogonal_alpha/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

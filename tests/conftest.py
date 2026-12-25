@@ -132,6 +132,9 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
         "test_six_phase_training_replays_each_phase_per_chunk_and_keeps_a_parallel_checkpoint",
         "test_smoke_pipeline_writes_alt_predictions_and_reuse_alt_reads_them",
     }),
+    "test_phase23_orthogonal_alpha.py": frozenset({
+        "test_smoke_runs_carry_the_phase23_registrations_end_to_end",
+    }),
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"
@@ -536,11 +539,25 @@ def _fixture_rule_sources(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture
 def strict_rule_sources(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """换回只查登记册的严格实现（合成树不自动登记）；用例里用 ``c9.RULE_DEV_SOURCES[run_id] = …`` 登记可信来源，用例结束登记册清空。"""
+    """换回只查登记册的严格实现（合成树不自动登记）；用例里用 ``c9.RULE_DEV_SOURCES[run_id] = …`` 登记可信来源，用例结束恢复原登记册
+    （阶段二十三起生产登记册里有 ``p23_ref_t3_dev``，不能清空——同一 worker 里之后依赖它的用例要照常读到）。"""
     module = sys.modules[_RULE_SOURCES]
     monkeypatch.setattr(module, "_registered_source", module._strict_rule_source)
+    original = dict(module.RULE_DEV_SOURCES)
     yield module
     module.RULE_DEV_SOURCES.clear()
+    module.RULE_DEV_SOURCES.update(original)
+
+
+@pytest.fixture
+def production_rule_sources() -> Any:
+    """用生产登记册（随代码入库的那一份）核验真实检出里的纯规则参照——只有读登记在册的真实产物（阶段二十三的 ``p23_ref_t3_dev``）的用例才用；
+    用例结束换回 session 级夹具的合成树登记册。"""
+    module = sys.modules[_RULE_SOURCES]
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(module, "_registered_source", module._strict_rule_source)
+        patcher.setattr(module, "RULE_DEV_SOURCES", module._PRODUCTION_RULE_DEV_SOURCES)
+        yield module
 
 
 @pytest.fixture(scope="session")

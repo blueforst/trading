@@ -1,0 +1,122 @@
+# crypto_xs_quant — 阶段二十三 Track 2 · 异构预测级融合（零重训）· BL_B2_R2（左 A = p23_lgbm_pm，右 B = p23_mlp_base_v2_r2；K7 `batch2_blend` 条件触发）
+# ----------------------------------------------------------------------------------------------------
+# 登记：docs/PHASE23_REGISTER.md 第 3.4 / 4.3 节与裁决 K7（条件触发的两场之一：每个家族达标的最佳 Batch 2 版本；矩阵 track2_heterogeneous_prediction_blend.conditional_cells.batch2_blend）。零训练、零调参、只跑一次；触发判定由 scripts/compare_phase23.py --plan 产出。
+# 配置正文 = configs/indep_ai/p23_lgbm_base_v2.yaml，只改运行名。两个源运行在面板 / 币池 / 切分 / 窗口 / 种子上与本配置逐键一致（入口逐键核对），
+#   模型与 Batch 2 特征组允许不同（正是「异构」）；融合公式与常数见登记第 3.4 节（src/indep_ai/blend.py：每个决策时点的截面上各做 Z-score 后 50 / 50）。
+# 融合后的 predictions_<组>.parquet 随本场落盘，汇总登记两个源运行各自的路径与组级预测文件的 SHA-256；A 路径连续数量的主评估就是本场汇总，
+#   D 路径与 1,000 U 受限格另由 scripts/run_phase23_cells.py --track 2 --blend-runs p23_blend_b2_r2 落盘。
+# 运行（正式实验只跑一次）：uv run python scripts/run_phase9_indep_ai.py --config <本文件> --blend-preds outputs/p23_lgbm_pm,outputs/p23_mlp_base_v2_r2
+run:
+  name: p23_blend_b2_r2
+  seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]  # 3 组 × 3 个不重叠的种子（规格书 3：四组实验共用同一套 3×3 种子集成）
+  ensemble_groups:              # 3 组互不重叠的 3 种子原始预测等权平均，每组唯一一条账本
+    - [42, 1042, 2042]          # Group 1
+    - [1024, 2024, 3024]        # Group 2
+    - [2026, 3026, 4026]        # Group 3
+  output_dir: outputs            # 样本外预测、基准档账本与成交明细、summary 副本，不入库
+  reports_dir: reports/indep_ai  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+  fold_cache: true             # 阶段十五-B：按 (种子, 折) 落盘完成标记与输入指纹（格式 3；指纹并入 Batch 2 特征组与面板身份），中断后原样续跑
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: outputs/p13a_dev_panels/panel  # 阶段十三-A 开发验证面板（与 data/panel 同构，由 data_ext 只读导出）
+  start: "2020-01-01"            # 面板读取起点：给 180 天上市门槛与 30 天 ADV 预热留足空间，不计入绩效
+  end: "2026-05-31 23:00:00"     # 开发与内部验证池的右端（含）
+  btc_symbol: BTC/USDT:USDT
+  sealed_from: "2026-06-01 00:00:00"  # 阶段十三新增：封存盲测集的起点；数据入口断言面板 max(timestamp) 早于它
+
+universe:                        # 月度成熟 Top-20 交易池（每月初只用月初之前的历史，规格书 2.2 / 3）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+  stablecoin_bases: [USDC, FDUSD, TUSD, USDP, DAI, BUSD, EUR, USDT, UST, USTC, SUSD, GUSD, USDD, FRAX, LUSD, USDY, EURC, GBP, AEUR, USD1]
+
+folds:                           # 21 折严格 Purged 滚动切分（规格书 2.1）：每折 3 个自然月，精确铺满 2021-03 ~ 2026-05
+  fit_start: "2020-07-01"        # 拟合段起点固定（2020-01 ~ 2020-06 只作币池与指标预热）
+  oos_start: "2021-03-01"
+  oos_end: "2026-05-31 23:00:00"
+  test_months: 3                 # 每 3 个自然月一折
+  n_folds: 21
+  val_days: 30                   # 内部验证段 = 测试起点之前 30 天
+  purge_hours: 24                # 标签跨度 24h：拟合 / 验证段的右端各留 24h 隔离带（与 Phase 9–12 相同）
+
+window:                          # 输入窗口、标签与通道预截断范围（规格书 2.3 / 2.4）
+  window_bars: 168               # 严格使用 [t - 168h, t - 1h] 的已闭合 K 线
+  min_valid_bars: 152            # 有效 K 线 >= 152 根且 t - 1h 有效才入窗
+  decision_hours: 4              # 每 4 小时 UTC 整点的样本时钟
+  hold_hours: 24                 # 标签：持有 24 小时的含资金费收益
+  label_clip: 0.25               # 训练 / 早停损失用的标签 Winsorize 范围 ±0.25
+  clip_r_1h: 0.25
+  clip_hl_range: 0.30
+  clip_log_qvol: 6.0
+  clip_taker_imb: 1.0
+  clip_funding: 0.005
+  std_eps: 1.0e-8                # 折内序列标准化 (x - mu) / (sigma + eps)，截断 ±5
+  std_clip: 5.0
+  table_clip: 5.0                # B1 岭回归的表格特征标准化后截断
+  mom_eps: 1.0e-6
+  pos_eps: 1.0e-8
+  label_mode: cs_residual        # 训练目标：单时间戳横截面去均值的残差标签（在当期训练池内去均值）
+  batch2_feature_groups: null   # 阶段二十三 Track 1：Batch 2 正交特征组关闭（28 维 strict_v2 基线）
+
+model:                           # B2 LightGBM（B2 锁定超参）
+  kind: lgbm
+  params:
+    objective: huber
+    alpha: 0.05
+    learning_rate: 0.03
+    num_leaves: 15
+    max_depth: 5
+    min_child_samples: 100
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.8
+    reg_alpha: 1.0
+    reg_lambda: 10.0
+    n_estimators: 1000
+    early_stopping_rounds: 50
+    boundary_version: strict_v2    # 阶段二十二-FIX P0-1：按实际标签跨度切分的严格边界（标签依赖的最后一根 K 线必须严格早于下一段首根）
+
+trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
+  entry_thresh: 0.0020           # 开仓 / 反手门槛 = 双边 16 bps + 4 bps 安全边际
+  exit_thresh: 0.0004            # 持仓维持门槛 = 半边成本
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  sigma_min: 0.01                # 日波动截断范围
+  sigma_max: 0.30
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  initial_equity: 1.0
+  periods_per_year: 365
+  decision_hours: 24             # 阶段十：主回测每天只在 00:00 UTC 决策一次（与 24H 标签周期对齐）；6 相位日频敏感性照常重放
+  signal_mode: cs_demean         # 阶段十：同一决策时点内对币池有效预测去均值后再进状态机
+  weight_state_mode: mtm         # 阶段十：状态机读入各持仓的真实盯市权重
+  net_exposure_cap: 0.20         # 阶段十：净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧
+  portfolio_vol_target_ann: 0.15 # 阶段十：组合级因果波动率缩放目标
+  portfolio_vol_lookback_days: 20  # 只用截至 t 已闭合的最近 20 个自然日的组合自身日收益
+  portfolio_vol_min_days: 15       # 不足 15 天（或波动近零）时 s_vol = 1
+  portfolio_vol_scale_min: 0.25    # s_vol = clip(0.15 / σ̂, 0.25, 1.00)
+  portfolio_vol_scale_max: 1.00
+  funding_filter_24h_cap: 0.0008  # 阶段十一新增：开仓决策时点之前 24h 的方向资金费负担 >= 0.08%（8 bps）时空仓新开被拦截、
+                                 # 反手降级为只平旧仓；阈值在全部 5 档成本上不变（规格书 2.3 锁定）
+  # ---- 阶段二十三：统一 P0 执行基线（docs/PHASE23_REGISTER.md 第 3.1 节；代码默认值全部仍是关闭）----
+  deadband_post_scale: true        # 缩放后死区（阶段十七-ENG）
+  order_risk_review: true          # 订单复核（阶段十八 P0）
+  order_review_conservative: true  # 保守订单复核（阶段十九 P0）
+  weak_entry_filter_quantile: 0.0  # 阶段二十：弱信号滤网关闭（矩阵显式写 0.0）
+  execution_watch: true            # 阶段二十二-FIX：结算之后的全部账户事后敞口观测（只观测、不改任何成交）
+
+cost:                            # 5 档成本各做一次完整独立重放（规格书 4.2）
+  fee_one_way: 0.0008            # 基准单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 小资金 Maker 档
+    one_way: 0.0003              # 常规调仓 0.03%
+    taker_one_way: 0.0008        # 缺线强平 0.08%
+
+diagnostics:
+  shock_top_quantile: 0.05       # 冲击日 = 日净收益落在全样本最高 5% 的日子
+  training_curves: true          # 阶段十五-B：逐折记录同口径（eval 模式）训练曲线的摘要

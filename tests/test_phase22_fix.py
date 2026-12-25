@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ast
 import json
 import tempfile
 from datetime import date, timedelta
@@ -485,7 +486,19 @@ def test_automatic_registration_only_covers_pytest_temp_trees_and_freezes_at_fir
         assert verdict["status"] == "blocked_source" and c19.rule_reference(other)[0] is None
 
 
-def test_the_production_registry_is_empty_until_a_dev_window_run_is_registered() -> None:
-    """登记册随代码入库、缺省是空的：本机唯一的 T3 产物登记到 2026-11-30（含封存期），没有一场可以放进来。"""
+def test_the_production_registry_holds_exactly_the_registered_dev_window_run() -> None:
+    """登记册随代码入库。阶段二十二-FIX 落地时它是空的（当时唯一的 T3 产物 ``p9_ctrl_t3_acct_svol`` 登记到 2026-11-30，含封存期）；
+    阶段二十三 Step 1.3 起只多一场经研发团队裁决登记的纯开发窗参照 ``p23_ref_t3_dev``，恰好三件文件、每件带 64 位十六进制 SHA-256 与正字节数
+    ——跨窗的 ``p9_ctrl_t3_acct_svol`` 至今没有登记，别的运行名一概没有。pytest 会话里运行时的登记册被 session 级夹具换成了合成树的空登记册，
+    所以这里核对的是源码里的字面量本身。"""
     source = Path(c9.__file__).read_text(encoding="utf-8")
-    assert "RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {}" in source and not c9.RULE_DEV_SOURCES
+    registry = next(
+        node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "RULE_DEV_SOURCES"
+    )
+    assert [key.value for key in registry.value.keys] == ["p23_ref_t3_dev"] == [c9.P23_RULE_RUN]
+    files = ast.literal_eval(registry.value)
+    assert set(files["p23_ref_t3_dev"]) == set(c9.RULE_SOURCE_FILES)
+    assert all(
+        set(entry) == {"sha256", "size"} and len(entry["sha256"]) == 64 and int(entry["sha256"], 16) >= 0 and entry["size"] > 0
+        for entry in files["p23_ref_t3_dev"].values()
+    )
