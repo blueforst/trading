@@ -34,6 +34,7 @@ import polars as pl
 import yaml
 
 from . import backtester as bt
+from . import capital_blend as cb
 from . import divergence as dg
 from . import execution as ex
 from . import pipeline as ai
@@ -1322,3 +1323,419 @@ def p23_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell23, worlds: P
     log(f"[{cell.id}] Track {cell.track} {cell.kind} 路径 {cell.path}{extra}" + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}"))
     summary, details = p23_run_cell(root, matrix, cell, worlds, log=log)
     return p23_write_cell(worlds.out_root, summary, details, p23_cell_snapshot(root, matrix, summary))
+
+
+# ======================================================================================
+# 阶段二十四 Track 1A：资金级 50 / 50 内部轧差融合的格（docs/PHASE24_REGISTER.md 第 3.3 节、口径 K3 ~ K8）
+# ======================================================================================
+P24_MATRIX_PATH = "docs/phase24_matrix.yaml"
+P24_OUT_DIR = "reports/indep_ai/phase24_research"
+P24_RUNS_DIR = f"{P24_OUT_DIR}/runs"
+P24_DETAIL_DIR = f"{LOCAL_ROOT}/p24_cells"
+P24_STAGE = "阶段二十四 联合统一账户 Q_v2、跨支柱内部轧差、规则体制体检与横截面注意力探索"
+P24_TRIGGER_FILE = "track1a_trigger.json"  # K8：Track 1A → Track 3 条件运行的触发判定
+P24_BEST_AMONG: tuple[str, ...] = ("p24_cap_b2_a", "p24_cap_b2_d", "p24_cap_b2_reg_d")  # K8：Track1A_best 只在这三格里取
+P24_K1000_CELLS: tuple[str, ...] = ("p24_cap_b2_d_k1000_u5", "p24_cap_b2_d_k1000_u10")
+P24_K1000_REFERENCE = "p24_cap_b2_d"  # 两格受限格的共同连续数量参照（同路径）
+
+
+@dataclass(frozen=True)
+class Cell24:
+    """阶段二十四 Track 1A 的一个资金级融合格：两条腿（各读一份冻结的组级预测）、路径（A / D）、可选的 Regime、可选的资金档。"""
+
+    id: str
+    leg_a: str
+    leg_b: str
+    path: str
+    mode: str = REGIME_OFF
+    defillama_lag: int = 1
+    resize_fraction: float | None = None
+    capital: float | None = None
+    min_notional: float | None = None
+
+    @property
+    def constrained(self) -> bool:
+        return self.min_notional is not None
+
+
+def load_p24_matrix(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / P24_MATRIX_PATH).read_text(encoding="utf-8"))
+
+
+def p24_all_cells(matrix: Mapping[str, Any]) -> list[Cell24]:
+    """登记的 Phase 24 Track 1A 资金级融合格（``track1a_capital_blend.cells``，顺序固定，共 6 格）。"""
+    block = matrix["track1a_capital_blend"]
+    if [float(value) for value in block["budget_split"]] != [0.5, 0.5] or block.get("internal_netting") is not True:
+        raise ValueError("track1a_capital_blend 的登记变了：预算拆分必须是 [0.5, 0.5]、internal_netting 必须为 true")
+    if str(block["execution_tier"]) != "db03" or block.get("execution_watch") is not True:
+        raise ValueError("track1a_capital_blend 的登记变了：执行档必须是 db03、execution_watch 必须为 true")
+    cells: list[Cell24] = []
+    for item in block["cells"]:
+        legs = tuple(str(name) for name in item["legs"])
+        if len(legs) != 2 or legs[0] == legs[1]:
+            raise ValueError(f"{item['id']}：两条腿必须各是一个不同的预测运行名")
+        discrete = item.get("discrete") or {}
+        cells.append(Cell24(
+            id=str(item["id"]), leg_a=legs[0], leg_b=legs[1], path=str(item["path"]), mode=str(item.get("regime") or REGIME_OFF),
+            resize_fraction=None if item.get("resize_fraction") is None else float(item["resize_fraction"]),
+            capital=None if not discrete else float(discrete["initial_equity"]),
+            min_notional=None if not discrete else float(discrete["min_notional"]),
+        ))
+    ids = [cell.id for cell in cells]
+    if len(set(ids)) != len(ids) or (set(P24_BEST_AMONG) | set(P24_K1000_CELLS) | {P24_K1000_REFERENCE}) - set(ids):
+        raise ValueError(f"Phase 24 Track 1A 的格清单与登记不符：{ids}")
+    for cell in cells:
+        if (cell.path == "D") != (cell.resize_fraction is not None):
+            raise ValueError(f"{cell.id}：D 路径必须登记 resize_fraction，A 路径不得登记")
+        if cell.mode != REGIME_OFF and cell.mode not in b2f.REGIME_MODES:
+            raise ValueError(f"{cell.id}：未登记的 Regime 模式 {cell.mode!r}")
+    return cells
+
+
+def p24_find_cell(matrix: Mapping[str, Any], cell_id: str) -> Cell24:
+    for cell in p24_all_cells(matrix):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 24 Track 1A 登记的格清单里")
+
+
+def _p24_leg_config(run: str) -> str:
+    return f"configs/indep_ai/{run}.yaml"
+
+
+def _p24_leg_params(root: Path, run: str) -> ai.AiParams:
+    return ai.load_params(yaml.safe_load((root / _p24_leg_config(run)).read_text(encoding="utf-8")), run_id=run)
+
+
+def p24_params(root: Path, cell: Cell24) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数（腿 A 的配置；K6：两腿共用同一套回测规则 = 腿 A 配置的 trading 段，腿 B 的规则与成本必须相同）。"""
+    params = _p24_leg_params(root, cell.leg_a)
+    other = _p24_leg_params(root, cell.leg_b)
+    if other.rules != params.rules or other.cost != params.cost:
+        raise ValueError(f"{cell.id}：两条腿的 trading 段与成本档必须逐键相同（{cell.leg_a} 对 {cell.leg_b}）")
+    return dataclasses.replace(params, run_id=cell.id)
+
+
+def p24_execution_baseline(root: Path) -> Mapping[str, Any]:
+    """统一执行基线（``db03`` 执行档与 D 路径的 0.5）：阶段二十四的矩阵只按名字引用 ``db03``，三个数与 D 的比例逐字取自阶段二十三的矩阵。"""
+    baseline = yaml.safe_load((root / "docs/phase23_matrix.yaml").read_text(encoding="utf-8"))["common_execution_baseline"]
+    tier = baseline["tier_db03"]
+    if (float(tier["entry_thresh"]), float(tier["exit_thresh"]), float(tier["rebalance_deadband"])) != (0.0020, 0.0004, 0.03) or float(
+        baseline["path_d_resize_fraction"]
+    ) != 0.5:
+        raise ValueError(f"阶段二十三矩阵里的统一执行基线变了：{baseline!r}（阶段二十四登记的是 db03 = 0.0020 / 0.0004 / 0.03 与 D 的 0.5）")
+    return baseline
+
+
+def p24_rules(root: Path, matrix: Mapping[str, Any], cell: Cell24) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：腿 A 配置的规则 + 执行档 db03 + 路径（D 的 resize_fraction）+ Regime + 资金档 + 统一 P0 基线（含 execution_watch）。"""
+    rules = p24_params(root, cell).rules
+    baseline = p24_execution_baseline(root)
+    tier = baseline["tier_db03"]
+    rules = dataclasses.replace(rules, entry_thresh=float(tier["entry_thresh"]), exit_thresh=float(tier["exit_thresh"]), rebalance_deadband=float(tier["rebalance_deadband"]))
+    if cell.path == "D":
+        registered = float(baseline["path_d_resize_fraction"])
+        if cell.resize_fraction != registered:
+            raise ValueError(f"{cell.id}：登记的 resize_fraction {cell.resize_fraction} 与执行基线的 D 路径 {registered} 不一致")
+        rules = dataclasses.replace(rules, resize_fraction=cell.resize_fraction)
+    rules = dataclasses.replace(rules, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag))
+    rules = dataclasses.replace(rules, execution_watch=True)
+    if cell.constrained:
+        rules = dataclasses.replace(
+            rules, initial_equity=float(cell.capital), min_notional=float(cell.min_notional), reduce_exempt=True, min_notional_strict=False
+        )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    if rules.phase_budget is not None:
+        raise ValueError(f"{cell.id}：资金级融合不与 phase_budget 同时使用")
+    return rules
+
+
+class P24Worlds(P23Worlds):
+    """Phase 24 资金级融合格共用的样本世界（与阶段二十三同一套缓存：世界、组级预测、Regime 序列）；``leg_groups`` 按腿的运行名取组级预测。"""
+
+    def leg_groups(self, run: str, world: ai.World) -> tuple[dict[str, dict[str, Any]], Path]:
+        """一条腿的三个集成组预测：读 ``<本地明细根>/<运行名>/predictions_g{1,2,3}.parquet``，读入前过六段配置核对与文件 SHA-256 登记（与阶段二十三的格同一道闸）。"""
+        params = _p24_leg_params(self.root, run)
+        source = self.root / LOCAL_ROOT / run
+        label = source.as_posix()
+        if label in self.fabricated:
+            return self.fabricated[label], source
+        if self.smoke:
+            raise ValueError("Phase 24 冒烟必须先登记伪造的组级预测（scripts/run_phase24_cells.py --smoke-test）")
+        if label not in self.members:
+            self.members[label] = dg.load_groups(world, params, source, alt=False)
+            self.sha[label] = {group: ai.sha256_file(source / f"predictions_{group}.parquet") for group in self.members[label]}
+        return self.members[label], source
+
+
+def p24_median_sharpe(summary: Mapping[str, Any], base_tag: str) -> float:
+    """一格三个集成组在基准档上的净夏普中位数。"""
+    return float(np.median([block["levels"][base_tag]["metrics"]["sharpe"] for block in summary["groups"].values()]))
+
+
+def p24_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell24, worlds: P24Worlds, *, log: Callable[[str], None] = print
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 24 Track 1A 格（每格只跑一次）：返回 (入库汇总, 逐单明细)。"""
+    started = time.perf_counter()
+    params = p24_params(root, cell)
+    world = worlds.world(params)
+    rules = p24_rules(root, matrix, cell)
+    members_a, source_a = worlds.leg_groups(cell.leg_a, world)
+    members_b, source_b = worlds.leg_groups(cell.leg_b, world)
+    if list(members_a) != list(members_b):
+        raise ValueError(f"{cell.id}：两条腿的集成组不一致（{list(members_a)} 对 {list(members_b)}）")
+    base_tag = params.cost.base_tag
+    single = cell.constrained
+    levels = {base_tag: params.cost.levels[base_tag]} if single else params.cost.levels
+    phases = () if single else bt.PHASE_HOURS
+    start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
+    regime_scale = worlds.regime(cell, world)
+    summary: dict[str, Any] = {
+        "cell": cell.id, "stage": P24_STAGE, "track": "1a", "kind": "capital_blend", "path": cell.path,
+        "legs": {"a": cell.leg_a, "b": cell.leg_b}, "mode": cell.mode, "defillama_lag": int(cell.defillama_lag),
+        "constrained": single, "capital": float(rules.initial_equity), "min_notional": rules.min_notional,
+        "min_notional_strict": rules.min_notional_strict, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate, "reduce_exempt": rules.reduce_exempt,
+        "predictions": {"a": source_a.relative_to(worlds.root).as_posix(), "b": source_b.relative_to(worlds.root).as_posix()},
+        "prediction_sha256": {"a": worlds.sha.get(source_a.as_posix(), {}), "b": worlds.sha.get(source_b.as_posix(), {})},
+        "rules_source": _p24_leg_config(cell.leg_a), "rules_source_b": _p24_leg_config(cell.leg_b),
+        "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
+        "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
+        "cost": {"base_tag": base_tag, "fee_one_way": params.cost.levels[base_tag].fee_one_way, "levels": list(levels)},
+        "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
+        "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members_a.values())),
+        "rules": _rules_dict(rules), "groups": {}, "execution": {}, "netting": {},
+        "path_switch": {"phase_budget": None, "resize_fraction": rules.resize_fraction},
+        "engine_rule": cb.BLEND_RULE,
+    }
+    if single:
+        summary["path_switch"]["min_notional"] = {"capital": float(rules.initial_equity), "min_notional": float(rules.min_notional)}
+    details: dict[str, pl.DataFrame] = {}
+    identity_max = sub_identity_max = 0.0
+    for group, member_a in members_a.items():
+        replayed = cb.replay_blend(
+            world.dense, world.universe.pools, (dg.predictions_of(world, member_a), dg.predictions_of(world, members_b[group])), rules, levels,
+            base_tag=base_tag, start=world.oos_start, end=world.oos_end, btc_ret=world.btc_ret, phases=phases,
+            shock_top_quantile=params.shock_top_quantile, regime_scale=regime_scale,
+        )
+        for level in replayed["levels"].values():  # 换手按初始权益归一化（G2 第 4 项口径）
+            level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
+            level["traded_multiple"] = level["turnover"]["one_way_traded_multiple"] / float(rules.initial_equity)
+            identity_max = max(identity_max, float(level["capital_blend"]["identity_error"]))
+            sub_identity_max = max(sub_identity_max, float(level["capital_blend"]["n_budget_max_identity_error"]))
+        summary["groups"][group] = {"levels": replayed["levels"], "phases": replayed["phases"]}
+        summary["netting"][group] = dict(replayed["levels"][base_tag]["capital_blend"])
+        if "regime" in replayed:
+            summary["regime"] = {
+                "mode": cell.mode, "code": bt.REGIME_CODE[cell.mode], "defillama_lag": int(cell.defillama_lag), "rule": bt.REGIME_RULE, **replayed["regime"],
+            }
+        details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
+        if "execution_events" in replayed:
+            details[f"execution_events_{group}"] = replayed["execution_events"]
+            if replayed.get("execution_watch") is not None and replayed["execution_watch"].height:
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
+            summary["execution"][group] = execution_stats(
+                world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][base_tag]["execution"],
+                min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=replayed.get("execution_watch"), coverage=replayed.get("execution_watch_coverage"),
+            )
+        elif "execution_watch" in replayed:
+            summary.setdefault("execution_watch", {})[group] = exposure_watch_stats(replayed.get("execution_watch"), replayed.get("execution_watch_coverage"))
+            if replayed["execution_watch"].height:
+                details[f"execution_watch_{group}"] = replayed["execution_watch"]
+        log(f"  {group}: 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}，成交 {replayed['fills'].height} 笔")
+    summary["identity"] = {
+        "tol": cb.BLEND_IDENTITY_TOL, "max_error": identity_max, "max_sub_identity_error": sub_identity_max, "complete": bool(summary["groups"]),
+        "passed": bool(summary["groups"]) and identity_max <= cb.BLEND_IDENTITY_TOL,
+    }
+    summary["elapsed_sec"] = time.perf_counter() - started
+    return summary, details
+
+
+def _p24_num(value: Any, digits: int = 4) -> str:
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def _p24_pct(value: Any, digits: int = 2) -> str:
+    return "—" if value is None else f"{value:.{digits}%}"
+
+
+def _p24_sci(value: Any) -> str:
+    return "—" if value is None else f"{float(value):.1e}"
+
+
+def p24_cell_markdown(summary: Mapping[str, Any]) -> str:
+    base_tag = summary["cost"]["base_tag"]
+    legs = summary["legs"]
+    regime_text = "" if summary["mode"] == REGIME_OFF else f"；Regime `{summary['mode']}`（DefiLlama 滞后 T−{summary['defillama_lag']}）"
+    what = "受限数量成交" if summary["constrained"] else ("A 路径连续数量" if summary["path"] == "A" else "D 路径部分调仓连续数量")
+    lines = [
+        f"# 阶段二十四 Track 1A 格 {summary['cell']}（资金级 50 / 50 内部轧差融合，路径 {summary['path']}{regime_text}）", "",
+        "> 窗口性质：历史研究对照窗——21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 属于开发与内部验证池。"
+        " 零训练、零调参：只复用已入库的组级预测重放一次；封存盲测集与实盘前瞻封存区一个字节都没有读。", "",
+        f"- 腿 A `{legs['a']}`（`{summary['predictions']['a']}`）；腿 B `{legs['b']}`（`{summary['predictions']['b']}`）；"
+        f"规则来源 `{summary['rules_source']}`（腿 B 的 trading 段与成本档逐键相同）；执行档 entry {summary['tier']['entry']:.4f} / exit {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:g}",
+        f"- {what}；每条腿 50% 等权风险预算（子账户视图：自己的数量 × 2、规则不缩放），两腿合计的上限 = 总杠杆 1.00×、净敞口 ±20%、单币 ±15%",
+        f"- 引擎：{summary['engine_rule']}",
+    ]
+    if summary["constrained"]:
+        lines.append(f"- 资金档 {summary['capital']:g} USDT；最小名义 {summary['min_notional']:g} U（只减仓豁免）")
+    if summary.get("regime"):
+        block = summary["regime"]
+        lines.append(
+            f"- Regime 系数（回放窗口）：均值 {_p24_num(block.get('mean'))}，P10 / P50 / P90 {_p24_num(block.get('p10'))} / {_p24_num(block.get('p50'))} / {_p24_num(block.get('p90'))}，"
+            f"贴下限 {_p24_pct(block.get('share_at_low'))}、贴上限 {_p24_pct(block.get('share_at_high'))}、中性得分 {_p24_pct(block.get('share_neutral'))}"
+        )
+    lines.append("")
+    if summary["constrained"]:
+        lines += [
+            "| 组 | 净夏普 | 累计净收益 | 日线最大回撤 | 年化单边换手 | 手续费 | 请求订单 | 成交笔数 | 拒单（名义占比） | 舍到 0 | 阻止 | 复核减仓 / 减不动 | 残仓小时（段） | 平均总名义 / 权益 |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for group, block in summary["groups"].items():
+            level, stats = block["levels"][base_tag], summary["execution"][group]
+            lines.append(
+                f"| {group} | {_p24_num(level['metrics']['sharpe'])} | {_p24_pct(level['metrics']['total_return'])} | {_p24_pct(level['metrics']['max_drawdown'])} | "
+                f"{_p24_num(level['turnover_annual'], 1)}× | {_p24_num(level['pnl']['sum_fees'])} | {stats['n_orders_requested']} | {stats['fills']['count']} | "
+                f"{stats['rejected']['count']}（{_p24_pct(stats['rejected']['share_of_requested'])}） | {stats['rounded']['count']} | {stats['blocked']['count']} | "
+                f"{stats['post_fill']['reduce']} / {stats['post_fill']['stuck']} | {stats['residual']['hours']}（{stats['residual']['episodes']}） | "
+                f"{_p24_num(stats['effective']['gross_mean'], 3)} |"
+            )
+        lines += ["", "拒单按名义校验价判定；保证金不足" + ("按引擎计数。" if summary["margin_rate"] else "按 0 计、标「未模拟」。"), ""]
+    else:
+        lines += ["| 组 | 成本档 | 净夏普 | 累计净收益 | 日线最大回撤 | 年化单边换手 | 手续费 |", "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |"]
+        for group, block in summary["groups"].items():
+            lines += [
+                f"| {group} | {tag} | {_p24_num(level['metrics']['sharpe'])} | {_p24_pct(level['metrics']['total_return'])} | {_p24_pct(level['metrics']['max_drawdown'])} | "
+                f"{_p24_num(level['turnover_annual'], 1)}× | {_p24_num(level['pnl']['sum_fees'])} |" for tag, level in block["levels"].items()
+            ]
+        if any(block["phases"] for block in summary["groups"].values()):
+            lines += ["", "| 组 | " + " | ".join(f"UTC {hour:02d}" for hour in bt.PHASE_HOURS) + " |", "| :--- | " + " | ".join("---:" for _ in bt.PHASE_HOURS) + " |"]
+            for group, block in summary["groups"].items():
+                lines.append(f"| {group} | " + " | ".join(_p24_num(block["phases"][str(hour)]["metrics"]["sharpe"]) if str(hour) in block["phases"] else "—" for hour in bt.PHASE_HOURS) + " |")
+        lines.append("")
+    lines += [
+        "资金级融合的账（基准档；逐腿归因只作登记，不进账本）：", "",
+        "| 组 | 腿 A 净损益 | 腿 B 净损益 | 账户净损益 | 内部抵消的成交笔数 / 名义 | 净额成交笔数 | 账户级必要减仓笔数 / 名义 | 账务恒等式误差 | 子仓守恒误差 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["netting"].items():
+        leg_a, leg_b = block["leg_pnl"][0], block["leg_pnl"][1]
+        lines.append(
+            f"| {group} | {_p24_num(leg_a['price_pnl'] + leg_a['funding'] - leg_a['fees'] + leg_a['unrealized_end'])} | "
+            f"{_p24_num(leg_b['price_pnl'] + leg_b['funding'] - leg_b['fees'] + leg_b['unrealized_end'])} | {_p24_num(block['account_net'])} | "
+            f"{block['n_budget_internal_offset']} / {_p24_num(block['internal_offset_notional'])} | {block['n_budget_netted_fills']} | "
+            f"{block['n_budget_account_reduces']} / {_p24_num(block['account_reduce_notional'])} | {_p24_sci(block['identity_error'])} | {_p24_sci(block['n_budget_max_identity_error'])} |"
+        )
+    identity = summary["identity"]
+    lines += [
+        "", f"账务恒等式 `|期末权益 − 初始权益 − 净损益|` 的最大误差 {_p24_sci(identity['max_error'])}（上限 {identity['tol']:g}）；"
+        f"各档各组的「各腿子仓之和 = 账户实仓」最大误差 {_p24_sci(identity['max_sub_identity_error'])}；{'通过' if identity['passed'] else '未通过'}。", "",
+    ]
+    if summary.get("execution_watch"):
+        lines += [
+            "结算之后全账户敞口观测（`trading.execution_watch: true`；只观测）：", "",
+            "| 组 | 覆盖完整 | 量过 / 总小时 | 超限小时（净 / 总） | 最长连续 | 最大越限 |", "| :--- | :--- | ---: | ---: | ---: | ---: |",
+        ]
+        for group, block in summary["execution_watch"].items():
+            cov = block.get("coverage") or {}
+            lines.append(
+                f"| {group} | {'是' if block.get('complete') else '否'} | {cov.get('hours_observed', '—')} / {cov.get('hours_total', '—')} | "
+                f"{block.get('hours_net', '—')} / {block.get('hours_gross', '—')} | {block.get('longest_hours', '—')} | {_p24_num(block.get('max_excess'))} |"
+            )
+        lines.append("")
+    lines += [f"单格汇总只描述，不构成提名或晋级判定；逐单明细在本地 `{P24_DETAIL_DIR}/{summary['cell']}/`（不入库）。", ""]
+    return "\n".join(lines)
+
+
+def _p24_cell_from_summary(summary: Mapping[str, Any]) -> Cell24:
+    return Cell24(
+        id=str(summary["cell"]), leg_a=str(summary["legs"]["a"]), leg_b=str(summary["legs"]["b"]), path=str(summary["path"]),
+        mode=str(summary.get("mode") or REGIME_OFF), defillama_lag=int(summary.get("defillama_lag") or 1),
+        resize_fraction=summary["path_switch"].get("resize_fraction"),
+        capital=summary.get("capital") if summary.get("constrained") else None,
+        min_notional=summary.get("min_notional") if summary.get("constrained") else None,
+    )
+
+
+def p24_cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    resolved = yaml.safe_load(ai.snapshot(cfg, p24_params(root, _p24_cell_from_summary(summary))))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    cell = {key: summary[key] for key in ("cell", "path", "mode", "defillama_lag", "legs", "capital", "min_notional", "min_notional_strict")}
+    cell["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": cell, "rules_source_b": summary["rules_source_b"], "engine_rule": summary["engine_rule"], **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p24_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 24 Track 1A 格落盘（与阶段二十二 / 二十三同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+    runs = root / P24_RUNS_DIR / str(summary["cell"])
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
+        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
+    detail = root / P24_DETAIL_DIR / str(summary["cell"])
+    detail.mkdir(parents=True, exist_ok=True)
+    for name, frame in details.items():
+        frame.write_csv(detail / f"{name}.csv")
+    runs.mkdir(parents=True, exist_ok=True)
+    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(
+        runs / SOURCE_MARK,
+        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                   ensure_ascii=False, indent=1) + "\n",
+    )
+    (runs / "summary.md").write_text(p24_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
+    return _seal_cell(runs)
+
+
+def p24_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell24, worlds: P24Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 24 Track 1A 格并落盘（已落盘的格拒绝覆盖）。"""
+    log(f"[{cell.id}] 资金级融合 路径 {cell.path} 腿 A {cell.leg_a} / 腿 B {cell.leg_b}" + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}"))
+    summary, details = p24_run_cell(root, matrix, cell, worlds, log=log)
+    return p24_write_cell(worlds.out_root, summary, details, p24_cell_snapshot(root, matrix, summary))
+
+
+P24_TRIGGER_PATTERN = r"median_sharpe_008 > ([0-9.]+) and seed_range <= ([0-9.]+) and max_k1000_drop <= ([0-9.]+)"
+
+
+def p24_track1a_trigger(root: Path, matrix: Mapping[str, Any], *, base_tag: str = "0.0800%") -> dict[str, Any]:
+    """K8：六格全部落盘之后评估 Track 1A → Track 3 条件运行 ``p24_q_capb2_10_net`` 的触发判定（只读；阈值逐字取自矩阵的 ``condition``）。"""
+    import re
+
+    condition = str(matrix["track1a_capital_blend"]["trigger_for_track3"]["condition"])
+    hit = re.fullmatch(P24_TRIGGER_PATTERN, condition)
+    if hit is None:
+        raise ValueError(f"track1a_capital_blend.trigger_for_track3.condition 的登记变了：{condition!r}")
+    if tuple(str(name) for name in matrix["track1a_capital_blend"]["trigger_for_track3"]["best_among"]) != P24_BEST_AMONG:
+        raise ValueError("track1a_capital_blend.trigger_for_track3.best_among 的登记变了")
+    sharpe, groups_of = {}, {}
+    runs = root / P24_RUNS_DIR
+    for cell in p24_all_cells(matrix):
+        state = cell_state(runs / cell.id)
+        if state["state"] != STATE_COMPLETED:
+            raise FileNotFoundError(f"{cell.id} 尚未落盘（{state['state']}）：触发判定要求六格全部完成")
+        summary = json.loads((runs / cell.id / "summary.json").read_text(encoding="utf-8"))
+        sharpe[cell.id] = p24_median_sharpe(summary, base_tag)
+        groups_of[cell.id] = {group: float(block["levels"][base_tag]["metrics"]["sharpe"]) for group, block in summary["groups"].items()}
+    best = max(P24_BEST_AMONG, key=lambda name: (sharpe[name], -P24_BEST_AMONG.index(name)))
+    values = list(groups_of[best].values())
+    seed_range = max(values) - min(values)
+    drops = {name: sharpe[P24_K1000_REFERENCE] - sharpe[name] for name in P24_K1000_CELLS}
+    thresholds = {"median_sharpe_008": float(hit.group(1)), "seed_range": float(hit.group(2)), "max_k1000_drop": float(hit.group(3))}
+    landed = root / P23_RUNS_DIR / "p23_blend_best_regime_d" / "summary.json"
+    reference = json.loads(landed.read_text(encoding="utf-8")) if landed.exists() else None
+    checks = {
+        "median_sharpe_008": sharpe[best] > thresholds["median_sharpe_008"],
+        "seed_range": seed_range <= thresholds["seed_range"],
+        "max_k1000_drop": max(drops.values()) <= thresholds["max_k1000_drop"],
+    }
+    return {
+        "stage": P24_STAGE, "track": "1a", "condition": condition, "thresholds": thresholds, "base_tag": base_tag,
+        "median_sharpe_008": sharpe, "group_sharpes_008": groups_of, "track1a_best": best, "best_among": list(P24_BEST_AMONG),
+        "seed_range": seed_range, "k1000_drop": drops, "k1000_reference": P24_K1000_REFERENCE, "max_k1000_drop": max(drops.values()),
+        "reference_regime_d": None if reference is None else p24_median_sharpe(reference, base_tag),
+        "checks": checks, "passed": all(checks.values()), "trigger_run": "p24_q_capb2_10_net",
+        "rule": "三式同时成立才触发；未触发时 p24_q_capb2_10_net 严禁补跑（docs/PHASE24_REGISTER.md 第 5 节第 1 条、口径 K8）",
+    }
