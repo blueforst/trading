@@ -1,0 +1,246 @@
+phase: 24
+title: "Phase 24 · Joint Unified Account Q_v2, Cross-Pillar Internal Netting, Rule Regime Audit & Cross-Sectional Attention Exploration"
+base_branch: main
+prerequisite_merge:
+  branch: feat/p23-batch2-orthogonal-alpha
+  commit: "3f1b383"
+  status: approved_by_research_team
+work_branch: feat/p24-joint-v2-and-cs-attn
+
+seal_policy:
+  dev_window_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  blind_test_unseal: false
+  rule: "Zero bytes read from >= 2026-06-01 across all tracks."
+
+locked_paths:
+  - src/data/
+  - src/judge/
+  - src/paper/
+  - src/indep_ai/dataset.py
+  - src/indep_ai/models_mlp.py
+  - configs/base.yaml
+  - configs/spot.yaml
+  - configs/metrics.yaml
+  - tests/test_anti_leakage.py
+
+runtime_budget:
+  target_overnight_hours: 8.0
+  planned_wall_hours: 6.0
+  gpu_runs_count: 1
+
+track0_speedup:
+  module: src/indep_ai/cost_aware.py
+  change: "Strip trading.execution_watch inside fit_predict_cost_aware training & val replay only; preserve execution_watch=True for OOS evaluation."
+  required_tests:
+    - bit_exact_equality_watch_on_vs_off
+    - oos_execution_watch_coverage_intact
+
+track1a_capital_blend:
+  window: "2021-03-01 ~ 2026-05-31 (21 folds)"
+  engine: src/indep_ai/capital_blend.py
+  budget_split: [0.5, 0.5]
+  internal_netting: true
+  execution_tier: db03
+  execution_watch: true
+  cells:
+    - id: p24_cap_28_a
+      legs: [p23_lgbm_base_v2, p23_mlp_base_v2]
+      path: A
+      regime: off
+      discrete: null
+    - id: p24_cap_b2_a
+      legs: [p23_lgbm_pm, p23_mlp_base_v2]
+      path: A
+      regime: off
+      discrete: null
+    - id: p24_cap_b2_d
+      legs: [p23_lgbm_pm, p23_mlp_base_v2]
+      path: D
+      resize_fraction: 0.5
+      regime: off
+      discrete: null
+    - id: p24_cap_b2_reg_d
+      legs: [p23_lgbm_pm, p23_mlp_base_v2]
+      path: D
+      resize_fraction: 0.5
+      regime: defensive
+      discrete: null
+    - id: p24_cap_b2_d_k1000_u5
+      legs: [p23_lgbm_pm, p23_mlp_base_v2]
+      path: D
+      resize_fraction: 0.5
+      regime: off
+      discrete: {initial_equity: 1000.0, min_notional: 5.0}
+    - id: p24_cap_b2_d_k1000_u10
+      legs: [p23_lgbm_pm, p23_mlp_base_v2]
+      path: D
+      resize_fraction: 0.5
+      regime: off
+      discrete: {initial_equity: 1000.0, min_notional: 10.0}
+  trigger_for_track3:
+    best_among: [p24_cap_b2_a, p24_cap_b2_d, p24_cap_b2_reg_d]
+    condition: "median_sharpe_008 > 1.6438 and seed_range <= 0.25 and max_k1000_drop <= 0.10"
+
+track1b_cs_attn:
+  window: "2021-03-01 ~ 2026-05-31 (21 folds, strict_v2)"
+  module: src/indep_ai/models_cs_attn.py
+  model_kind: mlp_cs_attn
+  in_features: 28
+  expected_params: 31781
+  architecture:
+    stem_dim: 64
+    attn_layers: 1
+    num_heads: 4
+    ffn_hidden: 96
+    dropout: 0.2
+    positional_encoding: none
+    mha_impl: explicit_math_deterministic
+    heads: 5
+  training:
+    seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]
+    workers: 3
+    fold_cache: true
+    cost_aware:
+      lambda_fee: 0.3
+      lambda_gross: 0.03
+      chunk_days: 20
+      short_slope_fixed: true
+      trade_phases: null   # single-phase utc00 for fast 60-90m overnight gate
+    lr: 0.001
+    weight_decay: 0.001
+    max_epochs: 30
+    patience: 6
+    grad_clip: 1.0
+    aux_weight: 0.25
+    smooth_l1_beta: 1.0
+  runs:
+    - id: p24_mlp_cs_attn
+      config: configs/indep_ai/p24_mlp_cs_attn.yaml
+      type: gpu_train
+    - id: p24_blend_lgbm_csattn
+      config: configs/indep_ai/p24_blend_lgbm_csattn.yaml
+      type: zero_retrain_blend
+      sources: [p23_lgbm_base_v2, p24_mlp_cs_attn]
+    - id: p24_blend_csattn_reg_d
+      type: zero_retrain_cell
+      source: p24_blend_lgbm_csattn
+      path: D
+      resize_fraction: 0.5
+      regime: defensive
+
+track2_rule_regime:
+  window: "2023-12-01 ~ 2026-05-31 (913 days pure dev)"
+  panels: outputs/p23_dev_t3_panels
+  market_panel: outputs/p23_dev_batch2_panel/market_1h.parquet
+  reference_run: p23_ref_t3_dev
+  precheck_report: reports/portfolio/phase24_t3_regime/pillar_regime_audit.md
+  runs:
+    - id: p24_t3_reg_cta
+      config: configs/portfolio/p24_t3_reg_cta.yaml
+      regime_scale_mode: defensive
+      regime_targets: [cta]
+    - id: p24_t3_reg_dir
+      config: configs/portfolio/p24_t3_reg_dir.yaml
+      regime_scale_mode: defensive
+      regime_targets: [cta, oi_rev]
+  trigger_for_track3:
+    condition: "delta_sharpe_008 > 0.03 and mdd_worsening <= 0.005 and delta_sharpe_015 > 0.0"
+
+track3_joint_q_v2:
+  window: "2023-12-01 ~ 2026-05-31 (913 days pure dev)"
+  rule_panels: outputs/p23_dev_t3_panels
+  ai_panel: outputs/p13a_dev_panels/panel
+  batch2_panel: outputs/p23_dev_batch2_panel
+  margin_guard:
+    margin_guard_mode: all_perp_deleverage
+    deleverage_trigger_leverage: 2.5
+    deleverage_target_leverage: 2.0
+  budget_presets:
+    "0.60x":
+      target_vol_ann: 0.09
+      max_single_weight: 0.09
+      max_gross_leverage: 0.60
+      net_exposure_cap: 0.12
+      portfolio_vol_target_ann: 0.09
+    "1.00x":
+      target_vol_ann: 0.15
+      max_single_weight: 0.15
+      max_gross_leverage: 1.00
+      net_exposure_cap: 0.20
+      portfolio_vol_target_ann: 0.15
+  mandatory_runs:
+    - id: p24_q_base_a3
+      rule: T3_ASVOL
+      ai_source: p13a_base
+      ai_rules: a3_legacy
+      ai_budget: "0.60x"
+      internal_netting: false
+      maker_fill_model: ideal
+    - id: p24_q_bl28_06
+      rule: T3_ASVOL
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_a
+      ai_budget: "0.60x"
+      internal_netting: false
+      maker_fill_model: ideal
+    - id: p24_q_regd_06
+      rule: T3_ASVOL
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "0.60x"
+      internal_netting: false
+      maker_fill_model: ideal
+    - id: p24_q_regd_10
+      rule: T3_ASVOL
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "1.00x"
+      internal_netting: false
+      maker_fill_model: ideal
+    - id: p24_q_regd_10_net
+      rule: T3_ASVOL
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "1.00x"
+      internal_netting: true
+      maker_fill_model: ideal
+    - id: p24_q_regd_10_net_mk
+      rule: T3_ASVOL
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "1.00x"
+      internal_netting: true
+      maker_fill_model: bar_touch_fallback
+  conditional_runs:
+    - id: p24_q_capb2_10_net
+      trigger: track1a_capital_blend.trigger_for_track3
+      rule: T3_ASVOL
+      ai_source: [p23_lgbm_pm, p23_mlp_base_v2]
+      ai_budget: "1.00x"
+      internal_netting: true
+      maker_fill_model: ideal
+    - id: p24_q_t3reg_regd_10_net
+      trigger: track2_rule_regime.trigger_for_track3
+      rule: track2_best
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "1.00x"
+      internal_netting: true
+      maker_fill_model: ideal
+
+promotion_gates_dev_only:
+  baseline: p24_q_base_a3
+  criteria:
+    delta_sharpe_008_min: 0.15
+    abs_sharpe_008_min: 1.60
+    max_drawdown_cap: 0.15
+    mdd_worsening_cap: 0.015
+    sharpe_015_min: 1.40
+    min_margin_ratio_floor: 0.35
+    gate1_v4_clean_pass: true
+  bootstrap:
+    block_days: 10
+    resamples: 10000
+    seed: 20261215
+    ci_level: 0.90
