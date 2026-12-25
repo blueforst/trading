@@ -17,6 +17,7 @@ import dataclasses
 import hashlib
 import json
 import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -839,6 +840,23 @@ def test_the_registry_literal_holds_exactly_the_three_files_of_the_dev_window_ru
     assert list(files) == [c9.P23_RULE_RUN] and set(files[c9.P23_RULE_RUN]) == set(c9.RULE_SOURCE_FILES)
     assert all(set(entry) == {"sha256", "size"} and len(entry["sha256"]) == 64 for entry in files[c9.P23_RULE_RUN].values())
     assert c9._PRODUCTION_RULE_DEV_SOURCES is not None and set(c9._PRODUCTION_RULE_DEV_SOURCES) == {c9.P23_RULE_RUN}
+
+
+def test_the_registered_identity_is_the_committed_bytes_not_a_working_copy() -> None:
+    """登记册里两件入库文件的身份必须是「提交里的字节」的身份。2026-12-24 首次登记取的是工作区里带 CRLF 的副本（Windows 上写出的文件；git 按
+    ``.gitattributes`` 的 ``* text=auto eol=lf`` 存成 LF），此后只要 git 重新检出这两个文件（2026-12-26 合并后第一次发生），身份核对就报
+    ``blocked_source``、T3 相关性缺证——任何一个全新检出上都复现不了入库报告。"""
+    registered = c9._PRODUCTION_RULE_DEV_SOURCES[c9.P23_RULE_RUN]
+    files = c9.rule_source_files(REPO_ROOT, c9.P23_RULE_RUN)
+    if shutil.which("git") is None or subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True).returncode != 0:
+        pytest.skip("不在 git 检出里，无法对照提交里的字节")
+    for name in ("config_snapshot.yaml", "summary.json"):
+        relative = files[name].resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        blob = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "blob", f"HEAD:{relative}"], capture_output=True, check=True).stdout
+        assert b"\r\n" not in blob, f"{name} 在提交里带着 CRLF"
+        assert {"sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)} == registered[name], name
+        if files[name].exists() and b"\r\n" not in files[name].read_bytes():  # 工作区副本是 LF 时必须与登记逐字节相同
+            assert c9.file_identity(files[name]) == registered[name], name
 
 
 # ======================================================================================

@@ -235,10 +235,14 @@ RULE_SOURCE_FILES: tuple[str, ...] = ("config_snapshot.yaml", "summary.json", "d
 # 返工复验 E：身份核对先比对大小（``stat``，不读内容）——没登记、或大小不符的，三件文件一个都不打开；大小都相符才读字节算 SHA-256（只读字节、
 # 不解析）。对来历不明的文件做哈希证明不了「从未打开」，所以判词把「没有打开」与「读了字节、没有解析」分开说（``reads`` / ``blocked_because``）。
 # 往后若要连这一步哈希都免掉：可信的开发窗专用来源应放在单独的、不会被覆盖的位置（届时按位置 + 身份登记，另行立项）。
+# 登记的身份以「提交里的字节」为准：两件入库文件受 .gitattributes（* text=auto eol=lf）约束，检出时恒为 LF，不能用工作区副本算身份——
+# 2026-12-24 首次登记取的是 Windows 上写出的 CRLF 副本（10,699 / 174,535 字节），合并后第一次重新检出（2026-12-26）即身份不符（blocked_source）；
+# 同日按提交字节重新登记（10,262 / 167,756 字节，内容不变、只差行尾）。逐日净值在 outputs/、不入库，登记的就是落盘字节。
+# tests/test_phase23_orthogonal_alpha.py 用 git cat-file blob HEAD:<路径> 逐字节核对这两件的身份。
 RULE_DEV_SOURCES: dict[str, dict[str, dict[str, Any]]] = {
     "p23_ref_t3_dev": {  # 阶段二十三：纯开发窗的 T3_ASVOL 参照（configs/portfolio/p23_ref_t3_dev.yaml，正式只跑一次，2026-12-24）
-        "config_snapshot.yaml": {"sha256": "08ae84ef39e39834b89c3cdc2a55e94b719734dcd09ee901c8c21073f7a1f110", "size": 10699},
-        "summary.json": {"sha256": "a176503ef57817c9be2721418e6bddc29ecd5c8fbc57f091b758c1e2c6ffafee", "size": 174535},
+        "config_snapshot.yaml": {"sha256": "cb1eaffff4d88157fb93a438f4eff2a8a28ff9338f86f242c045192a0d7997d7", "size": 10262},
+        "summary.json": {"sha256": "636c2e7a684b82e570f3644bc0d9c6498052654fe38e95d1f809a98d952661b9", "size": 167756},
         "daily_nav.csv": {"sha256": "d859e64983a7aa3e753cb9701fd2828548e80658bd03aa3a962332d3d228abda", "size": 95719},
     },
 }
