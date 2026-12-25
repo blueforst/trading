@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -828,7 +829,7 @@ def _validation_trade_terms(
                 dense, pools, bt.Predictions(inp.hours, inp.symbols, raw, inp.sigma), rules, cost,
                 start=dense.time_of(start), end=dense.time_of(end), decision_trace=trace,
                 phase_hours=None if inp.hour == 0 else (inp.hour,),
-            )
+            )  # 阶段二十四 Track 0：调用方传进来的 ``rules`` 已剥掉只读观测开关 ``execution_watch``（交易项的算式不读它）
             terms = chunk_cost(
                 dense, result, result.decision_trace, inp.keys, torch.tensor(raw - means[group], dtype=torch.float64), rules, ca,
                 entry_equity=float(rules.initial_equity), entry_unrealized=0.0, carried={}, phase=inp.hour, coverage_days=True,
@@ -891,6 +892,9 @@ def fit_predict_cost_aware(
         raise ValueError(
             f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架），得到 {params.model_kind!r}"
         )
+    # 阶段二十四 Track 0：训练 / 验证回放里的逐小时事后敞口观测是只读的，交易项的算式不读它——训练内回放把它关掉（Phase 23 登记追加 4：
+    # 它让训练内回放的单块耗时多 20% ~ 50%）；最终的样本外评估回放在 pipeline 里继续用 params.rules（观测照常产出、覆盖完整）
+    train_rules = dataclasses.replace(rules, execution_watch=False) if rules.execution_watch else rules
     if (
         rules.calibration is not None
         or rules.crash_guard is not None
@@ -1157,7 +1161,7 @@ def fit_predict_cost_aware(
                         bt.Predictions(
                             ph.hours, ph.symbols, raw.detach().cpu().numpy(), ph.sigma
                         ),
-                        rules,
+                        train_rules,
                         cost,
                         start=dense.time_of(item.chunk.start),
                         end=dense.time_of(item.chunk.end),
@@ -1251,7 +1255,7 @@ def fit_predict_cost_aware(
             entry["cs"] = {"val_main": val_main_w, "val_ic": val_ic, "alt": alt_criterion, "alt_best": bool(improved)}
         if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：验证窗上逐相位实际回放（eval 模式、不带梯度、从空仓起）
             val_fees, val_gross, val_fills = _validation_trade_terms(
-                rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window
+                train_rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window
             )
             trade_criterion = val_loss + float(np.mean([ca.lambda_fee * f - ca.lambda_gross * g for f, g in zip(val_fees, val_gross, strict=True)]))
             improved = trade_criterion < alt_best_criterion  # 平局取最早（NaN 永远不会更小）
