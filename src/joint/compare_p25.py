@@ -291,8 +291,31 @@ def k_carry_verdict(data: Mapping[str, Any], thresholds: Mapping[str, Any] | Non
     }
 
 
-def render_carry_markdown(data: Mapping[str, Any], trigger: Mapping[str, Any]) -> list[str]:
-    """Track 3 的三段指标与 K_CARRY 判定（``segments.md``；全部由 ``data`` / ``trigger`` 插值）。"""
+def carry_failure_labels(block: Mapping[str, Any], limits: Mapping[str, Any]) -> list[str]:
+    """一个候选没有过的那几条，写成带取值的中文（第五条再拆成保证金率与 0.15% 压力档两项；只给横向对比报告用，``segments.md`` 的判定列保持落盘时的写法）。"""
+    value = block["values"]
+    margin_floor, gain_floor = float(limits["min_margin_ratio"]), float(limits["min_full_5y_cum_ret_gain_pct"])
+    labels = {
+        "beat_base_early_cum_ret": f"早期段累计净收益 {_pct(value['early_cum_ret'], signed=True)} 没有高于基准 {_pct(value['base_early_cum_ret'], signed=True)}",
+        "beat_base_recent_cum_ret": f"近期段累计净收益 {_pct(value['recent_cum_ret'], signed=True)} 没有高于基准 {_pct(value['base_recent_cum_ret'], signed=True)}",
+        "min_full_5y_cum_ret_gain_pct": f"5 年全期提升 {_pct(value['full_cum_ret_gain'], signed=True)} 不到 {gain_floor:.1f} 个百分点",
+        "drawdown_and_sharpe": f"5 年回撤 {_pct(value['full_max_drawdown'])} 或净夏普 {_num(value['full_sharpe'])} 不过线",
+    }
+    out = []
+    for key in block["failed"]:
+        if key != "margin_and_stress":
+            out.append(labels[key])
+            continue
+        if value["min_margin_ratio"] is None or value["min_margin_ratio"] < margin_floor:
+            out.append(f"最低保证金率 {_pct(value['min_margin_ratio'])} 不到 {margin_floor:.0%}")
+        if not value["cum_ret_015"] > value["base_cum_ret_015"]:
+            out.append(f"0.15% 压力档 {_pct(value['cum_ret_015'], signed=True)} 没有高于基准 {_pct(value['base_cum_ret_015'], signed=True)}")
+    return out
+
+
+def render_carry_markdown(data: Mapping[str, Any], trigger: Mapping[str, Any], *, labelled: bool = False) -> list[str]:
+    """Track 3 的三段指标与 K_CARRY 判定（``segments.md``；全部由 ``data`` / ``trigger`` 插值）。``labelled`` 给横向对比报告用：第五条的两个子项
+    各自标判定、没有过的那几条写成带取值的中文；缺省 False 时与已落盘的 ``segments.md`` 逐字相同。"""
     lines = [f"# 阶段二十五 Track 3 · Carry 扩容跨 5 年双时代验真 · 三段指标与 {trigger['gate']} 判定", ""]
     lines += [
         f"- 基准：`{CARRY_BASE}`（现役 T3_ASVOL 原配 Carry，样本外窗拉长到完整 5 年）；候选：" + "、".join(f"`{run_id}`" for run_id in trigger["candidates"]),
@@ -334,9 +357,19 @@ def render_carry_markdown(data: Mapping[str, Any], trigger: Mapping[str, Any]) -
             f"{_pct(value['full_cum_ret_gain'], signed=True)}（≥ +{float(limits['min_full_5y_cum_ret_gain_pct']):.1f}%，{_yes(block['checks']['min_full_5y_cum_ret_gain_pct'])}）",
             f"回撤 {_pct(value['full_max_drawdown'])} / 夏普 {_num(value['full_sharpe'])}（≤ {float(limits['max_5y_drawdown']):.1%} 且 ≥ {float(limits['min_5y_sharpe']):.1f}，"
             f"{_yes(block['checks']['drawdown_and_sharpe'])}）",
-            f"{_pct(value['min_margin_ratio'])}（≥ {float(limits['min_margin_ratio']):.0%}）且 0.15% 档 {_pct(value['cum_ret_015'], signed=True)} 对 "
-            f"{_pct(value['base_cum_ret_015'], signed=True)}（{_yes(block['checks']['margin_and_stress'])}）",
-            "**过线**" if block["passed"] else "不过线（" + "、".join(block["failed"]) + "）",
+            *(
+                (
+                    f"{_pct(value['min_margin_ratio'])}（≥ {float(limits['min_margin_ratio']):.0%}，{_yes(value['min_margin_ratio'] is not None and value['min_margin_ratio'] >= float(limits['min_margin_ratio']))}）"
+                    f"且 0.15% 档 {_pct(value['cum_ret_015'], signed=True)} 对 {_pct(value['base_cum_ret_015'], signed=True)}"
+                    f"（{_yes(value['cum_ret_015'] > value['base_cum_ret_015'])}）",
+                    "**过线**" if block["passed"] else "不过线（" + "；".join(carry_failure_labels(block, limits)) + "）",
+                )
+                if labelled else (
+                    f"{_pct(value['min_margin_ratio'])}（≥ {float(limits['min_margin_ratio']):.0%}）且 0.15% 档 {_pct(value['cum_ret_015'], signed=True)} 对 "
+                    f"{_pct(value['base_cum_ret_015'], signed=True)}（{_yes(block['checks']['margin_and_stress'])}）",
+                    "**过线**" if block["passed"] else "不过线（" + "、".join(block["failed"]) + "）",
+                )
+            ),
         ))
     lines += _table(("候选", "① 早期段累计净收益", "② 近期段累计净收益", "③ 5 年全期提升", "④ 5 年回撤与夏普", "⑤ 保证金率与 0.15% 档", "判定"), rows)
     base_exits = data["runs"][CARRY_BASE]["segments"]["full_5y"]["base"]
@@ -375,6 +408,7 @@ def write_carry_outputs(root: Path, data: Mapping[str, Any], trigger: Mapping[st
 # --------------------------------------------------------------------------------------
 AI_DIR = ec.AI_DIR
 MATRIX23_PATH = "docs/phase23_matrix.yaml"
+MIDCAP_AUDIT = "reports/indep_ai/phase25_midcap/midcap_universe_audit.json"  # Step 1.0 的币池覆盖预检（ADV 分位）
 PANEL_TEXT = "outputs/p13a_dev_panels/panel"
 DEV_WINDOW = (c9.P13_DEV_START, c9.P13_DEV_END, c9.P13_N_FOLDS)
 MID_GUARD: dict[str, Any] = {  # 中市值两场训练的登记键（docs/PHASE25_REGISTER.md 3.2）
@@ -399,7 +433,7 @@ REGIME_D = ce.P25_REGIME_D_RUN
 REGISTERED, REGISTERED_RUN = c23.REGISTERED, c23.REGISTERED_RUN
 NEW_BASELINE, NEW_BASELINE_RUN = c24.NEW_BASELINE, c24.NEW_BASELINE_RUN
 CODE_LABELS: dict[str, str] = {
-    **{run_id: f"{spec['track']} 轨训练场（{'36 维' if spec['width'] == 36 else '28 维'}）" for run_id, spec in AI_RUNS.items()},
+    **{run_id: f"{'中市值' if spec['track'] == 'mid' else '短周期'}训练场（{spec['width']} 维，{spec['hold'] or 24}H）" for run_id, spec in AI_RUNS.items()},
     "p25_mid_28_d": "p25_mid_lgbm_28 + D 路径（0.5）", "p25_mid_28_reg_d": "p25_mid_lgbm_28 + D 路径（0.5）+ R0_DEF",
     "p25_mid_pm_d": "p25_mid_lgbm_pm + D 路径（0.5）", "p25_mid_pm_reg_d": "p25_mid_lgbm_pm + D 路径（0.5）+ R0_DEF",
     "p25_mid_best_k1000_u5": "Mid_LGBM_best，1,000 U / 5 U", "p25_mid_best_k1000_u10": "Mid_LGBM_best，1,000 U / 10 U",
@@ -480,7 +514,7 @@ def check_cell25(root: Path, matrix: Mapping[str, Any], cell: ce.Cell25, summary
     tags = [primary] if single else list(LEVEL_TAGS)
     groups = list(summary["groups"])
     c22.check_groups(label, groups, GROUPS)
-    if [str(tag) for tag in summary["cost"]["levels"]] != tags or str(summary["cost"]["base_tag"]) != (primary if single else BASE_TAG):
+    if [str(tag) for tag in summary["cost"]["levels"]] != tags or str(summary["cost"]["base_tag"]) != primary:
         raise ValueError(f"{label} 的成本档 {list(summary['cost']['levels'])} / 基准档 {summary['cost'].get('base_tag')!r} 与登记的不同")
     capital = float(summary["capital"])
     for group in groups:
@@ -509,10 +543,27 @@ def check_cell25(root: Path, matrix: Mapping[str, Any], cell: ce.Cell25, summary
         raise ValueError(f"{label} 的相位重放集合 {sorted(phases)} / 标注 {note!r} 与 {hours}H 决策时钟的登记不同（适用 {sorted(applicable)}）")
     if single and (float(summary["capital"]), float(summary["min_notional"])) != (float(cell.capital), float(cell.min_notional)):
         raise ValueError(f"{label} 的资金档 / 最小名义与登记格不同")
+    execution = summary.get("execution") or {}
     return {
         "identity": identity, "n_verified": verified, "path": cell.path, "mode": cell.mode, "constrained": single,
         "capital": float(cell.capital) if single else None, "min_notional": float(cell.min_notional) if single else None,
         "prediction_run": cell.prediction_run, "elapsed_sec": summary.get("elapsed_sec"),
+        # 受限格的离散成交：请求订单与拒单的笔数（各组求和）、拒单名义占请求名义的比例（跨组中位数）
+        "orders": None if not single else {
+            "requested": int(sum(int(block["n_orders_requested"]) for block in execution.values())),
+            "rejected": int(sum(int(block["rejected"]["count"]) for block in execution.values())),
+            "rejected_share_median": _median([block["rejected"].get("share_of_requested") for block in execution.values()]),
+        },
+        # 全账户事后敞口观测（trading.execution_watch）：结算之后仍超限的小时数、最长连续小时、净 / 总敞口的最大值与敞口上限（只观测、不补成交）
+        "watch": None if not single else {
+            group: {
+                **{key: (block.get("exposure_watch") or {}).get(key) for key in ("hours", "hours_net", "hours_gross", "longest_hours", "max_abs_net", "max_gross", "complete")},
+                "no_new_fill": ((block.get("exposure_watch") or {}).get("by_reason") or {}).get("no_new_fill"),
+                "net_cap": summary["groups"][group]["levels"][primary]["order_review"].get("net_cap"),
+                "gross_cap": summary["groups"][group]["levels"][primary]["order_review"].get("gross_cap"),
+            }
+            for group, block in execution.items()
+        },
     }
 
 
@@ -548,6 +599,13 @@ def correlation_at(left: Mapping[str, Any], right: Mapping[str, Any], tag: str) 
     return {"tag": tag, "groups": groups, "median": median, "abs_median": None if median is None else abs(median), "n_days": n_days}
 
 
+def view_at(summary: Mapping[str, Any], tag: str) -> dict[str, Any]:
+    """一场训练场或一个格的视图改以 ``tag`` 档为基准档（``recent_sharpe`` / ``turnover`` / ``slices`` 等都跟着换档；入库汇总不改）：
+    阶段二十五的格汇总把基准档记成该轨的主计分档（中市值 0.10%），训练场汇总的基准档仍是 0.08%。"""
+    rebased = {**summary, "cost": {**summary["cost"], "base_tag": tag}}
+    return c22.cell_view(rebased) if summary.get("kind") == "cell" else c20.summary_view(rebased)
+
+
 def ai_inputs(root: Path, matrix: Mapping[str, Any], seals: list[dict[str, Any]]) -> dict[str, Any]:
     """Track 1 / Track 2 的全部只读输入与核对：五场训练场、登记的全部零重训格、两个触发判定（落盘的与重算的逐项比对）、REGIME_D 参照与两套 G2 参照。"""
     run_summaries = {run_id: ec._read_summary(root / AI_DIR / run_id / "summary.json") for run_id in AI_RUNS}
@@ -571,6 +629,9 @@ def ai_inputs(root: Path, matrix: Mapping[str, Any], seals: list[dict[str, Any]]
                 raise FileNotFoundError(f"格 {cell.id} 的落盘状态是 {state['state']}（{state.get('marker')}），不是 {ce.STATE_COMPLETED}：不读取它的汇总")
             cell_summaries[cell.id] = ce.p25_load_summary(root, cell)
     cell_checks = {cell.id: check_cell25(root, matrix, cell, cell_summaries[cell.id], seals) for cell in cells}
+    # 防空仓清单：本地账本 / 成交明细（训练场取 0.08% 档、格取各自的主计分档；读之前各自与入库汇总交叉核对，明细不在本机时记 None）
+    local: dict[str, Any] = {run_id: c20.local_facts(root, run_id, summary) for run_id, summary in run_summaries.items()}
+    local.update({cell.id: c22.cell_local_facts(root, cell_summaries[cell.id], detail_dir=ce.P25_DETAIL_DIR) for cell in cells})
     views: dict[str, dict[str, Any]] = {run_id: c20.summary_view(summary) for run_id, summary in run_summaries.items()}
     views.update({cell_id: c22.cell_view(summary) for cell_id, summary in cell_summaries.items()})
 
@@ -596,16 +657,17 @@ def ai_inputs(root: Path, matrix: Mapping[str, Any], seals: list[dict[str, Any]]
         facts = {}
         for code in codes:
             summary = run_summaries.get(code) or cell_summaries[code]
-            view = views[code]
+            view = view_at(summary, primary)  # 主计分档上的视图：近期净夏普 / 换手 / 切片 / 极差都与触发判定同档
             facts[code] = {
                 "label": CODE_LABELS.get(code, code), "constrained": code in cell_checks and cell_checks[code]["constrained"], "capital": None if code not in cell_checks else cell_checks[code]["capital"],
                 "kpi": c20._kpi(view), "sharpe_primary": view["cost"][primary]["sharpe"] if primary in view["cost"] else None,
-                "sharpe_008": view["sharpe"], "sharpe_010": view["cost"].get(MID_TAG, {}).get("sharpe") if MID_TAG in view["cost"] else None,
+                "sharpe_008": view["cost"][BASE_TAG]["sharpe"] if BASE_TAG in view["cost"] else None,
+                "sharpe_010": view["cost"].get(MID_TAG, {}).get("sharpe") if MID_TAG in view["cost"] else None,
                 "sharpe_015": view["cost"].get(STRESS_TAG, {}).get("sharpe") if STRESS_TAG in view["cost"] else None,
                 "recent_sharpe": view["recent_sharpe"], "slices": view["slices"],
-                "corr_008": correlation_at(summary, regime_summary, BASE_TAG),
+                "corr_008": correlation_at(summary, regime_summary, BASE_TAG) if BASE_TAG in view["cost"] else None,
                 "corr_010": correlation_at(summary, regime_summary, MID_TAG) if MID_TAG in view["cost"] else None,
-                "phase_floor": c22.phase_floor(view),
+                "phase_floor": c22.phase_floor(view), "local": None if not local[code] else local[code]["median"],
             }
         tracks[track] = {
             "runs": list(TRACK_RUNS[track]), "cells": list(TRACK_CELLS[track]), "primary_tag": primary,
@@ -642,7 +704,6 @@ P25_CAVEATS: tuple[str, ...] = (
     "三个独立门槛（K_MID / K_SHORT / K_CARRY）与联合账户的五条晋级门禁都只描述；本阶段绝不解封 2026-06-01 起的封存盲测集与实盘前瞻封存区。",
     "中市值轨道的主计分档是 0.10%（比 0.08% 更保守抗滑点），相关性判据两侧同取 0.08% 档（口径 K25-6）；近 10 折 = 2023-12 ~ 2026-05（口径 K25-8）。",
     "短周期轨道的 6 相位表按口径 K25-4：8H 决策只有 {0, 8, 16} 三个单相位重放，其余三个如实标注 not_applicable、不补算。",
-    "流动性参与度硬帽只压缩新开 / 加仓的单币上限、不拦截退出；按 100,000 USDT 的参考资金与入池币 30 日 ADV 的 P10（约 5,800 万）计算，上限远高于单币上限 0.15%。",
     "Carry 的「无异常基差爆仓」按矩阵的 beat_base_015_stress 落地（0.15% 压力档全期累计净收益高于基准）；紧急基差 / 缺线退出次数只披露。",
     "联合账户的夏普、回撤与配对区间都在纯开发窗 2023-12 ~ 2026-05（913 天）的账户日收益上计算，与独立 AI 线 21 折窗的数字不可直接比较。",
 )
@@ -869,7 +930,7 @@ def build_p25_report(
     mid, short = ai_data["tracks"]["mid"], ai_data["tracks"]["short"]
 
     # Track 3：三段指标与 K_CARRY（落盘的判定与重算的逐项比对）
-    carry = carry_inputs(root, seals)
+    carry = carry_inputs(root, seals=seals)
     carry_trigger = k_carry_verdict(carry, matrix=matrix)
     landed_carry = json.loads((root / CARRY_OUT / CARRY_TRIGGER).read_text(encoding="utf-8"))
     carry_consistency = carry_trigger_consistency(landed_carry, carry_trigger)
@@ -914,7 +975,7 @@ def build_p25_report(
     # 第七项观察：最新 DSR 试验池（只计本阶段及更早入库的运行）
     scan_data = dsr.scan_dev_runs(root, until=POOL_UNTIL) if scan is None else scan
     pool = dsr.trial_pool_summary(scan_data)
-    gate7 = c21.gate7_facts(scan_data, pool, dict(AI_RUNS))
+    gate7 = c21.gate7_facts(scan_data, pool, {code: code for code in AI_RUNS})
     checks = {
         "runs": ai_data["run_checks"], "cells": ai_data["cell_checks"], "regime_d": ai_data["regime_check"], "registered": ai_data["registered_check"],
         "replay": ai_data["replay_check"], "joint_baseline": baseline_checks, "joint": joint_checks,
@@ -924,6 +985,22 @@ def build_p25_report(
         "n_verified_series": sum(block["n_verified"] for block in (*ai_data["run_checks"].values(), *ai_data["cell_checks"].values()))
         + sum(block["n_verified"] for block in (*baseline_checks.values(), *joint_checks.values())),
     }
+    # 流动性参与度硬帽会不会起作用：由登记常数与币池预检的 ADV 分位推出（汇总里没有它的计数，这一条不是量出来的）
+    mid_flat = c20._snapshot_flat(root, next(run_id for run_id, spec in AI_RUNS.items() if spec["track"] == "mid"))
+    adv_audit = json.loads((root / MIDCAP_AUDIT).read_text(encoding="utf-8"))
+    participation, reference = float(mid_flat["trading.max_adv_participation"]), float(mid_flat["trading.reference_capital_usd"])
+    min_adv, single_cap = float(mid_flat["universe.min_adv_usd"]), float(mid_flat["trading.max_single_weight"])
+    floor_cap, p10_cap = participation * min_adv / reference, participation * float(adv_audit["adv"]["p10"]) / reference
+    adv_caveat = (
+        f"流动性参与度硬帽只压缩新开 / 加仓的单币上限、不拦截退出；上限 = {participation:g} × 30 日 ADV / {reference:,.0f} USDT，入池门槛"
+        f"（30 日 ADV ≥ {min_adv / 1e4:,.0f} 万）下最低也是 {floor_cap:.2f}，{'高于' if floor_cap > single_cap else '不高于'}单币权重上限 {single_cap:g}"
+        f"（入池币 30 日 ADV 的 P10 {float(adv_audit['adv']['p10']) / 1e4:,.0f} 万 → {p10_cap:.2f}），"
+        + (
+            "所以按登记常数它压低不了任何一个入池币的权重；汇总里没有它的计数，这一条是由常数推出的、不是量出来的。"
+            if floor_cap > single_cap else "所以在 ADV 最低的那部分入池币上它会先于单币上限生效；汇总里没有它的计数。"
+        )
+    )
+
     table_codes = (*mid["runs"], *mid["cells"], *short["runs"], *short["cells"])
     data: dict[str, Any] = {
         "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": seal["sealed"],
@@ -942,8 +1019,14 @@ def build_p25_report(
         "table_codes": {"mid": list(mid["runs"]) + list(mid["cells"]), "short": list(short["runs"]) + list(short["cells"])},
         "references": {code: c20._kpi(ai_data["views"][code]) for code in (REGIME_D, REGISTERED, NEW_BASELINE)},
         "gate7": {"threshold": float(dsr.DSR_PASS), "pool": {key: pool[key] for key in c21.POOL_KEYS} | {"n_days": pool["window"]["n_days"]},
+                  # 对照口径：试验池里去掉本阶段的训练场之后的样子（N_eff 的变化全部发生在加入它们之后）
+                  "pool_without_p25": {
+                      key: value for key, value in dsr.trial_pool_summary({
+                          "included": [run for run in scan_data["included"] if run["run_id"] not in AI_RUNS], "skipped": scan_data["skipped"],
+                      }).items() if key in ("n_runs", "n_raw", "n_eff")
+                  },
                   "n_passed": sum(gate7[code]["passed"] for code in gate7), "n_all_groups_passed": sum(gate7[code]["all_groups_passed"] for code in gate7), "by_code": gate7},
-        "checks": checks, "seal_check": seal, "caveats": list(P25_CAVEATS),
+        "checks": checks, "seal_check": seal, "caveats": [*P25_CAVEATS, adv_caveat],
     }
     data["decisions"] = p25_decisions(data)
     data["answers"] = p25_answers(data)
@@ -977,18 +1060,35 @@ QUESTIONS: tuple[tuple[str, str], ...] = (
 )
 
 
+TIER_TEXT = {"0.0800%": "0.08%", "0.1000%": "0.10%", "0.1500%": "0.15%"}  # 触发判定 values 的键后缀（008 / 010 / 015）→ 档位文字
+TAG_OF = {"010": "0.1000%", "008": "0.0800%", "015": "0.1500%"}
+
+
+def _tier(tag: str) -> str:
+    return TIER_TEXT[TAG_OF[tag]]
+
+
+def _lim(value: Any) -> str:
+    return "—" if ec._blank(value) else f"{float(value):g}"
+
+
 def _gate_text(track: Mapping[str, Any], gate: str, tag: str) -> str:
+    """K_MID / K_SHORT 最佳者的五条取值（首页 Q1 / Q2 共用；全部由 trigger 的 values / thresholds 插值）。"""
     value, limit = track["trigger"]["values"], track["trigger"]["thresholds"]
     return (
-        f"`{track['trigger']['best']['cell']}`（来源 `{track['trigger']['best']['source_run']}`）的 {tag[1:]}% 档跨组中位净夏普 {_n(value[f'median_sharpe_{tag}'])}"
-        f"（门槛 {limit[f'min_sharpe_{tag}']}）、0.15% 档 {_n(value['median_sharpe_015'])}（≥ {limit['min_sharpe_015']}）、近 10 折 {_n(value[f'recent10_sharpe_{tag}'])}"
-        f"（≥ {limit[f'min_recent10_sharpe_{tag}']}）、年化单边换手 {_n(value['ann_turnover'], 1)}×（≤ {limit['max_ann_turnover']}）、"
+        f"`{track['trigger']['best']['cell']}`（来源 `{track['trigger']['best']['source_run']}`）的 {_tier(tag)} 档跨组中位净夏普 {_n(value[f'median_sharpe_{tag}'])}"
+        f"（门槛 {_lim(limit[f'min_sharpe_{tag}'])}）、0.15% 档 {_n(value['median_sharpe_015'])}（≥ {_lim(limit['min_sharpe_015'])}）、近 10 折 {_tier(tag)} 档 "
+        f"{_n(value[f'recent10_sharpe_{tag}'])}（≥ {_lim(limit[f'min_recent10_sharpe_{tag}'])}）、{_tier(tag)} 档年化单边换手 {_n(value['ann_turnover'], 1)}×"
+        f"（≤ {_lim(limit['max_ann_turnover'])}）、"
         + (
-            f"1,000 U / 5 U 相对连续数量回撤 {_n(value['k1000_u5_drop'])}（≤ {limit['max_k1000_u5_drop']}）、"
+            f"1,000 U / 5 U 相对连续数量回撤 {_n(value['k1000_u5_drop'])}（≤ {_lim(limit['max_k1000_u5_drop'])}；回撤 = 连续数量 − 受限格，负值即受限格更高）、"
             if gate == "K_MID" else ""
         )
-        + f"与 REGIME_D 的 |ρ| {_n(value['abs_corr_vs_regime_d'])}（≤ {limit['max_abs_corr_vs_regime_d']}）→ {gate} {'过线' if track['trigger']['passed'] else '不过线'}"
-        + (f"（{len(track['candidates'])} 个候选；最佳者 0.10% 对 0.10% 的 |ρ| {_n(value.get('abs_corr_vs_regime_d_primary'))}）" if gate == "K_MID" else f"（{len(track['candidates'])} 个候选）")
+        + f"与 REGIME_D 的 |ρ| {_n(value['abs_corr_vs_regime_d'])}（≤ {_lim(limit['max_abs_corr_vs_regime_d'])}）→ {gate} {'过线' if track['trigger']['passed'] else '不过线'}"
+        + (
+            f"（{len(track['candidates'])} 个候选；最佳者 0.10% 对 0.10% 的 |ρ| {_n(value.get('abs_corr_vs_regime_d_primary'))}）"
+            if gate == "K_MID" else f"（{len(track['candidates'])} 个候选）"
+        )
     )
 
 
@@ -1000,37 +1100,50 @@ def p25_answers(data: Mapping[str, Any]) -> dict[str, str]:
     parts = []
     for run_id, block in carry["trigger"]["candidates"].items():
         value = block["values"]
+        verdict = "过线" if block["passed"] else "不过线：" + "；".join(carry_failure_labels(block, carry["trigger"]["thresholds"]))
         parts.append(
             f"`{run_id}` 早期段累计净收益 {_pct(value['early_cum_ret'], signed=True)} 对基准 {_pct(value['base_early_cum_ret'], signed=True)}、"
             f"近期段 {_pct(value['recent_cum_ret'], signed=True)} 对 {_pct(value['base_recent_cum_ret'], signed=True)}、5 年全期提升 "
             f"{_pct(value['full_cum_ret_gain'], signed=True)}、5 年日线最大回撤 {_pct(value['full_max_drawdown'])}、5 年净夏普 {_n(value['full_sharpe'])}、"
-            f"最低保证金率 {_pct(value['min_margin_ratio'])}（{'过线' if block['passed'] else '不过线：' + '、'.join(block['failed'])}）"
+            f"最低保证金率 {_pct(value['min_margin_ratio'])}（{verdict}）"
         )
-    contrasts = []
-    for run_id in joint["plan"]:
-        name = f"{run_id} − {joint['baseline']}"
-        block = joint["bootstrap"][name][BASE_TAG]["sharpe"]
-        reading = "区间不含 0" if block["excludes_zero"] else "证据不足（区间跨 0）"
-        contrasts.append(f"`{run_id}` 对 `{joint['baseline']}` 的 0.08% 档净夏普差 {_ci(block)}（{reading}）")
+    if mid["trigger"]["passed"]:
+        mid_tail = "K_MID 过线：条件 GPU 训练 `p25_mid_mlp_28`、两场融合与联合运行 `p25_q3_midcap` 按登记执行。"
+    else:
+        mid_tail = "K_MID 不过线：条件 GPU 训练 `p25_mid_mlp_28`、两场融合与联合运行 `p25_q3_midcap` 都不跑。"
+    if short["trigger"]["passed"]:
+        short_tail = "K_SHORT 过线：联合运行 `p25_q3_short` 按登记执行；"
+    else:
+        short_tail = "K_SHORT 不过线：联合运行 `p25_q3_short` 不跑；"
+    if joint["plan"]:
+        head = f"Q_v3 落盘 {len(joint['plan'])} 场："
+        contrasts = []
+        for run_id in joint["plan"]:
+            block = joint["bootstrap"][f"{run_id} − {joint['baseline']}"][BASE_TAG]["sharpe"]
+            reading = "区间不含 0" if block["excludes_zero"] else "证据不足（区间跨 0）"
+            contrasts.append(f"`{run_id}` 对 `{joint['baseline']}` 的 0.08% 档净夏普差 {_ci(block)}（{reading}）")
+        tail = (
+            f"。五条晋级门禁（相对 `{joint['baseline']}`）五项全过的：{', '.join(f'`{run_id}`' for run_id in promotion['passed']) or '没有'}；"
+            + "；".join(f"`{run_id}` {block['n_passed']} / 5" for run_id, block in promotion["candidates"].items())
+            + f"（触价 Maker 档只在 `{MK_RUN}` 上核验）。"
+        )
+        q4 = head + "；".join(contrasts) + tail
+    else:
+        q4 = "Q_v3 落盘 0 场：三个独立门槛都不过线，按规格书不拼凑 Q_v3，没有候选、不做晋级判定。"
     return {
         "q1": (
             _gate_text(mid, "K_MID", "010") + f"。DSR 试验池（{pool['n_runs']} 场）：n_raw {pool['n_raw']}、N_eff {float(pool['n_eff']):.4f} 对基线 "
-            f"{data['neff_baseline']:.2f} → {'推破' if decisions['neff']['broken'] else '没有推破'}；K_MID {'触发' if mid['trigger']['passed'] else '不触发'}"
-            f"条件 GPU 训练 `p25_mid_mlp_28` 与联合运行 `p25_q3_midcap`。"
+            f"{data['neff_baseline']:.2f} → {'推破' if decisions['neff']['broken'] else '没有推破'}（只说明试验池更分散，不构成任何一条策略有效的证据）。" + mid_tail
         ),
         "q2": (
-            _gate_text(short, "K_SHORT", "008") + f"。K_SHORT {'触发' if short['trigger']['passed'] else '不触发'}联合运行 `p25_q3_short`；"
-            "6 相位表在 8H 决策下只重放 {0, 8, 16} 三个单相位，其余如实标注 not_applicable。"
+            _gate_text(short, "K_SHORT", "008") + "。" + short_tail
+            + "6 相位表在 8H 决策下只重放 {0, 8, 16} 三个单相位，其余如实标注 not_applicable。"
         ),
         "q3": "；".join(parts) + f"。K_CARRY {'过线，Track3_best = ' + str(carry['trigger']['track3_best']) if carry['trigger']['passed'] else '不过线'}"
         + f"（基准 `{carry['trigger']['base']}`：早期 {_pct(base['segments']['early_era']['base']['total_return'], signed=True)}、"
-        f"近期 {_pct(base['segments']['recent_era']['base']['total_return'], signed=True)}、5 年回撤 {_pct(base['segments']['full_5y']['base']['max_drawdown'])}）。",
-        "q4": (
-            f"Q_v3 落盘 {len(joint['plan'])} 场" + ("：" + "；".join(contrasts) if contrasts else "（三个门槛都不过线，不拼凑 Q_v3）")
-            + f"。五条晋级门禁（相对 `{joint['baseline']}`）五项全过的：{', '.join(f'`{run_id}`' for run_id in promotion['passed']) or '没有'}；"
-            + "；".join(f"`{run_id}` {block['n_passed']} / 5" for run_id, block in promotion["candidates"].items())
-            + f"（触价 Maker 档只在 `{MK_RUN}` 上核验）。"
-        ),
+        f"近期 {_pct(base['segments']['recent_era']['base']['total_return'], signed=True)}、5 年回撤 {_pct(base['segments']['full_5y']['base']['max_drawdown'])}、"
+        f"最低保证金率 {_pct(base['segments']['full_5y']['base']['min_margin_ratio'])}）。",
+        "q4": q4,
     }
 
 
@@ -1038,24 +1151,32 @@ def _n(value: Any, digits: int = 3) -> str:
     return _num(value, digits)
 
 
+def _sci(value: Any) -> str:
+    return "—" if ec._blank(value) else f"{float(value):.2e}"
+
+
 def _trigger_rows(track: Mapping[str, Any], gate: str) -> list[list[str]]:
     """K_MID / K_SHORT 的五条逐项表（全部由 trigger 的 values / checks / thresholds 插值）。"""
     value, check, limit = track["trigger"]["values"], track["trigger"]["checks"], track["trigger"]["thresholds"]
     tag = "010" if gate == "K_MID" else "008"
     rows = [
-        [f"① {tag[1:]}% 档跨组中位净夏普", _n(value[f"median_sharpe_{tag}"]), f"≥ {limit[f'min_sharpe_{tag}']}", _yes(check[f"median_sharpe_{tag}"])],
-        ["② 0.15% 档跨组中位净夏普", _n(value["median_sharpe_015"]), f"≥ {limit['min_sharpe_015']}", _yes(check["median_sharpe_015"])],
-        [f"③ 近 10 折 {tag[1:]}% 档净夏普", _n(value[f"recent10_sharpe_{tag}"]), f"≥ {limit[f'min_recent10_sharpe_{tag}']}", _yes(check[f"recent10_sharpe_{tag}"])],
+        [f"① {_tier(tag)} 档跨组中位净夏普", _n(value[f"median_sharpe_{tag}"]), f"≥ {_lim(limit[f'min_sharpe_{tag}'])}", _yes(check[f"median_sharpe_{tag}"])],
+        ["② 0.15% 档跨组中位净夏普", _n(value["median_sharpe_015"]), f"≥ {_lim(limit['min_sharpe_015'])}", _yes(check["median_sharpe_015"])],
+        [f"③ 近 10 折 {_tier(tag)} 档净夏普", _n(value[f"recent10_sharpe_{tag}"]), f"≥ {_lim(limit[f'min_recent10_sharpe_{tag}'])}", _yes(check[f"recent10_sharpe_{tag}"])],
     ]
     if gate == "K_MID":
         rows.append([
-            "④ 年化单边换手 ≤ 上限 且 1,000 U / 5 U 回撤 ≤ 0.10", f"{_n(value['ann_turnover'], 1)}× / 回撤 {_n(value['k1000_u5_drop'])}",
-            f"≤ {limit['max_ann_turnover']}× / ≤ {limit['max_k1000_u5_drop']}", _yes(check["turnover_and_k1000_u5"]),
+            f"④ {_tier(tag)} 档年化单边换手 ≤ 上限 且 1,000 U / 5 U 回撤 ≤ 0.10（回撤 = 连续数量 − 受限格）", f"{_n(value['ann_turnover'], 1)}× / 回撤 {_n(value['k1000_u5_drop'])}",
+            f"≤ {_lim(limit['max_ann_turnover'])}× / ≤ {_lim(limit['max_k1000_u5_drop'])}", _yes(check["turnover_and_k1000_u5"]),
         ])
     else:
-        rows.append(["④ 年化单边换手", _n(value["ann_turnover"], 1), f"≤ {limit['max_ann_turnover']}×", _yes(check["ann_turnover"])])
-    rows.append(["⑤ 与 Top-20 REGIME_D 的日收益相关性 |ρ|（两侧同取 0.08% 档）", _n(value["abs_corr_vs_regime_d"]), f"≤ {limit['max_abs_corr_vs_regime_d']}", _yes(check["abs_corr_vs_regime_d"])])
+        rows.append([f"④ {_tier(tag)} 档年化单边换手", _n(value["ann_turnover"], 1), f"≤ {_lim(limit['max_ann_turnover'])}×", _yes(check["ann_turnover"])])
+    rows.append(["⑤ 与 Top-20 REGIME_D 的日收益相关性（ρ 的绝对值；两侧同取 0.08% 档）", _n(value["abs_corr_vs_regime_d"]), f"≤ {_lim(limit['max_abs_corr_vs_regime_d'])}", _yes(check["abs_corr_vs_regime_d"])])
     return rows
+
+
+def _corr(block: Mapping[str, Any] | None) -> str:
+    return "—" if not block else _num(block["abs_median"])
 
 
 def _candidate_rows(track: Mapping[str, Any], *, with_010: bool) -> list[list[str]]:
@@ -1064,26 +1185,30 @@ def _candidate_rows(track: Mapping[str, Any], *, with_010: bool) -> list[list[st
         fact = track["facts"][code]
         rows.append([
             f"`{code}`", fact["label"], f"`{block['source_run']}`", block["path"], block["mode"], _n(block["median_sharpe"]), _n(block["seed_range"]),
-            _n(block["ann_turnover"], 1), _pct(fact["corr_008"]["abs_median"]), *([_pct(fact["corr_010"]["abs_median"])] if with_010 else []),
+            _n(block["ann_turnover"], 1), _corr(fact["corr_008"]), *([_corr(fact["corr_010"])] if with_010 else []),
         ])
     return rows
 
 
 def _kpi_rows(track: Mapping[str, Any], *, with_010: bool) -> list[list[str]]:
     rows = []
-    for code, fact in track["facts"].items():
+    for fact in track["facts"].values():
         kpi = fact["kpi"]
-        corr_010 = [_pct(fact["corr_010"]["abs_median"])] if with_010 and fact["corr_010"] else []
         rows.append([
-            f"`{code}`", fact["label"], _n(fact["sharpe_008"]), _n(fact["sharpe_010"]), _n(fact["sharpe_015"]), _n(kpi["recent_sharpe"]), _n(kpi["spread"]),
-            _n(kpi["turnover"], 1), _n(kpi["net"]), _pct(kpi["max_drawdown"]), _pct(fact["corr_008"]["abs_median"]), *corr_010,
+            f"`{kpi['run_id']}`", fact["label"], _n(fact["sharpe_008"]), *([_n(fact["sharpe_010"])] if with_010 else []), _n(fact["sharpe_015"]),
+            _n(kpi["recent_sharpe"]), _n(kpi["spread"]), _n(kpi["turnover"], 1), _n(kpi["net"]), _pct(kpi["max_drawdown"]), _corr(fact["corr_008"]),
+            *([_corr(fact["corr_010"])] if with_010 else []),
         ])
     return rows
 
 
-def _kpi_header(*, with_010: bool) -> tuple[str, ...]:
-    tail = ("|ρ| 对 REGIME_D（0.08%）",) if not with_010 else ("|ρ| 对 REGIME_D（0.08%）", "|ρ|（0.10%）")
-    return ("对象", "说明", "0.08% 净夏普", "0.10% 净夏普", "0.15% 净夏普", "近 10 折净夏普", "种子组极差", "年化单边换手", "净盈亏（初始净值单位）", "日线最大回撤", *tail)
+def _kpi_header(track: Mapping[str, Any], *, with_010: bool) -> tuple[str, ...]:
+    """近期 / 极差 / 换手 / 净盈亏 / 回撤都取该轨的主计分档（中市值 0.10%，短周期 0.08%），表头写明档位。"""
+    tier = TIER_TEXT[track["primary_tag"]]
+    return (
+        "对象", "说明", "0.08% 净夏普", *(("0.10% 净夏普",) if with_010 else ()), "0.15% 净夏普", f"近 10 折净夏普（{tier}）", f"种子组极差（{tier}）",
+        f"年化单边换手（{tier}）", f"净盈亏（{tier}，初始净值单位）", f"日线最大回撤（{tier}）", "ρ 绝对值对 REGIME_D（0.08%）", *(("ρ 绝对值对 REGIME_D（0.10%）",) if with_010 else ()),
+    )
 
 
 def _joint_rows(data: Mapping[str, Any]) -> list[list[str]]:
@@ -1139,6 +1264,7 @@ def render_p25_markdown(data: Mapping[str, Any]) -> str:
     """横向对比报告（全部由 ``data`` 插值；不手打数字）。"""
     mid, short, carry, joint = data["track1"], data["track2"], data["track3"], data["track4"]
     decisions, seal, pool = data["decisions"], data["seal_check"], data["gate7"]["pool"]
+    without = data["gate7"]["pool_without_p25"]
     promotion = joint["promotion"]
     lines = [
         f"# {STAGE}", "",
@@ -1146,9 +1272,10 @@ def render_p25_markdown(data: Mapping[str, Any]) -> str:
         f"{'通过' if data['sealed'] else '未通过'}（{seal['checked_inputs']} / {seal['expected_inputs']} 份输入、{seal['n_series']:,} 条日收益序列，最晚末日 {seal['max_end']}）",
         f"- 窗口：独立 AI 线 21 折开发验证窗 {data['window']['ai']['start']} ~ {data['window']['ai']['end']}（1,918 天）；联合账户纯开发窗 "
         f"{data['window']['joint']['start']} ~ {data['window']['joint']['end']}（{data['window']['joint']['n_days']} 天）；封存盲测集与实盘前瞻封存区一个字节都没有读",
-        f"- 配对 Bootstrap：{data['boot']['block_days']} 天循环区块 × {data['boot']['n_boot']:,} 次 × 种子 {data['boot']['seed']} × {data['boot']['confidence']:.0%} 区间；"
-        f"账务恒等式误差上限 {data['identity_tol']:.0e}（实测最大 {_num(data['checks']['identity_max'], 12)}）、轧差恒等式上限 {data['netting_tol']:.0e}"
-        f"（实测最大 {_num(data['checks']['netting_identity_max'], 12)}）；逐档重算指标 {data['checks']['n_verified_series']} 条序列",
+        f"- 配对 Bootstrap（{'零运行，本轮没有做任何重采样；设置照登记' if not joint['bootstrap'] else '点估计 [90% 区间]'}）：{data['boot']['block_days']} 天循环区块 × "
+        f"{data['boot']['n_boot']:,} 次 × 种子 {data['boot']['seed']} × {data['boot']['confidence']:.0%} 区间；"
+        f"账务恒等式误差上限 {data['identity_tol']:.0e}（实测最大 {_sci(data['checks']['identity_max'])}）、轧差恒等式上限 {data['netting_tol']:.0e}"
+        f"（实测最大 {_sci(data['checks']['netting_identity_max'])}）；逐档重算指标 {data['checks']['n_verified_series']} 条序列",
         "",
         "## 首页四问", "",
     ]
@@ -1156,35 +1283,74 @@ def render_p25_markdown(data: Mapping[str, Any]) -> str:
         lines += [f"- **{label}**", f"  {data['answers'][key]}", ""]
     lines += ["## 三个独立门槛", ""]
     lines += _table(("门槛", "最佳者", "过线", "落盘判定与重算一致"), [
-        [gate, f"`{decisions['triggers'][gate]['best']}`", _yes(decisions["triggers"][gate]["passed"]), _yes(decisions["triggers_consistent"][key])]
+        [
+            gate, f"`{decisions['triggers'][gate]['best']}`" if decisions["triggers"][gate]["best"] is not None else "—（没有候选五条全过）",
+            _yes(decisions["triggers"][gate]["passed"]), _yes(decisions["triggers_consistent"][key]),
+        ]
         for gate, key in (("K_MID", "mid"), ("K_SHORT", "short"), ("K_CARRY", "carry"))
-    ])
+    ], left=2)
     lines += ["", f"Q_v3 落盘 {len(joint['plan'])} 场：" + ("、".join(f"`{run_id}`" for run_id in joint["plan"]) or "零运行（三个门槛都不过线，不拼凑 Q_v3）") + "。", ""]
 
     lines += ["## Track 1 · 中市值 Rank 21–55 永续 AI（主计分档 0.10%）", "", "全部候选（跨集成组中位数）：", ""]
-    lines += _table(_kpi_header(with_010=True), _kpi_rows(mid, with_010=True), left=2)
+    lines += _table(_kpi_header(mid, with_010=True), _kpi_rows(mid, with_010=True), left=2)
     refs = data["references"]
     lines += ["", f"对照行（Top-20 24H，同一 21 折窗，只作量级参照）：`{REGIME_D}` 0.08% 净夏普 {_n(refs[REGIME_D]['sharpe'])}、`{REGISTERED}` "
               f"{_n(refs[REGISTERED]['sharpe'])}、`{NEW_BASELINE}` {_n(refs[NEW_BASELINE]['sharpe'])}。", ""]
     lines += _table(
-        ("对象", "说明", "预测来源", "路径", "Regime", "0.10% 净夏普", "种子组极差", "年化换手", "|ρ| 0.08%", "|ρ| 0.10%"),
+        ("对象", "说明", "预测来源", "路径", "Regime", "0.10% 净夏普", "种子组极差", "年化换手", "ρ 绝对值 0.08%", "ρ 绝对值 0.10%"),
         _candidate_rows(mid, with_010=True), left=2,
     )
     lines += ["", f"### {mid['gate']}（{mid['best_label']} = `{mid['trigger']['best']['cell']}`）", ""]
     lines += _table(("判据", "取值", "门槛", "判定"), _trigger_rows(mid, "K_MID"), left=1)
-    lines += ["", "1,000 U 离散成交格（只重放主计分档 0.10%；回撤 = 连续数量格的跨组中位净夏普 − 受限格的）：", ""]
-    lines += _table(("受限格", "初始权益", "最小名义", "0.10% 净夏普", "相对连续数量回撤", "种子组极差"), [
+    lines += ["", "1,000 U 离散成交格（只重放主计分档 0.10%；回撤 = 连续数量格的跨组中位净夏普 − 受限格的；拒单名义占比取跨组中位数）：", ""]
+    lines += _table(("受限格", "初始权益", "最小名义", "0.10% 净夏普", "相对连续数量回撤", "种子组极差", "请求订单笔数", "拒单笔数", "拒单名义占比"), [
         [
             f"`{code}`", _int(fact["capital"]), _int(data["checks"]["cells"][code]["min_notional"]), _n(fact["sharpe_primary"]),
             _n(mid["trigger"]["values"]["k1000_u5_drop"] if code.endswith("u5") else mid["trigger"]["values"]["k1000_u10_drop"]), _n(fact["kpi"]["spread"]),
+            _int(data["checks"]["cells"][code]["orders"]["requested"]), _int(data["checks"]["cells"][code]["orders"]["rejected"]),
+            _pct(data["checks"]["cells"][code]["orders"]["rejected_share_median"]),
         ]
         for code, fact in mid["k1000"].items()
     ])
+    watch_rows = []
+    for code in mid["k1000"]:
+        watch = data["checks"]["cells"][code]["watch"] or {}
+        if not watch:
+            continue
+        groups = list(watch)
+        caps = (watch[groups[0]]["net_cap"], watch[groups[0]]["gross_cap"])
+        watch_rows.append([
+            f"`{code}`", " / ".join(_int(watch[g]["hours"]) for g in groups), " / ".join(_int(watch[g]["hours_net"]) for g in groups),
+            " / ".join(_int(watch[g]["no_new_fill"]) for g in groups),
+            " / ".join(_int(watch[g]["longest_hours"]) for g in groups), " / ".join(_num(watch[g]["max_abs_net"]) for g in groups),
+            " / ".join(_num(watch[g]["max_gross"]) for g in groups), f"{_num(caps[0])} / {_num(caps[1])}",
+            " / ".join(_yes(watch[g]["complete"]) for g in groups),
+        ])
+    if watch_rows:
+        lines += [
+            "", "全账户事后敞口观测（`trading.execution_watch`，只观测、不补成交；逐集成组 g1 / g2 / g3）：结算之后账户仍超限的小时数里绝大多数没有任何新成交——"
+            "价格漂移把旧仓推到限外，而成交之后的复核只看新开成交（阶段二十二-FIX 勘误 01 的同一现象）。", "",
+        ]
+        lines += _table(
+            ("受限格", "结算后仍超限的小时数", "其中净敞口超限", "其中没有新成交的小时数", "最长连续超限（小时）", "最大净敞口", "最大总敞口", "净 / 总敞口上限", "观测完整"),
+            watch_rows, left=1,
+        )
+    drops = [mid["trigger"]["values"]["k1000_u5_drop" if code.endswith("u5") else "k1000_u10_drop"] for code in mid["k1000"]]
+    if drops and all(value <= 0 for value in drops):
+        shares = "、".join(
+            f"`{code}` {data['checks']['cells'][code]['orders']['rejected']:,} / {data['checks']['cells'][code]['orders']['requested']:,}"
+            f"（{_pct(data['checks']['cells'][code]['orders']['rejected_share_median'])}）" for code in mid["k1000"]
+        )
+        lines += [
+            "", "受限格的净夏普都不低于同规则连续数量格（回撤 ≤ 0）：离散成交下被最小名义 / 数量步长挡掉的请求订单（笔数 / 请求笔数，名义占比取跨组中位数）"
+            + shares + "，账本与连续数量格不是同一组成交；第四条的「回撤 ≤ 0.10」按定义通过。",
+        ]
     if mid["trigger"]["passed"]:
         lines += ["", "K_MID 过线：条件 GPU 训练 `p25_mid_mlp_28` 与两场融合（`Track1_best` 在三者里重选）见登记追加记录与配置索引。"]
     lines += ["", "## Track 2 · Top-20 短周期 AI（8H / 4H；主计分档 0.08%）", "", "全部候选（跨集成组中位数；成本门槛锁死 entry 0.0020 / exit 0.0004 / 死区 0.03）：", ""]
-    lines += _table(_kpi_header(with_010=False), _kpi_rows(short, with_010=False), left=2)
-    lines += ["", _table(("对象", "说明", "预测来源", "路径", "Regime", "0.08% 净夏普", "种子组极差", "年化换手", "|ρ| 0.08%"), _candidate_rows(short, with_010=False), left=2)]
+    lines += _table(_kpi_header(short, with_010=False), _kpi_rows(short, with_010=False), left=2)
+    lines += [""]
+    lines += _table(("对象", "说明", "预测来源", "路径", "Regime", "0.08% 净夏普", "种子组极差", "年化换手", "ρ 绝对值 0.08%"), _candidate_rows(short, with_010=False), left=2)
     lines += ["", f"### {short['gate']}（{short['best_label']} = `{short['trigger']['best']['cell']}`）", ""]
     lines += _table(("判据", "取值", "门槛", "判定"), _trigger_rows(short, "K_SHORT"), left=1)
     notes = {run_id: data["checks"]["runs"][run_id]["phase_sensitivity"] for run_id in short["runs"]}
@@ -1193,8 +1359,30 @@ def render_p25_markdown(data: Mapping[str, Any]) -> str:
         for run_id, note in notes.items()
     ) + "。", ""]
 
+    lines += ["", "## Track 1 / Track 2 的防空仓清单（本机账本；训练场取 0.08% 档、格取各自的主计分档；跨集成组中位数，明细不在本机时记 —）", ""]
+    rows = []
+    for track in (mid, short):
+        for code in (*track["runs"], *track["cells"]):
+            local = track["facts"][code]["local"]
+            rows.append(
+                [f"`{code}`", "—", "—", "—", "—"] if local is None
+                else [f"`{code}`", _pct(local["avg_gross_exposure"]), _pct(local["holding_share"]), _num(local["longest_flat_stretch_days"], 1), _int(local["n_fills"])]
+            )
+    lines += _table(("对象", "平均总敞口（占权益）", "持仓小时占比", "最长连续空仓（天）", "成交笔数"), rows, left=1)
+    exposed = {code: short["facts"][code]["local"] for code in short["runs"]}
+    if all(exposed.values()):
+        lines += [
+            "", "短周期三场训练场的平均总敞口 " + " / ".join(_pct(exposed[code]["avg_gross_exposure"]) for code in short["runs"]) + "、持仓小时占比 "
+            + " / ".join(_pct(exposed[code]["holding_share"]) for code in short["runs"]) + "、最长连续空仓 "
+            + " / ".join(_num(exposed[code]["longest_flat_stretch_days"], 1) for code in short["runs"]) + " 天：锁死的开仓门槛下 AI 腿大部分时间空仓，"
+            "Track 2 的低换手是低持仓的结果。",
+            "",
+        ]
     lines += ["## Track 3 · Carry 扩容跨 5 年双时代验真", ""]
-    lines += ["" if line.startswith("# ") else line for line in render_carry_markdown(carry["segments"], carry["trigger"])]
+    carry_lines = render_carry_markdown(carry["segments"], carry["trigger"], labelled=True)[1:]  # 首行是独立文件的标题，这里由上一行的小节标题承担
+    while carry_lines and not carry_lines[0]:
+        carry_lines = carry_lines[1:]
+    lines += carry_lines
 
     lines += ["## Track 4 · 多支柱联合统一账户 Q_v3（纯开发窗 913 天）", "", "主表（跨集成组中位数；保证金率取各集成组的最小值、降杠杆触发取最大值）：", ""]
     lines += _table(("运行", "类别", "0.08% 净夏普 [min, max]", "年化收益", "日线最大回撤", "卡玛", "0.15% 净夏普", "Maker 净夏普", "最低保证金率", "降杠杆触发"), _joint_rows(data), left=2)
@@ -1227,8 +1415,9 @@ def render_p25_markdown(data: Mapping[str, Any]) -> str:
     lines += ["## 第七项观察 · 最新 DSR 试验池", ""]
     lines += [
         f"- 试验池 {pool['n_runs']} 场 × 各自的集成组：n_raw {pool['n_raw']}、N_eff {float(pool['n_eff']):.4f}（任务书引用的基线 {data['neff_baseline']:.2f} → "
-        f"{'推破' if decisions['neff']['broken'] else '没有推破'}）、日频夏普方差 {float(pool['sr_var_daily']):.3e}、期望最大夏普 {float(pool['expected_max_sr']):.4f}；"
-        f"只计本阶段及更早入库的运行（{POOL_UNTIL}）。",
+        f"{'推破' if decisions['neff']['broken'] else '没有推破'}）、日频夏普方差 {float(pool['sr_var_daily']):.3e}、期望最大夏普（年化）{float(pool['expected_max_sr']['n_eff']['annual']):.4f}（按 N_eff）/ {float(pool['expected_max_sr']['n_raw']['annual']):.4f}（按 n_raw）；"
+        f"只计本阶段及更早入库的运行（{POOL_UNTIL}）。去掉本阶段五场训练场后的同一试验池：{without['n_runs']} 场、n_raw {without['n_raw']}、N_eff {float(without['n_eff']):.4f}"
+        f"（N_eff 上升只说明这五场与既有试验池的相关低、试验池更分散，同时抬高了多重检验的基准；不构成任何一条策略有效的证据）。",
         f"- 本阶段五场训练场里中位集成组 DSR(N_eff) ≥ {data['gate7']['threshold']} 的 {data['gate7']['n_passed']} / 5、三个集成组全过的 {data['gate7']['n_all_groups_passed']} / 5（只观察，不作一票否决）。",
         "",
         "## 注意事项", "",

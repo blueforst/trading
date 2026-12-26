@@ -28,3 +28,7 @@
 启动：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`（5 档成本 × 3 个集成组；单场约 5 ~ 9 分钟，三个集成组的闸世界同时构建时每个进程约 15 GB，本机 64 GB 里至多两个联合进程同时建世界）。条件触发的两场 `p24_q_capb2_10_net` / `p24_q_t3reg_regd_10_net` 的触发条件（K8 / K16）都不成立，没有落配置。
 
 只读入口：`scripts/compare_phase24.py`（横向对比 → `reports/joint/phase24_joint_v2_and_cs_attn/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。
+
+## 阶段二十五 · 多支柱联合统一账户 `Q_v3`（零运行）
+
+登记在 `docs/PHASE25_REGISTER.md` 与 `docs/phase25_matrix.yaml`。联合层新增默认关闭的 `extra_ai_legs: []`——每条扩展腿登记名称、`reuse_preds`（组级预测的来源运行）、`group_preds_mode`、风险预算与九段 AI 配置，与 CTA / Carry / OI_Rev / AI 腿共用同一份现金与保证金池以及 `margin_guard_mode: all_perp_deleverage`、`carry.account.internal_netting`、`cost.maker_fill_model: bar_touch_fallback`；全关时与阶段二十四的 `QuadAccount` 逐位零回归（`tests/test_phase25_joint_v3.py`）。三个独立门槛 `K_MID` / `K_SHORT` / `K_CARRY` 都不过线，按规格书「全部新支柱独立证伪、不拼凑 Q_v3」，五场条件联合运行 `p25_q3_carry_v2` / `p25_q3_midcap` / `p25_q3_short` / `p25_q3_full` / `p25_q3_full_mk` 一场都没有跑，本目录没有落任何 `p25_q3_*` 配置。只读入口：`scripts/compare_phase25.py`（`--carry-report` 写 Track 3 的三段指标与 K_CARRY；横向对比 → `reports/joint/phase25_orthogonal_pillars/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。

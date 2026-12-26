@@ -1,0 +1,105 @@
+{
+ "stage": "阶段二十五 正交新支柱扩张（中市值 / 短周期 / Carry 扩容）与多支柱联合统一账户 Q_v3",
+ "track": "mid",
+ "gate": "K_MID",
+ "primary_tag": "0.1000%",
+ "thresholds": {
+  "primary_cost_tier": "0.1000%",
+  "min_sharpe_010": 1.1,
+  "min_sharpe_015": 0.85,
+  "min_recent10_sharpe_010": 0.8,
+  "max_ann_turnover": 90.0,
+  "max_k1000_u5_drop": 0.1,
+  "max_abs_corr_vs_regime_d": 0.5
+ },
+ "best": {
+  "label": "Mid_LGBM_best",
+  "placeholder": "mid_lgbm_best",
+  "cell": "p25_mid_lgbm_28",
+  "source_run": "p25_mid_lgbm_28",
+  "path": "A",
+  "mode": "off"
+ },
+ "candidates": {
+  "p25_mid_lgbm_28": {
+   "source_run": "p25_mid_lgbm_28",
+   "path": "A",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": 0.3142096081529435,
+   "seed_range": 0.18507287171457182,
+   "ann_turnover": 78.98898370258382
+  },
+  "p25_mid_lgbm_pm": {
+   "source_run": "p25_mid_lgbm_pm",
+   "path": "A",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": -0.17126755993914408,
+   "seed_range": 0.5231166727129885,
+   "ann_turnover": 63.3678864574955
+  },
+  "p25_mid_28_d": {
+   "source_run": "p25_mid_lgbm_28",
+   "path": "D",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": 0.30431584949875023,
+   "seed_range": 0.06572956469253677,
+   "ann_turnover": 73.2421582369874
+  },
+  "p25_mid_28_reg_d": {
+   "source_run": "p25_mid_lgbm_28",
+   "path": "D",
+   "mode": "defensive",
+   "constrained": false,
+   "median_sharpe": 0.287572842397495,
+   "seed_range": 0.10107232937162758,
+   "ann_turnover": 68.77433676711482
+  },
+  "p25_mid_pm_d": {
+   "source_run": "p25_mid_lgbm_pm",
+   "path": "D",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": -0.15622278316760688,
+   "seed_range": 0.5138126875694756,
+   "ann_turnover": 59.46131451731467
+  },
+  "p25_mid_pm_reg_d": {
+   "source_run": "p25_mid_lgbm_pm",
+   "path": "D",
+   "mode": "defensive",
+   "constrained": false,
+   "median_sharpe": -0.18551017351462096,
+   "seed_range": 0.4617368947432145,
+   "ann_turnover": 55.158585208266516
+  }
+ },
+ "values": {
+  "median_sharpe_010": 0.3142096081529435,
+  "median_sharpe_015": 0.05739825655276615,
+  "recent10_sharpe_010": -0.06606264505420831,
+  "ann_turnover": 78.98898370258382,
+  "k1000_u5_drop": -0.05435922165274254,
+  "k1000_u10_drop": -0.07727208518676326,
+  "abs_corr_vs_regime_d": 0.17598687132118693,
+  "abs_corr_vs_regime_d_primary": 0.17587296962311272
+ },
+ "checks": {
+  "median_sharpe_010": false,
+  "median_sharpe_015": false,
+  "recent10_sharpe_010": false,
+  "turnover_and_k1000_u5": true,
+  "abs_corr_vs_regime_d": true
+ },
+ "passed": false,
+ "trigger_run": "p25_q3_midcap",
+ "rule": "五条同时满足才过线；未过线时条件 GPU 训练 p25_mid_mlp_28 / 融合两场与联合运行 p25_q3_midcap 严禁补跑",
+ "conventions": {
+  "recent_start": "2023-12-01",
+  "corr_tag": "两侧同取 0.08% 基准档（口径 K25-6）",
+  "k1000_reference": "p25_mid_lgbm_28",
+  "k1000_tag": "0.1000%"
+ }
+}
