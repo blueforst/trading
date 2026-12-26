@@ -80,6 +80,7 @@ STAGE_P12B = "阶段十二-B 统一账户四支柱联合回放（实盘风控补
 STAGE_P14 = "阶段十四-G2 统一账户纯规则同风控对照"  # run_id 形如 p14_* 的运行（只改报告抬头的阶段标注）
 STAGE_P24 = "阶段二十四 联合统一账户 Q_v2（纯开发窗；AI 腿规则对接 / 组级预测尾部子窗闸 / 跨支柱内部轧差 / 触价 Maker 撮合模型）"
 STAGE_P25 = "阶段二十五 正交新支柱扩张与多支柱联合统一账户 Q_v3"  # run_id 形如 p25_* 的运行（前缀优先于开关标签）
+STAGE_P26 = ai.STAGE_P26  # run_id 形如 p26_* 的运行记阶段二十六（docs/PHASE26_REGISTER.md 口径 K26-16：前缀优先于开关标签）
 GROUP_MODE_SMOKE = "in_process_smoke"  # 冒烟模式没有可核对的本地预测源：组级模式在冒烟里退回进程内训练（闸门由单测直接核对）
 EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
     "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
@@ -97,8 +98,9 @@ AI_SECTION_KEYS: tuple[str, ...] = (
 )
 GUARD_KEYS: tuple[str, ...] = ("margin_guard_mode", "deleverage_trigger_leverage", "deleverage_target_leverage")  # carry.account 段里由联合层自己解析的三个键
 AI_CONFIG_KEYS: frozenset[str] = frozenset({"run", "data", "universe", "folds", "window", "model", "trading", "cost", "diagnostics"})
-XAI_SECTION_KEYS: tuple[str, ...] = (  # extra_ai_legs 条目里编排层自己的五个键；其余键是一份独立 AI 线配置（与主 ai 段同一组段名）
+XAI_SECTION_KEYS: tuple[str, ...] = (  # extra_ai_legs 条目里编排层自己的六个键；其余键是一份独立 AI 线配置（与主 ai 段同一组段名）
     "name", "reuse_preds", "group_preds_mode", "reuse_preds_sha256", "budget",
+    "shared_universe",  # 阶段二十六（口径 K26-13）：缺省 / false = 扩展腿的币池必须与主腿不同；true = 允许同币池，但该腿的 window.hold_hours 必须不同
 )
 XAI_BUDGET_BASE: tuple[float, ...] = (0.15, 0.15, 1.00, 0.20, 0.15)  # budget "M x" ↔ 五个预算键 = M × 这组基准（1.00x 的取值）
 XAI_MAX_LEGS = 2  # 除主 AI 腿外最多再挂 2 条扩展腿
@@ -158,6 +160,8 @@ class QuadParams:
         """汇总里的阶段名：``p25_*`` 的运行记阶段二十五（前缀优先于开关标签）；开了阶段二十四 Track 3 任一开关（组级预测尾部子窗闸 /
         跨支柱轧差 / 触价撮合模型）的运行记阶段二十四（看开关不看运行名——老配置换任何运行名重跑，阶段标注都不变）；``p12b_*`` 的运行记
         阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if str(self.run_id).startswith("p26_"):
+            return STAGE_P26
         if str(self.run_id).startswith("p25_"):
             return STAGE_P25
         if self.group_preds or self.internal_netting or self.maker_fill_model != qp.MAKER_IDEAL:
@@ -208,7 +212,8 @@ def _load_xai_entry(
     每条扩展腿的校验与主 AI 腿逐项相同（样本外窗口 / 初始净值 / 永续面板与面板读取窗口与规则三腿一致；``ensemble_groups`` 必给且与
     主腿**完全相同**——同号单元一起回放），另加：``budget`` 是 ``"<数>x"`` 形式的字符串且与该腿 trading 段五个预算键
     （= 倍数 × 1.00x 的基准 0.15 / 0.15 / 1.00 / 0.20 / 0.15，容差 1e-12）互相核对；``group_preds_mode: true`` 必须显式给出
-    （正式模式强制组级预测的尾部子窗闸；冒烟模式在进程内训练，与主腿同一处理）；币池配置必须与主腿不同（每个月度币池是不同的池）。
+    （正式模式强制组级预测的尾部子窗闸；冒烟模式在进程内训练，与主腿同一处理）；币池配置必须与主腿不同（每个月度币池是不同的池）——
+    阶段二十六的腿键 ``shared_universe: true``（缺省不写 = 关）放行同币池，但要求该腿的 ``window.hold_hours`` 不同于主腿。
     """
     where = f"extra_ai_legs[{index}]"
     block = _check_keys(entry, (*XAI_SECTION_KEYS, *sorted(AI_CONFIG_KEYS)), f"{where} 条目")
@@ -224,7 +229,14 @@ def _load_xai_entry(
     pinned = block.get("reuse_preds_sha256")
     source = sources[0]
     xcfg = {key: value for key, value in block.items() if key in AI_CONFIG_KEYS}
-    if xcfg.get("universe") == main_cfg.get("universe"):
+    shared = block.get("shared_universe", False)
+    if not isinstance(shared, bool):
+        raise ValueError(f"{where}（{name}）的 shared_universe 只能是 true / false（缺省 = 关：币池必须与主腿不同）")
+    if shared:  # 阶段二十六（口径 K26-13）：异周期共用同一个币池——只要求该腿的预测跨度不同于主腿
+        mine, theirs = (xcfg.get("window") or {}).get("hold_hours"), (main_cfg.get("window") or {}).get("hold_hours")
+        if mine is None or theirs is None or int(mine) == int(theirs):
+            raise ValueError(f"{where}（{name}）的 shared_universe: true 要求该腿的 window.hold_hours（{mine!r}）不同于主 AI 腿（{theirs!r}）")
+    elif xcfg.get("universe") == main_cfg.get("universe"):
         raise ValueError(f"{where}（{name}）的 universe 配置必须与主 AI 腿不同（扩展腿的每个月度币池是不同的池）")
     settings = ai.load_params(xcfg, run_id=f"{tri.run_id}_xai_{name}")
     multiplier = float(budget[:-1])
@@ -1501,7 +1513,7 @@ def run_phase12a_quad(
 
 __all__ = [
     "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GUARD_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE",
-    "STAGE_P12B", "STAGE_P25", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
+    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
     "AiInputs", "Markets", "QuadParams", "XaiUnit", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
     "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
     "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",

@@ -20,6 +20,7 @@ Gate 1 的测试记录：复用 ``scripts/compare_phase22.py`` 的记录器与�
     uv run python scripts/compare_phase26.py --carry-report
     uv run python scripts/compare_phase26.py --statarb-trigger
     uv run python scripts/compare_phase26.py --record-tests outputs/_gate1/p26.json -- -m "not historical" -n 3 --dist loadgroup -q
+    uv run python scripts/compare_phase26.py --gate-1 passed --test-record outputs/_gate1/p26.json
 """
 from __future__ import annotations
 
@@ -35,16 +36,43 @@ if str(_ROOT) not in sys.path:
 from scripts import compare_phase22 as gate  # noqa: E402
 from scripts import compare_phase25 as previous  # noqa: E402
 from src.config import REPO_ROOT  # noqa: E402
+from src.indep_ai import eval_common as ec  # noqa: E402
 from src.joint import compare_p26 as cp  # noqa: E402
 
 RECORD_TOOL = "scripts/compare_phase26.py --record-tests"
 CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase26_*.py")  # 必测范围：阶段二十五的必测范围加本阶段的测试文件
 
 
+def summary_text(data: dict[str, Any]) -> list[str]:
+    """终端里另打印的判决行（全部用报告的 data 插值）。"""
+    decisions, checks = data["decisions"], data["checks"]
+    gate_lines = "；".join(
+        f"{name} {'过线' if decisions[name]['passed'] else '不过线'}" + (f"（{decisions[name]['best']}）" if decisions[name]["best"] else "") for name in ("K_CARRY26", "K_SLOW", "K_STATARB")
+    )
+    passed_all = "、".join(f"`{run_id}`" for run_id in decisions["q_v3"]["passed_all"]) or "没有"
+    by_run = "，".join(f"`{run_id}` {item['n_passed']} / 5" for run_id, item in decisions["q_v3"]["candidates"].items()) or "（近期窗没有触发任何 Q_v3）"
+    cap = decisions["capacity"]
+    return [
+        f"条件触发：{gate_lines}；落盘判定与重算{'全部一致' if checks['triggers_consistent'] else '有不一致'}；封存核验{'零越界' if data['sealed'] else '未通过'}。",
+        f"Q_v3 五条门禁全过：{passed_all}；{by_run}（只描述，不触发盲测解封）。",
+        f"容量审计对象 `{cap['run_id']}`：" + (f"容量上限 {_money(cap['capital_usd'])} U" if cap["capital_usd"] is not None else "未触顶") + f"——{cap['note']}",
+    ]
+
+
+def _money(value: float) -> str:
+    return f"{float(value):,.0f}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十六 干净版 Carry 10%、慢周期 72H / 168H 异构 AI、PCA / OU 统计套利与 5 年 Q_v2 / Q_v3 大考的横向对比")
     parser.add_argument("--carry-report", action="store_true", help="只写 Track 1 的三段指标与 K_CARRY26 判定（两场 Carry 落盘之后跑一次）")
     parser.add_argument("--statarb-trigger", action="store_true", help="只写 Track 3 的候选表与 K_STATARB 判定（五场统计套利与 Regime 叠加格落盘之后跑一次）")
+    parser.add_argument(
+        "--gate-1", choices=("passed", "failed", "unknown"), default="unknown",
+        help="Gate 1 的结论；passed 必须同时给 --test-record（在当前提交上按官方范围实际跑出来的测试记录），依据原文由记录自动生成",
+    )
+    parser.add_argument("--gate-1-note", default="", help="只用于 failed / unknown 的依据原文；passed 不接受手写的依据")
+    parser.add_argument("--test-record", type=Path, default=None, help="--record-tests 产出的测试记录（JSON）")
     parser.add_argument("--record-tests", type=Path, default=None, metavar="PATH", help="在当前检出上实际跑 pytest 与 Ruff，把结果写成测试记录（不生成报告）")
     parser.add_argument("--root", default=str(REPO_ROOT), help="仓库根目录（测试时指向临时目录）")
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER, help="--record-tests 时写在 -- 之后、原样传给 pytest 的参数（官方范围：-m \"not historical\" 加运行选项）")
@@ -78,8 +106,24 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(line for line in cp.render_statarb_markdown(trigger)[:6] if line.strip()))
         print("已写入：" + "、".join(path.relative_to(root).as_posix() for path in written))
         return 0
-    gate.refuse("横向对比报告尚未接入：本文件目前只支持 --carry-report / --statarb-trigger 与 --record-tests")
-    return 2
+    gate_1, gate_1_note = args.gate_1, args.gate_1_note
+    if gate_1 == "passed":
+        if args.gate_1_note:
+            gate.refuse("Gate 1 = passed 的依据只能来自测试记录（--test-record），不接受手写的 --gate-1-note")
+        if args.test_record is None:
+            gate.refuse(f"Gate 1 = passed 需要真实测试记录：先跑 {RECORD_TOOL}，再用 --test-record 指向它")
+        gate_1_note = gate.gate_note(gate.load_test_record(root, args.test_record, tool=RECORD_TOOL, critical=CRITICAL_GLOBS), tool=RECORD_TOOL)
+    elif args.test_record is not None:
+        gate.refuse("--test-record 只与 --gate-1 passed 同时给；failed / unknown 的依据写在 --gate-1-note")
+    built = cp.build_p26_report(root, gate_1=gate_1, gate_1_note=gate_1_note)
+    print(ec.write_report(built, root / cp.OUT_DIR))
+    data = built["data"]
+    for item in data["answers"]:
+        print(item["q"])
+        print(item["a"])
+    for line in summary_text(data):
+        print(line)
+    return 0
 
 
 if __name__ == "__main__":
