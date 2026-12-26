@@ -206,7 +206,7 @@ def carry_segment(ledger: pl.DataFrame, start: str, end: str, *, initial: float 
         "max_spot_utilization": None if sub.height == 0 or ec._blank(sub["spot_weight"].max()) else float(sub["spot_weight"].max()),
         "min_margin_ratio": cb.min_margin_ratio(sub),
         "margin_guard_hours": int(sub["margin_guard"].sum()),
-        "n_halvings": int(sub["carry_n_halvings"].max() - sub["carry_n_halvings"].min()),
+        "n_halvings": int(sub["carry_n_halvings"].sum()),  # 账本列是逐小时的保证金减半次数（同时减半多个配对时一小时可大于 1），段内求和
         **exits,
     }
 
@@ -304,7 +304,7 @@ def render_carry_markdown(data: Mapping[str, Any], trigger: Mapping[str, Any]) -
         + (f"（触发条件联合运行 `{trigger['trigger_run']}`）" if trigger["passed"] else f"（`{trigger['trigger_run']}` 不跑）") + "。",
         "",
     ]
-    header = ("运行", "段", "天数", "净夏普", "年化收益", "累计净收益", "日线最大回撤", "平均现货利用率", "最低保证金率", "紧急基差退出", "缺线强平退出", "减半次数")
+    header = ("运行", "段", "天数", "净夏普", "年化收益", "累计净收益", "日线最大回撤", "平均现货利用率", "最低保证金率", "紧急基差退出", "缺线强平退出", "保证金减半次数")
     rows = []
     for run_id, block in data["runs"].items():
         for name in (item["name"] for item in data["segments"]):
@@ -316,7 +316,7 @@ def render_carry_markdown(data: Mapping[str, Any], trigger: Mapping[str, Any]) -
             ))
     lines += _table(header, rows)
     lines += ["", "各成本档的累计净收益（同一段起点重新基化）：", ""]
-    tags = list(next(iter(data["runs"].values()))["segments"]["full_5y"]["tiers"])
+    tags = sorted(next(iter(data["runs"].values()))["segments"]["full_5y"]["tiers"], key=lambda tag: float(tag.rstrip("%")) / 100.0)
     rows = []
     for run_id, block in data["runs"].items():
         for name in (item["name"] for item in data["segments"]):

@@ -82,7 +82,7 @@ def _ledger(days: int, *, start: str = "2021-03-01", daily: float = 0.0002) -> p
     return pl.DataFrame({
         "timestamp": hours, "equity": equity, "spot_weight": pl.Series(np.where(held, 0.3, 0.0)), "perp_gross_notional": pl.Series(np.where(held, 0.3, 0.0)),
         "margin_ratio": pl.Series(np.where(held, 0.5, np.nan)), "margin_guard": (np.arange(hours.len()) % 48) == 23,
-        "carry_n_halvings": (np.arange(hours.len()) // (24 * 200)) + 2,
+        "carry_n_halvings": np.isin(np.arange(hours.len()), (30, 31)) + 2 * (np.arange(hours.len()) == 150),  # 逐小时的减半次数：第 30 / 31 小时各 1 次、第 150 小时 2 次
     })
 
 
@@ -97,7 +97,7 @@ def test_carry_segment_rebases_at_the_segment_start_and_counts_exits() -> None:
     assert full["total_return"] == pytest.approx(float(ledger["equity"][-1]) - 1.0, rel=1e-12) and full["end_equity"] == pytest.approx(ledger["equity"][-1])
     assert full["avg_spot_utilization"] == pytest.approx(0.15) and full["min_margin_ratio"] == pytest.approx(0.5)  # 最低保证金率只在持仓小时上取
     assert (full["n_exit_signal"], full["n_exit_basis"], full["n_exit_stale"], full["n_closed"]) == (1, 1, 1, 3) and full["margin_guard_hours"] == 5
-    assert full["n_halvings"] == 0 and full["sharpe"] is not None and full["max_drawdown"] <= 0.0 < 1e-12
+    assert full["n_halvings"] == 4 and full["sharpe"] is not None and full["max_drawdown"] <= 0.0 < 1e-12
     first = cp.carry_segment(ledger, "2021-03-01", "2021-03-05", initial=1.0)
     second = cp.carry_segment(ledger, "2021-03-06", "2021-03-10")  # 段初权益缺省取段起点之前最后一小时（2021-03-05 23:00）的权益
     assert second["initial_equity"] == pytest.approx(ledger["equity"][119]) and (first["n_days"], second["n_days"]) == (5, 5)
