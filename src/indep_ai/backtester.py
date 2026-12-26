@@ -191,6 +191,9 @@ PHASE22_TRADING_KEYS: tuple[str, ...] = ("min_notional", "qty_step", "margin_rat
 PHASE22C_TRADING_KEYS: tuple[str, ...] = ("phase_budget", "resize_fraction")
 P22FIX_TRADING_KEYS: tuple[str, ...] = ("execution_watch",)  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测（默认关闭）
 # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（docs/PHASE23_REGISTER.md 第 3.2 (B) 节；研发团队裁决 K5 / K6；默认关闭 = 阶段二十二-FIX 逐字节一致）----
+PHASE25_TRADING_KEYS: tuple[str, ...] = ("max_adv_participation", "reference_capital_usd")  # 阶段二十五 Track 1：中市值流动性参与度硬帽（默认关闭）
+ADV_PARTICIPATION_WINDOW_BARS = 720  # 参与度硬帽用的因果 30 天 ADV 窗口（小时槽位；开启时 pipeline 核对它与币池的 adv_window_bars 相同）
+ADV_CAP_COUNT_KEY = "n_adv_capped"  # 开关打开时 counts 里多出的计数：ADV 上限压低了原单币基础权重的 (决策点, 合约) 个数
 PHASE23_TRADING_KEYS: tuple[str, ...] = ("regime_scale_mode", "regime_defillama_lag")
 REGIME_CODE: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM"}  # 登记里的模式代号
 PHASE_BUDGET_RULE = (
@@ -256,6 +259,7 @@ FUNDING_BUCKET_EDGES: tuple[float, ...] = (0.0003, 0.0006, 0.0008)  # 只读诊�
 FUNDING_BUCKET_LABELS: tuple[str, ...] = ("< 3 bps", "[3, 6) bps", "[6, 8) bps", ">= 8 bps")
 VOL_FLOOR = 1e-8  # 年化已实现波动率不超过它时视为零
 PHASE_HOURS: tuple[int, ...] = (0, 4, 8, 12, 16, 20)
+PHASE_NOT_APPLICABLE = "not_applicable (decision_hours < 24)"  # 阶段二十五 Track 2：decision_hours < 24 时不是决策点的相位不重放，汇总里如实标注
 MAKER = "maker"
 
 
@@ -312,6 +316,9 @@ class TradingRules:
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    # ---- 阶段二十五 Track 1：中市值流动性参与度硬帽（默认关闭；排在阶段二十三 Track 0 的两个键之前——从 regime_scale_mode 起的旧键相对位置被测试锁定）----
+    max_adv_participation: float | None = None  # 单币目标名义占该币当月因果 30 日 ADV 的上限比例（如 0.002 = 0.2%）；None = 关闭
+    reference_capital_usd: float = 100_000.0  # 换算名义金额用的参考组合资金（USDT）；只在 max_adv_participation 开启时生效
     regime_scale_mode: str = REGIME_OFF  # "off" = 关闭；"defensive"（R0_DEF：m = clip(0.50 + R, 0.50, 1.00)）/ "symmetric"（R0_SYM：m = 0.60 + 0.65 × R）
     regime_defillama_lag: int = 1  # Regime 得分里 DefiLlama 稳定币市值的日度滞后：1 = T−1（正式）、2 = T−2（滞后敏感性格）
     execution_watch: bool = False  # 打开时连续数量账本也在每个撮合小时全部成交之后量一次净 / 总敞口（与离散路径同一时点、同一决策权益）；只观测、不改任何成交
@@ -416,6 +423,17 @@ class TradingRules:
             raise ValueError("margin_rate 必须 > 0 或为 null")
         if self.min_notional_strict and (self.min_notional <= 0.0 or self.reduce_exempt):
             raise ValueError("min_notional_strict（不豁免的敏感性格）要求 min_notional > 0 且 reduce_exempt: false")
+        if self.max_adv_participation is not None and (
+            isinstance(self.max_adv_participation, bool) or not math.isfinite(self.max_adv_participation)
+            or not 0.0 < self.max_adv_participation <= 1.0
+        ):
+            raise ValueError("max_adv_participation 必须落在 (0, 1] 内或为 null")
+        if isinstance(self.reference_capital_usd, bool) or not math.isfinite(self.reference_capital_usd) or self.reference_capital_usd <= 0.0:
+            raise ValueError("reference_capital_usd 必须 > 0 且有限")
+        if self.max_adv_participation is not None and not self.phase10:
+            raise ValueError("max_adv_participation（阶段二十五 Track 1 流动性参与度硬帽）只与阶段十交易映射同时使用")
+        if self.max_adv_participation is not None and self.phase_budget is not None:
+            raise ValueError("max_adv_participation 不与 phase_budget（六时点组合账户引擎）同时使用")
         if self.phase22 and not self.phase10:
             raise ValueError("min_notional / qty_step / margin_rate（阶段二十二 P0-B 离散数量成交）只与阶段十交易映射同时使用")
         if self.phase_budget is not None:
@@ -514,6 +532,11 @@ class TradingRules:
         """阶段二十二 P0-C 的开关开启（``phase_budget`` / ``resize_fraction`` 任一给出）。"""
         return self.phase_budget is not None or self.resize_fraction is not None
 
+    @property
+    def phase25_adv_cap(self) -> bool:
+        """阶段二十五 Track 1 的流动性参与度硬帽开启（``max_adv_participation`` 给出）。"""
+        return self.max_adv_participation is not None
+
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
     """这个决策时点是否读预测、走状态机（主动调仓日历）：``stride = 1`` 恒为真；否则 ``(now.date() − REBALANCE_ANCHOR).days % stride ==
@@ -562,11 +585,36 @@ def cost_levels(fee_one_way: float, stress_levels: tuple[float, ...], maker_fee:
 # --------------------------------------------------------------------------------------
 # 交易映射（纯函数）
 # --------------------------------------------------------------------------------------
-def base_weight(sigma_day: np.ndarray | float, rules: TradingRules) -> np.ndarray:
-    """单币波动率定仓的基础目标绝对权重 ``min(0.15, (target_vol / sqrt(365)) / (sigma_day × sqrt(N_eff)))``。"""
+def base_weight(sigma_day: np.ndarray | float, rules: TradingRules, adv_cap: float | None = None) -> np.ndarray:
+    """单币波动率定仓的基础目标绝对权重 ``min(单币上限, (target_vol / sqrt(365)) / (sigma_day × sqrt(N_eff)))``。
+
+    单币上限缺省是 ``max_single_weight``；阶段二十五 Track 1 给出 ``adv_cap``（:func:`adv_participation_caps` 里该合约当月的值）时
+    收紧为 ``min(max_single_weight, adv_cap)``；``adv_cap`` 为 None 时与原式逐位相同。
+    """
     sigma = np.clip(np.asarray(sigma_day, dtype=np.float64), rules.sigma_min, rules.sigma_max)
+    limit = rules.max_single_weight if adv_cap is None else min(rules.max_single_weight, adv_cap)
     with np.errstate(invalid="ignore"):
-        return np.minimum(rules.max_single_weight, rules.target_vol_ann / math.sqrt(365.0) / (sigma * math.sqrt(rules.n_eff)))
+        return np.minimum(limit, rules.target_vol_ann / math.sqrt(365.0) / (sigma * math.sqrt(rules.n_eff)))
+
+
+def adv_participation_caps(dense: DensePanel, members: Sequence[int], month_start: datetime, rules: TradingRules) -> dict[int, float]:
+    """阶段二十五 Track 1：``month_start`` 当月币池各合约的单币权重上限
+    ``min(max_single_weight, max_adv_participation × ADV_j / reference_capital_usd)``（:class:`TradingRules` 的两个新键）。
+
+    ``ADV_j`` 是合约 j 在 ``month_start`` 的因果 30 天日均成交额，与 :func:`src.indep_ai.universe.monthly_cross_section` 的 ``adv_usd`
+    同一算式：截断时刻 ``month_start − 1h`` 之前 :data:`ADV_PARTICIPATION_WINDOW_BARS` 个小时槽位的有效成交额之和 / 槽位数 × 24
+    （面板起点之前的槽位不计）。只收紧单币上限（新开 / 加仓的目标权重），不拦截退池与平仓。
+    """
+    cutoff = dense.hour_index(month_start) - 1
+    if cutoff < 0:
+        raise ValueError(f"{month_start} 之前没有可用的 K 线，无法计算参与度硬帽的 ADV")
+    window = ADV_PARTICIPATION_WINDOW_BARS
+    caps: dict[int, float] = {}
+    for j in members:
+        total = dense.cum_qv[j, cutoff] - (dense.cum_qv[j, cutoff - window] if cutoff - window >= 0 else 0.0)
+        adv = total / window * 24.0
+        caps[j] = min(rules.max_single_weight, rules.max_adv_participation * adv / rules.reference_capital_usd)
+    return caps
 
 
 def decide_target(w_cur: float, y_hat: float, w_base: float, rules: TradingRules) -> tuple[float, str]:
@@ -1267,7 +1315,7 @@ def _phase10_decision(
     crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
-    regime: float | None = None,
+    regime: float | None = None, adv_cap: Mapping[int, float] | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1311,7 +1359,10 @@ def _phase10_decision(
         for j in current:
             hit = scores.get(j)
             if hit is not None:
-                base = float(base_weight(hit[1], rules))
+                capped = None if adv_cap is None else adv_cap.get(j)  # 阶段二十五 Track 1：当月 ADV 参与度硬帽（关闭时 None、逐位不变）
+                base = float(base_weight(hit[1], rules, capped))
+                if capped is not None and base < float(base_weight(hit[1], rules)):
+                    counts[ADV_CAP_COUNT_KEY] = counts.get(ADV_CAP_COUNT_KEY, 0) + 1
                 weight, kind = decide_target(state.get(j, 0.0), hit[0], base, rules)
                 initial[j], kinds[j] = weight, kind
                 raw[j] = (hit[0], hit[1], base, weight, kind)
@@ -1629,6 +1680,7 @@ def run_backtest(
     current: list[int] = []
     current_set: set[int] = set()
     pointer = 0
+    adv_caps: dict[int, float] | None = None  # 阶段二十五 Track 1：当月币池各合约的单币权重上限（开关关闭时恒为 None、逐位不变）
     max_target = max_mtm = 0.0
     day_equity: list[float] = [] if init_state is None else list(init_state.day_equity)  # 各 UTC 自然日 23:00 的权益（升序）：组合级波动缩放只读其中已闭合的日子
 
@@ -1651,6 +1703,8 @@ def run_backtest(
         while pointer < len(stamps) and stamps[pointer] <= now:  # 0) 月初刷新当月币池
             current = [index_of[s] for s in pools[stamps[pointer]] if s in index_of]
             current_set = set(current)
+            if rules.max_adv_participation is not None:  # 阶段二十五 Track 1：月初刷新当月币池的 ADV 参与度硬帽（关闭时这一行不存在）
+                adv_caps = adv_participation_caps(dense, current, stamps[pointer], rules)
             pointer += 1
         flows = [0.0, 0.0, 0.0, 0.0]  # [现金收支, 价格损益, 费用, 成交名义]
         funding_flow = 0.0
@@ -1680,6 +1734,7 @@ def run_backtest(
                     signal=signal_day(now, rules), exposure=exposure, review_scenarios=scenario_stats,
                     reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()), weak=weak,
                     regime=None if regime_scale is None else float(regime_scale.multipliers[i]),
+                    adv_cap=adv_caps,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1690,7 +1745,7 @@ def run_backtest(
                     for j in current:  # 币池内有有效预测的合约才进入状态机
                         hit = lookup.get((i, j))
                         if hit is not None:
-                            targets[j] = decide_target(positions[j].w_cur if j in positions else 0.0, hit[0], float(base_weight(hit[1], rules)), rules)
+                            targets[j] = decide_target(positions[j].w_cur if j in positions else 0.0, hit[0], float(base_weight(hit[1], rules, None if adv_caps is None else adv_caps.get(j))), rules)
                     cap = rules.funding_filter_24h_cap
                     if cap is not None:  # 阶段十一资金费过滤（开关关闭时这一段不存在）：状态机之后、杠杆上限之前
                         candidates = [j for j, (_, kind) in targets.items() if kind in (OPEN, REVERSE)]
@@ -2293,7 +2348,13 @@ def replay(
             if result.watch_coverage is not None:
                 out["execution_watch_coverage"] = dict(result.watch_coverage)
     base = levels[base_tag]
-    for hour in phases:
+    hours = tuple(hour for hour in phases if rules.decision_hours == 24 or hour % rules.decision_hours == 0)  # 阶段二十五 Track 2：decision_hours < 24 时只有它的整数倍小时才是决策点
+    if len(hours) != len(phases):  # 被跳过的 24H-only 相位如实标注（decision_hours = 4 时六个相位全部适用，不出现这个键）
+        out["phase_sensitivity"] = {
+            "applicable_hours": list(hours), "not_applicable_hours": [hour for hour in phases if hour not in hours],
+            "note": f"{PHASE_NOT_APPLICABLE}：日频相位重放只在 decision_hours 的整数倍 UTC 小时才有决策点",
+        }
+    for hour in hours:
         result = run_backtest(
             dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux,
             calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale,
@@ -2537,13 +2598,14 @@ __all__ = [
     "ACTIONS", "BLOCK_OPEN", "COUNTERFACTUAL_SCHEMA", "COUNT_KEYS", "CS_DEMEAN", "CS_ZSCORE", "CS_ZSCORE_MIN_MEMBERS",
     "CS_ZSCORE_STD_FLOOR", "CostSpec", "DEGRADE_REVERSE", "EXIT", "EXIT_POOL",
     "EPISODE_SCHEMA", "FILL_SCHEMA", "FILTER_COUNT_KEYS", "FILTER_SCHEMA", "HOLD", "KEPT", "LEDGER_SCHEMA", "MAKER", "MTM", "OPEN",
-    "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE11_TRADING_KEYS", "PHASE_HOURS", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
+    "PERFORMANCE_KEYS", "PHASE10_TRADING_KEYS", "PHASE11_TRADING_KEYS", "PHASE_HOURS", "PHASE_NOT_APPLICABLE", "RAW", "Predictions", "REVERSE", "RESIZE", "STAY",
     "SYMBOL_SCHEMA", "SIGNAL_MODES", "TARGET", "TRACE_SCHEMA", "VOL_FLOOR", "TradingRules", "WEIGHT_STATE_MODES", "BacktestResult",
     "FUNDING_BUCKET_EDGES", "FUNDING_BUCKET_LABELS", "FUNDING_FILTER_HOURS",
     "DEADBAND_POST_SCALE_RULE", "PHASE17_TRADING_KEYS", "QTY_TOLERANCE",
     "PHASE18_TRADING_KEYS", "PHASE19_TRADING_KEYS", "ORDER_REVIEW_CONSERVATIVE_RULE", "CONSERVATIVE_SCENARIOS", "REBALANCE_ANCHOR", "PHASE_SENSITIVITY_KEYS", "EXPOSURE_DECISION_SCHEMA", "EXPOSURE_CONTRACT_SCHEMA",
     "PHASE20_TRADING_KEYS", "WEAK_STAY", "WEAK_EXIT", "WEAK_ENTRY_FILTER_RULE", "WEAK_FILTER_SCHEMA", "PHASE22_TRADING_KEYS",
     "PHASE22C_TRADING_KEYS", "PHASE_BUDGET_RULE", "RESIZE_FRACTION_RULE", "P22FIX_TRADING_KEYS",
+    "PHASE25_TRADING_KEYS", "ADV_PARTICIPATION_WINDOW_BARS", "ADV_CAP_COUNT_KEY", "adv_participation_caps",
     "EXECUTION_EVENT_SCHEMA",
     "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
     "CUT", "FORCED", "FROZEN", "review_orders", "SCENARIO_KEYS",

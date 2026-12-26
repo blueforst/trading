@@ -1,0 +1,1697 @@
+{
+ "stage": "阶段二十五 Track 1：只读中市值币池覆盖预检（Rank 21–55 对 Top-20）",
+ "smoke": false,
+ "created_at": "2026-12-26T10:24:00+00:00",
+ "panel": {
+  "source": "outputs/p13a_dev_panels/panel",
+  "n_symbols": 667,
+  "n_hours": 56232,
+  "start": "2020-01-01T00:00:00+00:00",
+  "end": "2026-06-01T00:00:00+00:00",
+  "sealed_from": "2026-06-01T00:00:00+00:00"
+ },
+ "configs": {
+  "band": "configs/indep_ai/p25_mid_lgbm_28.yaml",
+  "reference": "configs/indep_ai/p23_lgbm_base_v2.yaml"
+ },
+ "months": [
+  {
+   "month": "2021-03",
+   "members": 24,
+   "seats": 35,
+   "qualified": 44,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 11,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 69124100.07892068,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "IOST/USDT:USDT",
+    "VET/USDT:USDT",
+    "CRV/USDT:USDT",
+    "ALGO/USDT:USDT",
+    "BAND/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 61,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 64057625.29626319,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "SOL/USDT:USDT",
+    "MKR/USDT:USDT",
+    "ETC/USDT:USDT",
+    "DOGE/USDT:USDT",
+    "CRV/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 70,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 118789219.18148682,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "MATIC/USDT:USDT",
+    "NEO/USDT:USDT",
+    "MKR/USDT:USDT",
+    "ENJ/USDT:USDT",
+    "AAVE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-06",
+   "members": 35,
+   "seats": 35,
+   "qualified": 77,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 142092231.3587044,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "FIL/USDT:USDT",
+    "RLC/USDT:USDT",
+    "YFI/USDT:USDT",
+    "SXP/USDT:USDT",
+    "MKR/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-07",
+   "members": 35,
+   "seats": 35,
+   "qualified": 79,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 64084785.24623591,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "XLM/USDT:USDT",
+    "UNI/USDT:USDT",
+    "SXP/USDT:USDT",
+    "RUNE/USDT:USDT",
+    "SUSHI/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-08",
+   "members": 35,
+   "seats": 35,
+   "qualified": 85,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 59933269.48968093,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LUNA_OLD/USDT:USDT",
+    "SUSHI/USDT:USDT",
+    "CHZ/USDT:USDT",
+    "FIL/USDT:USDT",
+    "COMP/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-09",
+   "members": 35,
+   "seats": 35,
+   "qualified": 93,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 138760226.60561943,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "THETA/USDT:USDT",
+    "AAVE/USDT:USDT",
+    "UNI/USDT:USDT",
+    "FTM/USDT:USDT",
+    "CHZ/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-10",
+   "members": 35,
+   "seats": 35,
+   "qualified": 106,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 172537170.62898624,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ETC/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "TRX/USDT:USDT",
+    "SRM/USDT:USDT",
+    "CELR/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-11",
+   "members": 35,
+   "seats": 35,
+   "qualified": 109,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 185509160.0249695,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "XTZ/USDT:USDT",
+    "ONE/USDT:USDT",
+    "OMG/USDT:USDT",
+    "SFP/USDT:USDT",
+    "ETC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2021-12",
+   "members": 35,
+   "seats": 35,
+   "qualified": 113,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 202830654.50851429,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ALICE/USDT:USDT",
+    "MATIC/USDT:USDT",
+    "CHZ/USDT:USDT",
+    "ENJ/USDT:USDT",
+    "FIL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-01",
+   "members": 35,
+   "seats": 35,
+   "qualified": 114,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 142641828.75475743,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.016474654377880184,
+   "top5": [
+    "LTC/USDT:USDT",
+    "CRV/USDT:USDT",
+    "LRC/USDT:USDT",
+    "XTZ/USDT:USDT",
+    "ALICE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-02",
+   "members": 35,
+   "seats": 35,
+   "qualified": 114,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 121936652.93237865,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "CRV/USDT:USDT",
+    "LTC/USDT:USDT",
+    "SUSHI/USDT:USDT",
+    "LRC/USDT:USDT",
+    "AXS/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-03",
+   "members": 35,
+   "seats": 35,
+   "qualified": 118,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 93833096.7413615,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ALICE/USDT:USDT",
+    "ETC/USDT:USDT",
+    "THETA/USDT:USDT",
+    "ONE/USDT:USDT",
+    "XTZ/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 123,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 114618746.30224152,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LRC/USDT:USDT",
+    "OGN/USDT:USDT",
+    "DOGE/USDT:USDT",
+    "LINK/USDT:USDT",
+    "MANA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 125,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 131010415.03961614,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "SAND/USDT:USDT",
+    "FIL/USDT:USDT",
+    "ATOM/USDT:USDT",
+    "EOS/USDT:USDT",
+    "AAVE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-06",
+   "members": 35,
+   "seats": 35,
+   "qualified": 126,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 124505280.4154237,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0196031746031746,
+   "top5": [
+    "MANA/USDT:USDT",
+    "ATOM/USDT:USDT",
+    "ETC/USDT:USDT",
+    "ALGO/USDT:USDT",
+    "MATIC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-07",
+   "members": 35,
+   "seats": 35,
+   "qualified": 124,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 107751337.91690114,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AXS/USDT:USDT",
+    "FLM/USDT:USDT",
+    "LIT/USDT:USDT",
+    "PEOPLE/USDT:USDT",
+    "LTC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-08",
+   "members": 35,
+   "seats": 35,
+   "qualified": 124,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 90160443.40390778,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "DOGE/USDT:USDT",
+    "AXS/USDT:USDT",
+    "AAVE/USDT:USDT",
+    "WAVES/USDT:USDT",
+    "FLM/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-09",
+   "members": 35,
+   "seats": 35,
+   "qualified": 127,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 98088738.60722859,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "SAND/USDT:USDT",
+    "FLOW/USDT:USDT",
+    "FTM/USDT:USDT",
+    "LTC/USDT:USDT",
+    "CRV/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-10",
+   "members": 35,
+   "seats": 35,
+   "qualified": 119,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 67548144.19125874,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "DOT/USDT:USDT",
+    "DOGE/USDT:USDT",
+    "FIL/USDT:USDT",
+    "REEF/USDT:USDT",
+    "CRV/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-11",
+   "members": 35,
+   "seats": 35,
+   "qualified": 114,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 68741185.09108174,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "APE/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "DOT/USDT:USDT",
+    "AXS/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2022-12",
+   "members": 35,
+   "seats": 35,
+   "qualified": 129,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 95383608.47517344,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "NEAR/USDT:USDT",
+    "SFP/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "SUSHI/USDT:USDT",
+    "PEOPLE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-01",
+   "members": 35,
+   "seats": 35,
+   "qualified": 104,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 56959691.89880269,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "EOS/USDT:USDT",
+    "DOT/USDT:USDT",
+    "FIL/USDT:USDT",
+    "OP/USDT:USDT",
+    "REN/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-02",
+   "members": 35,
+   "seats": 35,
+   "qualified": 129,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 89444191.00079143,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "APE/USDT:USDT",
+    "LINK/USDT:USDT",
+    "SAND/USDT:USDT",
+    "MASK/USDT:USDT",
+    "DOT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-03",
+   "members": 35,
+   "seats": 35,
+   "qualified": 132,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 106604177.9226247,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "GALA/USDT:USDT",
+    "CRV/USDT:USDT",
+    "DOT/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "GMT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 136,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 100992814.73726808,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "SXP/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "1000SHIB/USDT:USDT",
+    "DOT/USDT:USDT",
+    "SAND/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 137,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 90192504.91787414,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ICX/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "GALA/USDT:USDT",
+    "DYDX/USDT:USDT",
+    "1000SHIB/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-06",
+   "members": 35,
+   "seats": 35,
+   "qualified": 105,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 80211937.0621231,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AVAX/USDT:USDT",
+    "LINK/USDT:USDT",
+    "RLC/USDT:USDT",
+    "CTSI/USDT:USDT",
+    "FIL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-07",
+   "members": 35,
+   "seats": 35,
+   "qualified": 125,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 92595182.59295349,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LINK/USDT:USDT",
+    "ETC/USDT:USDT",
+    "FTM/USDT:USDT",
+    "MASK/USDT:USDT",
+    "SAND/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-08",
+   "members": 35,
+   "seats": 35,
+   "qualified": 129,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 110310559.21104737,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "TOMO/USDT:USDT",
+    "1INCH/USDT:USDT",
+    "APT/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "OGN/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-09",
+   "members": 35,
+   "seats": 35,
+   "qualified": 134,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 83694194.16968995,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "API3/USDT:USDT",
+    "HBAR/USDT:USDT",
+    "APT/USDT:USDT",
+    "ADA/USDT:USDT",
+    "BAKE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-10",
+   "members": 35,
+   "seats": 35,
+   "qualified": 123,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 69109928.93968251,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ARB/USDT:USDT",
+    "MATIC/USDT:USDT",
+    "CRV/USDT:USDT",
+    "RUNE/USDT:USDT",
+    "ADA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-11",
+   "members": 35,
+   "seats": 35,
+   "qualified": 140,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 86565165.22484335,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.015833333333333335,
+   "top5": [
+    "OP/USDT:USDT",
+    "ADA/USDT:USDT",
+    "APE/USDT:USDT",
+    "LEVER/USDT:USDT",
+    "BLZ/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2023-12",
+   "members": 35,
+   "seats": 35,
+   "qualified": 168,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 139237194.7661466,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "OP/USDT:USDT",
+    "STORJ/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "1000LUNC/USDT:USDT",
+    "DOT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-01",
+   "members": 35,
+   "seats": 35,
+   "qualified": 174,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 140389189.14609885,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ATOM/USDT:USDT",
+    "STX/USDT:USDT",
+    "DYDX/USDT:USDT",
+    "1000PEPE/USDT:USDT",
+    "LTC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-02",
+   "members": 35,
+   "seats": 35,
+   "qualified": 163,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 117623038.74215801,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "GMT/USDT:USDT",
+    "BLUR/USDT:USDT",
+    "LTC/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "APT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-03",
+   "members": 35,
+   "seats": 35,
+   "qualified": 176,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 144237821.3702118,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "JASMY/USDT:USDT",
+    "LPT/USDT:USDT",
+    "ETC/USDT:USDT",
+    "COTI/USDT:USDT",
+    "BCH/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 195,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 216281305.67118528,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "APT/USDT:USDT",
+    "FET/USDT:USDT",
+    "SUI/USDT:USDT",
+    "LINK/USDT:USDT",
+    "DOT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 199,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 152534973.80154878,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LINK/USDT:USDT",
+    "HBAR/USDT:USDT",
+    "APT/USDT:USDT",
+    "SUI/USDT:USDT",
+    "CKB/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-06",
+   "members": 35,
+   "seats": 35,
+   "qualified": 168,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 121440443.99488552,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ARB/USDT:USDT",
+    "FTM/USDT:USDT",
+    "OP/USDT:USDT",
+    "BCH/USDT:USDT",
+    "FIL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-07",
+   "members": 35,
+   "seats": 35,
+   "qualified": 164,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 110703565.296757,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.014400921658986175,
+   "top5": [
+    "UNI/USDT:USDT",
+    "FET/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "TRB/USDT:USDT",
+    "LDO/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-08",
+   "members": 35,
+   "seats": 35,
+   "qualified": 154,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 99890520.54447123,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "1000RATS/USDT:USDT",
+    "FIL/USDT:USDT",
+    "LINK/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "BNX/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-09",
+   "members": 35,
+   "seats": 35,
+   "qualified": 163,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 99128461.89467672,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.025357142857142856,
+   "top5": [
+    "FTM/USDT:USDT",
+    "MATIC/USDT:USDT",
+    "FET/USDT:USDT",
+    "BCH/USDT:USDT",
+    "ADA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-10",
+   "members": 35,
+   "seats": 35,
+   "qualified": 161,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 90030298.29532343,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0013440860215053765,
+   "top5": [
+    "TON/USDT:USDT",
+    "PEOPLE/USDT:USDT",
+    "BIGTIME/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "ENA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-11",
+   "members": 35,
+   "seats": 35,
+   "qualified": 163,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 96296037.74727784,
+   "missing_ratio_max": 0.005952380952381042,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "ORDI/USDT:USDT",
+    "TAO/USDT:USDT",
+    "SEI/USDT:USDT",
+    "1000BONK/USDT:USDT",
+    "BIGTIME/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2024-12",
+   "members": 35,
+   "seats": 35,
+   "qualified": 230,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 251941581.5253642,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "1000FLOKI/USDT:USDT",
+    "HBAR/USDT:USDT",
+    "ENA/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "LTC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-01",
+   "members": 35,
+   "seats": 35,
+   "qualified": 241,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 267659140.6815796,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.023579109062980032,
+   "top5": [
+    "CRV/USDT:USDT",
+    "DOT/USDT:USDT",
+    "FIL/USDT:USDT",
+    "SAND/USDT:USDT",
+    "UNI/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-02",
+   "members": 35,
+   "seats": 35,
+   "qualified": 196,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 156569872.34403685,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "1000BONK/USDT:USDT",
+    "1000SHIB/USDT:USDT",
+    "DOT/USDT:USDT",
+    "FIL/USDT:USDT",
+    "SPELL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-03",
+   "members": 35,
+   "seats": 35,
+   "qualified": 167,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 131162224.23123169,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "TAO/USDT:USDT",
+    "HBAR/USDT:USDT",
+    "OM/USDT:USDT",
+    "ACH/USDT:USDT",
+    "DOT/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 150,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 110373200.44849657,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "WLD/USDT:USDT",
+    "ONDO/USDT:USDT",
+    "NEIRO/USDT:USDT",
+    "DOT/USDT:USDT",
+    "API3/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 161,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 87756714.2230835,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AAVE/USDT:USDT",
+    "TAO/USDT:USDT",
+    "BCH/USDT:USDT",
+    "MAGIC/USDT:USDT",
+    "FIL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-06",
+   "members": 35,
+   "seats": 35,
+   "qualified": 180,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 124690435.39232482,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "TRB/USDT:USDT",
+    "UNI/USDT:USDT",
+    "ETHFI/USDT:USDT",
+    "ONDO/USDT:USDT",
+    "PEOPLE/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-07",
+   "members": 35,
+   "seats": 35,
+   "qualified": 155,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 109868525.16491394,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LPT/USDT:USDT",
+    "SEI/USDT:USDT",
+    "TRB/USDT:USDT",
+    "OP/USDT:USDT",
+    "LTC/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-08",
+   "members": 35,
+   "seats": 35,
+   "qualified": 217,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 166558909.1693563,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AVAX/USDT:USDT",
+    "HBAR/USDT:USDT",
+    "BCH/USDT:USDT",
+    "CFX/USDT:USDT",
+    "CRV/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-09",
+   "members": 35,
+   "seats": 35,
+   "qualified": 201,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 143824732.9185852,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "1000BONK/USDT:USDT",
+    "TRUMP/USDT:USDT",
+    "BCH/USDT:USDT",
+    "NMR/USDT:USDT",
+    "LDO/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-10",
+   "members": 35,
+   "seats": 35,
+   "qualified": 184,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 106815825.93665773,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.026382488479262674,
+   "top5": [
+    "BCH/USDT:USDT",
+    "ARB/USDT:USDT",
+    "DOT/USDT:USDT",
+    "TRUMP/USDT:USDT",
+    "1000BONK/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-11",
+   "members": 35,
+   "seats": 35,
+   "qualified": 204,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 123193129.42935893,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AAVE/USDT:USDT",
+    "DOT/USDT:USDT",
+    "WIF/USDT:USDT",
+    "NEAR/USDT:USDT",
+    "BCH/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2025-12",
+   "members": 35,
+   "seats": 35,
+   "qualified": 183,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 118737963.3879242,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "PIPPIN/USDT:USDT",
+    "TAO/USDT:USDT",
+    "PUMP/USDT:USDT",
+    "ENA/USDT:USDT",
+    "JELLYJELLY/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2026-01",
+   "members": 35,
+   "seats": 35,
+   "qualified": 148,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 61678392.13941753,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "UNI/USDT:USDT",
+    "LTC/USDT:USDT",
+    "JELLYJELLY/USDT:USDT",
+    "FHE/USDT:USDT",
+    "H/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2026-02",
+   "members": 35,
+   "seats": 35,
+   "qualified": 150,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 90269933.95654297,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "LTC/USDT:USDT",
+    "AVAX/USDT:USDT",
+    "ENA/USDT:USDT",
+    "DUSK/USDT:USDT",
+    "FIL/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2026-03",
+   "members": 35,
+   "seats": 35,
+   "qualified": 144,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 70892903.94910279,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "FIL/USDT:USDT",
+    "LTC/USDT:USDT",
+    "DOT/USDT:USDT",
+    "PUMP/USDT:USDT",
+    "ENA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2026-04",
+   "members": 35,
+   "seats": 35,
+   "qualified": 138,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 58144771.48594564,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.009166666666666667,
+   "top5": [
+    "BCH/USDT:USDT",
+    "FIL/USDT:USDT",
+    "DOT/USDT:USDT",
+    "DEGO/USDT:USDT",
+    "ENA/USDT:USDT"
+   ]
+  },
+  {
+   "month": "2026-05",
+   "members": 35,
+   "seats": 35,
+   "qualified": 166,
+   "reference_members": 20,
+   "overlap": 0,
+   "overlap_symbols": [],
+   "shortfall": {
+    "listed_lt_min_bars": 0,
+    "missing": 0,
+    "adv": 0,
+    "rank": 0,
+    "no_candidate": 0
+   },
+   "adv_p50": 72451729.96001022,
+   "missing_ratio_max": 0.0,
+   "realized_missing_mean": 0.0,
+   "top5": [
+    "AAVE/USDT:USDT",
+    "AIOT/USDT:USDT",
+    "ENA/USDT:USDT",
+    "LINK/USDT:USDT",
+    "TRUMP/USDT:USDT"
+   ]
+  }
+ ],
+ "n_months": 63,
+ "members_median": 35.0,
+ "members_min": 24,
+ "members_max": 35,
+ "overlap_total": 0,
+ "cold_start_months": [],
+ "cold_start_min_members": 5,
+ "adv": {
+  "p10": 58241646.083269656,
+  "p50": 109865970.05795681,
+  "p90": 213210875.17847735
+ },
+ "missing_ratio_at_cutoff": {
+  "p50": 0.0,
+  "p90": 0.0,
+  "max": 0.005952380952381042
+ },
+ "realized_missing": {
+  "mean": 0.0024270534171069356,
+  "p90": 0.0,
+  "max": 0.9233870967741935
+ },
+ "band": {
+  "rank_min": 21,
+  "top_n": 55,
+  "min_list_bars": 4320,
+  "adv_window_bars": 720,
+  "min_adv_usd": 10000000.0,
+  "max_missing_ratio": 0.05
+ },
+ "reference": {
+  "rank_min": 1,
+  "top_n": 20,
+  "min_adv_usd": 50000000.0
+ },
+ "window": {
+  "first": "2021-03-01T00:00:00+00:00",
+  "last": "2026-05-31T23:00:00+00:00"
+ },
+ "elapsed_sec": 5.26252199999999
+}
