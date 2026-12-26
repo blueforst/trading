@@ -544,16 +544,39 @@ class CarryEngine:
             t, pair["perp_symbol"], pair["spot_symbol"], leg, action, side, qty, price, notional, fee, reason, priced_by
         ))
 
+    # ---- 阶段二十四 Track 3：成交探针（只有挂了要看成交的账户——联合层的跨支柱轧差 / 触价撮合模型——时才被调用；否则零改动）----
+    def _watching(self) -> bool:
+        return self.account is not None and getattr(self.account, "watch_fills", False)
+
+    def _fill_terms(
+        self, symbol: str, side: int, t: datetime, price: float, rate: float, rate_taker: float, *, spot: bool = False,
+    ) -> tuple[float, float, bool]:
+        return self.account.fill_terms("carry", symbol, side, t, price, rate, rate_taker, spot=spot)
+
+    def _note_fill(
+        self, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float, ideal_notional: float,
+        rate_maker: float,
+    ) -> None:
+        self.account.note_fill("carry", symbol, side, qty, price, rate, at_open, open_price, ideal_notional, rate_maker)
+
     def _open(self, order: _OpenOrder, t: datetime, i: int) -> None:
         bars, cost = self.bars, self.cost
         j = order.j
         multiplier = float(self.multipliers[j])
         ps, pp = float(bars.spot_open[j, i]), float(bars.perp_open[j, i])
+        rate_spot, rate_perp = cost.spot_one_way, cost.fee_perp_one_way
+        spot_open, perp_open, at_open_spot, at_open_perp = ps, pp, True, True  # 现货腿不进轧差 / 披露，只有永续腿记下开盘价
+        pair = None
+        if self._watching():  # 阶段二十四 Track 3 (C)：maker 档两条腿各自的触价撮合（现货腿的回退价是现货 close）
+            pair = bars.pairs.row(j, named=True)
+            ps, rate_spot, at_open_spot = self._fill_terms(pair["spot_symbol"], 1, t, ps, rate_spot, cost.spot_taker_one_way, spot=True)
+            pp, rate_perp, at_open_perp = self._fill_terms(pair["perp_symbol"], -1, t, pp, rate_perp, cost.perp_taker_one_way)
         notional = order.weight * order.equity_at_entry
         qty_spot = notional / ps
         qty_perp = qty_spot / multiplier
         perp_notional = qty_perp * pp
-        fee_spot, fee_perp = notional * cost.spot_one_way, perp_notional * cost.fee_perp_one_way
+        ideal_perp = notional / spot_open / multiplier * perp_open  # 两条腿都按开盘价成交时的永续腿名义（现货腿的数量决定永续腿的数量）
+        fee_spot, fee_perp = notional * rate_spot, perp_notional * rate_perp
         self._post(-(notional + fee_spot + fee_perp))  # 买币本金 + 两条腿的开仓费，实打实从现金里扣
         self.flow["fee_spot"] += fee_spot
         self.flow["fee_perp"] += fee_perp
@@ -564,8 +587,10 @@ class CarryEngine:
             equity_at_entry=order.equity_at_entry, adv_rank=order.adv_rank, entry_ann_fund_7d=order.ann_fund_7d,
             last_spot=ps, last_perp=pp, fee_spot_open=fee_spot, fee_perp_open=fee_perp,
         )
-        self._fill(t, j, SPOT, OPEN, BUY, qty_spot, ps, notional, fee_spot, None, "open")
-        self._fill(t, j, PERP, OPEN, SELL, qty_perp, pp, perp_notional, fee_perp, None, "open")
+        self._fill(t, j, SPOT, OPEN, BUY, qty_spot, ps, notional, fee_spot, None, "open" if at_open_spot else "close")
+        self._fill(t, j, PERP, OPEN, SELL, qty_perp, pp, perp_notional, fee_perp, None, "open" if at_open_perp else "close")
+        if self._watching():  # 阶段二十四 Track 3：只有永续空头腿进轧差（现货腿不进）
+            self._note_fill(pair["perp_symbol"], -1, qty_perp, pp, rate_perp, at_open_perp, perp_open, ideal_perp, cost.fee_perp_one_way)
 
     def _stale_perp_price(self, pos: _Pair, spot_price: float, spot_ok: bool) -> tuple[float, str]:
         """缺线永续腿的成交 / 盯市价与定价标签：默认是最后有效 ``close``；``basis_anchored`` 且现货腿有效时是 ``现货价 × M × (1 + 最后有效基差)``。"""
@@ -585,6 +610,15 @@ class CarryEngine:
             pp, priced_by = float(bars.perp_open[j, i]), OPEN
         else:
             pp, priced_by = self._stale_perp_price(pos, ps, spot_ok)
+        at_open_spot, at_open_perp, pair, perp_open = spot_ok, perp_ok, None, pp
+        spot_priced_by = "open" if spot_ok else "last_close"
+        if not urgent and self._watching():  # 阶段二十四 Track 3 (C)：常规平仓两条腿各自的触价撮合（紧急平仓价格与费率不变）
+            pair = bars.pairs.row(j, named=True)
+            if spot_ok:
+                ps, rate_spot, at_open_spot = self._fill_terms(pair["spot_symbol"], -1, t, ps, rate_spot, cost.spot_taker_one_way, spot=True)
+                spot_priced_by = "open" if at_open_spot else "close"  # 触价回退：按现货 close 成交
+            if perp_ok:
+                pp, rate_perp, at_open_perp = self._fill_terms(pair["perp_symbol"], 1, t, pp, rate_perp, cost.perp_taker_one_way)
         qty_spot, qty_perp = pos.qty_spot * frac, pos.qty_perp * frac
         spot_value = qty_spot * ps
         realized_spot = qty_spot * (ps - pos.entry_spot_price)
@@ -601,8 +635,10 @@ class CarryEngine:
         self.flow["fee_spot"] += fee_spot
         self.flow["fee_perp"] += fee_perp
         self.flow["traded"] += spot_value + qty_perp * pp
-        self._fill(t, j, SPOT, action, SELL, qty_spot, ps, spot_value, fee_spot, reason, "open" if spot_ok else "last_close")
-        self._fill(t, j, PERP, action, BUY, qty_perp, pp, qty_perp * pp, fee_perp, reason, priced_by)
+        self._fill(t, j, SPOT, action, SELL, qty_spot, ps, spot_value, fee_spot, reason, spot_priced_by)
+        self._fill(t, j, PERP, action, BUY, qty_perp, pp, qty_perp * pp, fee_perp, reason, "close" if perp_ok and not at_open_perp else priced_by)
+        if not urgent and perp_ok and qty_perp != 0.0 and self._watching():  # 阶段二十四 Track 3：只有永续腿进轧差（现货腿不进）
+            self._note_fill(pair["perp_symbol"], 1, qty_perp, pp, rate_perp, at_open_perp, perp_open, abs(qty_perp) * perp_open, cost.fee_perp_one_way)
         if action == HALVE:
             pos.n_halvings += 1
             self.counts["n_halvings"] += 1

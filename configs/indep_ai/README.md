@@ -109,6 +109,17 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 
 只读入口：`scripts/compare_phase23.py`（`--plan` 只打印 K6 / K7 的触发判定与应有的落盘清单；横向对比 → `reports/indep_ai/phase23_orthogonal_alpha/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。
 
+## 本轮验证（阶段二十四：横截面注意力网络 + 异构融合 + 联合统一账户 Q_v2；各只跑一次）
+
+登记在 `docs/PHASE24_REGISTER.md` 与 `docs/phase24_matrix.yaml`。独立 AI 线这边只有两份带配置文件的运行，共同的底与阶段二十三相同（`model.params.boundary_version: strict_v2`、统一 P0 执行基线四开关、`trading.execution_watch: true`、db03 执行档、`run.fold_cache: true`、`window.batch2_feature_groups` 显式 `null` 即 28 维）。七个零重训格不带配置文件——Track 1A 的六个资金级融合格与 Track 1B 的一个叠加格，格清单在矩阵的 `track1a_capital_blend.cells` / `track1b_cs_attn.runs`，由 `scripts/run_phase24_cells.py` 落盘到 `reports/indep_ai/phase24_research/runs/<格>/`；Track 1A → Track 3 的触发判定 `track1a_trigger.json` 由同一入口在六格落盘后写出。联合层的六场运行配置在 `configs/joint/p24_q_*.yaml`，纯规则的两场体制叠加在 `configs/portfolio/p24_t3_reg_*.yaml`。结论见 `reports/joint/phase24_joint_v2_and_cs_attn/comparison.{md,json}` 与登记文末的追加记录：两个条件触发（K8 / K16）都不成立、两场条件联合运行没有补跑；Track 1A 的最佳格 `p24_cap_b2_reg_d`（1.608）对 `REGIME_D` / `REGIME_A` 的配对差都证据不足；`CS_ATTN` 对 `M0_v2` +0.037 [-0.391, +0.369]（证据不足）、试验池 `N_eff` 2.7226 没有推破 2.78；联合账户 `p24_q_regd_10_net` 对同构原型 +0.557 [+0.016, +1.204]。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p24_mlp_cs_attn` | Track 1B 的横截面注意力多任务网络（`model.kind: mlp_cs_attn`，28 维、31,781 参数，单时点成本感知：λ_fee 0.30 / λ_gross 0.03、20 日时间块逐块一步、≤30 轮早停 6；骨架 = `p23_mlp_base_v2.yaml`）。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p24_mlp_cs_attn.yaml --workers 3`（189 次拟合只跑一次；2026-12-26 实测墙钟约 1.37 小时，训练合计 13,704 秒，torch 显存峰值 135 MB）。`CS_ATTN`：净夏普 1.281、近 10 折 1.154、种子组极差 0.386、年化单边换手 89.0×（对 `M0_v2` +0.037 [-0.391, +0.369]，对 `G3F3` +0.061 [-0.350, +0.457]，都证据不足；与 `L0_v2` 的日收益相关性 0.534，`M0_v2` 是 0.522） |
+| `p24_blend_lgbm_csattn` | Track 1B 的异构预测级融合（零重训；正文 = `p23_lgbm_base_v2.yaml`，只改运行名；`--blend-preds outputs/p23_lgbm_base_v2,outputs/p24_mlp_cs_attn`，约 3 分钟）。`BL_L_CS`：净夏普 1.160、近 10 折 1.674、种子组极差 0.395、年化单边换手 63.7×（对同一左 A 的 28 维融合 `BL_28_R1` -0.392 [-0.720, -0.042]，稳定退步） |
+
+只读入口：`scripts/compare_phase24.py`（横向对比 → `reports/joint/phase24_joint_v2_and_cs_attn/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。`scripts/run_phase24_cells.py`（`--smoke-test` 用合成面板、只写 `outputs/`）负责七个零重训格与 Track 1A 的触发判定，`scripts/audit_phase24_watch_timing.py` 是 Track 0 的耗时审计。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

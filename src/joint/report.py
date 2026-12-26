@@ -359,7 +359,7 @@ def report_sections(summary: dict[str, Any], params: qd.QuadParams) -> tuple[cr.
         "（某一条腿当年没有盈亏时记 -）。",
     )
     sections += [ai_leg_section(summary, units, median, columns, word, single)] if enabled else []
-    sections += [account_section, yearly_section]
+    sections += [account_section, *phase24_sections(summary, units, single), yearly_section]
     sections += [section for section in tq.report_sections(summary, tri) if not section.title.startswith(TRI_REPLACED)]
     if summary.get("stress_replays") is not None:
         sections.append(stress_section(summary, word, single))
@@ -420,6 +420,35 @@ def conventions_section(summary: dict[str, Any]) -> cr.Section:
         rows.append((
             "AI 腿延迟成交", f"阶段十二-B 2.3 的压测开关：决策不变，排队指令最早在「决策时刻 + {hours} 小时」的 1H open 成交（到点没有有效 K 线则照常顺延）",
         ))
+    ai_block = summary.get("ai") or {}
+    if ai_block.get("group_preds_mode"):  # 阶段二十四 Track 3 (A)：以下四条都只在对应开关打开时出现（旧运行的口径说明逐字节不变）
+        rows.append((
+            "AI 腿的预测来源（组级预测的尾部子窗闸）",
+            "阶段二十四 Track 3（ai.group_preds_mode，口径 K18）：读预测源 predictions_g1/g2/g3.parquet 的尾部子窗而不重新训练；本场 AI 段与源配置只允许 "
+            "data.start / folds.fit_start / folds.oos_start / folds.n_folds 四个键不同且必须是源的尾部，复用前在源运行自己的数据世界上过 AI 线既有的组级复用闸，"
+            "尾部各折与回放世界逐行核对，三份组级文件的 SHA-256 与配置钉的期望值逐个相同"
+            + ("（冒烟模式没有可核对的预测源：退回进程内训练）" if ai_block["group_preds_mode"] == qd.GROUP_MODE_SMOKE else ""),
+        ))
+    if ai_block.get("regime"):
+        rows.append((
+            "AI 腿的因果 Regime 缩放",
+            f"trading.regime_scale_mode: {ai_block['regime']['mode']}（阶段二十三 Track 0 的 R0_DEF / R0_SYM，阶段二十四 Track 3 起可挂到 AI 腿）："
+            "决策时点把组合目标的波动率定仓乘上 m_t（由 Batch 2 市场级面板因果生成，与 AI 腿稠密面板同一小时轴）",
+        ))
+    if summary.get("netting"):
+        rows.append((
+            "跨支柱内部轧差",
+            "阶段二十四 Track 3（carry.account.internal_netting，缺省关闭）：同一撮合小时、同一合约上两条永续腿方向相反的 1H open 常规单配对，"
+            "min(买量, 卖量) 的部分按 2 × Q_match × P × min(买侧成交量加权费率, 卖侧成交量加权费率) 把手续费返还现金（独立科目）；各腿的持仓与自己的费用科目不动，"
+            "账本多出 netting_notional_saved / netting_fee_rebate 两列，全期恒等式另加 Σ 返还",
+        ))
+    if summary.get("maker_fill_model"):
+        rows.append((
+            "Maker 档触价撮合",
+            f"阶段二十四 Track 3（cost.maker_fill_model: {summary['maker_fill_model']['model']}，缺省 ideal）：只在 Maker 专项档生效——买入 low < open、"
+            "卖出 high > open 严格击穿才按 1H open + Maker 费率成交，否则按该小时 close + Taker 费率回退（数量按「目标名义 ÷ 成交价」重算）；"
+            "紧急成交（止损 / 缺线强平 / 盘后降杠杆）与 CTA 的限价分批止盈不进模型，四个 Taker 档逐位不变",
+        ))
     if zero := summary.get("zero_regression"):
         local = zero.get("local") or {}
         hourly = zero.get("max_abs_equity_diff")  # 冒烟：进程内重跑的逐小时权益；正式：本地留存的 T3_ASVOL 逐小时账本
@@ -441,6 +470,60 @@ def conventions_section(summary: dict[str, Any]) -> cr.Section:
             "OI 事件窗口取自阶段十一已公布的 T3_ASVOL 审计汇总（冒烟模式在进程内归组）",
         ))
     return cr.Section("口径说明（工程侧确定，请研发团队确认）", ("项目", "说明"), rows)
+
+
+def phase24_sections(summary: dict[str, Any], units: list[str], single: bool) -> list[cr.Section]:
+    """阶段二十四 Track 3 的两张披露表（对应开关关闭时汇总里没有这两个键，一张都不出；旧运行的报告逐字节不变）。
+
+    * 跨支柱内部轧差：各成本档的返还手续费、节省名义、占四腿手续费的比例、有配对的小时数与恒等式误差（跨重复单元的中位数 ``[最小, 最大]``）；
+    * Maker 档触价撮合（``cost.maker_fill_model: bar_touch_fallback``）：各重复单元 × 各腿的常规单笔数、Maker 成交率（按名义）、回退 Taker 的
+      逆向滑点与相对理想 Maker 多付的手续费。
+    """
+    out: list[cr.Section] = []
+    netting = summary.get("netting")
+    if netting:
+        def cell(tag: str, key: str, render: Any) -> str:
+            return _spread(netting[tag].get(key), render, single=single)
+
+        out.append(
+            cr.Section(
+                "跨支柱内部轧差（carry.account.internal_netting；返还 = 2 × min(买量, 卖量) × 开盘价 × min(买侧加权费率, 卖侧加权费率)）",
+                ("成本档", "返还手续费", "节省名义", "占四腿手续费", "有配对的小时数", "配对的合约小时数", "全期恒等式误差"),
+                tuple(
+                    (
+                        LEVEL_LABELS[tag], cell(tag, "netting_fee_rebate", RENDER["pct"]), cell(tag, "netting_notional_saved", RENDER["pct"]),
+                        cell(tag, "netting_share_of_fees", RENDER["pct1"]), cell(tag, "netting_n_hours_with_netting", RENDER["int"]),
+                        cell(tag, "netting_n_symbol_hours", RENDER["int"]),
+                        _tiny(netting[tag]["netting_identity_error"]["max"] if netting[tag].get("netting_identity_error") else None),
+                    )
+                    for tag in netting
+                ),
+                note="同一撮合小时、同一合约上两条永续腿方向相反的 1H open 常规单才配对（止损 / 缺线强平 / 盘后降杠杆与 Carry 现货腿不进配对池）；"
+                "返还直接计入 USDT_Cash，各腿的持仓与自己的费用科目不动。全期恒等式 equity_end − E0 = CTA + Carry + OI_Rev + AI + Σ 返还 的误差取各重复单元的最大值"
+                f"（上限 {qp.NETTING_TOL:g}）。",
+            )
+        )
+    model = summary.get("maker_fill_model")
+    if model and model.get("units"):
+        def terms(unit: str, leg: str) -> str:
+            stats = model["units"][unit][leg]
+            bps = stats["adverse_slippage_bps"]
+            return (
+                f"{RENDER['pct1'](stats['maker_fill_rate_by_notional'])} / {DASH if bps is None else f'{bps:.2f}'} / "
+                f"{RENDER['pct'](stats['extra_fee_vs_ideal'])}（{stats['n_regular']:,}）"
+            )
+
+        out.append(
+            cr.Section(
+                f"Maker 档触价撮合（cost.maker_fill_model: {model['model']}；只影响 Maker 专项档，四个 Taker 档逐位不变）",
+                ("腿", *(f"{unit}：Maker 成交率 / 回退的逆向滑点（bps）/ 相对理想 Maker 多付的手续费（常规单笔数）" for unit in units)),
+                tuple((label, *(terms(unit, leg) for unit in units)) for leg, label in (*PILLAR_NAMES, ("total", "四腿合计"))),
+                note="买入 low < open、卖出 high > open 严格击穿才按 1H open + Maker 费率成交，否则按该小时 close + Taker 费率回退（数量按「目标名义 ÷ 成交价」重算）；"
+                "止损 / 缺线强平 / 盘后降杠杆等紧急成交不进模型。Maker 成交率按成交名义计；逆向滑点 = Σ (成交价 − 开盘价) × 带符号数量 / 常规单名义，"
+                "买入在更高的 close、卖出在更低的 close 成交为正（不利）；多付的手续费 = 实付 − 同一笔单若按开盘价以 Maker 成交本该付的。Carry 只计永续腿。",
+            )
+        )
+    return out
 
 
 def ai_leg_section(summary: dict[str, Any], units: list[str], median: str, columns: list[str], word: str, single: bool) -> cr.Section:
@@ -559,6 +642,25 @@ def _last_day(iso: str) -> str:
     return (datetime.fromisoformat(iso) - timedelta(hours=1)).date().isoformat()
 
 
+def _prediction_source_line(provenance: dict[str, Any] | None) -> str:
+    """汇总抬头「AI 腿预测来自哪里」的一句：冒烟（现场训练）/ 逐种子复用（阶段十一、十二）/ 组级预测的尾部子窗（阶段二十四 Track 3，口径 K18）。"""
+    if not provenance:
+        return "冒烟模式：在合成面板上把配置里的模型各训一遍"
+    if provenance.get("mode") == qd.q24.GROUP_MODE:
+        tail = provenance.get("tail_subwindow") or {}
+        return (
+            f"复用 `{provenance['dir']}`（run_id `{provenance['run_id']}`）的**组级**样本外预测（predictions_g*.parquet，本场没有重新训练）的尾部子窗："
+            f"本场 {provenance['n_folds']} 折 = 源 {provenance['n_folds_source']} 折的第 {int(tail.get('fold_offset', 0)) + 1} ~ {provenance['n_folds_source']} 折"
+            f"（折号偏移 {tail.get('fold_offset')}；本场 AI 段与源配置只差 {' / '.join(provenance.get('allowed_differences') or [])} 四个键）；复用前已在源运行"
+            f"自己的数据世界上过 AI 线既有的组级复用闸，尾部各折与回放世界逐行核对，每个集成组 {provenance['n_predictions_per_group']:,} 行预测完整，"
+            + ("三份组级文件的 SHA-256 与配置钉的期望值逐个相同" if provenance.get("sha256_pinned") else "三份组级文件的 SHA-256 已登记")
+        )
+    return (
+        f"复用 `{provenance['dir']}`（run_id `{provenance['run_id']}`）的样本外预测，本场没有重新训练；复用前已核对 "
+        f"{' / '.join(provenance['config_sections'])} 六段配置逐键一致，每个种子 {provenance['n_predictions_per_seed']:,} 行预测完整"
+    )
+
+
 def summary_markdown(summary: dict[str, Any], params: qd.QuadParams) -> str:
     """单场汇总的 Markdown（报告抬头含 P0-05「窗口性质」一行、规则与 AI 腿摘要、预测来源、Q0 零回归自检与 Gate 3 结论）。"""
     data, window = summary["data"], summary["window"]
@@ -595,14 +697,9 @@ def summary_markdown(summary: dict[str, Any], params: qd.QuadParams) -> str:
     )
     if enabled:
         ai_block = summary["ai"]
-        provenance = ai_block.get("reused_predictions_from")
         header.append(
             "- AI 腿预测："
-            + (
-                f"复用 `{provenance['dir']}`（run_id `{provenance['run_id']}`）的样本外预测，本场没有重新训练；复用前已核对 "
-                f"{' / '.join(provenance['config_sections'])} 六段配置逐键一致，每个种子 {provenance['n_predictions_per_seed']:,} 行预测完整"
-                if provenance else "冒烟模式：在合成面板上把配置里的模型各训一遍"
-            )
+            + _prediction_source_line(ai_block.get("reused_predictions_from"))
             + f"；{ai_block['model']['label']}，{len(ai_block['ensemble_groups'])} 组不重叠的原始预测等权集成 {ai_block['ensemble_groups']}，"
             f"每组 {next(group['n_predictions'] for group in ai_block['groups']):,} 行样本外预测"
         )

@@ -1,0 +1,583 @@
+{
+  "formula_version": "R0_DEF v1（阶段二十三登记第 3.2 (B) 节锁定的因果公式：365 天窗口 / 最少 90 个观测 / 最少 2 个参与指标 / 中性 0.5 / DefiLlama 滞后 T−1 / m = clip(0.50 + R, 0.50, 1.00)；阶段二十四口径 K14 / K15）",
+  "window": {
+    "start": "2023-12-01",
+    "end": "2026-05-31",
+    "n_days": 913
+  },
+  "meta": {
+    "ledger_rows": 21912,
+    "initial_equity": 1.0,
+    "market_rows": 56232,
+    "market_sha256": "e95e8a63321625b663be47917c2a8ad58c07e5a97ad3d15c5b9b445a758e140c",
+    "ledger": "E:\\E_workspace\\trading_wt_p24\\outputs\\p23_ref_t3_dev\\hourly_ledger.csv",
+    "market_panel": "E:\\E_workspace\\trading_wt_p24\\outputs\\p23_dev_batch2_panel\\market_1h.parquet",
+    "reference": "p23_ref_t3_dev"
+  },
+  "n_decision_days": 913,
+  "n_neutral_days": 0,
+  "bucket_rule": "low [0, 1/3) / mid [1/3, 2/3) / high [2/3, 1]；na = 无因果分位（窗口不足 90 个观测或当日缺值）或合成得分取中性 0.5",
+  "read_only_note": "纯只读诊断：本表不构成任何规则符号改写或调参依据（严禁事后看表反调）。",
+  "factors": [
+    {
+      "kind": "indicator",
+      "name": "stable_mcap_chg_30d",
+      "sign": 1.0,
+      "label": "稳定币市值 30 日变化（+）",
+      "buckets": {
+        "total": {
+          "low": {
+            "n_days": 249,
+            "sharpe": 1.7370937383269351,
+            "mean_bps": 6.415821341672068,
+            "total_return": 0.16600688199508729
+          },
+          "mid": {
+            "n_days": 292,
+            "sharpe": 0.7063195521712703,
+            "mean_bps": 2.1360204850924718,
+            "total_return": 0.059213721556957255
+          },
+          "high": {
+            "n_days": 372,
+            "sharpe": 1.3264348753548112,
+            "mean_bps": 5.9255658368412325,
+            "total_return": 0.23000440845948744
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "cta": {
+          "low": {
+            "n_days": 249,
+            "sharpe": 1.1412991604385692,
+            "mean_bps": 4.057497211051637,
+            "total_return": 0.10001585083322095
+          },
+          "mid": {
+            "n_days": 292,
+            "sharpe": -0.12791022034082433,
+            "mean_bps": -0.3822287405434393,
+            "total_return": -0.015767445641570843
+          },
+          "high": {
+            "n_days": 372,
+            "sharpe": 1.0157154949918155,
+            "mean_bps": 3.1600812308049875,
+            "total_return": 0.1174106552687677
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "carry": {
+          "low": {
+            "n_days": 249,
+            "sharpe": 1.1049335357315901,
+            "mean_bps": 0.010910792440847486,
+            "total_return": 0.00027167135239758444
+          },
+          "mid": {
+            "n_days": 292,
+            "sharpe": 3.435004935448268,
+            "mean_bps": 0.11801689418953666,
+            "total_return": 0.0034513886029390317
+          },
+          "high": {
+            "n_days": 372,
+            "sharpe": 10.450615340053846,
+            "mean_bps": 1.8184203602281312,
+            "total_return": 0.06995715462295693
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "oi": {
+          "low": {
+            "n_days": 249,
+            "sharpe": 1.0188948954915875,
+            "mean_bps": 2.347413338179717,
+            "total_return": 0.05763865828624248
+          },
+          "mid": {
+            "n_days": 292,
+            "sharpe": 1.1801445039660716,
+            "mean_bps": 2.400232331446444,
+            "total_return": 0.070243609783049
+          },
+          "high": {
+            "n_days": 372,
+            "sharpe": 0.26309925515736166,
+            "mean_bps": 0.9470642458080712,
+            "total_return": 0.02687878281253364
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        }
+      }
+    },
+    {
+      "kind": "indicator",
+      "name": "btc_iv_rv_spread",
+      "sign": 1.0,
+      "label": "BTC IV−RV 利差（+）",
+      "buckets": {
+        "total": {
+          "low": {
+            "n_days": 340,
+            "sharpe": 2.391983250046636,
+            "mean_bps": 8.063398269299075,
+            "total_return": 0.3061484252298967
+          },
+          "mid": {
+            "n_days": 320,
+            "sharpe": 1.1586273235196796,
+            "mean_bps": 4.822271130962803,
+            "total_return": 0.15534760869331943
+          },
+          "high": {
+            "n_days": 253,
+            "sharpe": 0.13879527876927722,
+            "mean_bps": 0.5568609231561354,
+            "total_return": 0.006667804148323464
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "cta": {
+          "low": {
+            "n_days": 340,
+            "sharpe": 1.4696306397560386,
+            "mean_bps": 4.7546189505120315,
+            "total_return": 0.16786926183580464
+          },
+          "mid": {
+            "n_days": 320,
+            "sharpe": 0.3346262217417806,
+            "mean_bps": 1.0190584237958584,
+            "total_return": 0.02758716118674731
+          },
+          "high": {
+            "n_days": 253,
+            "sharpe": 0.15556700724440034,
+            "mean_bps": 0.5201070845211977,
+            "total_return": 0.008083670059437775
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "carry": {
+          "low": {
+            "n_days": 340,
+            "sharpe": 6.182263511885529,
+            "mean_bps": 0.6859378799115863,
+            "total_return": 0.023587360091106513
+          },
+          "mid": {
+            "n_days": 320,
+            "sharpe": 5.2850624574567115,
+            "mean_bps": 0.6177519015875355,
+            "total_return": 0.01995601447580042
+          },
+          "high": {
+            "n_days": 253,
+            "sharpe": 8.087474005608692,
+            "mean_bps": 1.117512279636482,
+            "total_return": 0.028665885529921775
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "oi": {
+          "low": {
+            "n_days": 340,
+            "sharpe": 1.0537690362338623,
+            "mean_bps": 2.6228414388757013,
+            "total_return": 0.08908728734373672
+          },
+          "mid": {
+            "n_days": 320,
+            "sharpe": 1.0132415750958375,
+            "mean_bps": 3.185460805579268,
+            "total_return": 0.10116009643040957
+          },
+          "high": {
+            "n_days": 253,
+            "sharpe": -0.37732499443294254,
+            "mean_bps": -1.0807584410015445,
+            "total_return": -0.030771922254141826
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        }
+      }
+    },
+    {
+      "kind": "indicator",
+      "name": "btc_dvol_chg_24h",
+      "sign": 1.0,
+      "label": "BTC DVOL 24H 变化（+）",
+      "buckets": {
+        "total": {
+          "low": {
+            "n_days": 294,
+            "sharpe": 1.0288840309390435,
+            "mean_bps": 3.097792557914619,
+            "total_return": 0.08998221015135588
+          },
+          "mid": {
+            "n_days": 330,
+            "sharpe": 1.2660171713162565,
+            "mean_bps": 3.817002171136785,
+            "total_return": 0.12807321185808962
+          },
+          "high": {
+            "n_days": 289,
+            "sharpe": 1.4994653052398024,
+            "mean_bps": 7.803481863412622,
+            "total_return": 0.23547705413041187
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "cta": {
+          "low": {
+            "n_days": 294,
+            "sharpe": 1.6809024371325485,
+            "mean_bps": 3.9706112981097763,
+            "total_return": 0.12047228903141005
+          },
+          "mid": {
+            "n_days": 330,
+            "sharpe": 0.7253025967089819,
+            "mean_bps": 1.947440414403792,
+            "total_return": 0.061786278322361055
+          },
+          "high": {
+            "n_days": 289,
+            "sharpe": 0.2126949457154792,
+            "mean_bps": 0.9143293175609081,
+            "total_return": 0.016883612047214003
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "carry": {
+          "low": {
+            "n_days": 294,
+            "sharpe": 7.020954088288653,
+            "mean_bps": 0.775794854510629,
+            "total_return": 0.02306288808025747
+          },
+          "mid": {
+            "n_days": 330,
+            "sharpe": 6.0298997488117125,
+            "mean_bps": 0.6043483089738971,
+            "total_return": 0.0201369303455472
+          },
+          "high": {
+            "n_days": 289,
+            "sharpe": 6.585693851634735,
+            "mean_bps": 0.9900050700293068,
+            "total_return": 0.029010707954553627
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "oi": {
+          "low": {
+            "n_days": 294,
+            "sharpe": -0.6354123936354995,
+            "mean_bps": -1.6486135947058385,
+            "total_return": -0.05087090009388373
+          },
+          "mid": {
+            "n_days": 330,
+            "sharpe": 0.7566050920529594,
+            "mean_bps": 1.2652134477591643,
+            "total_return": 0.04089102559403157
+          },
+          "high": {
+            "n_days": 289,
+            "sharpe": 1.5070183978246998,
+            "mean_bps": 5.89914747582251,
+            "total_return": 0.17654512203325723
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        }
+      }
+    },
+    {
+      "kind": "indicator",
+      "name": "cb_btc_vol_share_24h",
+      "sign": -1.0,
+      "label": "Coinbase 成交占比（−）",
+      "buckets": {
+        "total": {
+          "low": {
+            "n_days": 193,
+            "sharpe": 0.27397609128035005,
+            "mean_bps": 0.8478553185721256,
+            "total_return": 0.013113200534158542
+          },
+          "mid": {
+            "n_days": 254,
+            "sharpe": 1.807876740579189,
+            "mean_bps": 5.946826373927268,
+            "total_return": 0.1572531391187737
+          },
+          "high": {
+            "n_days": 466,
+            "sharpe": 1.35187247631987,
+            "mean_bps": 5.904373415378409,
+            "total_return": 0.29570172898987246
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "cta": {
+          "low": {
+            "n_days": 193,
+            "sharpe": -0.5300809381709933,
+            "mean_bps": -1.694256370900847,
+            "total_return": -0.03562263519653641
+          },
+          "mid": {
+            "n_days": 254,
+            "sharpe": 1.011280299542352,
+            "mean_bps": 3.1936829630047643,
+            "total_return": 0.07953942336742204
+          },
+          "high": {
+            "n_days": 466,
+            "sharpe": 1.0578939000939613,
+            "mean_bps": 3.41212926642335,
+            "total_return": 0.1620477175081967
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "carry": {
+          "low": {
+            "n_days": 193,
+            "sharpe": 3.35272148056479,
+            "mean_bps": 0.1401498301222829,
+            "total_return": 0.0027079205329501033
+          },
+          "mid": {
+            "n_days": 254,
+            "sharpe": 5.510828356350199,
+            "mean_bps": 0.5111458187798877,
+            "total_return": 0.013063392127443008
+          },
+          "high": {
+            "n_days": 466,
+            "sharpe": 7.967864694056002,
+            "mean_bps": 1.1947427880735806,
+            "total_return": 0.05723036276180937
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        },
+        "oi": {
+          "low": {
+            "n_days": 193,
+            "sharpe": 1.6229562063528071,
+            "mean_bps": 2.4019618593507714,
+            "total_return": 0.04664660355785277
+          },
+          "mid": {
+            "n_days": 254,
+            "sharpe": 0.8808354795787428,
+            "mean_bps": 2.241997592142674,
+            "total_return": 0.05542983806444002
+          },
+          "high": {
+            "n_days": 466,
+            "sharpe": 0.38547951084056026,
+            "mean_bps": 1.2975013608814934,
+            "total_return": 0.052227636347009554
+          },
+          "na": {
+            "n_days": 0,
+            "sharpe": null,
+            "mean_bps": null,
+            "total_return": null
+          }
+        }
+      }
+    },
+    {
+      "kind": "composite",
+      "name": "r0_def_score",
+      "sign": 1.0,
+      "label": "R0_DEF 合成得分 R_t",
+      "buckets": {
+        "total": {
+          "low": {
+            "n_days": 130,
+            "sharpe": 3.819486391511268,
+            "mean_bps": 9.550231425511523,
+            "total_return": 0.13048127046629587
+          },
+          "mid": {
+            "n_days": 578,
+            "sharpe": 1.3802946346685645,
+            "mean_bps": 4.73913528257902,
+            "total_return": 0.29892440845829227
+          },
+          "high": {
+            "n_days": 203,
+            "sharpe": 0.2983049508802303,
+            "mean_bps": 1.5967159804510767,
+            "total_return": 0.02221576814023618
+          },
+          "na": {
+            "n_days": 2,
+            "sharpe": 10.911406777325015,
+            "mean_bps": 60.34218217477238,
+            "total_return": 0.012049034192203711
+          }
+        },
+        "cta": {
+          "low": {
+            "n_days": 130,
+            "sharpe": 3.3894549588652727,
+            "mean_bps": 9.404228999166163,
+            "total_return": 0.12795563426981915
+          },
+          "mid": {
+            "n_days": 578,
+            "sharpe": 0.34658496521872023,
+            "mean_bps": 1.0954483992488488,
+            "total_return": 0.05425811765417077
+          },
+          "high": {
+            "n_days": 203,
+            "sharpe": 0.165928023275329,
+            "mean_bps": 0.5839705338399426,
+            "total_return": 0.007324534260937154
+          },
+          "na": {
+            "n_days": 2,
+            "sharpe": 7.999550227229287,
+            "mean_bps": 49.99563407284226,
+            "total_return": 0.009952837820256466
+          }
+        },
+        "carry": {
+          "low": {
+            "n_days": 130,
+            "sharpe": 1.9543937340956172,
+            "mean_bps": 0.02269730171259355,
+            "total_return": 0.00029507636588221864
+          },
+          "mid": {
+            "n_days": 578,
+            "sharpe": 5.343575847909612,
+            "mean_bps": 0.4203171985110733,
+            "total_return": 0.024584650462793567
+          },
+          "high": {
+            "n_days": 203,
+            "sharpe": 11.442795565412245,
+            "mean_bps": 2.301039367855094,
+            "total_return": 0.04779801377916337
+          },
+          "na": {
+            "n_days": 2,
+            "sharpe": 13.509256086106296,
+            "mean_bps": 0.31255639467947977,
+            "total_return": 6.251127893586172e-05
+          }
+        },
+        "oi": {
+          "low": {
+            "n_days": 130,
+            "sharpe": 0.13025827702676607,
+            "mean_bps": 0.1233051246327033,
+            "total_return": 0.0013933675444914861
+          },
+          "mid": {
+            "n_days": 578,
+            "sharpe": 1.372465145035758,
+            "mean_bps": 3.223369684819217,
+            "total_return": 0.19780460872037686
+          },
+          "high": {
+            "n_days": 203,
+            "sharpe": -0.28879360892500405,
+            "mean_bps": -1.2882939212440654,
+            "total_return": -0.032885750836052274
+          },
+          "na": {
+            "n_days": 2,
+            "sharpe": 13.509256086106296,
+            "mean_bps": 10.03399170725045,
+            "total_return": 0.0020067983414500112
+          }
+        }
+      }
+    }
+  ]
+}

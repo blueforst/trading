@@ -1,0 +1,360 @@
+# crypto_xs_quant — 阶段二十四 Track 3 · 四支柱联合统一账户 Q_v2 · p24_q_regd_10_net_mk
+# ==============================================================================
+# 登记：docs/PHASE24_REGISTER.md 第 3.6 节 / 第 4.4 节与口径 K17 ~ K22；矩阵 docs/phase24_matrix.yaml track3_joint_q_v2 的必跑场（1.00x AI 预算）。
+# 规则三腿 = configs/portfolio/p23_ref_t3_dev.yaml（T3_ASVOL 原锁定配置，纯开发窗面板 outputs/p23_dev_t3_panels，样本外 2023-12-01 ~ 2026-05-31，913 天），
+#   另开阶段十二-B 的盘后全永续腿保证金警戒（盘后杠杆 > 2.5× 或保证金率 < 30% 触发、下一小时开盘把四条永续腿等比减到 2.0×）。
+# AI 腿 = 预测源 p23_blend_base_v2_r1 的组级预测（predictions_g1/g2/g3.parquet，SHA-256 钉在本文件 ai.reuse_preds_sha256）的尾部子窗：
+#   AI 段是源配置的尾部子窗（data.start 2022-11-01、folds.fit_start 同步后移到 2022-11-01——登记文末勘误、folds 2023-12-01 起 10 折 = 源 21 折的
+#   第 12 ~ 21 折，折号偏移 11；口径 K18）；组级复用闸在源运行自己的数据世界上精确核对（登记文末勘误），尾部各折与回放世界逐行同构；
+#   AI 规则 p23_db03_d_r0def（口径 K19）、风险预算 1.00x（{'target_vol_ann': 0.15, 'max_single_weight': 0.15, 'max_gross_leverage': 1.0, 'net_exposure_cap': 0.2, 'portfolio_vol_target_ann': 0.15}）。
+# 跨支柱内部轧差：开（carry.account.internal_netting: true；保守手续费返还，账本多两列，恒等式误差 <= 1e-13）；
+#   Maker 档撮合模型：bar_touch_fallback（买入 low < open / 卖出 high > open 严格击穿才按 Maker 成交，否则 close + Taker 回退；只在 maker 档生效）。
+# 全部常数只来自矩阵与两份模板，本文件不做任何调参；条件场 p24_q_capb2_10_net / p24_q_t3reg_regd_10_net 的触发条件都不成立，未落配置。
+# 运行（正式实验只跑一次；5 档成本 × 3 个集成组，--no-stress 不做只读压力重放）：
+#   uv run python scripts/run_phase12a_quad.py --config configs/joint/p24_q_regd_10_net_mk.yaml --run-id p24_q_regd_10_net_mk --no-stress
+panel_variant: 阶段二十四 Track 3（docs/PHASE24_REGISTER.md 口径 K17 与文末勘误）：AI 段登记的是预测源面板 outputs/p13a_dev_panels/panel，AI 腿回放读规则三腿同一份纯开发窗永续面板 outputs/p23_dev_t3_panels/panel；组级预测在源运行自己的数据世界（源面板
+  + 源窗口 + 源折数）上过 AI 线既有的组级复用闸，尾部各折再与回放世界逐行核对（标签与波动率只差 1e-12 以内的浮点尾差，与阶段十二-B 修订 3 的 variant_world_check 同一容差）
+run:
+  name: p24_q_regd_10_net_mk
+  seed: 42
+  output_dir: outputs
+  reports_dir: reports/joint
+  audit_concentration: true
+data:
+  panel_dir: outputs/p23_dev_t3_panels/panel
+  spot_panel_dir: outputs/p23_dev_t3_panels/spot_panel
+  metrics_panel_dir: outputs/p23_dev_t3_panels/metrics_panel
+  start: '2022-11-01'
+  end: '2026-05-31 23:00:00'
+  oos_start: '2023-12-01'
+  oos_end: '2026-05-31 23:00:00'
+  smoke_warmup_days: 200
+  btc_symbol: BTC/USDT:USDT
+  periods_per_year: 365
+portfolio:
+  s_vol_source: account
+cta:
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 100000000
+    top_n: 10
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases:
+    - USDC
+    - FDUSD
+    - TUSD
+    - USDP
+    - DAI
+    - BUSD
+    - EUR
+    - USDT
+    - UST
+    - USTC
+    - SUSD
+    - GUSD
+    - USDD
+    - FRAX
+    - LUSD
+    - USDY
+    - EURC
+    - GBP
+    - AEUR
+    - USD1
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    vol_window: 60
+    atr_window: 14
+    tsmom_lookbacks:
+    - 30
+    - 90
+    - 240
+    donchian_window: 60
+    entry_score: 0.25
+    exit_score: 0.0
+    eps: 1.0e-08
+  rules:
+    allow_short: true
+    k_atr: 4.0
+    funding_crowd_guard: true
+    crowd_long_threshold: 0.0005
+    crowd_short_threshold: -0.0003
+    crowd_multiplier: 0.0
+    cooldown_bars: 6
+    require_delta_confirm: true
+    min_er_20: 0.2
+    max_extension_atr: 3.5
+    partial_tp_r: null
+    partial_tp_frac: 0.5
+    move_stop_to_be: true
+    short_btc_regime_gate: false
+    short_btc_ema_bars: 120
+  sizing:
+    risk_per_trade: 0.005
+    max_coin_weight: 0.25
+    max_gross_leverage: 0.75
+    min_alloc_weight: 0.05
+    vol_target_ann: 0.1
+    vol_lookback_days: 30
+    vol_min_days: 20
+    vol_scale_min: 0.25
+    vol_scale_max: 1.0
+  engine:
+    stale_hours: 24
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+carry:
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_perp_adv_usd: 50000000
+    min_spot_adv_usd: 20000000
+    top_n: 15
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    ratio_min: 0.85
+    ratio_max: 1.15
+  signals:
+    long_window: 168
+    short_window: 72
+  rules:
+    eval_hours: 8
+    entry_ann_fund_7d: 0.15
+    entry_ann_fund_3d: 0.15
+    entry_basis_min: -0.001
+    exit_ann_fund_3d: 0.0
+    exit_ann_fund_7d: 0.05
+    min_hold_hours: 72
+    emergency_basis_abs: 0.03
+    stale_hours: 24
+    max_positions: 5
+    pair_spot_weight: 0.09
+    max_total_spot_weight: 0.45
+    suspended_perp_pricing: last_close
+  account:
+    initial_equity: 1.0
+    max_futures_leverage: 2.2
+    margin_ratio_floor: 0.3
+    margin_guard_mode: all_perp_deleverage
+    deleverage_trigger_leverage: 2.5
+    deleverage_target_leverage: 2.0
+    internal_netting: true
+oi_rev:
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 720
+    max_kline_missing: 0.05
+    max_metrics_missing: 0.1
+  signals:
+    bar_hours: 4
+    min_bars_per_bar: 3
+    ema_span: 20
+    atr_window: 20
+    oi_ffill_limit: 1
+    z_window: 60
+    z_eps: 1.0e-09
+    rank_window: 180
+    wick_ratio: 0.4
+    wick_eps: 1.0e-12
+    eps: 1.0e-08
+  rules:
+    allow_short: false
+    dist_long: -1.8
+    oi_chg_long: -0.05
+    z_long: -1.5
+    funding_rank_long: 0.4
+    dist_short: 2.0
+    oi_chg_short: 0.08
+    funding_rank_short: 0.85
+    funding_last_short: 0.0001
+    stop_k_atr: 2.5
+    max_hold_bars: 18
+    cooldown_bars: 6
+    max_positions: 6
+  sizing:
+    risk_per_trade: 0.008
+    max_single_weight: 0.18
+    vol_target_ann: 0.1
+    vol_lookback_days: 20
+    vol_min_days: 20
+    vol_scale_min: 0.5
+    vol_scale_max: 1.5
+    max_gross_leverage: 0.9
+  engine:
+    stale_hours: 12
+    initial_equity: 1.0
+    btc_symbol: BTC/USDT:USDT
+    periods_per_year: 365
+cost:
+  fee_perp_one_way: 0.0008
+  spot_fee_multiple: 1.25
+  stress_levels:
+  - 0.0005
+  - 0.0008
+  - 0.001
+  - 0.0015
+  maker:
+    perp_one_way: 0.0003
+    spot_one_way: 0.00075
+    perp_taker_one_way: 0.0008
+    spot_taker_one_way: 0.001
+  maker_fill_model: bar_touch_fallback
+ai:
+  enabled: true
+  reuse_preds:
+  - outputs/p23_blend_base_v2_r1
+  group_preds_mode: true
+  reuse_preds_sha256:
+    g1: a766135e8f3f5ecad201963c08c6f120ef54d216494235dc21918b9a083aface
+    g2: de17af4c3280f1075790bf137d473906541c016ce3b3fa5b0a0e3e1bb272332e
+    g3: 8cd4d5d3b8c575935fd9585f02d0bf1430d82389cda5538fec454d3bdd379944
+  run:
+    name: p23_blend_base_v2_r1
+    seeds:
+    - 42
+    - 1042
+    - 2042
+    - 1024
+    - 2024
+    - 3024
+    - 2026
+    - 3026
+    - 4026
+    ensemble_groups:
+    - - 42
+      - 1042
+      - 2042
+    - - 1024
+      - 2024
+      - 3024
+    - - 2026
+      - 3026
+      - 4026
+    output_dir: outputs
+    reports_dir: reports/indep_ai
+    fold_cache: true
+  data:
+    panel_dir: outputs/p13a_dev_panels/panel
+    start: '2022-11-01'
+    end: '2026-05-31 23:00:00'
+    btc_symbol: BTC/USDT:USDT
+    sealed_from: '2026-06-01 00:00:00'
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 50000000
+    top_n: 20
+    missing_window_bars: 168
+    max_missing_ratio: 0.05
+    stablecoin_bases:
+    - USDC
+    - FDUSD
+    - TUSD
+    - USDP
+    - DAI
+    - BUSD
+    - EUR
+    - USDT
+    - UST
+    - USTC
+    - SUSD
+    - GUSD
+    - USDD
+    - FRAX
+    - LUSD
+    - USDY
+    - EURC
+    - GBP
+    - AEUR
+    - USD1
+  folds:
+    fit_start: '2022-11-01'
+    oos_start: '2023-12-01'
+    oos_end: '2026-05-31 23:00:00'
+    test_months: 3
+    n_folds: 10
+    val_days: 30
+    purge_hours: 24
+  window:
+    window_bars: 168
+    min_valid_bars: 152
+    decision_hours: 4
+    hold_hours: 24
+    label_clip: 0.25
+    clip_r_1h: 0.25
+    clip_hl_range: 0.3
+    clip_log_qvol: 6.0
+    clip_taker_imb: 1.0
+    clip_funding: 0.005
+    std_eps: 1.0e-08
+    std_clip: 5.0
+    table_clip: 5.0
+    mom_eps: 1.0e-06
+    pos_eps: 1.0e-08
+    label_mode: cs_residual
+    batch2_feature_groups: null
+  model:
+    kind: lgbm
+    params:
+      objective: huber
+      alpha: 0.05
+      learning_rate: 0.03
+      num_leaves: 15
+      max_depth: 5
+      min_child_samples: 100
+      subsample: 0.8
+      subsample_freq: 1
+      colsample_bytree: 0.8
+      reg_alpha: 1.0
+      reg_lambda: 10.0
+      n_estimators: 1000
+      early_stopping_rounds: 50
+      boundary_version: strict_v2
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    maker:
+      one_way: 0.0003
+      taker_one_way: 0.0008
+  diagnostics:
+    shock_top_quantile: 0.05
+    training_curves: true
+  trading:
+    entry_thresh: 0.002
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+    target_vol_ann: 0.15
+    n_eff: 6.0
+    max_single_weight: 0.15
+    max_gross_leverage: 1.0
+    sigma_min: 0.01
+    sigma_max: 0.3
+    stale_hours: 24
+    initial_equity: 1.0
+    periods_per_year: 365
+    decision_hours: 24
+    signal_mode: cs_demean
+    weight_state_mode: mtm
+    net_exposure_cap: 0.2
+    portfolio_vol_target_ann: 0.15
+    portfolio_vol_lookback_days: 20
+    portfolio_vol_min_days: 15
+    portfolio_vol_scale_min: 0.25
+    portfolio_vol_scale_max: 1.0
+    funding_filter_24h_cap: 0.0008
+    deadband_post_scale: true
+    order_risk_review: true
+    order_review_conservative: true
+    weak_entry_filter_quantile: 0.0
+    resize_fraction: 0.5
+    regime_scale_mode: defensive

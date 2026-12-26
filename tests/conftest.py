@@ -135,6 +135,16 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
     "test_phase23_orthogonal_alpha.py": frozenset({
         "test_smoke_runs_carry_the_phase23_registrations_end_to_end",
     }),
+    "test_phase24_speedup.py": frozenset({
+        "test_stripping_execution_watch_inside_the_trainer_is_bit_identical",
+        "test_trainer_refuses_nothing_new_when_the_watch_is_on",
+        "test_the_final_out_of_sample_replay_keeps_a_complete_watch",
+    }),
+    "test_phase24_cs_attn.py": frozenset({
+        "test_attention_never_crosses_time_is_equivariant_and_ignores_padding_content",
+        "test_the_same_seed_rebuilds_the_same_weights_and_predictions",
+        "test_the_formal_config_smoke_runs_on_the_single_phase_cost_aware_path",
+    }),
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"

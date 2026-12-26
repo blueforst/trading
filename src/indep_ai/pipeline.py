@@ -94,6 +94,7 @@ from . import blend as bld
 from . import cost_aware as ca
 from . import cs_loss as csl
 from . import grid_5m as g5
+from . import models_cs_attn as csa
 from . import models_mlp as mlp
 from . import models_tcn_dual as dual
 from . import models_tree as tr
@@ -149,18 +150,20 @@ from .universe import (
     monthly_pools,
 )
 
+CS_ATTN = csa.CS_ATTN  # 阶段二十四 Track 1B 的横截面注意力多任务网络（model.kind: mlp_cs_attn）
 TCN_DUAL = dual.TCN_DUAL  # 阶段十五-B 第二批的双分支因果 TCN（model.kind: tcn_dual）
 
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
                                 tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
-                                mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN"}
+                                mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN",
+                                csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络"}
 EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
-                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL)
+                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN)
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
-PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -557,6 +560,21 @@ class AiParams:
                 + (f"；{self.cs_loss_text()}" if getattr(self, "cs_loss", None) is not None else "")
                 + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
             )
+        if name == csa.CS_ATTN:  # 阶段二十四 Track 1B
+            p: csa.CsAttnParams = self.model_params
+            return (
+                f"横截面注意力多任务网络：Stem {self.n_table_features}→{p.stem_dim}（LayerNorm+GELU+Dropout {p.dropout:g}），1 层 pre-LN 多头自注意力"
+                f"（{p.num_heads} 头、无位置编码、置换等变，注意力权重与残差各 Dropout {p.dropout:g}），FFN {p.stem_dim}→{p.ffn_hidden}→{p.stem_dim}，"
+                f"LN_out 后 {csa.N_HEADS_OUT} 个线性头，{csa.cs_attn_param_count(self.n_table_features, p):,} 个可训练参数；"
+                f"AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                + (
+                    f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
+                    if self.cost_aware is not None else ""
+                )
+                + f"≤{p.max_epochs} 轮早停耐心 {p.patience}，grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，辅助头权重 {p.aux_weight:g}"
+            )
         if name == TCN_DUAL:  # 阶段十五-B 第二批
             p: dual.DualParams = self.model_params
             return (
@@ -604,6 +622,7 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
         mlp.MLP_SINGLE: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
         mlp.MLP_MULTITASK: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
         dual.TCN_DUAL: (dual.DualParams, set(dual.DualParams.__dataclass_fields__)),  # 阶段十五-B 第二批
+        csa.CS_ATTN: (csa.CsAttnParams, set(csa.CsAttnParams.__dataclass_fields__)),  # 阶段二十四 Track 1B
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
@@ -806,8 +825,18 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
     diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS, *PHASE15_DIAGNOSTIC_KEYS})
     kind, model_params = _model_params(model)
-    if cost_aware is not None and kind != mlp.MLP_MULTITASK:
-        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架），得到 {kind!r}")
+    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN):
+        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）或 mlp_cs_attn（阶段二十四），得到 {kind!r}")
+    if kind == csa.CS_ATTN:  # 阶段二十四 Track 1B（口径 K11）：只配交易项打开的单时点成本感知训练；多时点 / 截面损失 / 训练安排 / 曲线登记声明即报错
+        if cost_aware is None or not cost_aware.enabled:
+            raise ValueError("model.kind: mlp_cs_attn 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0，单时点 utc00）")
+        if (schedule is not None and (schedule.sample_order != ts.SAMPLE_SHUFFLE or schedule.label_horizon_hours is not None or schedule.shuffle_chunks)) \
+                or cs_loss is not None or trade_phases is not None:  # boundary_version 不在此列：任务书登记的就是 strict_v2
+            raise ValueError("model.kind: mlp_cs_attn 不配训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）/ cs_loss / trade_phases / select_by_trade")
+        if float(trading.get("weak_entry_filter_quantile") or 0.0) > 0.0 or int(trading.get("decision_stride_days", 1)) > 1:
+            raise ValueError("model.kind: mlp_cs_attn 不配弱信号滤网 / 主动调仓日历")
+        if diagnostics.get("training_curves", False):
+            raise ValueError("model.kind: mlp_cs_attn 不登记 diagnostics.training_curves")
     if cs_loss is not None:  # 阶段十九 P1-B：横截面损失只配 C0-seq 骨架的纯监督训练（λ_f = λ_g = 0）
         if cost_aware is None or cost_aware.enabled:
             raise ValueError("model.params.cs_loss 只配 cost_aware 的纯监督路径（λ_f = λ_g = 0，C0-seq 骨架）")
@@ -912,7 +941,7 @@ def smoke_params(params: AiParams) -> AiParams:
     model_params = params.model_params
     if params.model_kind == TCN:
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
-    if params.model_kind in MLP_KINDS or params.model_kind == TCN_DUAL:  # 冒烟只跑 2 轮（正式配置的超参不变）
+    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN):  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
@@ -1212,7 +1241,7 @@ def fit_fold(
             table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance,
             sample_weight=None if weight is None else weight[fit], eval_weight=None if weight is None else weight[val],
         )
-    elif params.model_kind in MLP_KINDS and cost_aware is not None:  # 阶段十六：按时间块训练，交易项经可导账本回传
+    elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind == csa.CS_ATTN:  # 阶段十六：按时间块训练，交易项经可导账本回传
         if aux_labels is None:
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
         result = ca.fit_predict_cost_aware(
@@ -1377,6 +1406,8 @@ def fold_code_modules(kind: str) -> tuple[str, ...]:
         return ("models_tcn.py", *shared)
     if kind in MLP_KINDS:
         return ("models_mlp.py", *shared)
+    if kind == csa.CS_ATTN:  # 阶段二十四 Track 1B：横截面注意力网络借用 models_mlp 的预测 / 缩放助手
+        return ("models_cs_attn.py", "models_mlp.py", *shared)
     if kind == TCN_DUAL:
         return ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", *shared)
     return ("models_tree.py", *shared)
@@ -1482,7 +1513,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     for name in fold_code_modules(params.model_kind) + (() if params.cost_aware is None else _training_execution_modules(params)) + (
         ("cs_loss.py",) if getattr(params, "cs_loss", None) is not None else ()
     ) + (
-        ("train_schedule.py",) if params.model_kind in mlp.MLP_KINDS or schedule is not None else ()
+        ("train_schedule.py",) if params.model_kind in mlp.MLP_KINDS or params.model_kind == csa.CS_ATTN or schedule is not None else ()
     ) + (  # 阶段二十三：Batch 2 特征列的拼接出自 batch2_features.py，特征组声明时它的源码同样计入指纹（Regime 序列只在回放里读，不进这里）
         ("batch2_features.py",) if params.batch2_groups is not None else ()
     ):  # 阶段十八 P1：MLP 的训练路径（models_mlp.py）引用 train_schedule.py 的常数，它的源码同样计入指纹
@@ -2290,6 +2321,8 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
             n_params = param_count(params.model_params.channels)
         elif params.model_kind == TCN_DUAL:
             n_params = dual.param_count(params.model_params)
+        elif params.model_kind == csa.CS_ATTN:  # 阶段二十四 Track 1B：横截面注意力网络的闭式参数量（矩阵 expected_params）
+            n_params = csa.cs_attn_param_count(params.n_table_features, params.model_params)
         else:
             n_params = mlp.param_count(params.model_kind, params.n_table_features, params.model_params)
         if params.model_kind in PARAM_KINDS and getattr(params, "phase15", False):  # 闭式参数量 = 实际可训练张量元素总数（逐折登记的 n_params）
@@ -3266,7 +3299,7 @@ def _seed_worker(job: dict[str, Any]) -> dict[Any, dict[str, Any]]:
                 out[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
         return out
     aux_labels = None
-    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
     for seed in job["seeds"]:
         if job["kind"] == "single":
@@ -3426,7 +3459,7 @@ def run_indep_ai(
         out_dir = params.output_dir / params.run_id
         out_dir.mkdir(parents=True, exist_ok=True)
     aux_labels = None
-    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL) and not reused_groups and not reused and not blend_groups:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN) and not reused_groups and not reused and not blend_groups:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
     parallel = int(workers) > 1 and not sources and not blend_groups and len(params.seeds) > 1  # 阶段二十一 P0：多进程种子并行只在有训练时生效（复用 / 融合没有训练）
     if int(workers) > 1 and not parallel:
@@ -3608,7 +3641,7 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 
 
 __all__ = [
-    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
+    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "CS_ATTN", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",

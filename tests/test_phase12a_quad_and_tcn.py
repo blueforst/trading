@@ -774,9 +774,14 @@ def test_cs_zscore_is_strictly_causal():
 JOINT_MODULES = {
     "__init__.py", "compare_p12a.py", "quad_pillar.py", "quad_pipeline.py", "report.py",
     "data_ext_adapter.py", "p12b_pipeline.py", "compare_p12b.py",  # 阶段十二-B（docs/PHASE12B_AMENDMENT_01.md 第 6 节）
+    "quad_p24.py",  # 阶段二十四 Track 3：组级预测的尾部子窗闸与两个新配置键（docs/PHASE24_REGISTER.md 口径 K13 / K18）
+    "compare_p24.py",  # 阶段二十四：横向对比（只读；口径 K23）
 }
 JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint"}  # 含包内互相导入
 DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行
+P24_JOINT_CONFIGS = (  # 阶段二十四 Track 3 的六场必跑联合运行（docs/phase24_matrix.yaml track3_joint_q_v2.mandatory_runs；条件场未触发、不落配置）
+    "p24_q_base_a3", "p24_q_bl28_06", "p24_q_regd_06", "p24_q_regd_10", "p24_q_regd_10_net", "p24_q_regd_10_net_mk",
+)
 P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
     "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",
     "p12b_sens_q1_fund", "p12b_sens_q1_metrics", "p12b_sens_q1_both", "p12b_sens_q2_fund", "p12b_sens_q2_metrics", "p12b_sens_q2_both",
@@ -910,7 +915,7 @@ def test_n2_configs_are_rn2_plus_the_listed_switches(path: str, zscore: bool):
 
 def test_historical_dates_never_enter_an_engine_or_a_config():
     names = {path.stem for path in JOINT_DIR.glob("*.yaml")}
-    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS, *P14_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 三份 + 十二-B 清单 + 十四-G2 的两份 T3_GUARD
+    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS, *P14_JOINT_CONFIGS, *P24_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 三份 + 十二-B 清单 + 十四-G2 的两份 T3_GUARD + 阶段二十四的六场
     files = sorted((REPO_ROOT / "src" / "joint").glob("*.py")) + sorted(JOINT_DIR.glob("*.yaml"))
     files += [REPO_ROOT / "src" / "indep_ai" / "backtester.py", REPO_ROOT / "src" / "indep_ai" / "report.py"]
     files += [REPO_ROOT / N2F_CONFIG, REPO_ROOT / N2ZF_CONFIG, *(REPO_ROOT / config for config in P12B_BLIND_AI_CONFIGS)]

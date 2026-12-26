@@ -1,0 +1,49 @@
+{
+  "reference": "p23_ref_t3_dev",
+  "caliber": "delta_sharpe_008 > 0.03 且 mdd_worsening <= 0.005 且 delta_sharpe_015 > 0（K16：三式同时成立才过线）",
+  "tiers": {
+    "base": "0.0800%",
+    "stress": "0.1500%"
+  },
+  "reference_metrics": {
+    "sharpe_008": 1.2618868182919412,
+    "sharpe_015": 1.1106177744595758,
+    "max_drawdown": -0.13257266115877153,
+    "total_return": 0.5191175459420663
+  },
+  "runs": {
+    "p24_t3_reg_cta": {
+      "sharpe_008": 1.2275694689308638,
+      "delta_sharpe_008": -0.03431734936107733,
+      "sharpe_015": 1.056560318751567,
+      "delta_sharpe_015": -0.054057455708008684,
+      "max_drawdown": -0.13231944350858393,
+      "max_drawdown_change": 0.00025321765018759823,
+      "mdd_worsening": 0.0,
+      "total_return": 0.4900644965294243,
+      "conditions": {
+        "delta_sharpe_008_gt_0.03": false,
+        "mdd_worsening_le_0.005": true,
+        "delta_sharpe_015_gt_0": false
+      },
+      "passed": false
+    },
+    "p24_t3_reg_dir": {
+      "sharpe_008": 1.221979677075952,
+      "delta_sharpe_008": -0.03990714121598926,
+      "sharpe_015": 1.0515052479646236,
+      "delta_sharpe_015": -0.05911252649495213,
+      "max_drawdown": -0.13231944350858393,
+      "max_drawdown_change": 0.00025321765018759823,
+      "mdd_worsening": 0.0,
+      "total_return": 0.4861213012541701,
+      "conditions": {
+        "delta_sharpe_008_gt_0.03": false,
+        "mdd_worsening_le_0.005": true,
+        "delta_sharpe_015_gt_0": false
+      },
+      "passed": false
+    }
+  },
+  "track2_best": null
+}
