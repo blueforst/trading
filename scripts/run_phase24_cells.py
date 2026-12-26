@@ -7,6 +7,7 @@
     uv run python scripts/run_phase24_cells.py --cells p24_cap_b2_a        # 指定格
     uv run python scripts/run_phase24_cells.py --trigger                   # 六格齐了之后写 Track 1A → Track 3 的触发判定
     uv run python scripts/run_phase24_cells.py --smoke-test                # 合成面板 + 伪造预测，只写 outputs/_p24_cells_smoke/
+    uv run python scripts/run_phase24_cells.py --blend-cell               # Track 1B 的零重训叠加格 p24_blend_csattn_reg_d（融合场落盘之后各跑一次）
 
 每格落盘 ``reports/indep_ai/phase24_research/runs/<格>/{summary.json,summary.md,config_snapshot.yaml}`` 与完成标记；逐单明细留
 ``outputs/p24_cells/<格>/``（不入库）。已落盘的格拒绝覆写。只读开发面板（``outputs/p13a_dev_panels/panel``）、两条腿已入库的组级预测
@@ -19,6 +20,7 @@ import json
 import shutil
 import sys
 import time
+import yaml
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +101,25 @@ def trigger(root: Path, matrix: dict[str, Any], *, write: bool = True) -> dict[s
     return verdict
 
 
+def land_blend_cell(root: Path, args: argparse.Namespace) -> int:
+    """Track 1B 的叠加格 p24_blend_csattn_reg_d：融合场 p24_blend_lgbm_csattn 的组级预测 + R0_DEF + D 路径（零重训、只跑一次）。"""
+    matrix23 = yaml.safe_load((root / "docs/phase23_matrix.yaml").read_text(encoding="utf-8"))
+    runs = root / ce.P24_RUNS_DIR / ce.P24_BLEND_CELL
+    state = ce.cell_state(runs)
+    if state["state"] == ce.STATE_COMPLETED:
+        print(f"[{ce.P24_BLEND_CELL}] 跳过：已落盘（完成）", flush=True)
+        return 0
+    if any((runs / name).exists() for name in ("summary.json", ce.COMPLETE_MARK, ce.SOURCE_MARK)):
+        raise SystemExit(f"[{ce.P24_BLEND_CELL}] {state['state']}（{state.get('marker')}）——不覆盖，须研发团队确认后先移走旧结果")
+    cell, _ = ce.p24_blend_cell(load_matrix(root))
+    if not (root / ce.LOCAL_ROOT / cell.prediction_run / "summary.json").exists():
+        raise SystemExit(f"[{ce.P24_BLEND_CELL}] 融合场 {cell.prediction_run} 尚未入库：先跑 p24_blend_lgbm_csattn")
+    started = time.perf_counter()
+    ce.p24_land_blend_cell(root, matrix23, ce.P23Worlds(root), log=lambda line: print(line, flush=True) if args.verbose else None)
+    print(f"[{ce.P24_BLEND_CELL}] 落盘，用时 {time.perf_counter() - started:.0f} 秒", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, smoke_root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十四 Track 1A：资金级 50 / 50 内部轧差融合的 6 格（零重训）")
     parser.add_argument("--list", action="store_true", help="只列出格与落盘状态")
@@ -106,10 +127,13 @@ def main(argv: list[str] | None = None, *, smoke_root: Path | None = None) -> in
     parser.add_argument("--trigger", action="store_true", help="六格齐了之后写 Track 1A → Track 3 的触发判定（track1a_trigger.json）")
     parser.add_argument("--no-trigger", action="store_true", help="六格跑齐之后不自动写触发判定")
     parser.add_argument("--smoke-test", action="store_true", help="合成面板 + 伪造预测走完整条链路")
+    parser.add_argument("--blend-cell", action="store_true", help="Track 1B 的零重训叠加格 p24_blend_csattn_reg_d（融合场 p24_blend_lgbm_csattn 落盘之后）")
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="仓库根目录")
     parser.add_argument("--verbose", action="store_true", help="逐组打印进度")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.blend_cell:
+        return land_blend_cell(root, args)
     matrix = load_matrix(root)
     cells = select(matrix, args)
     if args.list:

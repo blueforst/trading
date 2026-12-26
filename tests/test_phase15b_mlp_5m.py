@@ -887,7 +887,9 @@ def test_batch2_configs_register_only_their_differences(stem: str):
     assert params.sealed_from == DEV_SEALED_FROM and params.data_end < DEV_SEALED_FROM
     assert params.rules.calibration is None and params.rules.crash_guard is None  # 决策规则固定为 D0
     assert dual.param_count(params.model_params) == 111_405 and "111,405" in params.model_detail() and g5.VIEW_LABELS[view] in params.model_detail()
-    assert ai.MODEL_KINDS[-1] == ai.TCN_DUAL and ai.PARAM_KINDS == (*ai.MLP_KINDS, ai.TCN_DUAL) and ai.PHASE15_DATA_KEYS == ("grid_5m_dir",)
+    # 阶段二十四 Track 1B 在 tcn_dual 之后登记了 mlp_cs_attn（横截面注意力）：它是 MODEL_KINDS 里唯一晚于阶段十五-B 的模型类别
+    assert ai.MODEL_KINDS[-2:] == (ai.TCN_DUAL, ai.CS_ATTN) and ai.PARAM_KINDS == (*ai.MLP_KINDS, ai.TCN_DUAL, ai.CS_ATTN)
+    assert ai.PHASE15_DATA_KEYS == ("grid_5m_dir",)
     assert T10.INDEP_MODULES >= {"grid_5m.py", "models_tcn_dual.py"} and T9.INDEP_MODULES == T10.INDEP_MODULES
     assert ai.fold_code_modules(ai.TCN_DUAL) == ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", "dataset.py", "universe.py")
     assert ai.fold_code_modules(mlp.MLP_MULTITASK) == ("models_mlp.py", "dataset.py", "universe.py")

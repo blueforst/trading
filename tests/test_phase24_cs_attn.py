@@ -17,6 +17,7 @@ import dataclasses
 import numpy as np
 import pytest
 import yaml
+from pathlib import Path
 
 import test_phase10_ai_r15 as T10
 from src.config import REPO_ROOT, load_config
@@ -265,3 +266,59 @@ def test_the_formal_config_smoke_runs_on_the_single_phase_cost_aware_path(tmp_pa
     markdown = rp.summary_markdown(summary)
     assert "横截面注意力多任务网络" in markdown and "31,781" in markdown and "六时点" not in markdown
     assert not (tmp_path / "unused").exists()
+
+
+# ======================================================================================
+# 零重训衍生（登记第 3.4 节第 8 条）：融合场配置与「融合预测 + R0_DEF + D 路径」的叠加格
+# ======================================================================================
+@pytest.mark.slow
+def test_track1b_blend_config_and_the_regime_d_overlay_cell_land_through_the_p23_path(tmp_path: Path) -> None:
+    import json
+
+    from scripts.run_phase23_cells import _fabricate_smoke
+    from src.indep_ai import backtester as bt
+    from src.indep_ai import cells as ce
+
+    cell, resize = ce.p24_blend_cell(yaml.safe_load((AI_DIR.parent.parent / "docs" / "phase24_matrix.yaml").read_text(encoding="utf-8")))
+    assert (cell.id, cell.track, cell.kind, cell.mode, cell.prediction_run, cell.path, cell.alt) == (
+        "p24_blend_csattn_reg_d", "1b", "overlay", "defensive", "p24_blend_lgbm_csattn", "D", False,
+    )
+    blend = [run for run in MATRIX["runs"] if run.get("type") == "zero_retrain_blend"][0]
+    assert blend["sources"] == ["p23_lgbm_base_v2", "p24_mlp_cs_attn"] and blend["config"] == "configs/indep_ai/p24_blend_lgbm_csattn.yaml"
+    cfg = yaml.safe_load((AI_DIR / "p24_blend_lgbm_csattn.yaml").read_text(encoding="utf-8"))
+    base = yaml.safe_load((AI_DIR / "p23_lgbm_base_v2.yaml").read_text(encoding="utf-8"))
+    assert cfg["run"]["name"] == "p24_blend_lgbm_csattn" and cfg["run"]["seeds"] == base["run"]["seeds"]
+    cfg["run"]["name"] = base["run"]["name"]
+    assert cfg == base  # 配置正文 = L0_v2 的配置，只改运行名（与阶段二十三的融合场同一做法）
+    matrix23 = yaml.safe_load((REPO_ROOT / "docs" / "phase23_matrix.yaml").read_text(encoding="utf-8"))
+    rules = ce.p23_rules(REPO_ROOT, matrix23, cell)
+    assert resize == rules.resize_fraction == 0.5 and rules.regime_scale_mode == "defensive" and rules.execution_watch is True  # 与 REGIME_D 同一套规则
+    assert rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative and rules.weak_entry_filter_quantile == 0.0
+
+    # 冒烟（合成面板 + 伪造的融合组级预测）：走的就是阶段二十三 REGIME_D 的那条代码路径，只是换预测集与报告抬头，落到 phase24_research/runs/
+    fake = tmp_path / "fake"
+    params = ai.smoke_params(ce.p23_params(REPO_ROOT, cell))
+    world = ai.build_world(params, smoke=True)
+    worlds = ce.P23Worlds(REPO_ROOT, smoke=True, out_root=fake)
+    label = (REPO_ROOT / ce.LOCAL_ROOT / cell.prediction_run).as_posix()
+    worlds.fabricated[label] = _fabricate_smoke(fake, world, label, seed=5)
+    landed = ce.p24_land_blend_cell(REPO_ROOT, matrix23, worlds, log=lambda line: None)
+    assert landed == fake / ce.P24_RUNS_DIR / "p24_blend_csattn_reg_d"
+    assert sorted(path.name for path in landed.iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+    assert ce.cell_state(landed) == {"state": ce.STATE_COMPLETED, "missing": [], "marker": "sealed"}
+    summary = json.loads((landed / "summary.json").read_text(encoding="utf-8"))
+    assert (summary["cell"], summary["track"], summary["kind"], summary["stage"]) == ("p24_blend_csattn_reg_d", "1b", "blend_overlay", ce.P24_STAGE)
+    assert (summary["mode"], summary["path"], summary["prediction_run"]) == ("defensive", "D", "p24_blend_lgbm_csattn")
+    assert summary["rules"]["resize_fraction"] == 0.5 and summary["path_switch"] == {"phase_budget": None, "resize_fraction": 0.5}
+    assert summary["regime"]["code"] == "R0_DEF" and summary["regime"]["n_hours"] > 0 and summary["constrained"] is False
+    assert set(summary["groups"]) == {"g1", "g2", "g3"} and set(summary["groups"]["g1"]["phases"]) == {str(hour) for hour in bt.PHASE_HOURS}
+    assert isinstance(summary["prediction_sha256"], dict)  # 冒烟的伪造预测没有登记 SHA-256（正式格在这里是三份组级文件的指纹）
+    text = (landed / "summary.md").read_text(encoding="utf-8")
+    assert text.startswith("# 阶段二十四 Track 1B 格 p24_blend_csattn_reg_d（融合预测 + R0_DEF + D 路径；对照阶段二十三的 REGIME_D，Track 1b，路径 D）")
+    assert "叠加 Regime 模式 `defensive`" in text and "预测集 `p24_blend_lgbm_csattn`" in text and "阶段二十三格" not in text
+    snap = yaml.safe_load((landed / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    assert snap["cell"]["track"] == "1b" and snap["cell"]["path_switch"]["resize_fraction"] == 0.5
+    assert (snap["resolved"]["trading"]["regime_scale_mode"], snap["resolved"]["trading"]["resize_fraction"]) == ("defensive", 0.5)
+    assert (fake / ce.P24_DETAIL_DIR / "p24_blend_csattn_reg_d" / "fills_g1.csv").exists()
+    with pytest.raises(FileExistsError, match="每格只跑一次"):
+        ce.p24_land_blend_cell(REPO_ROOT, matrix23, worlds, log=lambda line: None)

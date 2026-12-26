@@ -1668,8 +1668,13 @@ def p24_cell_snapshot(root: Path, matrix: Mapping[str, Any], summary: Mapping[st
     return yaml.safe_dump({"cell": cell, "rules_source_b": summary["rules_source_b"], "engine_rule": summary["engine_rule"], **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
 
 
-def p24_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """Phase 24 Track 1A 格落盘（与阶段二十二 / 二十三同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+def p24_write_cell(
+    root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str, *,
+    markdown: Callable[[Mapping[str, Any]], str] = p24_cell_markdown,
+) -> Path:
+    """Phase 24 零重训格落盘（与阶段二十二 / 二十三同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。
+
+    逐单明细写 ``outputs/p24_cells/<格>/``（不入库）；``markdown`` 缺省是 Track 1A 资金级融合格的报告，Track 1B 的叠加格另给。"""
     runs = root / P24_RUNS_DIR / str(summary["cell"])
     state = cell_state(runs)
     if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
@@ -1685,7 +1690,7 @@ def p24_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str,
         json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
                    ensure_ascii=False, indent=1) + "\n",
     )
-    (runs / "summary.md").write_text(p24_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "summary.md").write_text(markdown(summary), encoding="utf-8", newline="\n")
     (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
     return _seal_cell(runs)
 
@@ -1739,3 +1744,49 @@ def p24_track1a_trigger(root: Path, matrix: Mapping[str, Any], *, base_tag: str 
         "checks": checks, "passed": all(checks.values()), "trigger_run": "p24_q_capb2_10_net",
         "rule": "三式同时成立才触发；未触发时 p24_q_capb2_10_net 严禁补跑（docs/PHASE24_REGISTER.md 第 5 节第 1 条、口径 K8）",
     }
+
+
+# ======================================================================================
+# 阶段二十四 Track 1B：融合预测 + R0_DEF + D 路径的零重训叠加格（docs/PHASE24_REGISTER.md 第 3.4 节第 8 条；对照阶段二十三的 REGIME_D）
+# ======================================================================================
+P24_BLEND_CELL = "p24_blend_csattn_reg_d"
+
+
+def p24_blend_cell(matrix: Mapping[str, Any]) -> tuple[Cell23, float]:
+    """矩阵 ``track1b_cs_attn.runs`` 里的零重训叠加格 → ``(阶段二十三的叠加格对象, 登记的 D 路径 resize_fraction)``。
+
+    格的常数逐字取自矩阵：预测集 = ``zero_retrain_blend`` 那一场融合运行自己落盘的 ``predictions_g*.parquet``、路径 ``D``、Regime 模式 ``defensive``；
+    与阶段二十三 ``REGIME_D`` 读 ``p23_blend_base_v2_r1`` 是同一条代码路径（:func:`p23_run_cell`），只换预测集。"""
+    block = matrix["track1b_cs_attn"]
+    blends = [run for run in block["runs"] if str(run.get("type")) == "zero_retrain_blend"]
+    cells = [run for run in block["runs"] if str(run.get("type")) == "zero_retrain_cell"]
+    if len(blends) != 1 or len(cells) != 1 or str(cells[0]["id"]) != P24_BLEND_CELL or str(cells[0]["source"]) != str(blends[0]["id"]):
+        raise ValueError(f"track1b_cs_attn 的登记变了：期望恰好一场融合与一格叠加（{P24_BLEND_CELL}），得到 {block['runs']!r}")
+    run = cells[0]
+    if run.get("regime") not in b2f.REGIME_MODES or str(run["path"]) != "D" or run.get("resize_fraction") is None:
+        raise ValueError(f"{P24_BLEND_CELL} 的登记变了：{run!r}（D 路径 + 已登记的 Regime 模式 + resize_fraction）")
+    return Cell23(P24_BLEND_CELL, "1b", "overlay", mode=str(run["regime"]), prediction_run=str(run["source"]), path="D"), float(run["resize_fraction"])
+
+
+def p24_blend_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """叠加格的报告 = 阶段二十三叠加格的报告，只换抬头（其余表格与说明逐字相同）。"""
+    text = p23_cell_markdown(summary)
+    first, rest = text.split("\n", 1)
+    if not first.startswith("# 阶段二十三格 "):
+        raise ValueError(f"阶段二十三叠加格报告的抬头变了：{first!r}")
+    return f"# 阶段二十四 Track 1B 格 {summary['cell']}（融合预测 + R0_DEF + D 路径；对照阶段二十三的 REGIME_D，Track {summary['track']}，路径 {summary['path']}）\n" + rest
+
+
+def p24_land_blend_cell(
+    root: Path, matrix: Mapping[str, Any], worlds: P23Worlds, *, matrix24: Mapping[str, Any] | None = None, log: Callable[[str], None] = print
+) -> Path:
+    """跑阶段二十四 Track 1B 的叠加格并落盘（已落盘的格拒绝覆盖）。``matrix`` 是阶段二十三的矩阵（D 路径比例与执行基线的出处），
+    ``matrix24`` 是阶段二十四的矩阵（缺省现读 ``docs/phase24_matrix.yaml``）。"""
+    cell, resize = p24_blend_cell(matrix24 if matrix24 is not None else load_p24_matrix(root))
+    rules = p23_rules(root, matrix, cell)
+    if rules.resize_fraction != resize or rules.regime_scale_mode != cell.mode:
+        raise ValueError(f"{cell.id}：阶段二十三矩阵的 D 路径比例 {rules.resize_fraction} / 模式 {rules.regime_scale_mode} 与阶段二十四登记 {resize} / {cell.mode} 不一致")
+    log(f"[{cell.id}] Track 1B blend_overlay 路径 D + Regime {cell.mode} 预测集 {cell.prediction_run}")
+    summary, details = p23_run_cell(root, matrix, cell, worlds, log=log)
+    summary["stage"], summary["track"], summary["kind"] = P24_STAGE, "1b", "blend_overlay"
+    return p24_write_cell(worlds.out_root, summary, details, p23_cell_snapshot(root, matrix, summary), markdown=p24_blend_cell_markdown)
