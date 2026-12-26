@@ -291,15 +291,15 @@ def test_carry26_inputs_refuse_tampered_runs(carry26: tuple[Path, dict[str, Any]
 # ======================================================================================
 # 三、落盘复现（只在全量档运行；Carry 与统计套利的封存核验在各自的读取函数里）
 # ======================================================================================
-def _landed(relative: str) -> Any:
-    """落盘复现用例的守卫：打 ``historical`` 标记（日常档与 Gate 1 档都不选它）；本机没有这份入库产物即 skip 并写明原因。两个标记先后各自贴上去
-    （``pytest.mark.historical(pytest.mark.skipif(...))`` 只是 historical 一个标记，skipif 永远不生效）。"""
-    def decorate(obj: Any) -> Any:
-        return pytest.mark.historical(pytest.mark.skipif(not (REPO_ROOT / relative).exists(), reason=f"本机没有入库的 {relative}")(obj))
-    return decorate
+def _skip_unless_landed(relative: str) -> Any:
+    """落盘复现用例的缺料守卫：本机没有这份入库产物即 skip 并写明原因。这类用例另用装饰器 ``@pytest.mark.historical`` 打标记（日常档与 Gate 1 档都不选它），
+    与本守卫上下叠加——两个标记各自贴到用例上（``pytest.mark.historical(pytest.mark.skipif(...))`` 只是 historical 一个标记，skipif 永远不生效）；
+    Gate 记录器的静态清点只认装饰器写法（``scripts/compare_phase22.py`` 的 ``static_scope``），不认包一层的自定义装饰器。"""
+    return pytest.mark.skipif(not (REPO_ROOT / relative).exists(), reason=f"本机没有入库的 {relative}")
 
 
-@_landed(f"{cp.CARRY26_OUT}/{cp.CARRY26_SEGMENTS_MD}")
+@pytest.mark.historical
+@_skip_unless_landed(f"{cp.CARRY26_OUT}/{cp.CARRY26_SEGMENTS_MD}")
 @pytest.mark.slow
 def test_landed_carry26_outputs_are_reproduced_from_the_landed_runs() -> None:
     landed = (REPO_ROOT / cp.CARRY26_OUT / cp.CARRY26_SEGMENTS_MD).read_text(encoding="utf-8")
@@ -310,7 +310,8 @@ def test_landed_carry26_outputs_are_reproduced_from_the_landed_runs() -> None:
     assert_tables_well_formed(landed)
 
 
-@_landed(f"{cp.STATARB_OUT}/{cp.STATARB_MD}")
+@pytest.mark.historical
+@_skip_unless_landed(f"{cp.STATARB_OUT}/{cp.STATARB_MD}")
 @pytest.mark.slow
 def test_landed_statarb_trigger_is_reproduced_from_the_landed_runs(production_rule_sources: Any) -> None:  # 对 T3 的相关性读生产登记册里的真实参照
     trigger = cp.statarb_trigger(REPO_ROOT, MATRIX)
@@ -382,11 +383,12 @@ def test_registered_run26_resolves_a_blend_to_its_first_source_and_refuses_unkno
         cp.registered_run26(MATRIX, "p26_h72_blend_reg_d")  # 格登记在 mandatory_cells，不在 mandatory_runs
 
 
-@_landed(f"{ce.P26_OUT_DIR}/{ce.P26_TRIGGER_FILE}")
+@pytest.mark.historical
+@_skip_unless_landed(f"{ce.P26_OUT_DIR}/{ce.P26_TRIGGER_FILE}")
 @pytest.mark.slow
 def test_every_landed_track2_candidate_passes_the_registration_check() -> None:
     seals: list[dict[str, Any]] = []
     checks = {name: cp.check_ai_input26(REPO_ROOT, name, kind, MATRIX, seals) for name, kind in ce.p26_candidate_order(MATRIX)}
     assert len(checks) == 14 and len(seals) == 14 and {item["n_series"] for item in seals} == {15}
-    assert all(item["n_verified"] == 15 and item["identity"] <= T22.cp.c22.IDENTITY_TOL for item in checks.values())
+    assert all(item["n_verified"] == 15 and item["identity"] <= cp.c22.IDENTITY_TOL for item in checks.values())
     assert checks["p26_h72_blend_28"]["kind"] == "blend" and checks["p26_h72_blend_reg_d"]["source"] == "p26_h72_blend_28" and checks["p26_h72_mlp_28"]["workers"] == 3
