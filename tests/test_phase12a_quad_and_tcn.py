@@ -777,8 +777,9 @@ JOINT_MODULES = {
     "quad_p24.py",  # 阶段二十四 Track 3：组级预测的尾部子窗闸与两个新配置键（docs/PHASE24_REGISTER.md 口径 K13 / K18）
     "compare_p24.py",  # 阶段二十四：横向对比（只读；口径 K23）
     "compare_p25.py",  # 阶段二十五：横向对比与 Track 3 的三段指标 / K_CARRY（只读；docs/PHASE25_REGISTER.md 第 4 节）
+    "compare_p26.py",  # 阶段二十六：横向对比、Track 1 的三段指标 / K_CARRY26、K_SLOW / K_STATARB 与容量审计（只读；docs/PHASE26_REGISTER.md 第 4 节）
 }
-JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint"}  # 含包内互相导入
+JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint", "src.stat_arb"}  # 含包内互相导入；阶段二十六起联合层可单向导入纯规则子包 src.stat_arb
 DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行
 P24_JOINT_CONFIGS = (  # 阶段二十四 Track 3 的六场必跑联合运行（docs/phase24_matrix.yaml track3_joint_q_v2.mandatory_runs；条件场未触发、不落配置）
     "p24_q_base_a3", "p24_q_bl28_06", "p24_q_regd_06", "p24_q_regd_10", "p24_q_regd_10_net", "p24_q_regd_10_net_mk",

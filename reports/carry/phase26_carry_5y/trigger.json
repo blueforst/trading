@@ -1,0 +1,89 @@
+{
+  "stage": "阶段二十六 干净版 Carry 10% / 慢周期 72H·168H 异构 AI / PCA·OU 统计套利 / 5 年 Q_v2·Q_v3 大考与容量审计 · 横向对比",
+  "gate": "K_CARRY26",
+  "base": "p25_carry_base_5y",
+  "thresholds": {
+    "beat_base_early_cum_ret": true,
+    "beat_base_recent_cum_ret": true,
+    "min_full_5y_cum_ret_gain_pct": 2.5,
+    "beat_base_015_stress": true,
+    "max_5y_drawdown": 0.01,
+    "min_5y_sharpe": 4.5,
+    "max_stale_exits": 0,
+    "max_emergency_basis_exits": 0,
+    "min_margin_ratio": 0.27,
+    "max_halvings_5y": 25
+  },
+  "candidates": {
+    "p26_carry_t15_econ10": {
+      "values": {
+        "early_cum_ret": 0.1763230174809347,
+        "base_early_cum_ret": 0.1540339747610069,
+        "recent_cum_ret": 0.09737714485363824,
+        "base_recent_cum_ret": 0.08351478125020173,
+        "full_cum_ret": 0.29086999434884464,
+        "base_full_cum_ret": 0.2504128697184731,
+        "full_sharpe": 7.120773187066813,
+        "full_max_drawdown": -0.0022639473338867955,
+        "min_margin_ratio": 0.2836129624575677,
+        "base_min_margin_ratio": 0.2836129624575677,
+        "cum_ret_015": 0.25468526681426984,
+        "base_cum_ret_015": 0.23594110063800877,
+        "n_exit_stale": 0,
+        "n_exit_basis": 0,
+        "n_halvings": 9,
+        "full_cum_ret_gain": 0.040457124630371544
+      },
+      "checks": {
+        "beat_base_early_cum_ret": true,
+        "beat_base_recent_cum_ret": true,
+        "gain_and_stress": true,
+        "drawdown_sharpe_exits": true,
+        "margin_and_halvings": true
+      },
+      "passed": true,
+      "failed": []
+    },
+    "p26_carry_t20_econ10": {
+      "values": {
+        "early_cum_ret": 0.18509343272199175,
+        "base_early_cum_ret": 0.1540339747610069,
+        "recent_cum_ret": 0.09524455521944697,
+        "base_recent_cum_ret": 0.08351478125020173,
+        "full_cum_ret": 0.2979671296150854,
+        "base_full_cum_ret": 0.2504128697184731,
+        "full_sharpe": 5.158332854396416,
+        "full_max_drawdown": -0.015482032332236217,
+        "min_margin_ratio": 0.29270658973327124,
+        "base_min_margin_ratio": 0.2836129624575677,
+        "cum_ret_015": 0.2500034228729606,
+        "base_cum_ret_015": 0.23594110063800877,
+        "n_exit_stale": 2,
+        "n_exit_basis": 0,
+        "n_halvings": 22,
+        "full_cum_ret_gain": 0.04755425989661233
+      },
+      "checks": {
+        "beat_base_early_cum_ret": true,
+        "beat_base_recent_cum_ret": true,
+        "gain_and_stress": true,
+        "drawdown_sharpe_exits": false,
+        "margin_and_halvings": true
+      },
+      "passed": false,
+      "failed": [
+        "drawdown_sharpe_exits"
+      ]
+    }
+  },
+  "passed": true,
+  "track1_best": "p26_carry_t15_econ10",
+  "trigger_run": "p26_q3_carry",
+  "rule": "五条同时满足才算过线（两者都过时取 5 年累计净收益更高者）；未过线时联合运行 p26_q3_carry 严禁补跑。取数口径见登记 K26-2",
+  "conventions": {
+    "segments": "各成本档的逐小时账本按段起点重新基化（与阶段二十五 K25-10 同一算法）",
+    "margin": "完整 5 年基准档段内持仓小时的最低期货保证金率",
+    "exits": "缺线强平 / 紧急基差退出按平仓时刻落在 5 年窗内计数（基准档的逐配对记录）",
+    "halvings": "逐小时的保证金减半次数求和"
+  }
+}
