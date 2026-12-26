@@ -1975,7 +1975,7 @@ def p25_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell25, worlds: P2
     start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
     regime_scale = worlds.regime(cell, world)
     summary: dict[str, Any] = {
-        "cell": cell.id, "stage": P25_STAGE, "track": cell.track, "kind": "overlay", "path": cell.path,
+        "cell": cell.id, "stage": P25_STAGE, "track": cell.track, "kind": "cell", "path": cell.path,
         "mode": cell.mode, "defillama_lag": int(cell.defillama_lag), "prediction_run": cell.prediction_run,
         "constrained": single, "identity": False, "capital": float(rules.initial_equity), "min_notional": rules.min_notional,
         "min_notional_strict": rules.min_notional_strict, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate, "reduce_exempt": rules.reduce_exempt,
@@ -1983,7 +1983,7 @@ def p25_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell25, worlds: P2
         "rules_source": p25_params_config(cell), "primary_tag": primary,
         "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
         "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
-        "cost": {"primary_tag": primary, "fee_one_way": params.cost.levels[primary].fee_one_way, "levels": list(levels)},
+        "cost": {"primary_tag": primary, "base_tag": primary, "fee_one_way": params.cost.levels[primary].fee_one_way, "levels": list(levels)},
         "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
         "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
         "prediction_sha256": worlds.sha.get(source.as_posix(), {}),
