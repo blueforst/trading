@@ -537,12 +537,24 @@ def test_report_refuses_missing_tampered_or_unregistered_inputs(landed_p26: tupl
 
 
 @pytest.mark.slow
-def test_report_refuses_a_drifted_baseline_book_and_an_injected_bootstrap_that_disagrees(landed_p26: tuple[Path, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
-    root, _ = landed_p26
+def test_report_records_a_drifted_quoted_baseline_book_instead_of_refusing(landed_p26: tuple[Path, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    root, built = landed_p26
     _patch(monkeypatch, root)
-    monkeypatch.setattr(cp, "BASELINE_BOOK", {**cp.BASELINE_BOOK, "recent_sharpe_008": 9.0})
-    with pytest.raises(ValueError, match="对不上"):
-        cp.build_p26_report(root, created_at=FIXED, boot=SMALL_BOOT, gate_1="passed", scan={"included": []})
+    assert all(item["consistent"] for item in built["data"]["track4b"]["book_check"].values()), (built["data"]["track4b"]["book_check"], cp.BASELINE_BOOK)
+    assert "项都与重算一致" in built["markdown"]
+    monkeypatch.setattr(cp, "BASELINE_BOOK", {**cp.BASELINE_BOOK, "recent_sharpe_008": 9.0, "recent_touch_maker_sharpe": round(built["data"]["track4b"]["baseline_book"]["recent_touch_maker_sharpe"], 2)})
+    data = cp.build_p26_report(root, created_at=FIXED, boot=SMALL_BOOT, gate_1="passed", scan={"included": []})["data"]
+    check = data["track4b"]["book_check"]
+    assert check["recent_sharpe_008"] == {"quoted": 9.0, "recomputed": built["data"]["track4b"]["baseline_book"]["recent_sharpe_008"], "consistent": False}
+    assert check["recent_touch_maker_sharpe"]["consistent"] is True  # 按引用位数四舍五入后一致
+    assert data["track4b"]["promotion"] == built["data"]["track4b"]["promotion"]  # 门槛照登记值判定，不随引用值变
+
+
+def test_quoted_match_rounds_the_recomputed_value_to_the_quoted_precision() -> None:
+    assert cp.quoted_match(2.3750384, 2.38) and cp.quoted_match(2.3087370, 2.309) and cp.quoted_match(0.42684, 0.4268) and cp.quoted_match(2.0499, 2.05)
+    assert not cp.quoted_match(2.0406654, 2.05) and not cp.quoted_match(None, 2.38) and not cp.quoted_match(float("nan"), 2.38)
+    check = cp.book_check26({"recent_sharpe_008": 2.3087370, "recent_ann_return": 0.42684, "recent_mdd": 0.11734, "recent_sharpe_015": 2.0406654, "recent_touch_maker_sharpe": 2.3750384}, cp.BASELINE_BOOK)
+    assert [key for key, item in check.items() if not item["consistent"]] == ["recent_sharpe_015"] and list(check) == list(cp.BOOK_LABELS)
 
 
 @pytest.mark.slow

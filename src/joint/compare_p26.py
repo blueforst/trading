@@ -53,8 +53,8 @@ from . import quad_pipeline as qd
 __all__ = [
     "OUT_DIR", "STAGE", "build_carry26", "build_p26_report", "capacity_audit", "capacity_object", "carry_inputs26", "check_ai_input26", "check_joint_run26", "check_rule_run26",
     "joint_specs26", "k_carry26_verdict", "leg_fills", "load_statarb_summary", "p26_answers", "p26_decisions", "q3_plan26", "q_v3_promotion26", "registered_run26", "render_carry26_markdown",
-    "capacity_existing", "render_capacity_markdown", "render_p26_markdown", "render_statarb_markdown", "run_segments", "statarb_best_run", "statarb_trigger", "t3_daily",
-    "trigger_consistency",
+    "book_check26", "capacity_existing", "quoted_match", "render_capacity_markdown", "render_p26_markdown", "render_statarb_markdown", "run_segments",
+    "statarb_best_run", "statarb_trigger", "t3_daily", "trigger_consistency",
     "window_stats", "write_capacity_outputs", "write_carry26_outputs", "write_statarb_outputs",
 ]
 
@@ -733,7 +733,7 @@ def capacity_object(promotion: Mapping[str, Any] | None) -> dict[str, Any]:
     if winners:
         best = max(winners, key=lambda item: float(item["recent_sharpe_008"]))
         return {"run_id": str(best["run_id"]), "basis": "五条门禁全过的 Q_v3 里近期 0.08% 档跨组中位净夏普最高的一场", "passed_all": [str(item["run_id"]) for item in winners]}
-    return {"run_id": CAPACITY_BASELINE, "basis": f"没有五条门禁全过的 Q_v3：按登记回落到 Q_v2 基线 {CAPACITY_BASELINE}", "passed_all": []}
+    return {"run_id": CAPACITY_BASELINE, "basis": f"没有五条门禁全过的 Q_v3：按登记回落到 Q_v2 基线 `{CAPACITY_BASELINE}`", "passed_all": []}
 
 
 def _tier_money(value: Any) -> str:
@@ -836,9 +836,26 @@ T3_5Y_DIR = "reports/portfolio/p26_t3_5y"
 T3_5Y_AUDIT = "reports/portfolio/phase26_t3_5y/pillar_regime_audit_5y.json"
 BASELINE_RECENT, BASELINE_RECENT_MK = c24.NETTING_RUN, c24.BAR_TOUCH_RUN
 BASELINE_5Y, Q_BASE_5Y = "p26_q_v2_5y", "p26_q_base_a3_5y"
-BASELINE_BOOK: dict[str, float] = {  # 矩阵 promotion_gates_q_v3_dev_only 里引用的基线读数：重算结果与它们对不上即报错
+BASELINE_BOOK: dict[str, float] = {  # 矩阵 promotion_gates_q_v3_dev_only 里引用的基线读数：报告逐项与重算结果核对并如实披露（门槛仍按登记值判定）
     "recent_sharpe_008": 2.309, "recent_ann_return": 0.4268, "recent_mdd": 0.1173, "recent_sharpe_015": 2.05, "recent_touch_maker_sharpe": 2.38,
 }
+BOOK_LABELS: dict[str, str] = {
+    "recent_sharpe_008": "近期 0.08% 档净夏普", "recent_ann_return": "近期年化收益", "recent_mdd": "近期日线最大回撤", "recent_sharpe_015": "近期 0.15% 档净夏普",
+    "recent_touch_maker_sharpe": "近期触价 Maker 档净夏普",
+}
+
+
+def quoted_match(value: Any, quoted: float) -> bool:
+    """重算值按引用值的小数位数四舍五入后是否等于引用值（引用值是任务书里的有限小数：2.309 三位、2.38 两位）；``value`` 缺失即不一致。"""
+    if value is None or not np.isfinite(float(value)):
+        return False
+    decimals = len(f"{float(quoted):.10f}".rstrip("0").partition(".")[2])  # 引用位数（最多看 10 位）
+    return round(float(value), decimals) == round(float(quoted), decimals)
+
+
+def book_check26(got: Mapping[str, Any], book: Mapping[str, float]) -> dict[str, dict[str, Any]]:
+    """任务书引用的基线读数逐项核对：每项给出引用值、重算值与是否一致（按引用位数四舍五入）；不一致的只披露，不改门槛、不拒绝出报告。"""
+    return {key: {"quoted": float(value), "recomputed": None if got.get(key) is None else float(got[key]), "consistent": quoted_match(got.get(key), float(value))} for key, value in book.items()}
 PROMOTION_ITEMS: tuple[tuple[str, str], ...] = (
     ("a", "① 近期 0.08% 档跨组中位净夏普 > 2.309 且年化收益 ≥ 42.68%"),
     ("b", "② 近期日线最大回撤浅于 -11.73%（或卡玛提升 ≥ +0.30 且最大回撤 ≤ 12.0%）"),
@@ -1330,7 +1347,8 @@ def check_rule_run26(root: Path, summary: Mapping[str, Any], daily: Mapping[str,
     seals.append(seal_record26(label, window["oos_end"], series, WINDOWS["five_year"]["calendar"]))
     return {"n_days": int(window["n_days"]), "n_series": len(series), "sharpe_008": float(rows[BASE_TAG]["sharpe"]), "sharpe_015": float(rows[STRESS_TAG]["sharpe"]),
             "max_drawdown": float(rows[BASE_TAG]["max_drawdown"]), "total_return": float(rows[BASE_TAG]["total_return"]), "sharpe_maker": float(rows[MAKER_TAG]["sharpe"]),
-            "total_return_maker": float(rows[MAKER_TAG]["total_return"]), "max_drawdown_maker": float(rows[MAKER_TAG]["max_drawdown"]), "source": source}
+            "total_return_maker": float(rows[MAKER_TAG]["total_return"]), "max_drawdown_maker": float(rows[MAKER_TAG]["max_drawdown"]), "source": source,
+            "panel": PANEL_5Y + "/panel"}  # 报告里写相对仓根路径（入库汇总的 data.source 是本机绝对路径）
 
 
 def _contrast_entry(
@@ -1399,6 +1417,9 @@ def build_p26_report(
     summaries = {run_id: ec._read_summary(root / JOINT_DIR / run_id / "summary.json") for run_id in all_runs}
     joint_checks: dict[str, Any] = {run_id: c24.check_joint_run(root, run_id, expected24[run_id], summaries[run_id], seals) for run_id in (BASELINE_RECENT, BASELINE_RECENT_MK)}
     joint_checks.update({run_id: check_joint_run26(root, run_id, specs[run_id], summaries[run_id], seals) for run_id in specs})
+    for block in joint_checks.values():  # 阶段二十四的核对块不带逐档上限：两场基线都在近期窗上，上限就是注册常数（口径 K26-17）
+        if block.get("netting_identity") is not None:
+            block["netting_identity_tol"] = {"min": qp.NETTING_TOL, "max": qp.NETTING_TOL, "registered": qp.NETTING_TOL}
     by_tag: dict[str, dict[str, Any]] = {tag: {run_id: c24.joint_view(summaries[run_id], tag) for run_id in all_runs} for tag in JOINT_TAGS}
     if best_q3 is not None:
         identical = c24.taker_tiers_identical(summaries[Q3_MK], summaries[best_q3])
@@ -1456,9 +1477,7 @@ def build_p26_report(
         "recent_sharpe_008": baseline_view["sharpe"], "recent_ann_return": baseline_view["ann_return"], "recent_mdd": abs(float(baseline_view["max_drawdown"])),
         "recent_sharpe_015": by_tag[STRESS_TAG][BASELINE_RECENT]["sharpe"], "recent_touch_maker_sharpe": by_tag[MAKER_TAG][BASELINE_RECENT_MK]["sharpe"],
     }
-    wrong_book = {key: (got_book[key], value) for key, value in BASELINE_BOOK.items() if got_book[key] is None or abs(float(got_book[key]) - float(value)) > 5e-5}
-    if wrong_book:
-        raise ValueError(f"基线 {BASELINE_RECENT} 的读数重算与矩阵引用值对不上：{wrong_book}")
+    book_check = book_check26(got_book, BASELINE_BOOK)  # 任务书引用值与重算不符的如实披露（登记追加 7），门槛仍按矩阵登记值判定
     limits = dict(matrix["promotion_gates_q_v3_dev_only"]["criteria"])
     promotion = q_v3_promotion26(by_tag, five_year, recent_candidates, best_q3=best_q3, limits=limits, gate_1=gate_1, sealed=seal["sealed"])
     object_ = capacity_object(promotion)
@@ -1496,6 +1515,7 @@ def build_p26_report(
         "track4b": {
             "plan": plan, "best_q3": best_q3, "passed": dict(passed), "recent_candidates": recent_candidates, "recent_sharpes": recent_sharpes,
             "runs": joint_checks, "baseline": BASELINE_RECENT, "baseline_mk": BASELINE_RECENT_MK, "promotion": promotion, "baseline_book": got_book,
+            "book_check": book_check,
             "contrasts": {name: dict(weights) for name, weights in contrasts.items()}, "bootstrap": bootstrap,
             "views": {tag: {run_id: {key: value for key, value in view.items() if key != "daily"} for run_id, view in by_tag[tag].items()} for tag in JOINT_TAGS},
             "specs": {run_id: spec_view(spec, str(spec["window"])) for run_id, spec in specs.items()},
@@ -1540,7 +1560,7 @@ def p26_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     out.append({
         "q": "Q1 · 干净版 Carry 10% 能不能替换现役 Carry？",
-        "a": (f"{'能：' if carry['passed'] else '不能：'}K_CARRY26 {'过线' if carry['passed'] else '不过线'}，Track1_best = {carry['track1_best']}；"
+        "a": (f"{'能：' if carry['passed'] else '不能：'}K_CARRY26 {'过线' if carry['passed'] else '不过线'}，Track1_best = `{carry['track1_best']}`；"
               + "；".join(
                   f"`{run_id}` 早期段 {_pct(block['values']['early_cum_ret'], signed=True)} 对基准 {_pct(block['values']['base_early_cum_ret'], signed=True)}、"
                   f"近期段 {_pct(block['values']['recent_cum_ret'], signed=True)} 对 {_pct(block['values']['base_recent_cum_ret'], signed=True)}、"
@@ -1577,7 +1597,7 @@ def p26_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
               f"（全期累计 {_pct(base5[BASE_TAG]['full_5y']['total_return'], signed=True)}、日线最大回撤 {_pct(base5[BASE_TAG]['full_5y']['max_drawdown'])}）。"
               + ("近期窗没有触发任何 Q_v3 联合运行。" if not joint["recent_candidates"] else
                  "近期窗 Q_v3：" + "；".join(
-                     f"`{run_id}` 0.08% 档净夏普 {_num(data['track4b']['views'][BASE_TAG][run_id]['sharpe'])}（对基线 {BASELINE_RECENT} 的 {_num(data['track4b']['views'][BASE_TAG][BASELINE_RECENT]['sharpe'])}），五条门禁过 {item['n_passed']} / 5"
+                     f"`{run_id}` 0.08% 档净夏普 {_num(data['track4b']['views'][BASE_TAG][run_id]['sharpe'])}（对基线 `{BASELINE_RECENT}` 的 {_num(data['track4b']['views'][BASE_TAG][BASELINE_RECENT]['sharpe'])}），五条门禁过 {item['n_passed']} / 5"
                      + (f"（{'、'.join(item['failed'])} 未过" + (f"；{'、'.join(item['undeterminable'])} 不可判定" if item['undeterminable'] else "") + "）" if not item["passed"] else "")
                      for run_id, item in promotion["candidates"].items()
                  ) + "。")
@@ -1596,6 +1616,21 @@ def p26_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
 # --------------------------------------------------------------------------------------
 # 渲染
 # --------------------------------------------------------------------------------------
+def _book_note26(check: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """任务书引用的基线读数核对：全部一致时一句话；有不一致时逐项列出引用值与重算值，并写明门槛仍按登记值判定。"""
+    def shown(item: Mapping[str, Any]) -> str:
+        return "缺证" if item["recomputed"] is None else f"{item['recomputed']:.4f}"
+
+    wrong = [key for key, item in check.items() if not item["consistent"]]
+    if not wrong:
+        return [f"任务书引用的基线读数核对：{len(check)} 项都与重算一致（按各自的引用位数四舍五入）。"]
+    return [
+        f"任务书引用的基线读数核对：{len(check) - len(wrong)} 项与重算一致，**{len(wrong)} 项不一致**——"
+        + "；".join(f"{BOOK_LABELS[key]} 引用 {check[key]['quoted']:g}，重算 {shown(check[key])}" for key in wrong)
+        + "。门槛仍按矩阵登记值判定（没有改写），是否为笔误请研发团队裁定。",
+    ]
+
+
 def _ci26(block: Mapping[str, Any], *, pct: bool = False) -> str:
     """配对 Bootstrap 的一格：点估计 [90% 区间]（``pct`` 时累计净收益差按百分比）。"""
     if ec._blank(block.get("ci_low")) or ec._blank(block.get("ci_high")):
@@ -1780,7 +1815,7 @@ def render_p26_markdown(data: Mapping[str, Any]) -> str:
     lines += [
         "", "## Track 4A · 完整 5 年全牛熊大考", "",
         f"- 纯规则参照 `{T3_5Y}`：0.08% 档净夏普 {_num(rule_check['sharpe_008'])}、0.15% 档 {_num(rule_check['sharpe_015'])}、Maker 档 {_num(rule_check['sharpe_maker'])}、"
-        f"0.08% 档累计净收益 {_pct(rule_check['total_return'], signed=True)}、日线最大回撤 {_pct(rule_check['max_drawdown'])}（{rule_check['n_days']:,} 天；由逐日净值重算，与入库汇总一致；面板 `{rule_check['source']}`）。",
+        f"0.08% 档累计净收益 {_pct(rule_check['total_return'], signed=True)}、日线最大回撤 {_pct(rule_check['max_drawdown'])}（{rule_check['n_days']:,} 天；由逐日净值重算，与入库汇总一致；面板 `{rule_check['panel']}`）。",
         f"- {WINDOWS['five_year']['label']} = 早期段 {SEGMENTS26[0][1]} ~ {SEGMENTS26[0][2]}（{SEGMENTS26[0][3]:,} 天）+ 近期段 {SEGMENTS26[1][1]} ~ {SEGMENTS26[1][2]}（{SEGMENTS26[1][3]:,} 天）；"
         "指标由各集成组 × 各档的日收益按段起点重新基化（跨组中位数）；纯规则参照只有一条账本。", "",
     ]
@@ -1879,8 +1914,10 @@ def render_p26_markdown(data: Mapping[str, Any]) -> str:
         lines += [
             "",
             "门槛：" + "；".join(text for _, text in PROMOTION_ITEMS) + "。", "",
-            f"基线 `{BASELINE_RECENT}` 的读数（重算，与矩阵引用值一致）：近期 0.08% 档净夏普 {_num(book['recent_sharpe_008'], 4)}、年化收益 {_pct(book['recent_ann_return'])}、"
-            f"日线最大回撤 {_pct(-float(book['recent_mdd']))}、0.15% 档 {_num(book['recent_sharpe_015'], 4)}、触价 Maker {_num(book['recent_touch_maker_sharpe'], 4)}。", "",
+            f"基线 `{BASELINE_RECENT}` 的读数（重算）：近期 0.08% 档净夏普 {_num(book['recent_sharpe_008'], 4)}、年化收益 {_pct(book['recent_ann_return'])}、"
+            f"日线最大回撤 {_pct(-float(book['recent_mdd']))}、0.15% 档 {_num(book['recent_sharpe_015'], 4)}、触价 Maker {_num(book['recent_touch_maker_sharpe'], 4)}。",
+            *_book_note26(t4b["book_check"]),
+            "",
             "近期窗登记对照的配对 Bootstrap：", "",
         ]
         lines += _bootstrap26(t4b["bootstrap"])
