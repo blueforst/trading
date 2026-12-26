@@ -775,6 +775,7 @@ JOINT_MODULES = {
     "__init__.py", "compare_p12a.py", "quad_pillar.py", "quad_pipeline.py", "report.py",
     "data_ext_adapter.py", "p12b_pipeline.py", "compare_p12b.py",  # 阶段十二-B（docs/PHASE12B_AMENDMENT_01.md 第 6 节）
     "quad_p24.py",  # 阶段二十四 Track 3：组级预测的尾部子窗闸与两个新配置键（docs/PHASE24_REGISTER.md 口径 K13 / K18）
+    "compare_p24.py",  # 阶段二十四：横向对比（只读；口径 K23）
 }
 JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint"}  # 含包内互相导入
 DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行
