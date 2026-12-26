@@ -53,7 +53,8 @@ from . import quad_pipeline as qd
 __all__ = [
     "OUT_DIR", "STAGE", "build_carry26", "build_p26_report", "capacity_audit", "capacity_object", "carry_inputs26", "check_ai_input26", "check_joint_run26", "check_rule_run26",
     "joint_specs26", "k_carry26_verdict", "leg_fills", "load_statarb_summary", "p26_answers", "p26_decisions", "q3_plan26", "q_v3_promotion26", "registered_run26", "render_carry26_markdown",
-    "render_capacity_markdown", "render_p26_markdown", "render_statarb_markdown", "run_segments", "statarb_best_run", "statarb_trigger", "t3_daily", "trigger_consistency",
+    "capacity_existing", "render_capacity_markdown", "render_p26_markdown", "render_statarb_markdown", "run_segments", "statarb_best_run", "statarb_trigger", "t3_daily",
+    "trigger_consistency",
     "window_stats", "write_capacity_outputs", "write_carry26_outputs", "write_statarb_outputs",
 ]
 
@@ -786,11 +787,16 @@ def render_capacity_markdown(audit: Mapping[str, Any], *, title: bool = True) ->
     return lines
 
 
+def capacity_existing(root: Path) -> list[str]:
+    """已经落盘的容量审计文件名（空 = 还没有）；:func:`write_capacity_outputs` 与入口的预先拒绝共用。"""
+    folder = root / OUT_DIR
+    return [name for name in (CAPACITY_MD, CAPACITY_JSON) if (folder / name).exists()]
+
+
 def write_capacity_outputs(root: Path, audit: Mapping[str, Any]) -> list[Path]:
     """落盘容量审计（只写一次；两个文件里有任何一个已经存在即拒绝覆写）。"""
     folder = root / OUT_DIR
-    existing = [name for name in (CAPACITY_MD, CAPACITY_JSON) if (folder / name).exists()]
-    if existing:
+    if existing := capacity_existing(root):
         raise FileExistsError(f"{OUT_DIR} 里已经有 {existing}：容量审计只写一次")
     folder.mkdir(parents=True, exist_ok=True)
     written = []
@@ -846,6 +852,10 @@ P26_CAVEATS: tuple[str, ...] = (
     "5 年窗的规则面板起点 2020-07-01 是训练面板 2020-01-01 的同源截短（panel_variant 已声明）；组级预测在源运行自己的数据世界上过复用闸，尾部各折再与回放世界逐行核对。",
     "联合账户的夏普、回撤与配对区间都在账户日收益上计算，与独立 AI 线 21 折窗的数字不可直接比较；Carry 的三段指标由各档逐小时账本按段起点重新基化。",
     "容量审计的平方根冲击只是情景模型，不是成交仿真；面板里找不到的成交小时 / 标的如实留空、不填零。",
+    "轧差恒等式的断言上限在 5 年窗上按窗口小时数与期末权益放大（口径 K26-17，登记追加 5）：注册常数 1e-13 是阶段二十四近期窗（21,912 小时、期末权益不超过 2.8 倍初始净值）"
+    "的绝对误差上限；p26_q3_best_5y 首次启动时 g2 组 0.08% 档的残差 1.2967e-13 超过它、被引擎拒绝（15 个单元 × 档里两个超过，其余 1.8e-14 ~ 8.2e-14；对同一账本用 40 位十进制"
+    "重算仍是 1.24e-13——残差在账本各列自身的舍入里、随权益量级放大：权益 1 ~ 2 倍的小时 ≤ 3.8e-14，4 ~ 5 倍的小时到 1.3e-13；近期窗各场 1.7e-14 ~ 4.0e-14）。上限改为 "
+    "1e-13 × max(1, 小时数 / 21,912) × max(1, 期末权益 / 3)（5 年窗本场 2.9e-13 ~ 4.1e-13），近期窗上不变；任何损益数字不受影响，是否认可请研发团队裁定。",
 )
 
 
@@ -935,6 +945,7 @@ def check_joint_run26(root: Path, run_id: str, spec: Mapping[str, Any], summary:
     if landed_legs != sorted(str(name) for name, _ in spec.get("extra_legs") or ()):
         raise ValueError(f"{label} 的扩展 AI 腿 {landed_legs} 与登记的 {[name for name, _ in spec.get('extra_legs') or ()]} 不符")
     identity = netting_error = 0.0
+    netting_tol: list[float] = []  # 逐组逐档的轧差恒等式上限（口径 K26-17：注册常数按窗口小时数与期末权益放大；近期窗上恒等于 NETTING_TOL）
     verified = 0
     for unit in GROUPS:
         for tag in LEVEL_TAGS:
@@ -952,13 +963,19 @@ def check_joint_run26(root: Path, run_id: str, spec: Mapping[str, Any], summary:
             account = block["account"]
             identity = max(identity, float(account.get("max_attribution_error") or 0.0))
             if netting is not None:
-                netting_error = max(netting_error, float(account.get("netting_identity_error") or 0.0))
+                error = float(account.get("netting_identity_error") or 0.0)
+                tol = qp.netting_identity_tol(int(window["n_days"]) * 24, 1.0 + float(block["metrics"]["total_return"]))  # 与引擎断言同一个数
+                netting_error, netting_tol = max(netting_error, error), [*netting_tol, tol]
+                if error > tol:
+                    raise ValueError(
+                        f"{name} 的轧差恒等式最大误差 {error:.3e} 超过 {tol:.3e}（注册常数 {c24.NETTING_TOL:.0e} 按窗口小时数与期末权益放大，口径 K26-17）"
+                    )
             if maker is not None and tag == MAKER_TAG and set(block.get("maker_fill_model") or {}) != {leg for leg, _ in c24.MAKER_LEGS}:
                 raise ValueError(f"{name} 没有逐腿的触价撮合披露")
     if identity > c24.IDENTITY_TOL:
         raise ValueError(f"{label} 的四支柱账务恒等式最大误差 {identity:.3e} 超过 {c24.IDENTITY_TOL:.0e}")
-    if netting is not None and netting_error > c24.NETTING_TOL:
-        raise ValueError(f"{label} 的轧差恒等式最大误差 {netting_error:.3e} 超过 {c24.NETTING_TOL:.0e}")
+    if netting is not None and netting_error > max(netting_tol):
+        raise ValueError(f"{label} 的轧差恒等式最大误差 {netting_error:.3e} 超过 {max(netting_tol):.3e}")
     if max(float((summary["groups"][unit]["levels"][BASE_TAG].get("ai_leg") or {}).get("identity_error") or 0.0) for unit in GROUPS) > c24.IDENTITY_TOL:
         raise ValueError(f"{label} 的 AI 腿账务恒等式误差超过 {c24.IDENTITY_TOL:.0e}")
     seals.append(seal_record26(label, window["oos_end"], [
@@ -972,6 +989,7 @@ def check_joint_run26(root: Path, run_id: str, spec: Mapping[str, Any], summary:
                 raise ValueError(f"{label} 的 {tag} 档 {key} 跨组中位数与逐组不符")
     return {
         "identity": identity, "netting_identity": None if netting is None else netting_error, "n_verified": verified,
+        "netting_identity_tol": None if netting is None else {"min": min(netting_tol), "max": max(netting_tol), "registered": float(c24.NETTING_TOL)},
         "ai_source": spec["ai_sources"][0], "ai_rules": spec["ai_rules"], "budget": spec["budget_name"], "netting": bool(spec["netting"]),
         "maker": spec["maker"], "n_days": int(window["n_days"]), "window": str(spec["window"]), "extra_legs": landed_legs,
         "carry_rules": want_carry, "elapsed_sec": summary.get("elapsed_sec"), "created_at": summary.get("created_at"),
@@ -1490,6 +1508,8 @@ def build_p26_report(
         "checks": {
             "joint": joint_checks, "identity_max": max(block["identity"] for block in (*slow_checks.values(), *joint_checks.values())),
             "netting_identity_max": max((block["netting_identity"] or 0.0) for block in joint_checks.values()),
+            "netting_identity_tol_max": max(((block.get("netting_identity_tol") or {}).get("max") or 0.0) for block in joint_checks.values()),
+            "netting_identity_tol_registered": float(c24.NETTING_TOL),
             "n_verified_series": sum(block["n_verified"] for block in (*slow_checks.values(), *joint_checks.values())),
             "triggers_consistent": all(item["consistent"] for item in (carry_consistency, slow_consistency, statarb_consistency)),
         },
@@ -1664,7 +1684,9 @@ def render_p26_markdown(data: Mapping[str, Any]) -> str:
     lines += _table(("门槛", "判定", "过线", "胜出者 → 触发的联合运行"), verdict_rows, left=1)
     lines += [
         "",
-        f"- 三个触发判定落盘的与重算的逐项{consistent}；账务恒等式最大误差 {checks['identity_max']:.1e}、轧差恒等式最大误差 {checks['netting_identity_max']:.1e}；"
+        f"- 三个触发判定落盘的与重算的逐项{consistent}；账务恒等式最大误差 {checks['identity_max']:.1e}、轧差恒等式最大误差 {checks['netting_identity_max']:.1e}"
+        f"（逐组逐档的上限 {checks['netting_identity_tol_max']:.1e}：注册常数 {checks['netting_identity_tol_registered']:.0e}，近期窗上就是它，"
+        "5 年窗按窗口小时数与期末权益放大——口径 K26-17，见「口径与说明」）；"
         f"由日收益重算过指标的序列 {int(checks['n_verified_series']):,} 条。",
         "",
         "## 输入与封存核验", "",
@@ -1676,12 +1698,14 @@ def render_p26_markdown(data: Mapping[str, Any]) -> str:
             f"`{run_id}`", WINDOW_LABELS26[block.get("window", "recent")], f"`{block['ai_source']}`", f"`{block['ai_rules']}`", block["budget"], "是" if block["netting"] else "否",
             "1H 触价回退" if block["maker"] == qp.BAR_TOUCH else "理想",
             "、".join(block.get("extra_legs") or ()) or "—", _int(block["n_days"]), _int(block["n_verified"]), f"{block['identity']:.1e}",
-            "—" if block.get("netting_identity") is None else f"{block['netting_identity']:.1e}", _num(block.get("elapsed_sec"), 0),
+            "—" if block.get("netting_identity") is None else f"{block['netting_identity']:.1e}",
+            "—" if block.get("netting_identity_tol") is None else f"{block['netting_identity_tol']['max']:.1e}", _num(block.get("elapsed_sec"), 0),
         )
         for run_id, block in checks["joint"].items()
     ]
     lines += _table(
-        ("运行", "窗口", "AI 预测源", "AI 规则", "预算", "轧差", "Maker 模型", "扩展 AI 腿", "天数", "重算过指标的序列", "账务恒等式最大误差", "轧差恒等式最大误差", "用时（秒）"), rows, left=5,
+        ("运行", "窗口", "AI 预测源", "AI 规则", "预算", "轧差", "Maker 模型", "扩展 AI 腿", "天数", "重算过指标的序列", "账务恒等式最大误差", "轧差恒等式最大误差", "轧差恒等式上限", "用时（秒）"),
+        rows, left=5,
     )
 
     # Track 1

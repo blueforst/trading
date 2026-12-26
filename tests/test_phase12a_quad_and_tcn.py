@@ -785,8 +785,9 @@ P24_JOINT_CONFIGS = (  # 阶段二十四 Track 3 的六场必跑联合运行（d
     "p24_q_base_a3", "p24_q_bl28_06", "p24_q_regd_06", "p24_q_regd_10", "p24_q_regd_10_net", "p24_q_regd_10_net_mk",
 )
 P25_JOINT_CONFIGS: tuple[str, ...] = ()  # 阶段二十五 Track 4 的条件联合运行 Q_v3（docs/phase25_matrix.yaml track4_joint_q_v3.conditional_runs；只落触发了的场，全部不触发时为空）
-P26_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十六 Track 4 的联合运行（docs/phase26_matrix.yaml track4a_5y_full_stress / track4b_joint_q_v3）：两场 5 年窗必跑 + 触发了的 Q_v3
-    "p26_q_base_a3_5y", "p26_q_v2_5y", "p26_q3_carry",
+P26_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十六 Track 4 的联合运行（docs/phase26_matrix.yaml track4a_5y_full_stress / track4b_joint_q_v3）：两场 5 年窗必跑 +
+    # 触发了的 Q_v3（K_CARRY26 过线 → p26_q3_carry；K_SLOW / K_STATARB 不过线 → 没有 p26_q3_slow / p26_q3_full / p26_q3_statarb）+ 胜出候选的两个衍生场
+    "p26_q_base_a3_5y", "p26_q_v2_5y", "p26_q3_carry", "p26_q3_best_mk", "p26_q3_best_5y",
 )
 P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
     "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",

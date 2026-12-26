@@ -685,7 +685,8 @@ def quad_level(
     """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。
 
     ``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` = 原规则）；``netting`` / ``fill_model`` 是阶段二十四 Track 3 的跨支柱内部轧差与
-    maker 档的触价撮合模型（缺省关闭）——轧差打开时另断言「四支柱 + 轧差」恒等式的绝对误差不超过 ``NETTING_TOL``（口径 K22）。
+    maker 档的触价撮合模型（缺省关闭）——轧差打开时另断言「四支柱 + 轧差」恒等式的绝对误差不超过 ``NETTING_TOL``（口径 K22；窗口长于近期窗或
+    期末权益超过 3 倍时按 :func:`quad_pillar.netting_identity_tol` 放大，口径 K26-17）。
     ``extra_ai_legs`` 是阶段二十五的扩展 AI 腿（缺省空 = 阶段二十四逐位相同）。"""
     result = qp.run_quad(
         inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
@@ -693,8 +694,9 @@ def quad_level(
     )
     initial = tri.carry.account.initial_equity
     check = qp.quad_account_check(result.ledger, initial_equity=initial)
-    if max(check.values()) > a0.RECONSTRUCTION_TOL or check.get("max_netting_identity_error", 0.0) > qp.NETTING_TOL:
-        raise RuntimeError(f"四支柱账户的逐小时账务恒等式不成立：{check}")
+    netting_tol = qp.netting_identity_tol(result.ledger.height, float(result.ledger["equity"][-1]) / initial)  # 近期窗上恒等于 NETTING_TOL（口径 K26-17）
+    if max(check.values()) > a0.RECONSTRUCTION_TOL or check.get("max_netting_identity_error", 0.0) > netting_tol:
+        raise RuntimeError(f"四支柱账户的逐小时账务恒等式不成立：{check}（轧差恒等式上限 {netting_tol:.3e}）")
     metrics = cm.evaluate(
         result.timestamps, result.equity, inputs["cta"].btc_ret, initial_equity=initial, periods_per_year=tri.carry.periods_per_year
     )

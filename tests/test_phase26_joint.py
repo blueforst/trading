@@ -23,6 +23,7 @@ from src.config import REPO_ROOT, load_config
 from src.joint import compare_p24 as c24
 from src.joint import compare_p26 as cp
 from src.joint import quad_pipeline as qd
+from src.joint import quad_pillar as qp
 from test_phase12a_quad_and_tcn import P26_JOINT_CONFIGS, read
 from test_phase25_joint_v3 import budget_entry, cfg_with_extras
 
@@ -127,3 +128,29 @@ def test_joint_smoke_run_of_the_carry_q_v3_config_end_to_end(capsys: pytest.Capt
     assert summary["stage"] == qd.STAGE_P26 and summary["data"]["smoke"] is True and "冒烟模式" in out and "全部产物已写入" not in out
     assert summary["ai"]["group_preds_mode"] == qd.GROUP_MODE_SMOKE and summary["units"] == ["g1", "g2", "g3"] and summary["window"]["n_units"] == 3
     assert summary["cost"]["stress_levels"] == [0.0005, 0.0008, 0.001, 0.0015]
+
+
+def test_netting_identity_bound_equals_the_registered_constant_on_the_recent_window_and_scales_beyond_it() -> None:
+    assert qp.netting_identity_tol(qp.NETTING_TOL_HOURS, 2.78) == qp.NETTING_TOL and qp.netting_identity_tol(120, 1.0) == qp.NETTING_TOL  # 近期窗 / 合成世界：就是注册常数
+    five = qp.netting_identity_tol(46_032, 5.0)  # 5 年窗 46,032 小时、期末权益 5 倍：按两者放大
+    assert five == pytest.approx(qp.NETTING_TOL * 46_032 / qp.NETTING_TOL_HOURS * 5.0 / qp.NETTING_TOL_EQUITY) and five > 1.3e-13
+    assert qp.netting_identity_tol(46_032, qp.NETTING_TOL_EQUITY) == pytest.approx(qp.NETTING_TOL * 46_032 / qp.NETTING_TOL_HOURS)
+
+
+@pytest.mark.slow
+def test_quad_level_asserts_the_netting_identity_against_the_window_aware_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_check = qp.quad_account_check
+
+    def noisy_check(ledger: Any, *, initial_equity: float) -> dict[str, float]:  # 把轧差恒等式的残差伪造成 1.3e-13（5 年窗 g2 组 0.08% 档的实测值）
+        out = real_check(ledger, initial_equity=initial_equity)
+        if "max_netting_identity_error" in out:
+            out["max_netting_identity_error"] = out["max_attribution_error"] = 1.3e-13
+        return out
+
+    cfg = load_config(JOINT_DIR / "p26_q3_carry.yaml")
+    monkeypatch.setattr(qp, "quad_account_check", noisy_check)
+    with pytest.raises(RuntimeError, match="轧差恒等式上限 1.000e-13"):  # 合成世界只有几百小时：上限就是注册常数，1.3e-13 被拒绝
+        qd.run_phase12a_quad(cfg, smoke=True, save=False, stress=False, run_id="p26_smoke_unit", write_report=False)
+    monkeypatch.setattr(qp, "netting_identity_tol", lambda n_hours, end_equity: 3.0e-13)  # 上限放大后同一残差放行
+    summary = qd.run_phase12a_quad(cfg, smoke=True, save=False, stress=False, run_id="p26_smoke_unit", write_report=False)
+    assert summary["stage"] == qd.STAGE_P26 and summary["netting"] is not None

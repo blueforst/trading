@@ -72,7 +72,8 @@ def test_compare_p26_registers_the_q_v3_runs_windows_and_thresholds_verbatim() -
     assert (cp.WINDOWS["recent"]["n_folds"], cp.WINDOWS["recent"]["fold_offset"], cp.WINDOWS["five_year"]["n_folds"], cp.WINDOWS["five_year"]["fold_offset"]) == (10, 11, 21, 0)
     assert cp.SEGMENTS26 == (("early_era", "2021-03-01", "2023-11-30", 1005), ("recent_era", "2023-12-01", "2026-05-31", 913), ("full_5y", "2021-03-01", "2026-05-31", 1918))
     criteria = gates["criteria"]
-    assert [key for key, _ in cp.PROMOTION_ITEMS] == ["a", "b", "c", "d", "e"] and len(cp.P26_CAVEATS) == 5
+    assert [key for key, _ in cp.PROMOTION_ITEMS] == ["a", "b", "c", "d", "e"] and len(cp.P26_CAVEATS) == 6
+    assert cp.P26_CAVEATS[-1].startswith("轧差恒等式的断言上限在 5 年窗上按窗口小时数与期末权益放大（口径 K26-17")  # 追加 5 的工程口径必须进报告的口径说明
     text = " ".join(sentence for _, sentence in cp.PROMOTION_ITEMS)
     for value in (criteria["recent_sharpe_008_strictly_above"], criteria["recent_ann_return_min"] * 100, criteria["recent_mdd_better_than_or_calmar_jump"]["mdd_target"] * 100,
                   criteria["recent_mdd_better_than_or_calmar_jump"]["alt_calmar_gain_min"], criteria["recent_mdd_better_than_or_calmar_jump"]["alt_mdd_cap"] * 100,
@@ -564,6 +565,19 @@ def test_the_entry_writes_the_report_only_with_a_real_record_for_passed(landed_p
     data = json.loads((copied / cp.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
     assert data["gate_1"] == "failed" and data["gate_1_note"] == "fixture 未通过" and data["decisions"]["q_v3"]["passed_all"] == []
     assert built["data"]["gate_1"] == "passed"
+    fresh = T22._copy_tree(root, tmp_path)  # 容量审计：与报告出自同一次构建，只写一次，第二次在构建之前就拒绝
+    _patch(monkeypatch, fresh)
+    assert cli(["--capacity-audit", "--root", str(fresh)]) == 0
+    audit = json.loads((fresh / cp.OUT_DIR / cp.CAPACITY_JSON).read_text(encoding="utf-8"))
+    assert audit == json.loads((fresh / cp.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))["track4c"]  # 与报告出自同一次构建
+    assert audit["run_id"] == cp.CAPACITY_BASELINE and audit["passed_all"] == []  # Gate 1 = unknown 时没有五条全过的 Q_v3：回落到 Q_v2 基线
+    assert (fresh / cp.OUT_DIR / cp.CAPACITY_MD).read_text(encoding="utf-8") == "\n".join(cp.render_capacity_markdown(audit)) + "\n"
+    before = (fresh / cp.OUT_DIR / "comparison.json").read_bytes()
+    with pytest.raises(FileExistsError, match="容量审计只写一次"):
+        cli(["--capacity-audit", "--root", str(fresh)])
+    assert (fresh / cp.OUT_DIR / "comparison.json").read_bytes() == before
+    with pytest.raises(FileExistsError, match="只写一次"):
+        cp.write_capacity_outputs(fresh, audit)
 
 
 # ======================================================================================

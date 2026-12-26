@@ -21,6 +21,7 @@ Gate 1 的测试记录：复用 ``scripts/compare_phase22.py`` 的记录器与�
     uv run python scripts/compare_phase26.py --statarb-trigger
     uv run python scripts/compare_phase26.py --record-tests outputs/_gate1/p26.json -- -m "not historical" -n 3 --dist loadgroup -q
     uv run python scripts/compare_phase26.py --gate-1 passed --test-record outputs/_gate1/p26.json
+    uv run python scripts/compare_phase26.py --gate-1 passed --test-record outputs/_gate1/p26.json --capacity-audit   # 同一次构建里另落盘 Track 4C 的容量审计（只写一次）
 """
 from __future__ import annotations
 
@@ -73,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--gate-1-note", default="", help="只用于 failed / unknown 的依据原文；passed 不接受手写的依据")
     parser.add_argument("--test-record", type=Path, default=None, help="--record-tests 产出的测试记录（JSON）")
+    parser.add_argument(
+        "--capacity-audit", action="store_true",
+        help="生成横向对比的同时落盘 Track 4C 的容量审计 capacity_audit.{md,json}（只写一次；审计对象 = 五条门禁全过的 Q_v3 里近期 0.08% 档净夏普最高的一场，没有则回落到 Q_v2 基线）",
+    )
     parser.add_argument("--record-tests", type=Path, default=None, metavar="PATH", help="在当前检出上实际跑 pytest 与 Ruff，把结果写成测试记录（不生成报告）")
     parser.add_argument("--root", default=str(REPO_ROOT), help="仓库根目录（测试时指向临时目录）")
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER, help="--record-tests 时写在 -- 之后、原样传给 pytest 的参数（官方范围：-m \"not historical\" 加运行选项）")
@@ -115,9 +120,13 @@ def main(argv: list[str] | None = None) -> int:
         gate_1_note = gate.gate_note(gate.load_test_record(root, args.test_record, tool=RECORD_TOOL, critical=CRITICAL_GLOBS), tool=RECORD_TOOL)
     elif args.test_record is not None:
         gate.refuse("--test-record 只与 --gate-1 passed 同时给；failed / unknown 的依据写在 --gate-1-note")
+    if args.capacity_audit and (existing := cp.capacity_existing(root)):  # 先于整份报告的构建拒绝，不白跑一遍 Bootstrap
+        raise FileExistsError(f"{cp.OUT_DIR} 里已经有 {existing}：容量审计只写一次（去掉 --capacity-audit 只重生成横向对比）")
     built = cp.build_p26_report(root, gate_1=gate_1, gate_1_note=gate_1_note)
     print(ec.write_report(built, root / cp.OUT_DIR))
     data = built["data"]
+    if args.capacity_audit:
+        print("容量审计已写入：" + "、".join(path.relative_to(root).as_posix() for path in cp.write_capacity_outputs(root, data["track4c"])))
     for item in data["answers"]:
         print(item["q"])
         print(item["a"])

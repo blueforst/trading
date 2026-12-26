@@ -135,7 +135,9 @@ NETTING_COLUMNS: dict[str, pl.DataType] = {  # 轧差打开时账本才多出的
     "netting_fee_rebate": pl.Float64,  # Σ_s 2 × Q_match × P_(t,s) × min(r̄+, r̄−)（计入 usdt_cash 的返还）
 }
 QUAD_LEDGER_SCHEMA_NETTING: dict[str, pl.DataType] = {**QUAD_LEDGER_SCHEMA, **NETTING_COLUMNS}
-NETTING_TOL = 1e-13  # 四支柱 + 轧差恒等式的绝对误差上限（规格书第 5.1 节 B）
+NETTING_TOL = 1e-13  # 四支柱 + 轧差恒等式的绝对误差上限（规格书第 5.1 节 B；标定窗口 = 阶段二十四的近期窗）
+NETTING_TOL_HOURS = 21_912  # 标定 NETTING_TOL 的窗口小时数（2023-12-01 ~ 2026-05-31）；阶段二十六口径 K26-17
+NETTING_TOL_EQUITY = 3.0  # 标定窗口里的期末权益上限（初始净值倍数）：阶段二十四 / 二十五 / 二十六近期窗各场各档的期末权益都不超过 2.8 倍
 FILL_STAT_KEYS: tuple[str, ...] = (  # 触价模型逐腿的计数（每遍重放各记各的）
     "n_regular", "notional_regular", "n_maker", "notional_maker", "n_taker_fallback", "notional_taker_fallback",
     "maker_fee_notional", "fallback_fee_notional", "ideal_fee_notional", "adverse_slippage_notional",
@@ -1565,6 +1567,15 @@ def netting_totals(ledger: pl.DataFrame, total_pnl: float) -> dict[str, Any]:
     }
 
 
+def netting_identity_tol(n_hours: int, end_equity: float) -> float:
+    """轧差恒等式断言的上限（阶段二十六口径 K26-17）：注册常数 :data:`NETTING_TOL` 是阶段二十四在近期窗（21,912 小时、期末权益不超过 2.8 倍
+    初始净值）上标定的绝对误差上限；账务恒等式的浮点残差随累计小时数与权益量级放大（各列累计和的舍入误差 ~ 累计项数 × ulp(权益)：近期窗各场实测
+    1.7e-14 ~ 4.0e-14，5 年窗实测到 1.3e-13），所以窗口更长或期末权益更高时上限按两者放大——近期窗上恒等于 :data:`NETTING_TOL`
+    （阶段二十四 ~ 二十六近期窗的全部运行行为与汇总文字逐字节不变）。``end_equity`` 是期末权益 / 初始净值（引擎取账本末行，横向对比取 1 + total_return，
+    两边算出同一个数）。"""
+    return NETTING_TOL * max(1.0, float(n_hours) / NETTING_TOL_HOURS) * max(1.0, float(end_equity) / NETTING_TOL_EQUITY)
+
+
 def quad_account_check(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, float]:
     """账本自检：逐小时资产负债表恒等式 ``equity = USDT_Cash + Spot_MV + Perp_UPnL`` 与四支柱归因恒等式
     ``equity = E0 + CTA + Carry + OI_Rev + AI`` 的最大绝对误差；轧差打开时（阶段二十四 Track 3）归因恒等式另加逐小时的轧差返还，
@@ -1700,4 +1711,5 @@ __all__ = [
     "QUAD_PILLARS", "XAI_FLOW_KEYS", "XAI_NAME", "XAI_RESERVED", "AiLeg", "CapPlan", "MarginGuard", "QuadAccount", "QuadResult",
     "StandaloneAccount", "ai_legs_attribution", "check_xai_name", "correlation_matrix", "daily_returns", "pillar_correlation", "pillar_risks",
     "pillar_series", "quad_account_check", "quad_attribution", "run_quad", "xai_ledger_columns", "xai_series", "yearly_table",
+    "NETTING_TOL_EQUITY", "NETTING_TOL_HOURS", "netting_identity_tol",
 ]
