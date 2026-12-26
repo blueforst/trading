@@ -40,6 +40,8 @@ def summary_markdown(summary: Mapping[str, Any]) -> str:
     top3 = base["concentration"]["top3"]
     rows: list[str] = []
     rows += [f"# 统计套利 · `{summary['run_id']}` · {summary['config_line']}", ""]
+    if summary.get("cell"):  # Regime 叠加格：来源运行与外部 Regime 的代号由包外的入口写进汇总
+        rows.append(f"- 格 `{summary['cell']}`（阶段二十六 Track 3）：来源运行 `{summary['source_run']}`，Regime 乘数 `{summary['regime']['code']}` 在包外算好传入")
     rows += [
         f"- 阶段：{summary['stage']}" + ("（合成行情冒烟，指标没有实际意义）" if summary["smoke"] else ""),
         f"- 样本外窗：{summary['window']['oos_start'][:10]} ~ {summary['window']['oos_end'][:10]}（{_int(summary['window']['n_days'])} 天，{_int(summary['window']['n_decisions'])} 个决策点）；"

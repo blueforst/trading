@@ -1,0 +1,298 @@
+{
+  "stage": "阶段二十六 干净版 Carry 10% / 慢周期 72H·168H 异构 AI / PCA·OU 统计套利 / 5 年 Q_v2·Q_v3 大考与容量审计 · 横向对比",
+  "track": "statarb",
+  "gate": "K_STATARB",
+  "base_tag": "0.0800%",
+  "thresholds": {
+    "min_sharpe_008_5y": 0.85,
+    "min_sharpe_008_recent": 0.7,
+    "max_drawdown_5y": 0.18,
+    "min_sharpe_015_5y": 0.55,
+    "max_ann_turnover": 80.0,
+    "max_abs_corr_vs_regime_d": 0.3,
+    "max_abs_corr_vs_t3": 0.3
+  },
+  "best_run": {
+    "placeholder": "statarb_best_run",
+    "run": "p26_statarb_ou_pca3_24h",
+    "order": [
+      "p26_statarb_pca1_24h",
+      "p26_statarb_pca3_24h",
+      "p26_statarb_pca3_8h",
+      "p26_statarb_ou_pca3_24h",
+      "p26_statarb_vol_mr_24h"
+    ],
+    "scored": {
+      "p26_statarb_pca1_24h": -1.2114696531406661,
+      "p26_statarb_pca3_24h": -1.8382252898282512,
+      "p26_statarb_pca3_8h": -2.2432691691416213,
+      "p26_statarb_ou_pca3_24h": -0.47832621880707266,
+      "p26_statarb_vol_mr_24h": -0.5266510617580048
+    }
+  },
+  "best_cell": "p26_statarb_best_reg",
+  "candidates": {
+    "p26_statarb_pca1_24h": {
+      "kind": "run",
+      "source": "p26_statarb_pca1_24h",
+      "mode": "off",
+      "signals": "pca_z",
+      "n_components": 1,
+      "signal_label": "pca_z（K = 1）",
+      "decision_hours": 24,
+      "total_return_008_5y": -0.5427079050142032,
+      "recent_total_return_008": -0.11167082553139362,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.07083614034175638,
+        "g2": 0.08381096115300372,
+        "g3": 0.08175183627092836
+      },
+      "sharpe_008_5y": -1.2114696531406661,
+      "sharpe_008_recent": -0.3620983300125848,
+      "max_drawdown_5y": 0.5709884164389809,
+      "sharpe_015_5y": -1.736941004676785,
+      "ann_turnover": 56.33152409265237,
+      "abs_corr_vs_regime_d": 0.08175183627092836,
+      "abs_corr_vs_t3": 0.006042137423764635,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": false,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "max_drawdown_5y",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    },
+    "p26_statarb_pca3_24h": {
+      "kind": "run",
+      "source": "p26_statarb_pca3_24h",
+      "mode": "off",
+      "signals": "pca_z",
+      "n_components": 3,
+      "signal_label": "pca_z（K = 3）",
+      "decision_hours": 24,
+      "total_return_008_5y": -0.684575588893507,
+      "recent_total_return_008": -0.28515956282098653,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.06379348908094638,
+        "g2": 0.06027677882649302,
+        "g3": 0.05641005056610312
+      },
+      "sharpe_008_5y": -1.8382252898282512,
+      "sharpe_008_recent": -1.1754607359917546,
+      "max_drawdown_5y": 0.6875262404494005,
+      "sharpe_015_5y": -2.3883299784052494,
+      "ann_turnover": 48.61859086211651,
+      "abs_corr_vs_regime_d": 0.06027677882649302,
+      "abs_corr_vs_t3": 0.003996525313917436,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": false,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "max_drawdown_5y",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    },
+    "p26_statarb_pca3_8h": {
+      "kind": "run",
+      "source": "p26_statarb_pca3_8h",
+      "mode": "off",
+      "signals": "pca_z",
+      "n_components": 3,
+      "signal_label": "pca_z（K = 3）",
+      "decision_hours": 8,
+      "total_return_008_5y": -0.7685763328726711,
+      "recent_total_return_008": -0.40863577627371794,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.06693417417467988,
+        "g2": 0.06171055253077655,
+        "g3": 0.06385904607761414
+      },
+      "sharpe_008_5y": -2.2432691691416213,
+      "sharpe_008_recent": -1.7476693591980206,
+      "max_drawdown_5y": 0.7736906897434143,
+      "sharpe_015_5y": -3.136941060753517,
+      "ann_turnover": 68.48599740233554,
+      "abs_corr_vs_regime_d": 0.06385904607761414,
+      "abs_corr_vs_t3": 0.03310839675903953,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": false,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "max_drawdown_5y",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    },
+    "p26_statarb_ou_pca3_24h": {
+      "kind": "run",
+      "source": "p26_statarb_ou_pca3_24h",
+      "mode": "off",
+      "signals": "pca_ou",
+      "n_components": 3,
+      "signal_label": "pca_ou（K = 3）",
+      "decision_hours": 24,
+      "total_return_008_5y": -0.1285703334238072,
+      "recent_total_return_008": -0.07991398193647581,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.04551804484035882,
+        "g2": 0.03264338022293416,
+        "g3": 0.06426923888458945
+      },
+      "sharpe_008_5y": -0.47832621880707266,
+      "sharpe_008_recent": -0.6047189019720458,
+      "max_drawdown_5y": 0.15352658066289948,
+      "sharpe_015_5y": -0.9019980326471126,
+      "ann_turnover": 30.355937478690777,
+      "abs_corr_vs_regime_d": 0.04551804484035882,
+      "abs_corr_vs_t3": 0.026319277181612057,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": true,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    },
+    "p26_statarb_vol_mr_24h": {
+      "kind": "run",
+      "source": "p26_statarb_vol_mr_24h",
+      "mode": "off",
+      "signals": "vol_mr",
+      "n_components": null,
+      "signal_label": "vol_mr",
+      "decision_hours": 24,
+      "total_return_008_5y": -0.264701617649335,
+      "recent_total_return_008": -0.033444169202988094,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.07234005552716337,
+        "g2": 0.10609740142641123,
+        "g3": 0.08141690219005941
+      },
+      "sharpe_008_5y": -0.5266510617580048,
+      "sharpe_008_recent": -0.09498668619296992,
+      "max_drawdown_5y": 0.3497357079441321,
+      "sharpe_015_5y": -0.941124904815524,
+      "ann_turnover": 48.66323143454265,
+      "abs_corr_vs_regime_d": 0.08141690219005941,
+      "abs_corr_vs_t3": 0.08327426975153261,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": false,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "max_drawdown_5y",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    },
+    "p26_statarb_best_reg": {
+      "kind": "cell",
+      "source": "p26_statarb_ou_pca3_24h",
+      "mode": "R0_DEF",
+      "signals": "pca_ou",
+      "n_components": 3,
+      "signal_label": "pca_ou（K = 3）",
+      "decision_hours": 24,
+      "total_return_008_5y": -0.11453903505307306,
+      "recent_total_return_008": -0.06746477228412007,
+      "corr_vs_regime_d_by_group": {
+        "g1": 0.04854020516716224,
+        "g2": 0.0354900042166838,
+        "g3": 0.065114614369196
+      },
+      "sharpe_008_5y": -0.4456983626039706,
+      "sharpe_008_recent": -0.5347026992732208,
+      "max_drawdown_5y": 0.13859615220974497,
+      "sharpe_015_5y": -0.8643377325253755,
+      "ann_turnover": 28.503145318642545,
+      "abs_corr_vs_regime_d": 0.04854020516716224,
+      "abs_corr_vs_t3": 0.029553756207998636,
+      "checks": {
+        "sharpe_008_5y": false,
+        "sharpe_008_recent": false,
+        "max_drawdown_5y": true,
+        "sharpe_015_5y": false,
+        "ann_turnover": true,
+        "abs_corr_vs_regime_d": true,
+        "abs_corr_vs_t3": true
+      },
+      "failed": [
+        "sharpe_008_5y",
+        "sharpe_008_recent",
+        "sharpe_015_5y"
+      ],
+      "suspended": false,
+      "passed": false
+    }
+  },
+  "n_passed": 0,
+  "passed": false,
+  "track3_best": null,
+  "trigger_run": "p26_q3_statarb",
+  "rule": "七条同时满足才算过线；Track3_best = 过线者里 5 年 0.08% 档净夏普最高者；都不满足则 K_STATARB 不过线，联合运行 p26_q3_statarb 与 p26_q3_full 严禁补跑、Q_v3 不挂统计套利腿",
+  "conventions": {
+    "ledger": "统计套利每档只有一条账本（没有种子组），净夏普 / 回撤 / 换手都取该档的 5 年全期；回撤取日线最大回撤的绝对值",
+    "recent": "近期段 = 2023-12-01 ~ 2026-05-31 的日收益按段起点重新基化后的净夏普",
+    "corr_regime_d": "对 p23_blend_best_regime_d 的 0.0800% 档日收益按集成组配对、21 折全窗 Pearson 相关，三个配对的 |ρ| 取中位数",
+    "corr_t3": "对 p23_ref_t3_dev 的日收益在两个序列重叠的近期窗（2023-12-01 ~ 2026-05-31）上的 |ρ|；参照缺证时该条暂停判定、不记通过"
+  },
+  "evidence": {
+    "rule_reference": {
+      "status": "ok",
+      "reason": "",
+      "label": null
+    },
+    "t3_source": "outputs/p23_ref_t3_dev/daily_nav.csv",
+    "t3_overlap": {
+      "start": "2023-12-02",
+      "end": "2026-05-31",
+      "n_days": 912
+    }
+  }
+}

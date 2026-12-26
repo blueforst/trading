@@ -9,7 +9,8 @@ Track 3 的无监督统计套利运行、Track 4 的 5 年联合运行 / 条件�
 都拒绝生成报告。
 
 ``--carry-report`` 只做 Track 1 的一步：两场 Carry 落盘之后立刻写 ``reports/carry/phase26_carry_5y/{segments.md,segments.json,trigger.json}``
-（只写一次；K_CARRY26 的机械判定决定联合运行 ``p26_q3_carry`` 是否触发）。
+（只写一次；K_CARRY26 的机械判定决定联合运行 ``p26_q3_carry`` 是否触发）；``--statarb-trigger`` 只做 Track 3 的一步：五场统计套利与 Regime 叠加格
+落盘之后写 ``reports/stat_arb/phase26_statarb/{statarb.md,trigger.json}``（只写一次；K_STATARB 决定 ``p26_q3_statarb`` / ``p26_q3_full`` 与统计套利腿是否启用）。
 
 Gate 1 的测试记录：复用 ``scripts/compare_phase22.py`` 的记录器与核验器——同一份代码，只换产出记录的入口名与必测范围的通配式（阶段二十五的
 必测范围加 ``tests/test_phase26_*.py``）。判据与阶段二十二-FIX 第三轮起相同（官方范围、应收 = 实跑、应收出自可信收集、必测项逐 ID 实际通过、
@@ -17,6 +18,7 @@ Gate 1 的测试记录：复用 ``scripts/compare_phase22.py`` 的记录器与�
 
 用法：
     uv run python scripts/compare_phase26.py --carry-report
+    uv run python scripts/compare_phase26.py --statarb-trigger
     uv run python scripts/compare_phase26.py --record-tests outputs/_gate1/p26.json -- -m "not historical" -n 3 --dist loadgroup -q
 """
 from __future__ import annotations
@@ -42,6 +44,7 @@ CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase26
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十六 干净版 Carry 10%、慢周期 72H / 168H 异构 AI、PCA / OU 统计套利与 5 年 Q_v2 / Q_v3 大考的横向对比")
     parser.add_argument("--carry-report", action="store_true", help="只写 Track 1 的三段指标与 K_CARRY26 判定（两场 Carry 落盘之后跑一次）")
+    parser.add_argument("--statarb-trigger", action="store_true", help="只写 Track 3 的候选表与 K_STATARB 判定（五场统计套利与 Regime 叠加格落盘之后跑一次）")
     parser.add_argument("--record-tests", type=Path, default=None, metavar="PATH", help="在当前检出上实际跑 pytest 与 Ruff，把结果写成测试记录（不生成报告）")
     parser.add_argument("--root", default=str(REPO_ROOT), help="仓库根目录（测试时指向临时目录）")
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER, help="--record-tests 时写在 -- 之后、原样传给 pytest 的参数（官方范围：-m \"not historical\" 加运行选项）")
@@ -69,7 +72,13 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(line for line in cp.render_carry26_markdown(data, trigger)[:6] if line.strip()))
         print("已写入：" + "、".join(path.relative_to(root).as_posix() for path in written))
         return 0
-    gate.refuse("横向对比报告尚未接入：本文件目前只支持 --carry-report 与 --record-tests")
+    if args.statarb_trigger:
+        trigger = cp.statarb_trigger(root, seals=[])
+        written = cp.write_statarb_outputs(root, trigger)
+        print("\n".join(line for line in cp.render_statarb_markdown(trigger)[:6] if line.strip()))
+        print("已写入：" + "、".join(path.relative_to(root).as_posix() for path in written))
+        return 0
+    gate.refuse("横向对比报告尚未接入：本文件目前只支持 --carry-report / --statarb-trigger 与 --record-tests")
     return 2
 
 

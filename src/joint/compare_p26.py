@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,15 +29,21 @@ import yaml
 
 from ..carry import metrics as cm
 from ..carry import pipeline as cpl
-from ..config import DEV_SEALED_FROM
+from ..config import DEV_SEALED_FROM, REPO_ROOT
+from ..indep_ai import batch2_features as b2f
+from ..indep_ai import cells as ce
 from ..indep_ai import compare_p9 as c9
+from ..indep_ai import compare_p23 as c23
 from ..indep_ai import eval_common as ec
 from ..indep_ai.report import jsonable
+from ..stat_arb import backtester as sbt
+from ..stat_arb import pipeline as spl
 from . import compare_p24 as c24
 from . import compare_p25 as c25
 
 __all__ = [
-    "OUT_DIR", "STAGE", "build_carry26", "carry_inputs26", "k_carry26_verdict", "render_carry26_markdown", "write_carry26_outputs",
+    "OUT_DIR", "STAGE", "build_carry26", "carry_inputs26", "k_carry26_verdict", "load_statarb_summary", "render_carry26_markdown", "render_statarb_markdown",
+    "statarb_best_run", "statarb_trigger", "write_carry26_outputs", "write_statarb_outputs",
 ]
 
 STAGE = "阶段二十六 干净版 Carry 10% / 慢周期 72H·168H 异构 AI / PCA·OU 统计套利 / 5 年 Q_v2·Q_v3 大考与容量审计 · 横向对比"
@@ -282,3 +288,216 @@ def build_carry26(root: Path, *, seals: list[dict[str, Any]] | None = None) -> t
     """三段指标与 K_CARRY26 判定（不落盘）。"""
     data = carry_inputs26(root, seals=seals)
     return data, k_carry26_verdict(data, load_matrix(root))
+
+
+# --------------------------------------------------------------------------------------
+# Track 3：无监督统计套利的读数核验、最佳场选取与 K_STATARB（口径 K26-8）
+# --------------------------------------------------------------------------------------
+STATARB_DIR = "reports/stat_arb"
+STATARB_SECTION = "track3_pca_statarb"
+STATARB_OUT = "reports/stat_arb/phase26_statarb"
+STATARB_RUNS_DIR = f"{STATARB_OUT}/runs"
+STATARB_BEST_PLACEHOLDER = "statarb_best_run"
+STATARB_BEST_CELL = "p26_statarb_best_reg"
+STATARB_TRIGGER_RUN = "p26_q3_statarb"
+STATARB_MD, STATARB_TRIGGER = "statarb.md", "trigger.json"
+STATARB_FILES: tuple[str, ...] = (STATARB_MD, STATARB_TRIGGER)
+STATARB_RECENT_START = "2023-12-01"
+STATARB_PANEL = "outputs/p13a_dev_panels/panel"
+STATARB_WINDOW: tuple[str, str] = ("2021-03-01T00:00:00+00:00", "2026-05-31T23:00:00+00:00")
+K_STATARB_LIMITS: dict[str, Any] = {  # docs/phase26_matrix.yaml track3_pca_statarb.pass_gate_k_statarb 的逐字抄录（矩阵读不到时的缺省）
+    "min_sharpe_008_5y": 0.85, "min_sharpe_008_recent": 0.7, "max_drawdown_5y": 0.18, "min_sharpe_015_5y": 0.55, "max_ann_turnover": 80.0,
+    "max_abs_corr_vs_regime_d": 0.3, "max_abs_corr_vs_t3": 0.3,
+}
+
+
+def statarb_run_order(matrix: Mapping[str, Any] | None = None) -> list[str]:
+    if matrix is None:
+        matrix = load_matrix(REPO_ROOT)
+    return [str(item["id"]) for item in matrix[STATARB_SECTION]["mandatory_runs"]]
+
+
+def load_statarb_summary(root: Path, name: str, *, cell: bool = False) -> dict[str, Any]:
+    """一场统计套利（或 Regime 叠加格）的登记核对（任何一项不符即报错）：运行名 / 阶段 / 格代号、完整 5 年窗、面板右端不晚于 2026-05-31 23:00 UTC、
+    面板来源、每一档的账务恒等式误差、带日收益序列的每一档由日收益重算净夏普与累计净收益。"""
+    path = root / (STATARB_RUNS_DIR if cell else STATARB_DIR) / name / "summary.json"
+    summary = ec._read_summary(path)
+    label = f"统计套利 {name}"
+    if summary.get("run_id") != name or summary.get("stage") != spl.STAGE or summary.get("smoke") is not False:
+        raise ValueError(f"{label} 的汇总不是 {name} 的登记阶段运行（run_id {summary.get('run_id')!r}，阶段 {summary.get('stage')!r}）")
+    if bool(summary.get("cell")) != cell or (cell and summary.get("cell") != name):
+        raise ValueError(f"{label} 的格代号 {summary.get('cell')!r} 与读取方式（{'格' if cell else '必跑运行'}）不一致")
+    if (cell and summary.get("regime") is None) or (not cell and summary.get("regime") is not None):
+        raise ValueError(f"{label} 的 Regime 记录与读取方式不一致（{'格必须带 Regime' if cell else '必跑运行不带 Regime'}）")
+    window, data = summary["window"], summary["data"]
+    if (window["oos_start"], window["oos_end"]) != STATARB_WINDOW or int(window["n_days"]) != c25.CARRY_SEGMENTS[0][3]:
+        raise ValueError(f"{label} 的样本外窗 {window['oos_start']} ~ {window['oos_end']} / {window['n_days']} 天不是登记的完整 5 年窗")
+    if datetime.fromisoformat(str(data["end"])) >= DEV_SEALED_FROM or datetime.fromisoformat(str(window["panel_end"])) >= DEV_SEALED_FROM:
+        raise ValueError(f"{label} 的面板右端 {window['panel_end']} / 数据右端 {data['end']} 越过 2026-05-31 23:00 UTC")
+    if str(data.get("source")) != STATARB_PANEL:
+        raise ValueError(f"{label} 的面板来源 {data.get('source')!r} 不是登记的开发面板（或没有写成仓库相对路径）")
+    tolerance = float(summary["identity_tolerance"])
+    for tag, block in summary["levels"].items():
+        if float(block["identity_error"]) > tolerance:
+            raise ValueError(f"{label} 的 {tag} 档账务恒等式误差 {block['identity_error']:.3e} 超过 {tolerance:.0e}")
+        dates, returns = list(block["daily_dates"]), np.asarray(block["daily_returns"], dtype=float)
+        if len(dates) != c25.CARRY_SEGMENTS[0][3] or dates[0] != STATARB_WINDOW[0][:10] or dates[-1] > c9.P13_DEV_END or returns.size != len(dates):
+            raise ValueError(f"{label} 的 {tag} 档日收益序列不是开发窗内的完整 1,918 天（首 {dates[:1]} 末 {dates[-1:]}，{len(dates)} 天）")
+        sharpe, total = sbt.sharpe_of(returns), float(np.prod(1.0 + returns)) - 1.0
+        if abs(sharpe - float(block["metrics"]["sharpe"])) > c24.METRIC_TOL or abs(total - float(block["metrics"]["total_return"])) > c24.METRIC_TOL:
+            raise ValueError(f"{label} 的 {tag} 档净夏普 {block['metrics']['sharpe']!r} / 累计净收益 {block['metrics']['total_return']!r} 与日收益重算的 {sharpe!r} / {total!r} 对不上")
+    return summary
+
+
+def statarb_best_run(root: Path, matrix: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """口径 K26-8：``statarb_best_run`` = 5 场必跑运行里 5 年 0.08% 档净夏普的机械最大者（Regime 叠加格的来源；同分取登记顺序靠前的）。"""
+    order = statarb_run_order(matrix)
+    scored = {run: float(load_statarb_summary(root, run)["levels"][BASE_TAG]["metrics"]["sharpe"]) for run in order}
+    return {"placeholder": STATARB_BEST_PLACEHOLDER, "run": max(order, key=lambda run: (scored[run], -order.index(run))), "order": order, "scored": scored}
+
+
+def statarb_daily(summary: Mapping[str, Any], tag: str) -> tuple[list[str], np.ndarray]:
+    block = summary["levels"][tag]
+    return list(block["daily_dates"]), np.asarray(block["daily_returns"], dtype=float)
+
+
+def _aligned_corr(dates: Sequence[str], returns: np.ndarray, other_dates: Sequence[str], other_returns: np.ndarray, *, start: str | None, label: str) -> float:
+    """两条日收益序列在 ``start`` 起重叠窗上的 Pearson 相关：重叠窗 = 两条完整日历序列在 ``start`` 之后共同覆盖的连续日期
+    （起点取两者较晚的那一天）；日期向量必须完全相同（严禁事后取交集拼凑）。"""
+    first = 0 if start is None else next((k for k, day in enumerate(dates) if day >= start), len(dates))
+    first_other = 0 if start is None else next((k for k, day in enumerate(other_dates) if day >= start), len(other_dates))
+    if first >= len(dates) or first_other >= len(other_dates):
+        raise ValueError(f"{label}：{start} 起没有重叠的日收益")
+    day = max(dates[first], other_dates[first_other])
+    first, first_other = next(k for k, item in enumerate(dates) if item >= day), next(k for k, item in enumerate(other_dates) if item >= day)
+    mine, theirs = dates[first:], other_dates[first_other:]
+    if mine != theirs or not mine:
+        raise ValueError(f"{label}：日收益的日期向量与参照对不上（{len(mine)} 对 {len(theirs)} 天），无法逐日对齐")
+    return abs(float(np.corrcoef(returns[first:], other_returns[first_other:])[0, 1]))
+
+
+def statarb_trigger(root: Path, matrix: Mapping[str, Any] | None = None, *, seals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``K_STATARB``（规格书第 3.5 节，只读）：候选集 = 5 场必跑运行 + ``p26_statarb_best_reg`` 格（6 个），七条同时满足才算过线；
+    ``Track3_best`` = 过线者里 5 年 0.08% 档净夏普最高者。参照 ``p23_ref_t3_dev`` 缺证时对 T3 的那一条暂停判定、不记通过。"""
+    matrix = load_matrix(root) if matrix is None else matrix
+    gate = matrix[STATARB_SECTION]["pass_gate_k_statarb"]
+    best = statarb_best_run(root, matrix)
+    registered = matrix[STATARB_SECTION]["mandatory_cells"]
+    if len(registered) != 1 or str(registered[0]["id"]) != STATARB_BEST_CELL or str(registered[0]["source"]) != STATARB_BEST_PLACEHOLDER:
+        raise ValueError(f"track3_pca_statarb 的 mandatory_cells 登记变了：期望恰好一格 {STATARB_BEST_CELL}（来源 {STATARB_BEST_PLACEHOLDER}），得到 {registered!r}")
+    reference = ec._read_summary(root / ce.P23_RUNS_DIR / ce.P25_REGIME_D_RUN / "summary.json")
+    t3, t3_evidence = c23.rule_reference(root)
+    t3_days = [day for day in t3["dates"] if day >= STATARB_RECENT_START] if t3 is not None else []
+    t3_overlap = {"start": t3_days[0], "end": t3_days[-1], "n_days": len(t3_days)} if t3_days else None  # 参照从 2023-12-02 起才有日收益（首日没有前值）
+    candidates: dict[str, Any] = {}
+    for name in [*best["order"], STATARB_BEST_CELL]:
+        cell = name == STATARB_BEST_CELL
+        summary = load_statarb_summary(root, name, cell=cell)
+        base = summary["levels"][BASE_TAG]
+        dates, returns = statarb_daily(summary, BASE_TAG)
+        if cell and (summary.get("source_run") != best["run"] or summary["regime"]["code"] != b2f.REGIME_MODE_LABELS[b2f.REGIME_DEFENSIVE]):
+            raise ValueError(f"{STATARB_BEST_CELL} 的来源运行 {summary.get('source_run')!r} / Regime {summary['regime']['code']!r} 与登记（{best['run']} / R0_DEF）不一致")
+        correlations = []
+        for group in GROUPS:
+            other_dates, other_returns = statarb_daily(reference["groups"][group], BASE_TAG)
+            correlations.append(_aligned_corr(dates, returns, other_dates, other_returns, start=None, label=f"{name} 对 REGIME_D 组 {group}"))
+        if seals is not None:
+            seals.append({"label": f"统计套利 {name}", "right_edge": str(summary["data"]["end"]), "n_series": len(summary["levels"]), "max_end": dates[-1]})
+        values: dict[str, Any] = {
+            "sharpe_008_5y": float(base["metrics"]["sharpe"]),
+            "sharpe_008_recent": float(base["segments"]["recent_era"]["sharpe"]),
+            "max_drawdown_5y": abs(float(base["metrics"]["max_drawdown"])),
+            "sharpe_015_5y": float(summary["levels"][STRESS_TAG]["metrics"]["sharpe"]),
+            "ann_turnover": float(base["turnover"]["annual_one_way_turnover"]),
+            "abs_corr_vs_regime_d": float(np.median(correlations)),
+            "abs_corr_vs_t3": None if t3 is None else _aligned_corr(dates, returns, t3["dates"], np.asarray(t3["returns"], dtype=float), start=STATARB_RECENT_START, label=f"{name} 对 T3"),
+        }
+        suspended = t3 is None
+        checks = {
+            "sharpe_008_5y": values["sharpe_008_5y"] >= float(gate["min_sharpe_008_5y"]),
+            "sharpe_008_recent": values["sharpe_008_recent"] >= float(gate["min_sharpe_008_recent"]),
+            "max_drawdown_5y": values["max_drawdown_5y"] <= float(gate["max_drawdown_5y"]),
+            "sharpe_015_5y": values["sharpe_015_5y"] >= float(gate["min_sharpe_015_5y"]),
+            "ann_turnover": values["ann_turnover"] <= float(gate["max_ann_turnover"]),
+            "abs_corr_vs_regime_d": values["abs_corr_vs_regime_d"] <= float(gate["max_abs_corr_vs_regime_d"]),
+            "abs_corr_vs_t3": None if suspended else values["abs_corr_vs_t3"] <= float(gate["max_abs_corr_vs_t3"]),
+        }
+        failed = [key for key, ok in checks.items() if ok is False]
+        candidates[name] = {
+            "kind": "cell" if cell else "run", "source": str(summary.get("source_run") or name), "mode": str(summary["regime"]["code"]) if cell else "off",
+            "signals": summary["signals"]["kind"], "n_components": summary["signals"]["n_components"],
+            "signal_label": str(summary["signals"]["kind"]) + ("" if summary["signals"]["n_components"] is None else f"（K = {summary['signals']['n_components']}）"),
+            "decision_hours": int(summary["trading"]["decision_hours"]),
+            "total_return_008_5y": float(base["metrics"]["total_return"]), "recent_total_return_008": float(base["segments"]["recent_era"]["total_return"]),
+            "corr_vs_regime_d_by_group": dict(zip(GROUPS, correlations, strict=True)), **values,
+            "checks": checks, "failed": failed, "suspended": suspended, "passed": not failed and not suspended,
+        }
+    passed = [name for name, item in candidates.items() if item["passed"]]
+    track3_best = max(passed, key=lambda name: (candidates[name]["sharpe_008_5y"], -list(candidates).index(name))) if passed else None
+    return {
+        "stage": STAGE, "track": "statarb", "gate": "K_STATARB", "base_tag": BASE_TAG, "thresholds": gate,
+        "best_run": {key: best[key] for key in ("placeholder", "run", "order", "scored")}, "best_cell": STATARB_BEST_CELL,
+        "candidates": candidates, "n_passed": len(passed), "passed": track3_best is not None, "track3_best": track3_best, "trigger_run": STATARB_TRIGGER_RUN,
+        "rule": "七条同时满足才算过线；Track3_best = 过线者里 5 年 0.08% 档净夏普最高者；都不满足则 K_STATARB 不过线，联合运行 p26_q3_statarb 与 p26_q3_full 严禁补跑、Q_v3 不挂统计套利腿",
+        "conventions": {
+            "ledger": "统计套利每档只有一条账本（没有种子组），净夏普 / 回撤 / 换手都取该档的 5 年全期；回撤取日线最大回撤的绝对值",
+            "recent": f"近期段 = {STATARB_RECENT_START} ~ 2026-05-31 的日收益按段起点重新基化后的净夏普",
+            "corr_regime_d": f"对 {ce.P25_REGIME_D_RUN} 的 {BASE_TAG} 档日收益按集成组配对、21 折全窗 Pearson 相关，三个配对的 |ρ| 取中位数",
+            "corr_t3": f"对 {c9.P23_RULE_RUN} 的日收益在两个序列重叠的近期窗（{STATARB_RECENT_START} ~ 2026-05-31）上的 |ρ|；参照缺证时该条暂停判定、不记通过",
+        },
+        "evidence": {"rule_reference": {key: t3_evidence[key] for key in ("status", "reason", "label")}, "t3_source": None if t3 is None else t3["source"], "t3_overlap": t3_overlap},
+    }
+
+
+def render_statarb_markdown(trigger: Mapping[str, Any]) -> list[str]:
+    """Track 3 的候选表与 K_STATARB 判定（``statarb.md``；全部由 ``trigger`` 插值）。"""
+    limits = trigger["thresholds"]
+    candidates = trigger["candidates"]
+    lines = [
+        f"# 阶段二十六 Track 3 · 无监督 PCA / OU 统计套利 · {trigger['gate']} 判定", "",
+        "- 候选：" + "、".join(f"`{name}`" for name in candidates) + f"；`statarb_best_run` = `{trigger['best_run']['run']}`（5 场里 5 年 0.08% 档净夏普最高的一场，Regime 叠加格的来源）",
+        "- 窗口：完整 5 年 2021-03-01 ~ 2026-05-31（1,918 天）；月度成熟 Top-20 永续池；面板 `outputs/p13a_dev_panels/panel`（封存盲测集一个字节都没有读）",
+        "- 口径（K26-8）：每档只有一条账本（没有种子组）；净夏普 / 回撤 / 换手取该档的 5 年全期；近期段 = 2023-12-01 ~ 2026-05-31；"
+        f"对 `{ce.P25_REGIME_D_RUN}` 的 |ρ| 取三个集成组配对的中位数；对 `{c9.P23_RULE_RUN}` 取近期重叠窗。",
+        f"- **{trigger['gate']}：{'过线，Track3_best = ' + str(trigger['track3_best']) if trigger['passed'] else '不过线'}**"
+        + (f"（触发条件联合运行 `{trigger['trigger_run']}`）" if trigger["passed"] else f"（`{trigger['trigger_run']}` 不跑，Q_v3 不挂统计套利腿）") + "。",
+        "",
+    ]
+    rows = []
+    for name, item in candidates.items():
+        rows.append((
+            f"`{name}`" + ("（格）" if item["kind"] == "cell" else ""), item["signal_label"], f"{item['decision_hours']}H",
+            _num(item["sharpe_008_5y"]), _num(item["sharpe_008_recent"]), _pct(-item["max_drawdown_5y"]), _num(item["sharpe_015_5y"]), f"{_num(item['ann_turnover'], 1)}×",
+            _num(item["abs_corr_vs_regime_d"]), "缺证" if item["abs_corr_vs_t3"] is None else _num(item["abs_corr_vs_t3"]),
+            f"{_int(sum(value is True for value in item['checks'].values()))} / {sum(value is not None for value in item['checks'].values())}"
+            + ("（T3 那条暂停）" if item["suspended"] else ""), "过线" if item["passed"] else "不过线",
+        ))
+    lines += _table(
+        ("候选", "信号", "决策", "净夏普 0.08%（5 年）", "净夏普 0.08%（近期）", "日线最大回撤（5 年）", "净夏普 0.15%（5 年）", "年化单边换手", "相关系数绝对值 对 REGIME_D", "相关系数绝对值 对 T3", "过线条数", "判定"),
+        rows, left=3,
+    )
+    lines += [
+        "",
+        f"门槛：净夏普 0.08%（5 年）≥ {float(limits['min_sharpe_008_5y']):.2f}、近期 ≥ {float(limits['min_sharpe_008_recent']):.2f}、日线最大回撤 ≤ {float(limits['max_drawdown_5y']):.0%}、"
+        f"净夏普 0.15% ≥ {float(limits['min_sharpe_015_5y']):.2f}、年化单边换手 ≤ {float(limits['max_ann_turnover']):.0f}×、|ρ| 对 REGIME_D ≤ {float(limits['max_abs_corr_vs_regime_d']):.2f}、"
+        f"|ρ| 对 T3 ≤ {float(limits['max_abs_corr_vs_t3']):.2f}；七条同时满足才算过线。", "",
+    ]
+    return lines
+
+
+def write_statarb_outputs(root: Path, trigger: Mapping[str, Any]) -> list[Path]:
+    """落盘 Track 3 的候选表与触发判定（只写一次；两个文件里有任何一个已经存在即拒绝覆写）。"""
+    folder = root / STATARB_OUT
+    existing = [name for name in STATARB_FILES if (folder / name).exists()]
+    if existing:
+        raise FileExistsError(f"{STATARB_OUT} 里已经有 {existing}：K_STATARB 判定只写一次")
+    folder.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, text in (
+        (STATARB_MD, "\n".join(render_statarb_markdown(trigger)) + "\n"),
+        (STATARB_TRIGGER, json.dumps(jsonable(trigger), ensure_ascii=False, indent=2) + "\n"),
+    ):
+        path = folder / name
+        path.write_text(text, encoding="utf-8", newline="\n")
+        written.append(path)
+    return written

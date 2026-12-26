@@ -320,16 +320,20 @@ def save_report(params: StatArbParams, summary: dict[str, Any], cfg: Mapping[str
 
 def run_stat_arb(
     cfg: Mapping[str, Any], *, smoke: bool = False, save: bool = True, run_id: str | None = None, console: Any = None, write_report: bool = True,
-    quiet: bool = False, regime: np.ndarray | None = None, regime_code: str | None = None,
+    quiet: bool = False, regime: np.ndarray | None = None, regime_code: str | None = None, extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """一场统计套利回测：读面板 → 币池 → 信号 → 5 档成本 + 相位敏感性重放 → 汇总 → 落盘。返回汇总（``save`` 时另带 ``output_dir`` / ``report_dir``）。
 
-    ``regime`` 给出时是与面板小时轴等长的乘数数组（外部 ``R0_DEF``），``regime_code`` 是它在汇总里的代号。
+    ``regime`` 给出时是与面板小时轴等长的乘数数组（外部 ``R0_DEF``），``regime_code`` 是它在汇总里的代号。``extra`` 是调用方要求原样写进汇总顶层的
+    附加键（如 Regime 叠加格的格代号与来源运行），不得与本包自己的汇总键重名。
     """
     started = time.perf_counter()
     params = load_params(cfg, run_id=run_id, smoke=smoke)
     if (regime is None) != (regime_code is None):
         raise ValueError("regime 与 regime_code 必须同时给出")
+    clash = sorted(set(extra or ()) & {"run_id", "run_name", "stage", "levels", "phases", "segments", "regime", "cost", "window", "data"})
+    if clash:
+        raise ValueError(f"extra 的键与本包的汇总键重名：{clash}")
     say = (lambda *args, **kwargs: None) if quiet else (console.print if console is not None else print)
     say(f"[1/5] 读取面板 {'' if smoke else repo_path_text(params.panel_dir)} {params.start:%Y-%m-%d} ~ {params.end:%Y-%m-%d %H:%M} UTC" + ("（合成行情）" if smoke else ""))
     panel = synthetic_panel(params.start, params.end) if smoke else load_panel(params.panel_dir, start=params.start, end=params.end, sealed_from=params.sealed_from)
@@ -363,6 +367,7 @@ def run_stat_arb(
         regime_code=regime_code,
     )
     summary["identity_tolerance"] = IDENTITY_TOL
+    summary.update({str(key): value for key, value in (extra or {}).items()})
     say(f"[5/5] 汇总完成（总用时 {summary['elapsed_sec']:.1f}s）")
     for text in rp.report_sections(summary):
         say(text)
