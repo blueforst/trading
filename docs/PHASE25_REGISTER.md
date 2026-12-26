@@ -367,3 +367,18 @@ Step 4 的条件 GPU 训练 `p25_mid_mlp_28` 与两场融合、Track 4 的五场
    不构成任何一条新策略有效的证据，也不改变 `BL_28_R1` / `REGIME_D` 等候选的既有结论。
 5. `segments.md` 的判定列保留了落盘时的写法（原始键名）；横向对比报告里用 `render_carry_markdown(..., labelled=True)` 渲染成带取值的中文，`segments.md` 仍可逐字节复现。
 6. 是否把统一 P0 执行基线设为代码默认（阶段二十起留待裁定的一条）本轮不变。
+
+### 追加 2（2026-12-26）· Gate 1 记录、正式横向对比与全量档
+
+- 游离 HEAD 的干净检出 `d653a59`（全部 `src/`、`tests/`、`configs/` 含三份配置索引都已提交）上一次性跑出 Gate 1 v4 记录 `outputs/_gate1/p25.json`：2619 passed、0 failed、0 error、0 skipped，pytest 29 分 36 秒
+  （计划任务 BelowNormal 优先级），应收 = 实跑、应收出自可信收集、必测项逐 ID 实际通过，Ruff ok。
+- 正式横向对比由该记录生成（`scripts/compare_phase25.py --gate-1 passed --test-record outputs/_gate1/p25.json`，约 12 秒）→ `reports/joint/phase25_orthogonal_pillars/comparison.{md,json}`：
+  封存核验 21 / 21 份输入、246 条日收益序列，最晚末日 2026-05-31；账务恒等式最大误差
+  1.34e-14、轧差恒等式 1.71e-14；逐档重算指标 201 条序列；三个触发判定落盘对重算全部一致
+  （mid 16 项、short 13 项、carry 35 项）；第七项观察门槛：本阶段五场训练场里中位集成组 `DSR(N_eff)` ≥ 0.95 的 0 / 5。
+- 全量档（报告提交 `78c02ec` 的游离检出、报告落盘之后，计划任务、运行期间仓库不动）：2,622 passed, 107 skipped，30 分 4 秒（计划任务 BelowNormal 优先级）
+  ；107 个 skipped 都是依赖登记到越窗纯规则参照、按封存红线不读取的 `historical` 复现用例，不计入 passed；比 Gate 1 记录多出的 passed 是只在全量档运行的
+  `historical` 入库复现用例（含阶段二十五自己的 `test_landed_p25_report_is_reproduced_from_the_landed_runs`）。
+- 没有写的用例（披露）：`tests/test_phase25_compare.py` 没有「在伪造入库树上的完整报告」用例，完整组装路径靠真实落盘数据上的干跑与入库复现用例覆盖；`Q_v3` 的逐腿归因、配对 Bootstrap 与晋级判定
+  在正式报告里都是零运行分支（判定逻辑只在合成用例上验证过）。
+- 全部新开关默认关闭；封存盲测集与实盘前瞻封存区一个字节都没有读；本阶段不提名。
