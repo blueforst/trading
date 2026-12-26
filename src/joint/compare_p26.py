@@ -52,7 +52,7 @@ from . import quad_pipeline as qd
 
 __all__ = [
     "OUT_DIR", "STAGE", "build_carry26", "build_p26_report", "capacity_audit", "capacity_object", "carry_inputs26", "check_ai_input26", "check_joint_run26", "check_rule_run26",
-    "joint_specs26", "k_carry26_verdict", "leg_fills", "load_statarb_summary", "p26_answers", "p26_decisions", "q3_plan26", "q_v3_promotion26", "render_carry26_markdown",
+    "joint_specs26", "k_carry26_verdict", "leg_fills", "load_statarb_summary", "p26_answers", "p26_decisions", "q3_plan26", "q_v3_promotion26", "registered_run26", "render_carry26_markdown",
     "render_capacity_markdown", "render_p26_markdown", "render_statarb_markdown", "run_segments", "statarb_best_run", "statarb_trigger", "t3_daily", "trigger_consistency",
     "window_stats", "write_capacity_outputs", "write_carry26_outputs", "write_statarb_outputs",
 ]
@@ -1179,28 +1179,54 @@ def q_v3_promotion26(
 # --------------------------------------------------------------------------------------
 # 横向对比：读入与核对 → 首页五问（``comparison.md`` / ``comparison.json``）
 # --------------------------------------------------------------------------------------
+def registered_run26(matrix: Mapping[str, Any], name: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """矩阵 ``track2_slow_horizon_ai.mandatory_runs`` 的一条登记 → ``(登记项, 融合的两个源；训练场为空)``。融合运行没有自己的标签跨度——它的配置就是
+    第一个源的训练配置只改运行名，所以标签跨度 / 清洗 / purge / 特征组都从第一个源的登记取。"""
+    registered = {str(item["id"]): item for item in matrix[ce.P26_SECTION]["mandatory_runs"]}
+    spec = registered.get(name)
+    if spec is None:
+        raise ValueError(f"矩阵 {ce.P26_SECTION}.mandatory_runs 没有登记 {name}")
+    sources = tuple(str(item) for item in spec.get("sources", ()))
+    if sources:
+        if sources[0] not in registered or "hold_hours" not in registered[sources[0]]:
+            raise ValueError(f"融合运行 {name} 登记的第一个源 {sources[0]!r} 不是一场登记在册的训练场")
+        return registered[sources[0]], sources
+    return spec, ()
+
+
 def check_ai_input26(root: Path, name: str, kind: str, matrix: Mapping[str, Any], seals: list[dict[str, Any]]) -> dict[str, Any]:
-    """Track 2 的一个候选（训练场 / 融合运行 / 零重训格）的登记核对（任何一项不符即报错）：窗口 / 阶段 / 面板来源、集成组与成本档、逐档指标重算、
-    账务恒等式、封存核验记录，另核配置快照里的登记键（标签跨度 / 清洗 / purge / strict_v2 / 统一 P0 基线 / db03 执行档 / 集成分组）与格的定义。"""
+    """Track 2 的一个候选（训练场 / 融合运行 / 零重训格）的登记核对（任何一项不符即报错）：窗口 / 阶段、集成组与成本档、逐档指标重算、
+    账务恒等式、封存核验记录，另核配置快照里的登记键（标签跨度 / 清洗 / purge / strict_v2 / 统一 P0 基线 / db03 执行档 / 集成分组）与格的定义。
+    训练场 / 融合的汇总带面板来源与 ``smoke`` 标记、成本档清单在 ``cost.order``；格的汇总没有面板来源（沿用来源运行的）、窗口键是 ``start`` / ``end``、
+    成本档清单在 ``cost.levels``。"""
     label = f"{'格' if kind == 'cell' else '运行'} {name}"
     summary = ce.p26_load_candidate(root, matrix, name, kind)
     window = summary["window"]
-    if (c22._day(window["oos_start"]), c22._day(window["oos_end"]), int(window["n_folds"])) != (c9.P13_DEV_START, c9.P13_DEV_END, c9.P13_N_FOLDS):
-        raise ValueError(f"{label} 的窗口 {window['oos_start']} ~ {window['oos_end']} / {window['n_folds']} 折不是登记的 21 折开发验证窗")
-    if summary.get("stage") != ce.P26_STAGE or summary.get("smoke") is not False:
+    if summary.get("stage") != ce.P26_STAGE:
         raise ValueError(f"{label} 的阶段标注 {summary.get('stage')!r} 不是 {ce.P26_STAGE!r}")
-    if (summary.get("data") or {}).get("source") != c25.PANEL_TEXT or str(window.get("panel_end", ""))[:10] > c9.P13_DEV_END:
-        raise ValueError(f"{label} 的面板来源 {(summary.get('data') or {}).get('source')!r} 不是 {c25.PANEL_TEXT!r}，或面板右端越过开发窗")
-    tags = [str(tag) for tag in summary["cost"]["order"]]
-    c22.check_cost_tiers(label, {"levels": summary["cost"]["order"], "base_tag": summary["cost"]["base_tag"]}, LEVEL_TAGS)
+    if kind == "cell":
+        if (c22._day(window["start"]), c22._day(window["end"]), int(window["n_folds"])) != (c9.P13_DEV_START, c9.P13_DEV_END, c9.P13_N_FOLDS) or int(window["n_days"]) != len(c22.DEV_CALENDAR):
+            raise ValueError(f"格 {name} 的窗口 {window['start']} ~ {window['end']} / {window['n_days']} 天 / {window['n_folds']} 折不是登记的 21 折开发验证窗")
+    else:
+        if (c22._day(window["oos_start"]), c22._day(window["oos_end"]), int(window["n_folds"])) != (c9.P13_DEV_START, c9.P13_DEV_END, c9.P13_N_FOLDS):
+            raise ValueError(f"{label} 的窗口 {window['oos_start']} ~ {window['oos_end']} / {window['n_folds']} 折不是登记的 21 折开发验证窗")
+        if summary.get("smoke") is not False:
+            raise ValueError(f"{label} 的 smoke 标记是 {summary.get('smoke')!r}，不是正式运行")
+        if (summary.get("data") or {}).get("source") != c25.PANEL_TEXT or str(window.get("panel_end", ""))[:10] > c9.P13_DEV_END:
+            raise ValueError(f"{label} 的面板来源 {(summary.get('data') or {}).get('source')!r} 不是 {c25.PANEL_TEXT!r}，或面板右端越过开发窗")
+    cost = summary["cost"]
+    tags = [str(tag) for tag in (cost["levels"] if kind == "cell" else cost["order"])]
+    c22.check_cost_tiers(label, {"levels": tags, "base_tag": cost["base_tag"]}, LEVEL_TAGS)
     units = list(GROUPS)
-    if list((summary.get("groups") or summary.get("runs") or {})) != units:
-        raise ValueError(f"{label} 的集成组 {list(summary.get('groups') or summary.get('runs') or {})} 不是 {units}")
-    blocks = {unit: (summary.get("groups") or summary.get("runs"))[unit]["levels"] for unit in units}
+    blocks_by_unit = summary.get("groups") or summary.get("runs") or {}
+    if list(blocks_by_unit) != units:
+        raise ValueError(f"{label} 的集成组 {list(blocks_by_unit)} 不是 {units}")
+    blocks = {unit: blocks_by_unit[unit]["levels"] for unit in units}
     identity = max(c22._identity_error(blocks[unit][tag], f"{name} 的 {unit} / {tag} 档") for unit in units for tag in tags)
     if identity > c22.IDENTITY_TOL:
         raise ValueError(f"{label} 的账务恒等式最大误差 {identity:.3e} 超过 {c22.IDENTITY_TOL:.0e}")
-    seals.append(c22._seal_record(label, window["oos_end"], [
+    right_edge = window["end"] if kind == "cell" else window["oos_end"]
+    seals.append(c22._seal_record(label, right_edge, [
         (f"{name} 的 {unit} 组 {tag} 档", blocks[unit][tag]["daily_dates"], blocks[unit][tag]["daily_returns"], blocks[unit][tag]["metrics"].get("total_return"))
         for unit in units for tag in tags
     ]))
@@ -1213,33 +1239,43 @@ def check_ai_input26(root: Path, name: str, kind: str, matrix: Mapping[str, Any]
         "run.ensemble_groups": c23.ENSEMBLE, "trading.entry_thresh": c23.TIER_DB03[0], "trading.exit_thresh": c23.TIER_DB03[1], "trading.rebalance_deadband": c23.TIER_DB03[2],
         **{f"trading.{key}": True for key in c22.P0_SWITCHES},
     }
-    registered = {str(item["id"]): item for item in matrix[ce.P26_SECTION]["mandatory_runs"]}
-    if kind != "cell":
-        spec = registered[name]
-        want["window.hold_hours"] = int(spec["hold_hours"])
-        want["folds.purge_hours"] = int(spec["purge_hours"])
-        want["window.label_clip"] = float(spec["label_clip"])
-        want["window.batch2_feature_groups"] = spec.get("batch2_feature_groups")
-        want["model.kind"] = "lgbm" if kind == "blend" else str(spec["model"])
-        want["diagnostics.training_curves"] = True
-        want["trading.execution_watch"] = True
-        want["run.fold_cache"] = True
-    else:
+    if kind == "cell":
         spec = next(item for item in matrix[ce.P26_SECTION]["mandatory_cells"] if str(item["id"]) == name)
         for attribute, key in (("path", "path"), ("mode", "regime"), ("stride", "stride"), ("prediction_run", "source")):
             if str(summary.get(attribute)) != str(spec[key]):
                 raise ValueError(f"{label} 汇总的 {attribute} 是 {summary.get(attribute)!r}，登记是 {spec[key]!r}")
-        want.pop("run.name")  # 格的快照是来源运行的配置（只换运行名），运行名在汇总的 rules_source 里核对
         if str(summary.get("rules_source")) != f"configs/indep_ai/{spec['source']}.yaml":
             raise ValueError(f"{label} 的规则来源 {summary.get('rules_source')!r} 不是登记的来源运行配置")
+        if (summary["tier"]["entry"], summary["tier"]["exit"], summary["tier"]["deadband"]) != c23.TIER_DB03:
+            raise ValueError(f"{label} 的执行档 {summary['tier']!r} 不是登记的 db03")
+        switches = summary["switches"]
+        if not all(switches.get(key) is True for key in c22.P0_SWITCHES) or switches.get("signal_mode") != "cs_demean" or switches.get("weight_state_mode") != "mtm":
+            raise ValueError(f"{label} 没有显式打开统一 P0 执行基线（或交易映射不是阶段十的）：{switches}")
+        run_spec, _ = registered_run26(matrix, str(spec["source"]))
         want["trading.execution_watch"] = True
+    else:
+        run_spec, sources = registered_run26(matrix, name)
+        want["model.kind"] = "lgbm" if kind == "blend" else str(run_spec["model"])
+        want["diagnostics.training_curves"] = True
+        want["trading.execution_watch"] = True
+        want["run.fold_cache"] = True
+        if kind == "blend":
+            block = summary.get("blend")
+            landed_sources = block.get("sources") if isinstance(block, dict) else None
+            if not isinstance(landed_sources, list) or [str(item.get("run_id")) for item in landed_sources] != list(sources):
+                raise ValueError(f"{label} 的融合源 {landed_sources!r} 不是登记的 {list(sources)}")
+    want.update({
+        "window.hold_hours": int(run_spec["hold_hours"]), "folds.purge_hours": int(run_spec["purge_hours"]), "window.label_clip": float(run_spec["label_clip"]),
+        "window.batch2_feature_groups": run_spec.get("batch2_feature_groups"),
+    })
     wrong = {key: (flat.get(key, "<缺>"), value) for key, value in want.items() if flat.get(key) != value}
     if wrong:
         raise ValueError(f"{label} 的配置快照与登记不符：{wrong}")
+    model = summary.get("model")
     return {
         "identity": identity, "n_verified": verified, "kind": kind, "source": source, "elapsed_sec": summary.get("elapsed_sec"), "workers": int(summary.get("workers") or 1),
-        "model": (summary.get("model") or {}).get("label") if isinstance(summary.get("model"), dict) else None,
-        "blend": summary.get("blend") if kind == "blend" else None, "n_features": (summary.get("model") or {}).get("n_features") if isinstance(summary.get("model"), dict) else None,
+        "model": model.get("label") if isinstance(model, dict) else None, "blend": summary.get("blend") if kind == "blend" else None,
+        "n_features": model.get("n_features") if isinstance(model, dict) else None,
     }
 
 

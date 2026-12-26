@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -291,7 +292,11 @@ def test_carry26_inputs_refuse_tampered_runs(carry26: tuple[Path, dict[str, Any]
 # 三、落盘复现（只在全量档运行；Carry 与统计套利的封存核验在各自的读取函数里）
 # ======================================================================================
 def _landed(relative: str) -> Any:
-    return pytest.mark.historical(pytest.mark.skipif(not (REPO_ROOT / relative).exists(), reason=f"本机没有入库的 {relative}（依赖不入库的本地明细）"))
+    """落盘复现用例的守卫：打 ``historical`` 标记（日常档与 Gate 1 档都不选它）；本机没有这份入库产物即 skip 并写明原因。两个标记先后各自贴上去
+    （``pytest.mark.historical(pytest.mark.skipif(...))`` 只是 historical 一个标记，skipif 永远不生效）。"""
+    def decorate(obj: Any) -> Any:
+        return pytest.mark.historical(pytest.mark.skipif(not (REPO_ROOT / relative).exists(), reason=f"本机没有入库的 {relative}")(obj))
+    return decorate
 
 
 @_landed(f"{cp.CARRY26_OUT}/{cp.CARRY26_SEGMENTS_MD}")
@@ -307,9 +312,81 @@ def test_landed_carry26_outputs_are_reproduced_from_the_landed_runs() -> None:
 
 @_landed(f"{cp.STATARB_OUT}/{cp.STATARB_MD}")
 @pytest.mark.slow
-def test_landed_statarb_trigger_is_reproduced_from_the_landed_runs() -> None:
+def test_landed_statarb_trigger_is_reproduced_from_the_landed_runs(production_rule_sources: Any) -> None:  # 对 T3 的相关性读生产登记册里的真实参照
     trigger = cp.statarb_trigger(REPO_ROOT, MATRIX)
     assert (REPO_ROOT / cp.STATARB_OUT / cp.STATARB_TRIGGER).read_text(encoding="utf-8") == json.dumps(jsonable(trigger), ensure_ascii=False, indent=2) + "\n"
     landed = (REPO_ROOT / cp.STATARB_OUT / cp.STATARB_MD).read_text(encoding="utf-8")
     assert "\n".join(cp.render_statarb_markdown(trigger)) + "\n" == landed
     assert_tables_well_formed(landed)
+
+
+# ======================================================================================
+# 四、Track 2 候选的登记核对在真实汇总结构上的通过路径与拒绝路径（训练场 / 融合 / 格三种汇总的结构不同：
+#    融合的登记项没有标签跨度、格的汇总没有面板来源与 smoke 标记、成本档清单不在同一个键下）
+# ======================================================================================
+def _copy_candidate(name: str, kind: str, tmp_path: Path) -> Path:
+    """把一个已入库候选的目录（三个小文件）复制进临时树（pytest 的临时目录在 C:、仓库在 E:，硬链接跨不了盘）；改动一律经 T22._replace_file
+    写临时文件再改名，基准树一个字节都不碰。"""
+    relative = Path(ce.P26_RUNS_DIR if kind == "cell" else "reports/indep_ai") / name
+    shutil.copytree(REPO_ROOT / relative, tmp_path / relative)
+    return tmp_path
+
+
+def _set(mapping: Any, key: str, value: Any) -> None:
+    mapping[key] = value
+
+
+CHECK_REFUSALS_26 = [
+    pytest.param("p26_h72_blend_28", "blend", "summary", lambda d: _set(d["blend"]["sources"][1], "run_id", "p26_h72_lgbm_28"), "融合源", id="blend-source"),
+    pytest.param("p26_h72_blend_28", "blend", "snapshot", lambda d: _set(d["window"], "hold_hours", 168), "配置快照与登记不符", id="blend-hold"),
+    pytest.param("p26_h72_lgbm_28", "run", "snapshot", lambda d: _set(d["folds"], "purge_hours", 24), "配置快照与登记不符", id="run-purge"),
+    pytest.param("p26_h72_lgbm_28", "run", "snapshot", lambda d: _set(d["run"], "ensemble_groups", [[42, 1042, 2042], [1024, 2024, 3024]]), "配置快照与登记不符", id="run-groups"),
+    pytest.param("p26_h72_lgbm_28", "run", "summary", lambda d: _set(d["window"], "oos_end", "2026-06-30T23:00:00+00:00"), "不是登记的 21 折开发验证窗", id="run-window"),
+    pytest.param("p26_h72_lgbm_28", "run", "summary", lambda d: _set(d, "smoke", True), "smoke 标记", id="run-smoke"),
+    pytest.param("p26_h72_lgbm_28", "run", "summary", lambda d: _set(d["data"], "source", "outputs/p23_dev_t3_panels/panel"), "面板来源", id="run-panel"),
+    pytest.param("p26_h72_mlp_28", "run", "summary", lambda d: _set(d, "stage", "阶段二十五"), "阶段标注", id="run-stage"),
+    pytest.param("p26_h72_mlp_28", "run", "summary", lambda d: _set(d["runs"]["g1"]["levels"]["0.0800%"], "identity_error", None), "账务恒等式", id="run-identity"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: _set(d, "path", "A"), "汇总的 path", id="cell-path"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: _set(d, "stride", 7), "汇总的 stride", id="cell-stride"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: _set(d["tier"], "entry", 0.003), "执行档", id="cell-tier"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: _set(d["switches"], "order_risk_review", False), "统一 P0 执行基线", id="cell-switch"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: d["cost"]["levels"].pop(), "成本档", id="cell-cost"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "summary", lambda d: _set(d["window"], "end", "2026-06-30T23:00:00+00:00"), "不是登记的 21 折开发验证窗", id="cell-window"),
+    pytest.param("p26_h72_blend_reg_d", "cell", "snapshot", lambda d: _set(d["window"], "hold_hours", 24), "配置快照与登记不符", id="cell-hold"),
+    pytest.param("p26_h72_lgbm_pm_reg_d", "cell", "summary", lambda d: _set(d, "rules_source", "configs/indep_ai/p26_h72_lgbm_pm_r2.yaml"), "规则来源", id="cell-rules-source"),
+    pytest.param("p26_h72_lgbm_pm_reg_d", "cell", "summary", lambda d: _set(d, "prediction_run", "p26_h72_lgbm_28"), "汇总的 prediction_run", id="cell-prediction-run"),
+]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("name", "kind", "where", "change", "text"), CHECK_REFUSALS_26)
+def test_track2_registration_check_refuses_real_summaries_that_drift_from_the_register(
+    tmp_path: Path, name: str, kind: str, where: str, change: Any, text: str,
+) -> None:
+    root = _copy_candidate(name, kind, tmp_path)
+    folder = root / (ce.P26_RUNS_DIR if kind == "cell" else "reports/indep_ai") / name
+    before = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+    (T22._edit_yaml if where == "snapshot" else T22._edit)(folder / ("config_snapshot.yaml" if where == "snapshot" else "summary.json"), (lambda document: change(document["config"])) if where == "snapshot" else change)
+    with pytest.raises(ValueError, match=re.escape(text)):
+        cp.check_ai_input26(root, name, kind, MATRIX, [])
+    assert (REPO_ROOT / folder.relative_to(root)).joinpath("summary.json").read_bytes() == before["summary.json"]  # 基准树原样
+    assert (REPO_ROOT / folder.relative_to(root) / "config_snapshot.yaml").read_bytes() == before["config_snapshot.yaml"]
+
+
+def test_registered_run26_resolves_a_blend_to_its_first_source_and_refuses_unknown_names() -> None:
+    spec, sources = cp.registered_run26(MATRIX, "p26_h72_blend_28")
+    assert sources == ("p26_h72_lgbm_28", "p26_h72_mlp_28") and (int(spec["hold_hours"]), int(spec["purge_hours"]), float(spec["label_clip"])) == (72, 72, 0.40) and spec.get("batch2_feature_groups") is None
+    spec, sources = cp.registered_run26(MATRIX, "p26_h168_lgbm_pm")
+    assert sources == () and (int(spec["hold_hours"]), float(spec["label_clip"])) == (168, 0.50) and spec.get("batch2_feature_groups") == ["pack_p", "pack_m"]
+    with pytest.raises(ValueError, match="没有登记"):
+        cp.registered_run26(MATRIX, "p26_h72_blend_reg_d")  # 格登记在 mandatory_cells，不在 mandatory_runs
+
+
+@_landed(f"{ce.P26_OUT_DIR}/{ce.P26_TRIGGER_FILE}")
+@pytest.mark.slow
+def test_every_landed_track2_candidate_passes_the_registration_check() -> None:
+    seals: list[dict[str, Any]] = []
+    checks = {name: cp.check_ai_input26(REPO_ROOT, name, kind, MATRIX, seals) for name, kind in ce.p26_candidate_order(MATRIX)}
+    assert len(checks) == 14 and len(seals) == 14 and {item["n_series"] for item in seals} == {15}
+    assert all(item["n_verified"] == 15 and item["identity"] <= T22.cp.c22.IDENTITY_TOL for item in checks.values())
+    assert checks["p26_h72_blend_28"]["kind"] == "blend" and checks["p26_h72_blend_reg_d"]["source"] == "p26_h72_blend_28" and checks["p26_h72_mlp_28"]["workers"] == 3
