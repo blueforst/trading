@@ -1,0 +1,76 @@
+# ==============================================================================
+# crypto_xs_quant — 阶段二十六 Track 3 · 无监督统计套利：p26_statarb_pca3_24h
+# 登记：docs/PHASE26_REGISTER.md 第 3.4 节与 docs/phase26_matrix.yaml track3_pca_statarb（事前锁定，严禁见结果后修改常数）；本文件不做任何调参。
+# 信号 A · 滚动 PCA 特征组合零截距残差 Z-score（K = 3），24H 决策（每天 UTC 00 时）。
+# 交易：均值回归滞后状态机（入场 ±1.50 / 平仓 ±0.50）、逆向资金费 8 bps/24h 拦新开、最长持有 168h 强平、72h 波动率倒数定仓（目标波动 15% / N_eff = 6）、
+#   单币上限 ±15%、净敞口硬上限 ±10%、20 日组合波动缩放（0.25 ~ 1.00）、总杠杆上限 1.00×、死区 3%、退池 / 缺线 24h 强平、账务恒等式误差 ≤ 1e-12。
+# 面板：outputs/p13a_dev_panels/panel（2020-01-01 ~ 2026-05-31 23:00 UTC）；2026-06-01 起是封存盲测集，一个字节都不读。
+# 样本外：2021-03-01 ~ 2026-05-31（1,918 天）；5 档成本 + 1H 触价回退 Maker；汇总 reports/stat_arb/<run>/，明细 outputs/<run>/（不入库）。
+# 运行（正式实验只跑一次）：uv run python scripts/run_phase26_statarb.py --config configs/stat_arb/p26_statarb_pca3_24h.yaml --run-id p26_statarb_pca3_24h
+# ==============================================================================
+
+run:
+  name: p26_statarb_pca3_24h
+  seed: 42
+  output_dir: outputs            # 全部明细（信号表、基准档账本 / 成交 / 决策追踪、币池截面），不入库
+  reports_dir: reports/stat_arb  # 运行汇总（summary.md / summary.json / config_snapshot.yaml），随代码入库
+
+data:                            # 只读本地面板，零新下载
+  panel_dir: outputs/p13a_dev_panels/panel
+  start: "2020-01-01"            # 面板读取起点：给 180 天上市门槛与 30 天 ADV 预热留足空间，不计入绩效
+  end: "2026-05-31 23:00:00"     # 开发与内部验证池的右端（含）；2026-06-01 起封存
+  oos_start: "2021-03-01"        # 样本外绩效窗口：完整 5 年
+  oos_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"  # 封存盲测集的起点；入口断言面板 max(timestamp) 早于它
+
+universe:                        # 月度成熟 Top-20 永续池（与独立 AI 线 P13_BASE 同口径；本包内独立实现）
+  min_list_bars: 4320            # 累计有效 1H K 线 >= 4,320 根（约 180 天）
+  adv_window_bars: 720           # 前 30 天成交额均值 × 24 = 日均成交额
+  min_adv_usd: 50000000          # 5,000 万 USDT
+  top_n: 20
+  missing_window_bars: 168       # 前 7 天缺线率上限
+  max_missing_ratio: 0.05
+
+signals:                         # 严格只读 [t − 168h, t − 1h]（规格书 3.2；口径 K26-9）
+  kind: pca_z
+  n_components: 3                # 前 K 个特征组合
+  pca_window_hours: 168          # PCA / 残差窗口
+  min_valid_bars: 152            # 窗口内有效 K 线 >= 152 根的币才参与
+  min_active_symbols: 6          # 在池币 < 6 个的时点没有信号
+  ret_clip_1h: 0.25              # 1H 对数收益截断 ±25%
+  zero_intercept_ols: true       # 特质偏离来自零截距 OLS（末点累计残差不被强制归零）
+  ou_halflife_hours_range: [6.0, 72.0]  # 信号 B 的 AR(1) 半衰期门控区间
+  s_score_clip: 5.0              # s-score 截断 ±5
+  cs_demean: true                # 截面去均值
+  vol_window_hours: 72           # 72h 收益（vol_mr）与 72h 已实现波动（定仓）
+
+trading:                         # 均值回归交易规则（规格书 3.3；口径 K26-10）
+  entry_z: 1.50                  # 空仓 z <= −1.50 开多、z >= +1.50 开空
+  exit_z: 0.50                   # 多仓 z >= −0.50 平仓、空仓 z <= +0.50 平仓
+  max_hold_hours: 168            # 最长持有：满 168 小时后的第一个决策时点强平
+  funding_filter_24h_cap: 0.0008 # 逆向资金费负担 >= 8 bps/24h 拦新开
+  target_vol_ann: 0.15           # 单币波动率定仓：目标波动 15%、N_eff = 6
+  n_eff: 6.0
+  max_single_weight: 0.15
+  net_exposure_cap: 0.10         # 净敞口 |Σ 多 − Σ 空| 硬上限，只缩重侧
+  max_gross_leverage: 1.00       # 账户总杠杆上限
+  rebalance_deadband: 0.03       # 调仓防抖死区
+  stale_hours: 24                # 连续缺线 24 小时按最后有效 close 强平（Taker 费）
+  sigma_min: 0.01                # 日波动截断范围（矩阵未列，沿用独立 AI 线缺省）
+  sigma_max: 0.30
+  decision_hours: 24              # 决策时钟（24 = 每天 00 时；8 = (0, 8, 16) 时）
+  portfolio_vol_target_ann: 0.15 # 组合级因果波动率缩放目标（矩阵未列，沿用独立 AI 线缺省）
+  portfolio_vol_lookback_days: 20
+  portfolio_vol_min_days: 15
+  portfolio_vol_scale_min: 0.25
+  portfolio_vol_scale_max: 1.00
+
+cost:
+  fee_one_way: 0.0008            # 基准档：永续单边 0.08%
+  stress_levels: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker:                         # 1H 触价回退 Maker：严格击穿按开盘价以 0.03% 成交，否则按收盘价以 0.08% 成交
+    one_way: 0.0003
+    taker_one_way: 0.0008
+
+diagnostics:
+  shock_top_quantile: 0.05
