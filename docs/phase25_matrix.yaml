@@ -1,0 +1,210 @@
+phase: 25
+title: "Phase 25 · Orthogonal New Pillars (Mid-Cap Rank 21-55, Short-Horizon 8H/4H, 5Y Carry Expansion) & Multi-Pillar Joint Account Q_v3"
+base_branch: main
+prerequisite_merge:
+  branch: feat/p24-joint-v2-and-cs-attn
+  commit: "444f699"
+  status: approved_by_research_team
+work_branch: feat/p25-orthogonal-pillars-qv3
+
+seal_policy:
+  dev_window_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  blind_test_unseal: false
+  rule: "Zero bytes read from >= 2026-06-01 across all tracks and adapters."
+
+locked_paths:
+  - src/data/
+  - src/judge/
+  - src/paper/
+  - src/indep_ai/dataset.py
+  - src/indep_ai/models_mlp.py
+  - configs/base.yaml
+  - configs/spot.yaml
+  - configs/metrics.yaml
+  - tests/test_anti_leakage.py
+
+runtime_budget:
+  target_window_hours: 8.0
+  planned_wall_hours_cpu_only: 5.0
+  planned_wall_hours_with_cond_gpu: 6.4
+  max_concurrent_joint_procs: 2
+  checkpoint_push_after_every_track: true
+
+track1_midcap_ai:
+  window: "2021-03-01 ~ 2026-05-31 (21 folds, strict_v2)"
+  panel_dir: outputs/p13a_dev_panels/panel
+  batch2_dir: outputs/p23_dev_batch2_panel
+  universe:
+    min_list_bars: 4320
+    adv_window_bars: 720
+    min_adv_usd: 10000000
+    rank_min: 21
+    top_n: 55
+    max_missing_ratio: 0.05
+    zero_overlap_with_top20_assert: true
+  trading_guard:
+    tier: db03
+    max_adv_participation: 0.002
+    reference_capital_usd: 100000.0
+    deadband_post_scale: true
+    order_review_conservative: true
+    execution_watch: true
+  precheck:
+    report: reports/indep_ai/phase25_midcap/midcap_universe_audit.md
+  mandatory_runs:
+    - id: p25_mid_lgbm_28
+      model: lgbm
+      batch2_feature_groups: null
+      path: A
+      regime: off
+    - id: p25_mid_lgbm_pm
+      model: lgbm
+      batch2_feature_groups: [pack_p, pack_m]
+      path: A
+      regime: off
+  mandatory_cells:
+    - {id: p25_mid_28_d, source: p25_mid_lgbm_28, path: D, resize_fraction: 0.5, regime: off}
+    - {id: p25_mid_28_reg_d, source: p25_mid_lgbm_28, path: D, resize_fraction: 0.5, regime: defensive}
+    - {id: p25_mid_pm_d, source: p25_mid_lgbm_pm, path: D, resize_fraction: 0.5, regime: off}
+    - {id: p25_mid_pm_reg_d, source: p25_mid_lgbm_pm, path: D, resize_fraction: 0.5, regime: defensive}
+    - {id: p25_mid_best_k1000_u5, source: mid_lgbm_best, discrete: {initial_equity: 1000.0, min_notional: 5.0}}
+    - {id: p25_mid_best_k1000_u10, source: mid_lgbm_best, discrete: {initial_equity: 1000.0, min_notional: 10.0}}
+  pass_gate_k_mid:
+    primary_cost_tier: "0.1000%"
+    min_sharpe_010: 1.10
+    min_sharpe_015: 0.85
+    min_recent10_sharpe_010: 0.80
+    max_ann_turnover: 90.0
+    max_k1000_u5_drop: 0.10
+    max_abs_corr_vs_regime_d: 0.50
+  conditional_gpu_runs:
+    trigger: pass_gate_k_mid
+    max_projected_wall_hours: 2.5
+    runs:
+      - id: p25_mid_mlp_28
+        model: mlp_multitask
+        batch2_feature_groups: null
+        cost_aware_single_phase: utc00
+        workers: 3
+        fold_cache: true
+      - id: p25_mid_blend_28
+        type: zero_retrain_blend
+        sources: [p25_mid_lgbm_28, p25_mid_mlp_28]
+      - id: p25_mid_blend_reg_d
+        type: zero_retrain_cell
+        source: p25_mid_blend_28
+        path: D
+        resize_fraction: 0.5
+        regime: defensive
+
+track2_short_horizon_ai:
+  window: "2021-03-01 ~ 2026-05-31 (21 folds, strict_v2)"
+  universe: "Top-20 (standard)"
+  keep_cost_thresholds_locked:
+    entry_thresh: 0.0020
+    exit_thresh: 0.0004
+    rebalance_deadband: 0.03
+    funding_filter_24h_cap: 0.0008
+    purge_hours: 24
+  mandatory_runs:
+    - {id: p25_h8_lgbm_28, hold_hours: 8, decision_hours: 8, model: lgbm, batch2_feature_groups: null}
+    - {id: p25_h8_lgbm_pm, hold_hours: 8, decision_hours: 8, model: lgbm, batch2_feature_groups: [pack_p, pack_m]}
+    - {id: p25_h4_lgbm_pm, hold_hours: 4, decision_hours: 4, model: lgbm, batch2_feature_groups: [pack_p, pack_m]}
+  mandatory_cells:
+    - {id: p25_short_best_d, source: short_best_run, path: D, resize_fraction: 0.5, regime: off}
+    - {id: p25_short_best_reg_d, source: short_best_run, path: D, resize_fraction: 0.5, regime: defensive}
+  pass_gate_k_short:
+    min_sharpe_008: 1.10
+    min_sharpe_015: 0.75
+    min_recent10_sharpe_008: 0.80
+    max_ann_turnover: 150.0
+    max_abs_corr_vs_regime_d: 0.55
+
+track3_carry_5y:
+  panel_export:
+    out_dir: outputs/p25_dev_carry_5y_panels
+    start: "2020-07-01 00:00:00"
+    end: "2026-05-31 23:00:00"
+    sealed_from: "2026-06-01 00:00:00"
+    audit: reports/joint/phase25_dev_panels/carry_5y_adapter_audit.json
+  eval_windows:
+    full_5y: ["2021-03-01", "2026-05-31"]
+    early_era: ["2021-03-01", "2023-11-30"]
+    recent_era: ["2023-12-01", "2026-05-31"]
+  mandatory_runs:
+    - id: p25_carry_base_5y
+      top_n: 15
+      min_perp_adv_usd: 50000000
+      min_spot_adv_usd: 20000000
+      entry_ann_fund_7d: 0.15
+      entry_ann_fund_3d: 0.15
+      exit_ann_fund_7d: 0.05
+      max_positions: 5
+      pair_spot_weight: 0.09
+      max_total_spot_weight: 0.45
+    - id: p25_carry_wide_5y
+      top_n: 30
+      min_perp_adv_usd: 20000000
+      min_spot_adv_usd: 10000000
+      entry_ann_fund_7d: 0.15
+      entry_ann_fund_3d: 0.15
+      exit_ann_fund_7d: 0.05
+      max_positions: 8
+      pair_spot_weight: 0.075
+      max_total_spot_weight: 0.60
+    - id: p25_carry_econ_5y
+      top_n: 30
+      min_perp_adv_usd: 20000000
+      min_spot_adv_usd: 10000000
+      entry_ann_fund_7d: 0.10
+      entry_ann_fund_3d: 0.10
+      exit_ann_fund_7d: 0.03
+      max_positions: 8
+      pair_spot_weight: 0.075
+      max_total_spot_weight: 0.60
+  pass_gate_k_carry:
+    beat_base_early_cum_ret: true
+    beat_base_recent_cum_ret: true
+    min_full_5y_cum_ret_gain_pct: 3.0
+    max_5y_drawdown: 0.03
+    min_5y_sharpe: 3.0
+    min_margin_ratio: 0.40
+    beat_base_015_stress: true
+
+track4_joint_q_v3:
+  window: "2023-12-01 ~ 2026-05-31 (913 days pure dev)"
+  baseline_reuse: p24_q_regd_10_net
+  legacy_anchor_reuse: p24_q_base_a3
+  account_defaults:
+    max_futures_leverage: 2.2
+    margin_guard_mode: all_perp_deleverage
+    deleverage_trigger_leverage: 2.5
+    deleverage_target_leverage: 2.0
+    internal_netting: true
+  conditional_runs:
+    - {id: p25_q3_carry_v2, trigger: pass_gate_k_carry, carry: track3_best, extra_ai_legs: []}
+    - {id: p25_q3_midcap, trigger: pass_gate_k_mid, carry: base, extra_ai_legs: [{name: midcap_ai, source: track1_best, budget: "0.60x"}]}
+    - {id: p25_q3_short, trigger: pass_gate_k_short, carry: base, extra_ai_legs: [{name: short_ai, source: track2_best, budget: "0.50x"}]}
+    - {id: p25_q3_full, trigger: "count_passed(k_mid, k_short, k_carry) >= 2", combine_all_passed: true}
+    - {id: p25_q3_full_mk, trigger: "any_q3_run_exists", source: best_q3_run, maker_fill_model: bar_touch_fallback}
+
+promotion_gates_q_v3_dev_only:
+  baseline: p24_q_regd_10_net
+  criteria:
+    sharpe_008_strictly_above: 2.309
+    ann_return_min: 0.4268
+    mdd_better_than_or_calmar_jump:
+      mdd_target: 0.1173
+      alt_calmar_gain_min: 0.30
+      alt_mdd_cap: 0.12
+    sharpe_015_min: 2.05
+    touch_maker_sharpe_min: 2.38
+    min_margin_ratio_floor: 0.35
+    max_deleverage_triggers: 6
+    gate1_v4_clean_pass: true
+  bootstrap:
+    block_days: 10
+    resamples: 10000
+    seed: 20261215
+    ci_level: 0.90

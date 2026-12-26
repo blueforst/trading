@@ -29,6 +29,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -91,6 +92,8 @@ class UniverseParams:
     train_min_adv_usd: float | None = None  # 训练池的 ADV 门槛（必须 <= min_adv_usd，训练池才是交易池的超集）
     # ---- 阶段十三-A2：训练池分层样本加权（默认关闭 = None 即等权；docs/PHASE13A2_SPEC.md 2.2）----
     train_tier_weights: TierWeights | None = None  # 只在训练 / 交易币池解耦且训练池严格更宽（train_top_n > top_n）时才有意义
+    # ---- 阶段二十五 Track 1：名次切片（默认 1 = 原行为；docs/PHASE25_REGISTER.md 第 3.2 节）----
+    rank_min: int = 1  # 币池名次下限：入池条件是 rank_min <= adv_rank <= top_n（中市值池 Rank 21–55 = 21 / 55；pool_rank 仍记真实 adv_rank）
 
     def __post_init__(self) -> None:
         if min(self.min_list_bars, self.adv_window_bars, self.missing_window_bars, self.top_n) < 1:
@@ -105,6 +108,10 @@ class UniverseParams:
             raise ValueError("训练池必须是交易池的超集：需要 train_top_n >= top_n 且 0 < train_min_adv_usd <= min_adv_usd")
         if self.train_tier_weights is not None and (self.train_top_n is None or self.train_top_n <= self.top_n):
             raise ValueError("train_tier_weights 只在训练 / 交易币池解耦且训练池严格更宽时才有意义（需要 train_top_n > top_n）")
+        if isinstance(self.rank_min, bool) or not isinstance(self.rank_min, int) or not 1 <= self.rank_min <= self.top_n:
+            raise ValueError("rank_min 必须是 [1, top_n] 内的整数（1 = 不切片）")
+        if self.rank_min > 1 and (self.train_top_n is not None or self.train_tier_weights is not None):
+            raise ValueError("rank_min > 1（名次切片）不与训练 / 交易币池解耦（train_top_n / train_min_adv_usd / train_tier_weights）同时使用")
 
 
 # --------------------------------------------------------------------------------------
@@ -298,7 +305,8 @@ def monthly_cross_section(dense: DensePanel, month_start: datetime, params: Univ
         frame.filter(pl.col("qualified")).sort(["adv_usd", "symbol"], descending=[True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).cast(pl.UInt32).alias("adv_rank"))
         .with_columns(
-            pl.when(pl.col("adv_rank") <= params.top_n).then(pl.col("adv_rank")).otherwise(None).alias("pool_rank")
+            pl.when((pl.col("adv_rank") >= params.rank_min) & (pl.col("adv_rank") <= params.top_n))  # 阶段二十五：名次切片 [rank_min, top_n]（rank_min = 1 时与原条件逐位相同）
+            .then(pl.col("adv_rank")).otherwise(None).alias("pool_rank")
         )
         .with_columns(pl.when(pl.col("pool_rank").is_null()).then(pl.lit(REASON_RANK)).otherwise(None).alias("reason"))
     )
@@ -321,25 +329,104 @@ def monthly_pools(dense: DensePanel, first: datetime, last: datetime, params: Un
     return UniverseResult(pools=pools, frame=frame.sort(["month_start", "pool_rank", "symbol"], nulls_last=True))
 
 
-def pool_shortfall(month: pl.DataFrame, top_n: int) -> dict[str, int]:
-    """当月币池不足 ``top_n`` 的空位归因（各项之和 = ``top_n`` − 币池成员数）。
+def pool_shortfall(month: pl.DataFrame, top_n: int, *, rank_min: int = 1) -> dict[str, int]:
+    """当月币池的空位归因（各项之和 = 目标席位 − 币池成员数；目标席位 = ``top_n − rank_min + 1``，``rank_min`` 缺省 1 时就是 ``top_n``）。
 
     按 ADV 降序把空位依次记给**最接近入围**的未入池合约及其原因（上市不足 / 缺线超标 / 成交额不足 / 名次不够）；
     未入池的候选合约不够分时，剩下的空位记 ``no_candidate``。
     """
-    missing = top_n - int(month["pool_rank"].is_not_null().sum())
+    missing = top_n - rank_min + 1 - int(month["pool_rank"].is_not_null().sum())  # 阶段二十五：名次切片后的目标席位
     out: dict[str, int] = dict.fromkeys((*POOL_REASONS, REASON_NONE), 0)
     if missing <= 0:
         return out
     left = month.filter(pl.col("pool_rank").is_null())
+    if rank_min > 1:  # 阶段二十五：名次落在切片之下的合约（参照币池成员）是按设计不入池，不是空位的原因
+        left = left.filter(pl.col("adv_rank").is_null() | (pl.col("adv_rank") > top_n))
     reasons = left.sort("adv_usd", descending=True, nulls_last=True)["reason"].to_list() if left.height else []
     for reason in (*reasons[:missing], *(REASON_NONE for _ in range(missing - min(len(reasons), missing)))):
         out[reason] += 1
     return out
 
 
+COLD_START_MIN_MEMBERS = 5  # 阶段二十五 Track 1 的冷启动防线：某月切片池合格入池人数低于它时在预检里如实单列（不放宽任何门槛）
+
+
+def rank_band_audit(
+    dense: DensePanel, first: datetime, last: datetime, band: UniverseParams, reference: UniverseParams,
+) -> dict[str, Any]:
+    """阶段二十五 Track 1 的只读币池预检（docs/PHASE25_REGISTER.md 第 3.2 节）：``[first, last]`` 每个自然月里名次切片池 ``band``
+    （如 Rank 21–55）与参照池 ``reference``（如 Top-20）的逐月对照，只用各月月初之前的历史选池。
+
+    逐月给出：入池人数与目标席位（``top_n − rank_min + 1``）、空位归因、与参照池的交集成员、入池合约的 30 天 ADV 与月初因果缺线率、
+    当月已实现的 1H 缺线率（入池合约在当月各小时槽位里无效 K 线的占比）。汇总给出人数的中位 / 最小 / 最大、ADV 的 P10 / P50 / P90、
+    ``overlap_total``（全部月份交集成员数之和，预检强断言它为 0）与 ``cold_start_months``（入池人数低于 :data:`COLD_START_MIN_MEMBERS` 的月份）。
+    """
+    stamps = month_starts(first, last)
+    rows: list[dict[str, Any]] = []
+    adv_all: list[float] = []
+    missing_all: list[float] = []
+    realized_all: list[float] = []
+    cold: list[str] = []
+    overlap_total = 0
+    seats = band.top_n - band.rank_min + 1
+    for stamp in stamps:
+        mid = monthly_cross_section(dense, stamp, band)
+        ref = monthly_cross_section(dense, stamp, reference)
+        members = mid.filter(pl.col("pool_rank").is_not_null()).sort("pool_rank")
+        ref_members = ref.filter(pl.col("pool_rank").is_not_null())
+        overlap = sorted(set(members["symbol"].to_list()) & set(ref_members["symbol"].to_list()))
+        overlap_total += len(overlap)
+        n_members = members.height
+        if n_members < COLD_START_MIN_MEMBERS:
+            cold.append(f"{stamp:%Y-%m}")
+        first_i = dense.hour_index(stamp)
+        stop = min(dense.n_hours, first_i + int((next_month(stamp) - stamp).total_seconds()) // 3600)
+        realized: np.ndarray | None = None
+        if n_members and stop > first_i:
+            index = np.array([dense.index_of(symbol) for symbol in members["symbol"].to_list()])
+            realized = ~dense.valid[np.ix_(index, np.arange(first_i, stop))]
+            realized_all.extend(realized.mean(axis=1).tolist())
+        adv = members["adv_usd"].to_numpy()
+        missing = members["missing_ratio"].to_numpy()
+        adv_all.extend(adv.tolist())
+        missing_all.extend(missing.tolist())
+        rows.append({
+            "month": f"{stamp:%Y-%m}", "members": n_members, "seats": seats, "qualified": int(mid["qualified"].sum()),
+            "reference_members": ref_members.height, "overlap": len(overlap), "overlap_symbols": overlap,
+            "shortfall": pool_shortfall(mid, band.top_n, rank_min=band.rank_min),
+            "adv_p50": float(np.median(adv)) if n_members else None,
+            "missing_ratio_max": float(missing.max()) if n_members else None,
+            "realized_missing_mean": float(realized.mean()) if realized is not None else None,
+            "top5": members["symbol"].to_list()[:5],
+        })
+
+    def quantile(values: list[float], q: float) -> float | None:
+        return float(np.quantile(np.asarray(values, dtype=np.float64), q)) if values else None
+
+    counts = [row["members"] for row in rows]
+    return {
+        "months": rows, "n_months": len(rows),
+        "members_median": float(np.median(counts)) if counts else None, "members_min": min(counts) if counts else None,
+        "members_max": max(counts) if counts else None,
+        "overlap_total": overlap_total, "cold_start_months": cold, "cold_start_min_members": COLD_START_MIN_MEMBERS,
+        "adv": {"p10": quantile(adv_all, 0.10), "p50": quantile(adv_all, 0.50), "p90": quantile(adv_all, 0.90)},
+        "missing_ratio_at_cutoff": {
+            "p50": quantile(missing_all, 0.50), "p90": quantile(missing_all, 0.90), "max": max(missing_all) if missing_all else None,
+        },
+        "realized_missing": {
+            "mean": float(np.mean(realized_all)) if realized_all else None, "p90": quantile(realized_all, 0.90),
+            "max": max(realized_all) if realized_all else None,
+        },
+        "band": {"rank_min": band.rank_min, "top_n": band.top_n, "min_list_bars": band.min_list_bars, "adv_window_bars": band.adv_window_bars,
+                 "min_adv_usd": band.min_adv_usd, "max_missing_ratio": band.max_missing_ratio},
+        "reference": {"rank_min": reference.rank_min, "top_n": reference.top_n, "min_adv_usd": reference.min_adv_usd},
+        "window": {"first": first.isoformat(), "last": last.isoformat()},
+    }
+
+
 __all__ = [
     "DENSE_COLUMNS", "DensePanel", "HOUR", "POOL_REASONS", "POOL_SCHEMA", "REASON_ADV", "REASON_LISTING",
     "REASON_MISSING", "REASON_NONE", "REASON_RANK", "TierWeights", "UniverseParams", "UniverseResult", "build_dense", "is_valid_bar",
     "month_floor", "month_starts", "monthly_cross_section", "monthly_pools", "next_month", "pool_shortfall", "valid_bars",
+    "COLD_START_MIN_MEMBERS", "rank_band_audit",
 ]

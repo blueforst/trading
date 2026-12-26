@@ -255,6 +255,8 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
             (f"{int(hour):02d}:00", span(_phase_stats(aggregate, hour, "sharpe"), RENDER["num"]), span(_phase_stats(aggregate, hour, "ann_return"), pct),
              span(_phase_stats(aggregate, hour, "max_drawdown"), pct), span(_phase_stats(aggregate, hour, "max_drawdown_hourly"), pct),
              str(runs[str(seed)]["phases"][hour]["metrics"]["n_days"]))
+            if hour in runs[str(seed)]["phases"] else  # 阶段二十五 Track 2：decision_hours < 24 时不是决策点的相位没有重放（口径 K25-4），如实标注
+            (f"{int(hour):02d}:00", "不适用", "不适用", "不适用", "不适用", "0")
             for hour in summary["phase_order"]
         ),
         note=_phase_note(summary),
@@ -738,6 +740,13 @@ def _phase_note(summary: dict[str, Any]) -> str:
         return (
             f"{spread}主回测每天只在 00:00 UTC 决策一次（即 00:00 相位），本表把这一个决策时点平移到每天固定的"
             "另一个 UTC 小时；各相位的净夏普差异越大，结果对决策时点的选择越敏感。"
+        )
+    if summary.get("phase_sensitivity"):  # 阶段二十五 Track 2：decision_hours < 24 时被跳过的相位表（口径 K25-4）
+        note = summary["phase_sensitivity"]
+        return (
+            f"{spread}{(summary.get('mapping') or {}).get('decision_hours')}H 决策的日频相位重放只在它的整数倍 UTC 小时"
+            f"（{', '.join(f'{int(hour):02d}' for hour in note['applicable_hours'])}）才有决策点；其余相位"
+            f"（{', '.join(f'{int(hour):02d}' for hour in note['not_applicable_hours'])}）没有重放，记 {note['note']}（不补算、不进入任何判定）。"
         )
     return f"{spread}4H 决策共 6 个相位，相邻相位的净夏普差异越大，结果对决策时点的重叠方式越敏感。"
 

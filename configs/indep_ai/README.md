@@ -120,6 +120,22 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 
 只读入口：`scripts/compare_phase24.py`（横向对比 → `reports/joint/phase24_joint_v2_and_cs_attn/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。`scripts/run_phase24_cells.py`（`--smoke-test` 用合成面板、只写 `outputs/`）负责七个零重训格与 Track 1A 的触发判定，`scripts/audit_phase24_watch_timing.py` 是 Track 0 的耗时审计。
 
+## 本轮验证（阶段二十五：中市值 Rank 21–55 / 短周期 8H·4H / Carry 5 年扩容 / 联合统一账户 Q_v3；各只跑一次）
+
+登记在 `docs/PHASE25_REGISTER.md` 与 `docs/phase25_matrix.yaml`。独立 AI 线这边五份带配置文件的运行，共同的底与阶段二十四相同（`model.params.boundary_version: strict_v2`、统一 P0 执行基线四开关、`trading.execution_watch: true`、db03 执行档、`run.fold_cache: true`），模型都是锁定的 LightGBM。八个零重训格不带配置文件——Track 1 的四个 D / Regime 叠加格与最佳者的两个 1,000 U 离散格、Track 2 的两个叠加格，格清单在矩阵的 `track1_midcap_ai.mandatory_cells` / `track2_short_horizon_ai.mandatory_cells`，由 `scripts/run_phase25_cells.py`（`--track mid|short`）落盘到 `reports/indep_ai/phase25_{midcap,short}/runs/<格>/`，同一入口在每轨全部格落盘后写出触发判定 `trigger.json`。Carry 的三份配置在 `configs/carry/p25_carry_*_5y.yaml`（索引见 `configs/carry/README.md`）。结论见 `reports/joint/phase25_orthogonal_pillars/comparison.{md,json}` 与登记文末的追加记录：三个独立门槛都不过线——`K_MID` 最佳者 `p25_mid_lgbm_28` 0.10% 档净夏普 0.314（门槛 1.10）、0.15% 档 0.057、近 10 折 -0.066；`K_SHORT` 最佳者 `p25_short_best_reg_d` 0.08% 档 0.607（门槛 1.10）、近 10 折 -0.784；`K_CARRY` 的 `p25_carry_econ_5y` 只差最低保证金率一条（25.04% < 40%）。条件 GPU 训练 `p25_mid_mlp_28`、两场融合与五场联合运行 `p25_q3_*` 都没有跑、没有落配置。
+
+| 配置（`configs/indep_ai/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p25_mid_lgbm_28` | Track 1 中市值（Rank 21–55）28 维 LightGBM：`universe.rank_min: 21` / `top_n: 55` / `min_adv_usd` 1,000 万，`trading.max_adv_participation: 0.002`，主计分档 0.10%。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p25_mid_lgbm_28.yaml`（189 次拟合只跑一次；2026-12-26 五场同时在 CPU 上跑，本场墙钟约 29 分钟）。0.10% 档净夏普 0.314、近 10 折 -0.066、种子组极差 0.185、年化单边换手 79.0× |
+| `p25_mid_lgbm_pm` | Track 1 中市值 36 维（另加 Batch 2 的 `[pack_p, pack_m]`），其余同上。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p25_mid_lgbm_pm.yaml`（189 次拟合只跑一次；2026-12-26 五场同时在 CPU 上跑，本场墙钟约 29 分钟）。0.10% 档净夏普 -0.171、近 10 折 -0.588、种子组极差 0.523、年化单边换手 63.4× |
+| `p25_h8_lgbm_28` | Track 2 短周期 8H：Top-20、`window.hold_hours: 8` / `trading.decision_hours: 8`、28 维，成本门槛锁死 entry 0.0020 / exit 0.0004 / 死区 0.03。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p25_h8_lgbm_28.yaml`（189 次拟合只跑一次；2026-12-26 五场同时在 CPU 上跑，本场墙钟约 23 分钟）。0.08% 档净夏普 0.414、近 10 折 -0.967、种子组极差 0.527、年化单边换手 27.9× |
+| `p25_h8_lgbm_pm` | Track 2 短周期 8H、36 维（`[pack_p, pack_m]`）。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p25_h8_lgbm_pm.yaml`（189 次拟合只跑一次；2026-12-26 五场同时在 CPU 上跑，本场墙钟约 24 分钟）。0.08% 档净夏普 0.338、近 10 折 -0.896、种子组极差 0.205、年化单边换手 26.7× |
+| `p25_h4_lgbm_pm` | Track 2 短周期 4H（`hold_hours: 4` / `decision_hours: 4`）、36 维（`[pack_p, pack_m]`）。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p25_h4_lgbm_pm.yaml`（189 次拟合只跑一次；2026-12-26 五场同时在 CPU 上跑，本场墙钟约 24 分钟）。0.08% 档净夏普 -0.311、近 10 折 -0.684、种子组极差 0.535、年化单边换手 12.7× |
+
+零重训格（跨组中位净夏普，Track 1 取 0.10% 档、Track 2 取 0.08% 档）：Track 1 `p25_mid_28_d` 0.304、`p25_mid_28_reg_d` 0.288、`p25_mid_pm_d` -0.156、`p25_mid_pm_reg_d` -0.186，`Mid_LGBM_best` = `p25_mid_lgbm_28`，两个 1,000 U 离散格 `p25_mid_best_k1000_u5` / `u10` 相对连续数量的回撤 -0.054 / -0.077（负值即受限格更高）；Track 2 `p25_short_best_d` 0.502、`p25_short_best_reg_d` 0.607。短周期三场的年化单边换手只有 27.9× / 26.7× / 12.7×，本机账本上平均总敞口与持仓小时占比都很低（见对比报告的防空仓清单）：锁死的开仓门槛下 AI 腿大部分时间空仓。
+
+只读入口：`scripts/compare_phase25.py`（`--carry-report` 写 Track 3 的三段指标与 K_CARRY；横向对比 → `reports/joint/phase25_orthogonal_pillars/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。`scripts/audit_phase25_midcap_universe.py` 是 Step 1.0 的币池覆盖预检，`scripts/build_p25_carry_5y_panels.py` 导出 5 年 Carry 面板。
+
 ## 历史 / 已证伪归档 · 阶段九 ~ 十二-B（只读复查用，不要再跑）
 
 阶段九 ~ 十二-B 的正式实验配置；结论见 `PROGRESS.md` 与 `docs/PROGRESS_ARCHIVE_P4_P12B.md`。

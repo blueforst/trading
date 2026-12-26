@@ -1,0 +1,87 @@
+{
+  "stage": "阶段二十五 正交新支柱扩张（中市值 Rank 21–55 / 短周期 8H·4H / Carry 5 年扩容）与多支柱联合统一账户 Q_v3 · 横向对比",
+  "gate": "K_CARRY",
+  "base": "p25_carry_base_5y",
+  "thresholds": {
+    "beat_base_early_cum_ret": true,
+    "beat_base_recent_cum_ret": true,
+    "min_full_5y_cum_ret_gain_pct": 3.0,
+    "max_5y_drawdown": 0.03,
+    "min_5y_sharpe": 3.0,
+    "min_margin_ratio": 0.4,
+    "beat_base_015_stress": true
+  },
+  "candidates": {
+    "p25_carry_wide_5y": {
+      "values": {
+        "early_cum_ret": 0.17656304176184578,
+        "base_early_cum_ret": 0.1540339747610069,
+        "recent_cum_ret": 0.07002812040500128,
+        "base_recent_cum_ret": 0.08351478125020173,
+        "full_cum_ret": 0.2589555401144188,
+        "base_full_cum_ret": 0.2504128697184731,
+        "full_sharpe": 4.139108958229447,
+        "full_max_drawdown": -0.016841383973640545,
+        "min_margin_ratio": 0.26125643118757286,
+        "base_min_margin_ratio": 0.2836129624575677,
+        "cum_ret_015": 0.22814886982111449,
+        "base_cum_ret_015": 0.23594110063800877,
+        "n_exit_basis": 0,
+        "base_n_exit_basis": 0,
+        "full_cum_ret_gain": 0.008542670395945695
+      },
+      "checks": {
+        "beat_base_early_cum_ret": true,
+        "beat_base_recent_cum_ret": false,
+        "min_full_5y_cum_ret_gain_pct": false,
+        "drawdown_and_sharpe": true,
+        "margin_and_stress": false
+      },
+      "passed": false,
+      "failed": [
+        "beat_base_recent_cum_ret",
+        "min_full_5y_cum_ret_gain_pct",
+        "margin_and_stress"
+      ]
+    },
+    "p25_carry_econ_5y": {
+      "values": {
+        "early_cum_ret": 0.20288871801729114,
+        "base_early_cum_ret": 0.1540339747610069,
+        "recent_cum_ret": 0.1045998028765418,
+        "base_recent_cum_ret": 0.08351478125020173,
+        "full_cum_ret": 0.3287106408043159,
+        "base_full_cum_ret": 0.2504128697184731,
+        "full_sharpe": 5.427252552310383,
+        "full_max_drawdown": -0.015550493045080493,
+        "min_margin_ratio": 0.2504240800780384,
+        "base_min_margin_ratio": 0.2836129624575677,
+        "cum_ret_015": 0.26650961070883405,
+        "base_cum_ret_015": 0.23594110063800877,
+        "n_exit_basis": 0,
+        "base_n_exit_basis": 0,
+        "full_cum_ret_gain": 0.0782977710858428
+      },
+      "checks": {
+        "beat_base_early_cum_ret": true,
+        "beat_base_recent_cum_ret": true,
+        "min_full_5y_cum_ret_gain_pct": true,
+        "drawdown_and_sharpe": true,
+        "margin_and_stress": false
+      },
+      "passed": false,
+      "failed": [
+        "margin_and_stress"
+      ]
+    }
+  },
+  "passed": false,
+  "track3_best": null,
+  "trigger_run": "p25_q3_carry_v2",
+  "rule": "五条同时满足才算过线（两者都过时取 5 年累计净收益更高者）；未过线时联合运行 p25_q3_carry_v2 严禁补跑。「无异常基差爆仓」按矩阵的 beat_base_015_stress 落地：0.15% 压力档全期累计净收益高于基准；紧急基差 / 缺线退出次数只披露",
+  "conventions": {
+    "segments": "各成本档的逐小时账本按段起点重新基化（口径 K25-10）",
+    "margin": "完整 5 年基准档段内持仓小时的最低期货保证金率",
+    "exits": "紧急基差 / 缺线退出按平仓时刻落在段内计数（基准档的逐配对记录）"
+  }
+}

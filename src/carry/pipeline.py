@@ -30,7 +30,7 @@ import polars as pl
 import yaml
 from rich.console import Console
 
-from ..config import UTC, get_section, parse_utc, resolve_path
+from ..config import UTC, get_section, parse_utc, repo_path_text, resolve_path
 from ..data.panel_builder import read_panel
 from . import backtester as cb
 from . import metrics as cm
@@ -41,6 +41,12 @@ from .universe import CarryUniverseParams, month_starts, monthly_universes, pool
 
 SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE5_DUAL_PILLAR_SPEC.md 第 5 节）
 MAX_DRAWDOWN_FLOOR = -0.20
+STAGE_P25 = "阶段二十五 Track 3：Carry 扩容跨 5 年双时代验真（纯开发窗 2021-03 ~ 2026-05）"  # 运行名以 p25_ 开头的汇总带这个阶段标签（口径 K25-12）
+
+
+def _is_p25(params: CarryParams) -> bool:
+    """阶段二十五的新约定（阶段标签、仓库相对路径、各成本档逐小时账本）只对运行名前缀 ``p25_`` 的运行生效；更早的运行逐字节不变。"""
+    return params.run_name.startswith("p25_")
 PERP_COLUMNS: tuple[str, ...] = ("symbol", "timestamp", "open", "high", "low", "close", "funding_rate", "quote_volume")
 SPOT_COLUMNS: tuple[str, ...] = ("spot_symbol", "timestamp", "open", "high", "low", "close", "quote_volume")
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
@@ -638,6 +644,8 @@ def build_summary(
         summary["concentration"] = concentration_audit(base.result.trades, "perp_symbol", listing=listing)
     if params.audit_by_year:  # 阶段七的可选项：未启用时键集不变
         summary["yearly_detail"] = yearly_detail(ledger, base.result.trades)
+    if _is_p25(params):  # 阶段二十五：运行名前缀优先于开关，汇总带阶段标签（口径 K25-12）
+        summary["stage"] = STAGE_P25
     return summary
 
 
@@ -664,6 +672,10 @@ def save_outputs(
     _write_summary_files(out_dir, params, summary, cfg)
     base = levels[params.cost.fee_perp_one_way]
     base.result.ledger.write_csv(out_dir / "hourly_ledger.csv")
+    if _is_p25(params):  # 阶段二十五 Track 3：其余成本档的逐小时账本也落盘（三段指标按档重新基化，口径 K25-10）；更早的运行产物不变
+        for level in sorted(levels):
+            if level != params.cost.fee_perp_one_way:
+                levels[level].result.ledger.write_csv(out_dir / f"hourly_ledger_{level:.4f}.csv")
     timestamps = base.result.timestamps
     nav = pl.DataFrame({"date": cm.daily_equity(timestamps, base.result.equity)[0]})
     for level in sorted(levels):
@@ -735,7 +747,7 @@ def run_phase5_carry(
         listing = listing_table(perp, "perp_symbol")
     data_info = {
         "smoke": smoke,
-        "source": "synthetic" if smoke else str(params.perp_panel_dir),
+        "source": "synthetic" if smoke else (repo_path_text(params.perp_panel_dir) if _is_p25(params) else str(params.perp_panel_dir)),
         "n_perp_rows": int(perp.height),
         "n_perp_symbols": int(perp["symbol"].n_unique()),
         "n_spot_rows": int(spot.height),
@@ -771,9 +783,9 @@ def run_phase5_carry(
         con.print(f"全部产物已写入 {out_dir}（不入库）")
         if report_dir is not None:
             con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
-        summary["output_dir"] = str(out_dir)
+        summary["output_dir"] = repo_path_text(out_dir) if _is_p25(params) else str(out_dir)
         if report_dir is not None:
-            summary["report_dir"] = str(report_dir)
+            summary["report_dir"] = repo_path_text(report_dir) if _is_p25(params) else str(report_dir)
     return summary
 
 

@@ -359,6 +359,7 @@ def _check_rules(rules: bt.TradingRules, n: int, regime_scale: Any, dense: Any) 
             ("phase_budget（六时点组合账户）", rules.phase_budget is not None), ("D1 校准", rules.calibration is not None),
             ("崩盘防线", rules.crash_guard is not None), ("不反手", rules.no_reversal), ("主动调仓日历", rules.decision_stride_days > 1),
             ("弱信号滤网", rules.phase20), ("decision_hours != 24", rules.decision_hours != 24),
+            ("ADV 参与度硬帽", rules.max_adv_participation is not None),
         ) if given
     ]
     if unsupported:

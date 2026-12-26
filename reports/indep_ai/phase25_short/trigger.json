@@ -1,0 +1,92 @@
+{
+ "stage": "阶段二十五 正交新支柱扩张（中市值 / 短周期 / Carry 扩容）与多支柱联合统一账户 Q_v3",
+ "track": "short",
+ "gate": "K_SHORT",
+ "primary_tag": "0.0800%",
+ "thresholds": {
+  "min_sharpe_008": 1.1,
+  "min_sharpe_015": 0.75,
+  "min_recent10_sharpe_008": 0.8,
+  "max_ann_turnover": 150.0,
+  "max_abs_corr_vs_regime_d": 0.55
+ },
+ "best_run": {
+  "placeholder": "short_best_run",
+  "run": "p25_h8_lgbm_28"
+ },
+ "best": {
+  "label": "Track2_best",
+  "cell": "p25_short_best_reg_d",
+  "source_run": "p25_h8_lgbm_28",
+  "path": "D",
+  "mode": "defensive"
+ },
+ "candidates": {
+  "p25_h8_lgbm_28": {
+   "source_run": "p25_h8_lgbm_28",
+   "path": "A",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": 0.41370672226148486,
+   "seed_range": 0.5271530187010702,
+   "ann_turnover": 27.891373166928346
+  },
+  "p25_h8_lgbm_pm": {
+   "source_run": "p25_h8_lgbm_pm",
+   "path": "A",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": 0.3384743748416684,
+   "seed_range": 0.20467056778788073,
+   "ann_turnover": 26.70250956026711
+  },
+  "p25_h4_lgbm_pm": {
+   "source_run": "p25_h4_lgbm_pm",
+   "path": "A",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": -0.31098652723776543,
+   "seed_range": 0.5354992049689726,
+   "ann_turnover": 12.707222696374306
+  },
+  "p25_short_best_d": {
+   "source_run": "p25_h8_lgbm_28",
+   "path": "D",
+   "mode": "off",
+   "constrained": false,
+   "median_sharpe": 0.5021543460534136,
+   "seed_range": 0.5379991166050441,
+   "ann_turnover": 27.875244090419983
+  },
+  "p25_short_best_reg_d": {
+   "source_run": "p25_h8_lgbm_28",
+   "path": "D",
+   "mode": "defensive",
+   "constrained": false,
+   "median_sharpe": 0.606741461386453,
+   "seed_range": 0.45026780661529425,
+   "ann_turnover": 26.250639225226514
+  }
+ },
+ "values": {
+  "median_sharpe_008": 0.606741461386453,
+  "median_sharpe_015": 0.39438471752677595,
+  "recent10_sharpe_008": -0.7844908689610505,
+  "ann_turnover": 26.250639225226514,
+  "abs_corr_vs_regime_d": 0.3132394740836139
+ },
+ "checks": {
+  "median_sharpe_008": false,
+  "median_sharpe_015": false,
+  "recent10_sharpe_008": false,
+  "ann_turnover": true,
+  "abs_corr_vs_regime_d": true
+ },
+ "passed": false,
+ "trigger_run": "p25_q3_short",
+ "rule": "五条同时满足才进 Track 4；未过线时联合运行 p25_q3_short 严禁补跑",
+ "conventions": {
+  "recent_start": "2023-12-01",
+  "corr_tag": "两侧同取 0.08% 基准档（口径 K25-6）"
+ }
+}

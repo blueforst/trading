@@ -24,7 +24,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -484,6 +484,9 @@ def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
         out.pop("execution_watch")
     if not rules.phase23:
         for key in bt.PHASE23_TRADING_KEYS:
+            out.pop(key, None)
+    if not rules.phase25_adv_cap:  # 阶段二十五 Track 1：参与度硬帽关闭时同样不登记（两个键都只是它的常数）
+        for key in bt.PHASE25_TRADING_KEYS:
             out.pop(key, None)
     return out
 
@@ -1790,3 +1793,526 @@ def p24_land_blend_cell(
     summary, details = p23_run_cell(root, matrix, cell, worlds, log=log)
     summary["stage"], summary["track"], summary["kind"] = P24_STAGE, "1b", "blend_overlay"
     return p24_write_cell(worlds.out_root, summary, details, p23_cell_snapshot(root, matrix, summary), markdown=p24_blend_cell_markdown)
+
+
+# ======================================================================================
+# 阶段二十五：正交新支柱（Track 1 中市值 Rank 21–55 / Track 2 短周期 8H·4H）的零重训格、最佳者选取与触发判定
+# （docs/PHASE25_REGISTER.md 第 3.2 / 3.3 / 4 节；全部只用 21 折开发窗的开发面板，零重训、零调参；每格只跑一次）
+# ======================================================================================
+P25_MATRIX_PATH = "docs/phase25_matrix.yaml"
+P25_STAGE = ai.STAGE_P25
+P25_TRACKS = ("mid", "short")
+P25_SECTION = {"mid": "track1_midcap_ai", "short": "track2_short_horizon_ai"}  # 矩阵里的段名
+P25_OUT_DIR = {"mid": "reports/indep_ai/phase25_midcap", "short": "reports/indep_ai/phase25_short"}
+P25_RUNS_DIR = {track: f"{folder}/runs" for track, folder in P25_OUT_DIR.items()}
+P25_DETAIL_DIR = f"{LOCAL_ROOT}/p25_cells"
+P25_TRIGGER_FILE = "trigger.json"
+P25_PRIMARY = {"mid": "0.1000%", "short": "0.0800%"}  # 各轨的主计分档（中市值特意用更保守的 0.10% 档）
+P25_GATE = {"mid": "pass_gate_k_mid", "short": "pass_gate_k_short"}
+P25_BEST_PLACEHOLDER = {"mid": "mid_lgbm_best", "short": "short_best_run"}  # 矩阵里「最佳者」占位名：最佳者选定后才解析成真实来源
+P25_BEST_LABEL = {"mid": "Mid_LGBM_best", "short": "Track2_best"}
+P25_RECENT_START = "2023-12-01"  # 近 10 折（2023-12 ~ 2026-05）
+P25_REGIME_D_RUN = "p23_blend_best_regime_d"  # 相关性判据的参照：Phase 23 的 Top-20 24H REGIME_D 格
+P25_TRIGGER_RUN = {"mid": "p25_q3_midcap", "short": "p25_q3_short"}
+
+
+@dataclass(frozen=True)
+class Cell25:
+    """阶段二十五的一个零重训格（登记在 ``docs/phase25_matrix.yaml`` 的 ``mandatory_cells``）：复用来源运行的组级预测，只换执行规则。"""
+
+    id: str
+    track: str  # "mid"（中市值 Rank 21–55）/ "short"（Top-20 短周期 8H / 4H）
+    prediction_run: str  # 预测来源运行名（组级预测 ``predictions_g*.parquet`` 与配置 ``configs/indep_ai/<运行名>.yaml``）
+    path: str = "A"  # A | D
+    resize_fraction: float | None = None  # D 路径的同向调仓比例；None = A 路径
+    mode: str = REGIME_OFF  # off | defensive
+    defillama_lag: int = 1
+    capital: float | None = None  # 受限格（1,000 U 离散成交）的初始权益；None = 连续数量
+    min_notional: float | None = None
+
+    @property
+    def constrained(self) -> bool:
+        return self.min_notional is not None
+
+
+def p25_load_matrix(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / P25_MATRIX_PATH).read_text(encoding="utf-8"))
+
+
+def p25_all_cells(matrix: Mapping[str, Any], *, best: Mapping[str, str] | None = None) -> list[Cell25]:
+    """矩阵登记的全部格（训练场各记为 A 路径的一格，便于统一取数）：``best`` 给出占位名 → 真实来源的解析；
+    占位名还没有解析时，依赖它的格暂不返回（先落盘来源格，最佳者才选定）。"""
+    resolved = dict(best or {})
+    cells: list[Cell25] = []
+    by_id: dict[str, Cell25] = {}
+
+    def add(cell: Cell25) -> None:
+        cells.append(cell)
+        by_id[cell.id] = cell
+
+    for track in P25_TRACKS:
+        section = matrix[P25_SECTION[track]]
+        for run in section["mandatory_runs"]:
+            add(Cell25(id=str(run["id"]), track=track, prediction_run=str(run["id"])))
+        for item in section["mandatory_cells"]:
+            source = str(item["source"])
+            if source == P25_BEST_PLACEHOLDER[track]:
+                if source not in resolved:
+                    continue
+                source = str(resolved[source])
+            discrete = item.get("discrete") or {}
+            template = by_id.get(source) if "path" not in item else None  # 来源是一个格（如 Mid_LGBM_best = 某个 D × Regime 格）：受限格沿用它的全部规则，只换资金档
+            add(Cell25(
+                id=str(item["id"]), track=track, prediction_run=template.prediction_run if template else source,
+                path=template.path if template else str(item["path"]),  # 受限格矩阵不写 path：来源是训练场时就是 A 路径
+                resize_fraction=template.resize_fraction if template else (None if item.get("resize_fraction") is None else float(item["resize_fraction"])),
+                mode=template.mode if template else str(item.get("regime") or REGIME_OFF),
+                capital=None if "initial_equity" not in discrete else float(discrete["initial_equity"]),
+                min_notional=None if "min_notional" not in discrete else float(discrete["min_notional"]),
+            ))
+    ids = [cell.id for cell in cells]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Phase 25 登记的格 ID 有重复")
+    return cells
+
+
+def p25_find_cell(matrix: Mapping[str, Any], cell_id: str, *, best: Mapping[str, str] | None = None) -> Cell25:
+    for cell in p25_all_cells(matrix, best=best):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 25 登记的格清单里（或它的来源尚未解析）")
+
+
+def p25_params_config(cell: Cell25) -> str:
+    return f"configs/indep_ai/{cell.prediction_run}.yaml"
+
+
+def p25_params(root: Path, cell: Cell25) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数（来源运行的配置；只换运行名）。"""
+    return ai.load_params(yaml.safe_load((root / p25_params_config(cell)).read_text(encoding="utf-8")), run_id=cell.id)
+
+
+def p25_rules(root: Path, matrix: Mapping[str, Any], cell: Cell25) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：来源运行的规则（执行档 / 预算 / 参与度硬帽 / 决策时钟都在它的配置里）+ 路径 + Regime + 资金档。"""
+    rules = p25_params(root, cell).rules
+    if (cell.path == "D") != (cell.resize_fraction is not None):
+        raise ValueError(f"{cell.id}：D 路径与 resize_fraction 必须同时给出")
+    if cell.path == "D":
+        rules = dataclasses.replace(rules, resize_fraction=float(cell.resize_fraction))
+    rules = dataclasses.replace(rules, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag), execution_watch=True)
+    if cell.constrained:
+        rules = dataclasses.replace(
+            rules, initial_equity=float(cell.capital), min_notional=float(cell.min_notional), reduce_exempt=True, min_notional_strict=False
+        )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    if rules.phase_budget is not None:
+        raise ValueError(f"{cell.id}：Phase 25 只登记 A / D 两条路径")
+    guard = matrix[P25_SECTION[cell.track]].get("trading_guard")
+    if guard is not None and not math.isclose(rules.max_adv_participation or 0.0, float(guard["max_adv_participation"])):
+        raise ValueError(f"{cell.id}：来源配置的 max_adv_participation 与矩阵登记的 trading_guard 不一致")
+    return rules
+
+
+
+class P25Worlds:
+    """阶段二十五全部格共用的缓存：各来源运行自己的样本世界（中市值与短周期的 universe / window 不同，按四段指纹各建一个）、
+    组级预测、Regime 序列。冒烟模式下预测一律是伪造的三组（``fabricated``，标签是来源目录）。"""
+
+    def __init__(self, root: Path, *, smoke: bool = False, out_root: Path | None = None) -> None:
+        self.root, self.smoke = root, smoke
+        self.out_root = root if out_root is None else out_root
+        self.worlds: dict[str, ai.World] = {}
+        self.members: dict[str, dict[str, dict[str, Any]]] = {}
+        self.sha: dict[str, dict[str, str]] = {}
+        self.fabricated: dict[str, dict[str, dict[str, Any]]] = {}
+        self.regimes: dict[tuple[str, int, str, int], Any] = {}
+
+    def world(self, params: ai.AiParams) -> ai.World:
+        use = ai.smoke_params(params) if self.smoke else params
+        key = P23Worlds.key(params)
+        if key not in self.worlds:
+            self.worlds[key] = ai.build_world(use, smoke=self.smoke)
+        return self.worlds[key]
+
+    def source(self, cell: Cell25) -> Path:
+        return self.root / LOCAL_ROOT / cell.prediction_run
+
+    def groups(self, cell: Cell25, params: ai.AiParams, world: ai.World) -> tuple[dict[str, dict[str, Any]], Path]:
+        source = self.source(cell)
+        label = source.as_posix()
+        if label in self.fabricated:
+            return self.fabricated[label], source
+        if self.smoke:
+            raise ValueError("Phase 25 冒烟必须先登记伪造的组级预测（scripts/run_phase25_cells.py --smoke-test）")
+        if label not in self.members:
+            self.members[label] = dg.load_groups(world, params, source)
+            self.sha[label] = {group: ai.sha256_file(source / f"predictions_{group}.parquet") for group in self.members[label]}
+        return self.members[label], source
+
+    def regime(self, cell: Cell25, world: ai.World) -> Any:
+        """这一格消费的 Regime 序列（``off`` 返回 None）：系数只由模式、DefiLlama 滞后与面板小时轴决定。"""
+        if cell.mode == b2f.REGIME_OFF:
+            return None
+        key = (cell.mode, int(cell.defillama_lag), world.dense.start.isoformat(), int(world.dense.n_hours))
+        if key not in self.regimes:
+            market = b2f.synthetic_batch2(world.dense)[1] if self.smoke else b2f.load_market(b2f.default_panel_dir())
+            self.regimes[key] = b2f.regime_scale(market, cell.mode, start=world.dense.start, n_hours=world.dense.n_hours, defillama_lag=key[1])
+        return self.regimes[key]
+
+
+def p25_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell25, worlds: P25Worlds, *, log: Callable[[str], None] = print) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 25 格（每格只跑一次）：受限格只重放主计分档，其余格重放全部 5 档 + 日频相位。返回 (入库汇总, 逐单明细)。"""
+    started = time.perf_counter()
+    params = p25_params(root, cell)
+    world = worlds.world(params)
+    rules = p25_rules(root, matrix, cell)
+    members, source = worlds.groups(cell, params, world)
+    primary = P25_PRIMARY[cell.track]
+    single = cell.constrained
+    levels = {primary: params.cost.levels[primary]} if single else params.cost.levels
+    phases = () if single else bt.PHASE_HOURS
+    start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
+    regime_scale = worlds.regime(cell, world)
+    summary: dict[str, Any] = {
+        "cell": cell.id, "stage": P25_STAGE, "track": cell.track, "kind": "cell", "path": cell.path,
+        "mode": cell.mode, "defillama_lag": int(cell.defillama_lag), "prediction_run": cell.prediction_run,
+        "constrained": single, "identity": False, "capital": float(rules.initial_equity), "min_notional": rules.min_notional,
+        "min_notional_strict": rules.min_notional_strict, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate, "reduce_exempt": rules.reduce_exempt,
+        "predictions": source.relative_to(worlds.root).as_posix(), "reused_predictions_from": source.relative_to(worlds.root).as_posix(),
+        "rules_source": p25_params_config(cell), "primary_tag": primary,
+        "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
+        "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
+        "cost": {"primary_tag": primary, "base_tag": primary, "fee_one_way": params.cost.levels[primary].fee_one_way, "levels": list(levels)},
+        "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
+        "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
+        "prediction_sha256": worlds.sha.get(source.as_posix(), {}),
+        "rules": _rules_dict(rules), "groups": {}, "execution": {},
+        "path_switch": {"phase_budget": None, "resize_fraction": rules.resize_fraction},
+    }
+    if single:
+        summary["path_switch"]["min_notional"] = {"capital": float(rules.initial_equity), "min_notional": float(rules.min_notional)}
+    details: dict[str, pl.DataFrame] = {}
+    for group, member in members.items():
+        replayed = bt.replay(
+            world.dense, world.universe.pools, dg.predictions_of(world, member), rules, levels, base_tag=primary, start=world.oos_start,
+            end=world.oos_end, btc_ret=world.btc_ret, phases=phases, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
+            folds=world.folds, regime_scale=regime_scale,
+        )
+        for level in replayed["levels"].values():  # 换手按初始权益归一化（G2 第 4 项口径）
+            level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
+            level["traded_multiple"] = level["turnover"]["one_way_traded_multiple"] / float(rules.initial_equity)
+        summary["groups"][group] = {"levels": replayed["levels"], "phases": replayed["phases"]}
+        if "phase_sensitivity" in replayed:  # decision_hours < 24：被跳过的 24H-only 相位如实标注（口径 K25-4）
+            summary["phase_sensitivity"] = replayed["phase_sensitivity"]
+        if "regime" in replayed:
+            summary["regime"] = {
+                "mode": cell.mode, "code": bt.REGIME_CODE[cell.mode], "defillama_lag": int(cell.defillama_lag), "rule": bt.REGIME_RULE, **replayed["regime"],
+            }
+        details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
+        if "execution_events" in replayed:
+            details[f"execution_events_{group}"] = replayed["execution_events"]
+            summary["execution"][group] = execution_stats(
+                world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][primary]["execution"],
+                min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=replayed.get("execution_watch"), coverage=replayed.get("execution_watch_coverage"),
+            )
+        elif "execution_watch" in replayed:
+            summary.setdefault("execution_watch", {})[group] = exposure_watch_stats(replayed.get("execution_watch"), replayed.get("execution_watch_coverage"))
+        if replayed.get("execution_watch") is not None and replayed["execution_watch"].height:
+            details[f"execution_watch_{group}"] = replayed["execution_watch"]
+        log(f"  {group}: 净夏普 {replayed['levels'][primary]['metrics']['sharpe']:.4f}（{primary} 档），成交 {replayed['fills'].height} 笔")
+    summary["elapsed_sec"] = time.perf_counter() - started
+    return summary, details
+
+
+def p25_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    cell = p25_find_cell(p25_load_matrix(root), str(summary["cell"]), best={P25_BEST_PLACEHOLDER[str(summary["track"])]: str(summary["prediction_run"])})
+    resolved = yaml.safe_load(ai.snapshot(cfg, p25_params(root, cell)))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "kind", "path", "mode", "defillama_lag", "prediction_run", "capital", "min_notional", "min_notional_strict", "primary_tag")}
+    head["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def _p25_cell_from_summary(summary: Mapping[str, Any]) -> Cell25:
+    return Cell25(
+        id=str(summary["cell"]), track=str(summary["track"]), prediction_run=str(summary["prediction_run"]), path=str(summary["path"]),
+        resize_fraction=None if summary["path_switch"]["resize_fraction"] is None else float(summary["path_switch"]["resize_fraction"]),
+        mode=str(summary.get("mode") or "off"), defillama_lag=int(summary.get("defillama_lag") or 1),
+        capital=summary.get("capital") if summary.get("constrained") else None,
+        min_notional=summary.get("min_notional") if summary.get("constrained") else None,
+    )
+
+
+def p25_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """格汇总的 Markdown（只描述）：主计分档各集成组的净夏普 / 年化收益 / 最大回撤 / 年化单边换手，另列 0.15% 压力档与相位下限。"""
+    primary = str(summary["primary_tag"])
+    lines = [
+        f"# {summary['cell']} — 阶段二十五零重训格（Track {summary['track']} / 路径 {summary['path']}"
+        + ("" if summary.get("mode") in (None, "off") else f" / Regime {summary['mode']}") + "）", "",
+        f"- 来源运行的组级预测：`{summary['prediction_run']}`；规则来源：`{summary['rules_source']}`",
+        f"- 窗口：{summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；主计分档 {primary}",
+        f"- 执行档：开仓 {summary['tier']['entry']:.4f} / 平仓 {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:.2f}；D 路径 resize_fraction = {summary['path_switch']['resize_fraction']}",
+        "",
+        f"| 集成组 | 净夏普（{primary}） | 年化收益 | 日线最大回撤 | 年化单边换手 | 净夏普（0.15%） | 相位下限 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["groups"].items():
+        level, stress = block["levels"][primary], block["levels"].get("0.1500%")
+        phase_low = min((float(item["metrics"]["sharpe"]) for item in block["phases"].values()), default=None)
+        lines.append(
+            f"| {group} | {level['metrics']['sharpe']:.4f} | {level['metrics']['ann_return']:.2%} | {level['metrics']['max_drawdown']:.2%} | "
+            f"{level.get('turnover_annual', float('nan')):.1f}× | {'—' if stress is None else format(stress['metrics']['sharpe'], '.4f')} | "
+            f"{'—' if phase_low is None else format(phase_low, '.4f')} |"
+        )
+    if summary.get("phase_sensitivity"):
+        note = summary["phase_sensitivity"]
+        lines += ["", f"- 相位表：适用 {note['applicable_hours']}；{note['note']}（被跳过：{note['not_applicable_hours']}）"]
+    if summary.get("constrained"):
+        lines += ["", f"- 1,000 U 离散成交格：初始权益 {summary['capital']:.0f} U、最小名义 {summary['min_notional']:.0f} U；拒单与成交统计见 `execution`。"]
+    lines += ["", "- 每格只跑一次、零调参；本文件只描述，判定见本轨的 `trigger.json` 与横向对比报告。", ""]
+    return "\n".join(lines)
+
+
+def p25_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 25 格落盘（与阶段二十二 / 二十三同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+    runs = root / P25_RUNS_DIR[str(summary["track"])] / str(summary["cell"])
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
+        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
+    detail = root / P25_DETAIL_DIR / str(summary["cell"])
+    detail.mkdir(parents=True, exist_ok=True)
+    for name, frame in details.items():
+        frame.write_csv(detail / f"{name}.csv")
+    runs.mkdir(parents=True, exist_ok=True)
+    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(
+        runs / SOURCE_MARK,
+        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                   ensure_ascii=False, indent=1) + "\n",
+    )
+    (runs / "summary.md").write_text(p25_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
+    return _seal_cell(runs)
+
+
+def p25_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell25, worlds: P25Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 25 格并落盘（已落盘的格拒绝覆盖）。"""
+    what = "D 路径" if cell.path == "D" else "A 路径"
+    log(f"[{cell.id}] Track {cell.track} {what} 预测集 {cell.prediction_run}" + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}"))
+    summary, details = p25_run_cell(root, matrix, cell, worlds, log=log)
+    return p25_write_cell(worlds.out_root, summary, details, p25_cell_snapshot(root, summary))
+
+
+
+def _p25_units(summary: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """汇总里的逐集成组结果：训练场在 ``runs``、零重训格在 ``groups``。"""
+    units = summary.get("groups") or summary.get("runs")
+    if not units:
+        raise KeyError(f"{summary.get('cell') or summary.get('run_id')}：汇总里没有 groups / runs")
+    return units
+
+
+def p25_summary_path(root: Path, cell: Cell25) -> Path:
+    if cell.id == cell.prediction_run and cell.path == "A" and not cell.constrained:  # 训练场自己的汇总
+        return root / "reports/indep_ai" / cell.id / "summary.json"
+    return root / P25_RUNS_DIR[cell.track] / cell.id / "summary.json"
+
+
+def p25_load_summary(root: Path, cell: Cell25) -> dict[str, Any]:
+    path = p25_summary_path(root, cell)
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _p25_sharpes(summary: Mapping[str, Any], tag: str) -> list[float]:
+    return [float(block["levels"][tag]["metrics"]["sharpe"]) for block in _p25_units(summary).values()]
+
+
+def p25_median_sharpe(summary: Mapping[str, Any], tag: str) -> float:
+    """某成本档跨集成组的中位净夏普。"""
+    return float(np.median(_p25_sharpes(summary, tag)))
+
+
+def p25_seed_range(summary: Mapping[str, Any], tag: str) -> float:
+    values = _p25_sharpes(summary, tag)
+    return max(values) - min(values)
+
+
+def p25_turnover(summary: Mapping[str, Any], tag: str) -> float:
+    """某成本档跨集成组的中位年化单边换手（按初始权益归一化；训练场的初始权益都是 1.0）。"""
+    out = []
+    for block in _p25_units(summary).values():
+        level = block["levels"][tag]
+        out.append(float(level["turnover_annual"]) if "turnover_annual" in level else 12.0 * float(level["turnover"]["monthly_one_way_turnover"]))
+    return float(np.median(out))
+
+
+def p25_daily(summary: Mapping[str, Any], tag: str) -> dict[str, tuple[list[str], np.ndarray]]:
+    """某成本档各集成组的 (日日期, 日收益)。"""
+    return {
+        unit: (list(block["levels"][tag]["daily_dates"]), np.asarray(block["levels"][tag]["daily_returns"], dtype=np.float64))
+        for unit, block in _p25_units(summary).items()
+    }
+
+
+def p25_recent_sharpe(summary: Mapping[str, Any], tag: str, start: str = P25_RECENT_START) -> float:
+    """近 10 折（``start`` 起）日收益的净夏普，跨集成组中位数（口径 K25-8）。"""
+    out = []
+    for dates, returns in p25_daily(summary, tag).values():
+        mask = np.asarray(dates) >= start
+        out.append(bt.sharpe_of(returns[mask]))
+    return float(np.median(out))
+
+
+def p25_abs_corr_vs_regime_d(root: Path, summary: Mapping[str, Any], tag: str, *, reference_tag: str = "0.0800%") -> float | None:
+    """与 Phase 23 ``p23_blend_best_regime_d`` 的日收益 Pearson 相关（同代号集成组配对、全窗 21 折逐日对齐），跨组中位的绝对值；参照未落盘时 None。"""
+    path = root / P23_RUNS_DIR / P25_REGIME_D_RUN / "summary.json"
+    if not path.exists():
+        return None
+    reference = p25_daily(json.loads(path.read_text(encoding="utf-8")), reference_tag)
+    out = []
+    for unit, (dates, returns) in p25_daily(summary, tag).items():
+        if unit not in reference:
+            continue
+        ref_dates, ref_returns = reference[unit]
+        if dates != ref_dates:
+            raise RuntimeError(f"{summary.get('cell') or summary.get('run_id')} 组 {unit} 的日收益日期向量与 {P25_REGIME_D_RUN} 不一致，无法逐日对齐")
+        out.append(abs(float(np.corrcoef(returns, ref_returns)[0, 1])))
+    return float(np.median(out)) if out else None
+
+
+def _p25_pick(order: list[str], scored: Mapping[str, float]) -> str:
+    return max(order, key=lambda name: (scored[name], -order.index(name)))  # 同分取登记顺序靠前的
+
+
+def _p25_scored(root: Path, cells: Sequence[Cell25], tag: str) -> tuple[list[str], dict[str, float]]:
+    order = [cell.id for cell in cells]
+    return order, {cell.id: p25_median_sharpe(p25_load_summary(root, cell), tag) for cell in cells}
+
+
+def p25_mid_best(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """口径 K25-9：``Mid_LGBM_best`` = 2 场训练 + 4 个来源已定的格共 6 个里主计分档跨组中位净夏普的机械最大者。"""
+    cells = [cell for cell in p25_all_cells(matrix) if cell.track == "mid"]
+    order, scored = _p25_scored(root, cells, P25_PRIMARY["mid"])
+    best = p25_find_cell(matrix, _p25_pick(order, scored))
+    return {
+        "label": P25_BEST_LABEL["mid"], "placeholder": P25_BEST_PLACEHOLDER["mid"], "cell": best.id, "source_run": best.prediction_run,
+        "path": best.path, "mode": best.mode, "order": order, "scored": scored,
+    }
+
+
+def p25_short_best_run(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """口径 K25-9：``short_best_run`` = 3 场训练里 0.08% 档跨组中位净夏普的机械最大者（两个格的预测来源）。"""
+    cells = [p25_find_cell(matrix, str(run["id"])) for run in matrix[P25_SECTION["short"]]["mandatory_runs"]]
+    order, scored = _p25_scored(root, cells, "0.0800%")
+    return {"placeholder": P25_BEST_PLACEHOLDER["short"], "run": _p25_pick(order, scored), "order": order, "scored": scored}
+
+
+def p25_track2_best(root: Path, matrix: Mapping[str, Any], best_run: str) -> dict[str, Any]:
+    """规格书 2.3：``Track2_best`` = 3 场训练 + 2 个格共 5 个里 0.08% 档跨组中位净夏普的机械最大者。"""
+    resolved = {P25_BEST_PLACEHOLDER["short"]: best_run}
+    cells = [cell for cell in p25_all_cells(matrix, best=resolved) if cell.track == "short"]
+    order, scored = _p25_scored(root, cells, "0.0800%")
+    best = p25_find_cell(matrix, _p25_pick(order, scored), best=resolved)
+    return {
+        "label": P25_BEST_LABEL["short"], "cell": best.id, "source_run": best.prediction_run, "path": best.path, "mode": best.mode,
+        "order": order, "scored": scored,
+    }
+
+
+def _p25_candidate_table(root: Path, matrix: Mapping[str, Any], scored: Mapping[str, float], tag: str, *, best: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for cell_id, value in scored.items():
+        cell = p25_find_cell(matrix, cell_id, best=best)
+        summary = p25_load_summary(root, cell)
+        out[cell_id] = {
+            "source_run": cell.prediction_run, "path": cell.path, "mode": cell.mode, "constrained": cell.constrained,
+            "median_sharpe": value, "seed_range": p25_seed_range(summary, tag), "ann_turnover": p25_turnover(summary, tag),
+        }
+    return out
+
+
+def p25_mid_trigger(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """K_MID：Mid_LGBM_best 与两个受限格全部落盘之后的触发判定（只读；阈值逐项取自矩阵的 ``pass_gate_k_mid``）。"""
+    track, primary = "mid", P25_PRIMARY["mid"]
+    best = p25_mid_best(root, matrix)
+    resolved = {P25_BEST_PLACEHOLDER[track]: best["cell"]}
+    discrete = {cell.min_notional: cell for cell in p25_all_cells(matrix, best=resolved) if cell.track == track and cell.constrained}
+    if sorted(discrete) != [5.0, 10.0]:
+        raise ValueError("中市值轨道的受限格应当是 min_notional 5 / 10 的两个")
+    gate = matrix[P25_SECTION[track]][P25_GATE[track]]
+    summary = p25_load_summary(root, p25_find_cell(matrix, best["cell"]))
+    reference_sharpe = p25_median_sharpe(summary, primary)
+    values = {
+        "median_sharpe_010": reference_sharpe,
+        "median_sharpe_015": p25_median_sharpe(summary, "0.1500%"),
+        "recent10_sharpe_010": p25_recent_sharpe(summary, primary),
+        "ann_turnover": p25_turnover(summary, primary),
+        "k1000_u5_drop": reference_sharpe - p25_median_sharpe(p25_load_summary(root, discrete[5.0]), primary),
+        "k1000_u10_drop": reference_sharpe - p25_median_sharpe(p25_load_summary(root, discrete[10.0]), primary),
+        "abs_corr_vs_regime_d": p25_abs_corr_vs_regime_d(root, summary, "0.0800%"),
+        "abs_corr_vs_regime_d_primary": p25_abs_corr_vs_regime_d(root, summary, primary, reference_tag=primary),
+    }
+    checks = {
+        "median_sharpe_010": values["median_sharpe_010"] >= float(gate["min_sharpe_010"]),
+        "median_sharpe_015": values["median_sharpe_015"] >= float(gate["min_sharpe_015"]),
+        "recent10_sharpe_010": values["recent10_sharpe_010"] >= float(gate["min_recent10_sharpe_010"]),
+        "turnover_and_k1000_u5": values["ann_turnover"] <= float(gate["max_ann_turnover"]) and values["k1000_u5_drop"] <= float(gate["max_k1000_u5_drop"]),
+        "abs_corr_vs_regime_d": values["abs_corr_vs_regime_d"] is not None and values["abs_corr_vs_regime_d"] <= float(gate["max_abs_corr_vs_regime_d"]),
+    }
+    return {
+        "stage": P25_STAGE, "track": track, "gate": "K_MID", "primary_tag": primary, "thresholds": gate,
+        "best": {key: best[key] for key in ("label", "placeholder", "cell", "source_run", "path", "mode")},
+        "candidates": _p25_candidate_table(root, matrix, best["scored"], primary, best={}),
+        "values": values, "checks": checks, "passed": all(checks.values()), "trigger_run": P25_TRIGGER_RUN[track],
+        "rule": "五条同时满足才过线；未过线时条件 GPU 训练 p25_mid_mlp_28 / 融合两场与联合运行 p25_q3_midcap 严禁补跑",
+        "conventions": {"recent_start": P25_RECENT_START, "corr_tag": "两侧同取 0.08% 基准档（口径 K25-6）", "k1000_reference": best["cell"], "k1000_tag": primary},
+    }
+
+
+
+def p25_short_trigger(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """K_SHORT：三场训练与两个格全部落盘之后的触发判定（只读；阈值逐项取自矩阵的 ``pass_gate_k_short``）。"""
+    track = "short"
+    best_run = p25_short_best_run(root, matrix)
+    resolved = {P25_BEST_PLACEHOLDER[track]: best_run["run"]}
+    best = p25_track2_best(root, matrix, best_run["run"])
+    gate = matrix[P25_SECTION[track]][P25_GATE[track]]
+    summary = p25_load_summary(root, p25_find_cell(matrix, best["cell"], best=resolved))
+    values = {
+        "median_sharpe_008": p25_median_sharpe(summary, "0.0800%"),
+        "median_sharpe_015": p25_median_sharpe(summary, "0.1500%"),
+        "recent10_sharpe_008": p25_recent_sharpe(summary, "0.0800%"),
+        "ann_turnover": p25_turnover(summary, "0.0800%"),
+        "abs_corr_vs_regime_d": p25_abs_corr_vs_regime_d(root, summary, "0.0800%"),
+    }
+    checks = {
+        "median_sharpe_008": values["median_sharpe_008"] >= float(gate["min_sharpe_008"]),
+        "median_sharpe_015": values["median_sharpe_015"] >= float(gate["min_sharpe_015"]),
+        "recent10_sharpe_008": values["recent10_sharpe_008"] >= float(gate["min_recent10_sharpe_008"]),
+        "ann_turnover": values["ann_turnover"] <= float(gate["max_ann_turnover"]),
+        "abs_corr_vs_regime_d": values["abs_corr_vs_regime_d"] is not None and values["abs_corr_vs_regime_d"] <= float(gate["max_abs_corr_vs_regime_d"]),
+    }
+    return {
+        "stage": P25_STAGE, "track": track, "gate": "K_SHORT", "primary_tag": "0.0800%", "thresholds": gate,
+        "best_run": {key: best_run[key] for key in ("placeholder", "run")},
+        "best": {key: best[key] for key in ("label", "cell", "source_run", "path", "mode")},
+        "candidates": _p25_candidate_table(root, matrix, best["scored"], "0.0800%", best=resolved),
+        "values": values, "checks": checks, "passed": all(checks.values()), "trigger_run": P25_TRIGGER_RUN[track],
+        "rule": "五条同时满足才进 Track 4；未过线时联合运行 p25_q3_short 严禁补跑",
+        "conventions": {"recent_start": P25_RECENT_START, "corr_tag": "两侧同取 0.08% 基准档（口径 K25-6）"},
+    }
+
+
+def p25_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
+    """触发判定落盘（只写一次；已存在即拒绝覆写）。"""
+    path = root / P25_OUT_DIR[str(trigger["track"])] / P25_TRIGGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
+    _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    return path
