@@ -640,8 +640,26 @@ class _Runner:
         return sum(abs(p.qty) * p.last_price for p in self.positions.values())
 
     # ---- 成交 ----
+    # ---- 阶段二十四 Track 3：成交探针（只有挂了要看成交的账户——联合层的跨支柱轧差 / 触价撮合模型——时才被调用；否则零改动）----
+    def _watching(self) -> bool:
+        return self.account is not None and getattr(self.account, "watch_fills", False)
+
+    def _fill_terms(self, symbol: str, side: int, t: datetime, price: float, rate: float) -> tuple[float, float, bool]:
+        return self.account.fill_terms("cta", symbol, side, t, price, rate, self.fee_taker)
+
+    def _note_fill(
+        self, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float, ideal_notional: float
+    ) -> None:
+        if self._watching():  # 没挂账户 / 账户不看成交（统一账户、三支柱账户）：不报
+            self.account.note_fill(
+                "cta", symbol, side, qty, price, rate, at_open, open_price, ideal_notional, self.fee
+            )
+
     def open_position(self, order: _Order, t: datetime, price: float) -> None:
-        fee = order.notional * self.fee
+        open_price, rate, at_open = price, self.fee, True
+        if self._watching():  # 阶段二十四 Track 3 (C)：maker 档的触价撮合模型（回退时按 close 成交，数量按成交价重算）
+            price, rate, at_open = self._fill_terms(order.symbol, order.side, t, price, rate)
+        fee = order.notional * rate
         stop = price - self.rules.k_atr * order.atr if order.side == 1 else price + self.rules.k_atr * order.atr
         tp = float("nan")
         if self.rules.partial_tp_r is not None:  # 初始风险单位 R = |P_entry − P_stop,init|
@@ -650,13 +668,15 @@ class _Runner:
         self._post(-fee)
         self.flow_fees += fee
         self.flow_traded += order.notional
+        qty = order.notional / price
         self.positions[order.symbol] = _Position(
-            symbol=order.symbol, side=order.side, qty=order.notional / price, entry_price=price, entry_time=t,
+            symbol=order.symbol, side=order.side, qty=qty, entry_price=price, entry_time=t,
             signal_time=order.signal_time, notional=order.notional, weight=order.weight,
             equity_at_entry=order.decision_equity,
             crowd_mult=order.crowd_mult, adv_rank=order.adv_rank, atr_signal=order.atr, atr_frac=order.atr_frac,
             stop_initial=stop, stop=stop, extreme=price, last_price=price, fee_open=fee, tp_price=tp,
         )
+        self._note_fill(order.symbol, order.side, qty, price, rate, at_open, open_price, abs(order.notional))  # 阶段二十四 Track 3：开仓成交报给账户（按名义下单）
         self.stop_rows.append((order.symbol, _side_name(order.side), t, stop, price, order.atr))
 
     def take_partial(self, pos: _Position, t: datetime) -> None:
@@ -679,13 +699,19 @@ class _Runner:
     def close_position(self, pos: _Position, t: datetime, price: float, reason: str) -> None:
         # 剩余仓位这一次平仓的损益与费用入现金和逐小时流量；分批止盈已落袋的部分（pos.partial_*）当时就入过账，
         # 这里只在逐笔记录里合并（price_pnl / fee_exit 记整笔的合计），绝不能再加一次
+        urgent = reason in URGENT_EXITS
+        rate = self.fee_taker if urgent else self.fee  # 止损 / 缺线强平按 Taker（默认与常规档相同）
+        open_price, at_open = price, True
+        if not urgent and pos.qty != 0.0 and self._watching():  # 阶段二十四 Track 3 (C)：常规平仓的触价撮合（紧急平仓价格与费率不变）
+            price, rate, at_open = self._fill_terms(pos.symbol, -pos.side, t, price, rate)
         realized = pos.side * pos.qty * (price - pos.entry_price)
-        rate = self.fee_taker if reason in URGENT_EXITS else self.fee  # 止损 / 缺线强平按 Taker（默认与常规档相同）
         fee_now = pos.qty * price * rate
         self._post(realized - fee_now)
         self.flow_realized += realized
         self.flow_fees += fee_now
         self.flow_traded += pos.qty * price
+        if not urgent and pos.qty != 0.0:  # 阶段二十四 Track 3：常规平仓成交报给账户（轧差配对 / 触价模型计数）
+            self._note_fill(pos.symbol, -pos.side, pos.qty, price, rate, at_open, open_price, abs(pos.qty) * open_price)
         del self.positions[pos.symbol]
         self.pending_exits = [symbol for symbol in self.pending_exits if symbol != pos.symbol]
         if reason == EXIT_STOP and self.rules.cooldown_bars:

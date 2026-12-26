@@ -67,6 +67,7 @@ from ..portfolio import audit_p0 as a0
 from ..portfolio import audit_p11 as a11
 from ..portfolio import tri_pillar as tp
 from ..portfolio import tri_pipeline as tq
+from . import quad_p24 as q24
 from . import quad_pillar as qp
 from . import report as qr
 
@@ -76,6 +77,8 @@ REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.
 STAGE = "阶段十二-A 统一账户四支柱联合回放"
 STAGE_P12B = "阶段十二-B 统一账户四支柱联合回放（实盘风控补丁 / 延迟压测 / 早期历史盲测）"  # run_id 形如 p12b_* 的运行
 STAGE_P14 = "阶段十四-G2 统一账户纯规则同风控对照"  # run_id 形如 p14_* 的运行（只改报告抬头的阶段标注）
+STAGE_P24 = "阶段二十四 联合统一账户 Q_v2（纯开发窗；AI 腿规则对接 / 组级预测尾部子窗闸 / 跨支柱内部轧差 / 触价 Maker 撮合模型）"
+GROUP_MODE_SMOKE = "in_process_smoke"  # 冒烟模式没有可核对的本地预测源：组级模式在冒烟里退回进程内训练（闸门由单测直接核对）
 EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
     "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
     "note": (
@@ -86,7 +89,10 @@ EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲
 }
 T3_ASVOL = a11.T3_ASVOL  # 规则三腿的来源实验（p9_ctrl_t3_acct_svol）
 TRI_KEYS: tuple[str, ...] = ("run", "data", "portfolio", "cta", "carry", "oi_rev", "cost")  # 联合配置里属于三支柱的七段
-AI_SECTION_KEYS: tuple[str, ...] = ("enabled", "reuse_preds", "execution_delay_hours")  # ai 段里阶段十二-A / 十二-B 新增的三个键；其余键是一份独立 AI 线配置
+AI_SECTION_KEYS: tuple[str, ...] = (
+    "enabled", "reuse_preds", "execution_delay_hours",  # ai 段里阶段十二-A / 十二-B 新增的三个键；其余键是一份独立 AI 线配置
+    "group_preds_mode", "reuse_preds_sha256",  # 阶段二十四 Track 3：组级预测的尾部子窗闸（口径 K18）与钉在配置里的三份组级文件 SHA-256
+)
 GUARD_KEYS: tuple[str, ...] = ("margin_guard_mode", "deleverage_trigger_leverage", "deleverage_target_leverage")  # carry.account 段里由联合层自己解析的三个键
 AI_CONFIG_KEYS: frozenset[str] = frozenset({"run", "data", "universe", "folds", "window", "model", "trading", "cost", "diagnostics"})
 AI_BUDGET_KEYS: tuple[str, ...] = (  # AI 腿的风险预算（汇总里如实登记取值）：规格书 1.1 表里 Q1 的 0.60× 只改前四个键
@@ -115,6 +121,11 @@ class QuadParams:
     guard: qp.MarginGuard | None = None  # 阶段十二-B：margin_guard_mode: all_perp_deleverage 时的盘后保证金警戒；None = 原规则
     execution_delay_hours: int = 0  # 阶段十二-B：AI 腿排队指令最早在「决策时刻 + N 小时」成交；0 = 原规则
     panel_variant: str | None = None  # 阶段十二-B 修订 3：规则三腿读的面板是 AI 腿预测源面板的一份数据修订变体时的说明；None = 同一份面板
+    # 阶段二十四 Track 3（全部默认关闭）：
+    group_preds: bool = False  # ai.group_preds_mode：按源折号直接读 predictions_g1/g2/g3.parquet 的尾部子窗（口径 K18）
+    reuse_preds_sha256: dict[str, str] | None = None  # ai.reuse_preds_sha256：{组代号: 期望的 SHA-256}；None = 只登记不核对
+    internal_netting: bool = False  # carry.account.internal_netting：跨支柱内部轧差（规格书第 5.1 节 B）
+    maker_fill_model: str = qp.MAKER_IDEAL  # cost.maker_fill_model：maker 档的撮合模型（ideal / bar_touch_fallback）
 
     @property
     def run_id(self) -> str:
@@ -131,7 +142,10 @@ class QuadParams:
 
     @property
     def stage(self) -> str:
-        """汇总里的阶段名：``p12b_*`` 的运行记阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        """汇总里的阶段名：开了阶段二十四 Track 3 任一开关（组级预测尾部子窗闸 / 跨支柱轧差 / 触价撮合模型）的运行记阶段二十四（看开关不看运行名——
+        老配置换任何运行名重跑，阶段标注都不变）；``p12b_*`` 的运行记阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if self.group_preds or self.internal_netting or self.maker_fill_model != qp.MAKER_IDEAL:
+            return STAGE_P24
         if str(self.run_id).startswith("p12b_"):
             return STAGE_P12B
         if str(self.run_id).startswith("p14_"):
@@ -179,6 +193,21 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
     top = _check_keys(cfg, (*TRI_KEYS, "ai", "panel_variant"), "配置顶层")
     section = _check_keys(top.get("ai"), (*AI_SECTION_KEYS, *sorted(AI_CONFIG_KEYS)), "ai 段")
     stripped, guard = _pop_margin_guard(cfg)
+    stripped, netting, maker_model = q24.pop_phase24_keys(stripped)  # 阶段二十四 Track 3：两个新键缺省关闭
+    group_preds = section.get("group_preds_mode", False)
+    if not isinstance(group_preds, bool):
+        raise ValueError(f"ai.group_preds_mode 只能是 true / false，得到 {group_preds!r}")
+    pinned = section.get("reuse_preds_sha256")
+    if pinned is not None and (
+        not group_preds or not isinstance(pinned, dict) or not pinned
+        or any(
+            not isinstance(rep, str) or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest.lower())
+            for rep, digest in pinned.items()
+        )
+    ):
+        raise ValueError("ai.reuse_preds_sha256 只在 ai.group_preds_mode 打开时给出：{{组代号: 64 位十六进制 SHA-256}} 的非空映射")
+    if maker_model != qp.MAKER_IDEAL and not _has_maker_tier(stripped):
+        raise ValueError("cost.maker_fill_model: bar_touch_fallback 需要配置里有小资金 Maker 专项档（cost.maker）")
     tri = tq.load_tri_params({key: stripped[key] for key in TRI_KEYS if key in stripped}, run_id=run_id)
     sources = tuple(ai.resolve_sources(section.get("reuse_preds")))
     delay = section.get("execution_delay_hours", 0)
@@ -188,15 +217,21 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
     if variant is not None and (not isinstance(variant, str) or not variant.strip()):
         raise ValueError("panel_variant 必须是一句非空的说明（规则三腿读的面板相对 AI 腿预测源面板差在哪里）")
     if not section.get("enabled", False):
+        if group_preds or pinned is not None:
+            raise ValueError("ai.group_preds_mode / ai.reuse_preds_sha256 只在挂了 AI 腿（ai.enabled: true）时有意义")
         if sources:
             raise ValueError("ai.enabled 为 false 时不应给出 ai.reuse_preds（不挂 AI 腿就不需要预测源）")
         if delay:
             raise ValueError("ai.enabled 为 false 时不应给出 ai.execution_delay_hours（不挂 AI 腿就没有可以延迟的指令）")
-        return QuadParams(tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section), guard=guard)
+        return QuadParams(tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section), guard=guard, internal_netting=netting, maker_fill_model=maker_model)
     ai_cfg = {key: value for key, value in section.items() if key not in AI_SECTION_KEYS}
     if not sources:
         raise ValueError("ai.enabled 为 true 时必须给出 ai.reuse_preds（本地预测源目录，逗号分隔的列表）")
     params = ai.load_params(ai_cfg, run_id=f"{tri.run_id}_ai")
+    if group_preds and len(sources) != 1:
+        raise ValueError("ai.group_preds_mode 只接受一个预测源目录（ai.reuse_preds 给出该运行的本地输出目录）")
+    if group_preds and pinned and set(pinned) != set(params.repetitions):
+        raise ValueError(f"ai.reuse_preds_sha256 的组代号 {sorted(pinned)} 与集成组 {list(params.repetitions)} 不一致")
     for label, left, right in (
         ("样本外起点", tri.carry.oos_start, params.folds.oos_start), ("样本外终点", tri.carry.oos_end, params.folds.oos_end),
     ):
@@ -220,8 +255,16 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
     if cp.spot_used(tri.cta) or tri.oi is None or ov.spot_used(tri.oi):
         raise ValueError("联合账户只支持 T3_ASVOL 的构成：挂 OI 腿，CTA 与 OI 腿的现货开关全部关闭")
     return QuadParams(
-        tri=tri, ai=params, reuse_preds=sources, cfg_ai=dict(section), guard=guard, execution_delay_hours=delay, panel_variant=variant
+        tri=tri, ai=params, reuse_preds=sources, cfg_ai=dict(section), guard=guard, execution_delay_hours=delay, panel_variant=variant,
+        group_preds=group_preds, reuse_preds_sha256={rep: digest.lower() for rep, digest in (pinned or {}).items()},
+        internal_netting=netting, maker_fill_model=maker_model,
     )
+
+
+def _has_maker_tier(cfg: dict[str, Any]) -> bool:
+    """配置里是否有小资金 Maker 专项档（三支柱的 cost.maker 或 CTA 段自己的 maker 费率）。"""
+    cost = cfg.get("cost") if isinstance(cfg.get("cost"), dict) else None
+    return isinstance(cost, dict) and isinstance(cost.get("maker"), dict)
 
 
 def config_line(params: QuadParams) -> str:
@@ -241,7 +284,20 @@ def config_line(params: QuadParams) -> str:
         f"账户总杠杆上限 {rules.max_gross_leverage:.2f}、净敞口上限 {rules.net_exposure_cap}、组合波动目标 {rules.portfolio_vol_target_ann:.0%}"
         f"（读 AI 腿自身归因日收益）、资金费过滤阈值 {rules.funding_filter_24h_cap:.4%}"
         + (f"、成交延迟 {params.execution_delay_hours} 小时" if params.execution_delay_hours else "")
+        + ("；组级预测的尾部子窗闸（K18）" if params.group_preds else "")
+        + (f"；Regime 缩放 {bt.REGIME_CODE[rules.regime_scale_mode]}" if rules.regime_scale_mode != bt.REGIME_OFF else "")
+        + (
+            f"；D 路径部分调仓 {rules.resize_fraction:.2f}"
+            if getattr(rules, "resize_fraction", None) is not None
+            else ""
+        )
+        + ("；缩放后死区 / 订单复核（保守）开启" if (rules.deadband_post_scale and rules.order_risk_review) else "")
     )
+    if params.internal_netting:
+        line += "；跨支柱内部轧差开启（同小时开盘成交的永续腿配对，保守手续费返还）"
+    if params.maker_fill_model != qp.MAKER_IDEAL:
+        line += f"；Maker 档撮合模型 {params.maker_fill_model}（1H 触价回退）"
+    return line
 
 
 # --------------------------------------------------------------------------------------
@@ -333,6 +389,8 @@ class AiInputs:
     provenance: dict[str, Any] | None  # --reuse-preds 的登记信息（冒烟模式在本场训练，为 None）
     info: dict[str, Any]
     params: ai.AiParams
+    regime: Any = None  # 阶段二十四 Track 3 (A)：AI 腿的因果 Regime 缩放序列（trading.regime_scale_mode 关闭时 None）
+    regime_panel: dict[str, Any] | None = None  # 市场级面板的登记（关闭时 None）
 
 
 VARIANT_TOL = 1e-12  # 永续面板的数据修订变体 ↔ 预测源面板：标签只允许资金费累计和的浮点尾差（实测 <= 1e-16）
@@ -366,33 +424,56 @@ def ai_inputs(params: QuadParams, *, smoke: bool, panel: pl.DataFrame | None = N
     formal, quiet = params.ai, ov.make_quiet_console()
     settings = ai.smoke_params(formal) if smoke else formal
     world = ai.build_world(settings, smoke=smoke, panel=panel)
-    table, provenance, gate_world, variant_check = world.table, None, world, None
+    table, provenance, gate_world, variant_check, origin = world.table, None, world, None, None
     if params.panel_variant:  # 修订 3：回放读的是规则三腿的那份变体面板，登记时如实写明（预测源面板另有其名）
         world.info["source"] = f"{world.info['source']}；回放读规则三腿的数据修订变体面板（{params.panel_variant}）"
         if not smoke and panel is not None and settings.panel_dir != params.tri.carry.perp_panel_dir:
             origin = ai.build_world(settings, smoke=False)
             gate_world = origin
             variant_check = variant_world_check(origin, world)
-    if smoke:
-        members = {seed: ai.seed_predictions(world, settings, seed, con=quiet) for seed in settings.seeds}
-    else:
-        sources = params.reuse_preds
-        checked = [(source, ai.check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources]
-        members, provenance = ai.load_reused_members(gate_world, formal, checked, smoke=False)
     predictions: dict[str, bt.Predictions] = {}
     groups: list[dict[str, Any]] = []
-    for rep, group in zip(settings.repetitions, settings.ensemble_groups or (), strict=True):
-        ensemble = ai.ensemble_predictions(table, [members[seed] for seed in group], seeds=group)
-        rows = np.asarray(ensemble["rows"])
-        predictions[rep] = bt.Predictions(table.hour_idx[rows], table.symbol_idx[rows], ensemble["pred"], table.sigma_day[rows])
-        groups.append({
-            "id": rep, "seeds": list(group), "n_predictions": int(rows.size),
-            "members": [{"seed": seed, "source": members[seed]["source"]} for seed in group],
-        })
+    if params.group_preds and not smoke:  # 阶段二十四 Track 3 (A)：组级预测的尾部子窗闸（口径 K18）
+        source = params.reuse_preds[0]
+        window = q24.tail_subwindow(params.cfg_ai, formal, source, smoke=False)
+        if origin is not None:  # 第二道闸另建源运行的整块世界（2020 年起，十余 GB）：先放掉尾部闸世界，核对结果已经记在 variant_check 里
+            del origin
+            gate_world = None
+        predictions, groups, provenance = q24.group_predictions(
+            world, source, smoke=False, fold_offset=window["fold_offset"], n_folds=len(world.folds), expected_sha256=params.reuse_preds_sha256,
+            window=[formal.folds.oos_start.isoformat(), formal.folds.oos_end.isoformat()],
+        )
+        provenance["tail_subwindow"] = window
+        if variant_check is not None:
+            provenance["variant_check"] = variant_check
+    else:
+        if smoke:
+            members = {seed: ai.seed_predictions(world, settings, seed, con=quiet) for seed in settings.seeds}
+        else:
+            sources = params.reuse_preds
+            checked = [(source, ai.check_reuse_config(formal, source, seeds_may_differ=len(sources) > 1)) for source in sources]
+            members, provenance = ai.load_reused_members(gate_world, formal, checked, smoke=False)
+        for rep, group in zip(settings.repetitions, settings.ensemble_groups or (), strict=True):
+            ensemble = ai.ensemble_predictions(table, [members[seed] for seed in group], seeds=group)
+            rows = np.asarray(ensemble["rows"])
+            predictions[rep] = bt.Predictions(table.hour_idx[rows], table.symbol_idx[rows], ensemble["pred"], table.sigma_day[rows])
+            groups.append({
+                "id": rep, "seeds": list(group), "n_predictions": int(rows.size),
+                "members": [{"seed": seed, "source": members[seed]["source"]} for seed in group],
+            })
+    group_note: dict[str, Any] | None = None
+    if smoke and params.group_preds:  # 冒烟没有可核对的本地预测源：组级模式退回进程内训练（复用登记保持为空 = 冒烟现场训练；闸门由单测在真实预测源上核对）
+        group_note = {"mode": GROUP_MODE_SMOKE, "note": "冒烟模式没有可核对的本地预测源：组级模式退回进程内训练（尾部子窗闸由单测直接核对）"}
     info: dict[str, Any] = {"n_symbols": int(world.dense.n_symbols), "n_hours": int(world.dense.n_hours), "n_rows": int(world.info["n_rows"])}
+    if group_note is not None:
+        info["group_preds_mode"] = group_note
     if variant_check is not None:
         info["variant_check"] = variant_check
-    return AiInputs(dense=world.dense, pools=world.universe.pools, predictions=predictions, groups=groups, provenance=provenance, info=info, params=settings)
+    regime, regime_panel = q24.ai_regime(settings, world.dense, smoke=smoke)  # 阶段二十四 Track 3 (A)：关闭时 (None, None)
+    return AiInputs(
+        dense=world.dense, pools=world.universe.pools, predictions=predictions, groups=groups, provenance=provenance, info=info, params=settings,
+        regime=regime, regime_panel=regime_panel,
+    )
 
 
 def flat_hours(dense: un.DensePanel, windows: Sequence[tuple[datetime, datetime]]) -> tuple[tuple[int, int], ...]:
@@ -405,10 +486,13 @@ def flat_hours(dense: un.DensePanel, windows: Sequence[tuple[datetime, datetime]
 
 def make_leg(
     settings: ai.AiParams, ai_in: AiInputs, unit: str, cost: bt.CostSpec, flat: Sequence[tuple[int, int]] = (), *, execution_delay_hours: int = 0,
+    regime_scale: Any = None,
 ) -> qp.AiLeg:
-    """新建一条 AI 腿（每遍重放各建一条；状态不跨重放共享）。``execution_delay_hours`` 是阶段十二-B 的延迟成交开关（缺省 0 = 原规则）。"""
+    """新建一条 AI 腿（每遍重放各建一条；状态不跨重放共享）。``execution_delay_hours`` 是阶段十二-B 的延迟成交开关（缺省 0 = 原规则）；
+    ``regime_scale`` 是阶段二十四 Track 3 的因果 Regime 缩放序列（``trading.regime_scale_mode`` 关闭时 None）。"""
     return qp.AiLeg(
-        ai_in.dense, ai_in.pools, ai_in.predictions[unit], settings.rules, cost, flat_windows=flat, execution_delay_hours=execution_delay_hours
+        ai_in.dense, ai_in.pools, ai_in.predictions[unit], settings.rules, cost, flat_windows=flat, execution_delay_hours=execution_delay_hours,
+        regime_scale=regime_scale,
     )
 
 
@@ -431,18 +515,19 @@ def tier_tag(cost: float | None) -> str:
 def quad_level(
     inputs: dict[str, Any], tri: tq.TriParams, carry_cost: cb.CarryCost, *, ai_leg: qp.AiLeg | None, cta_cost: float,
     cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None, tag: str = "stress",
-    guard: qp.MarginGuard | None = None,
+    guard: qp.MarginGuard | None = None, netting: bool = False, fill_model: qp.BarTouchFillModel | None = None,
 ) -> tq.TriLevel:
     """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。
 
-    ``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` = 原规则）。"""
+    ``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` = 原规则）；``netting`` / ``fill_model`` 是阶段二十四 Track 3 的跨支柱内部轧差与
+    maker 档的触价撮合模型（缺省关闭）——轧差打开时另断言「四支柱 + 轧差」恒等式的绝对误差不超过 ``NETTING_TOL``（口径 K22）。"""
     result = qp.run_quad(
         inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
-        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg, guard=guard,
+        oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg, guard=guard, netting=netting, fill_model=fill_model,
     )
     initial = tri.carry.account.initial_equity
     check = qp.quad_account_check(result.ledger, initial_equity=initial)
-    if max(check.values()) > a0.RECONSTRUCTION_TOL:
+    if max(check.values()) > a0.RECONSTRUCTION_TOL or check.get("max_netting_identity_error", 0.0) > qp.NETTING_TOL:
         raise RuntimeError(f"四支柱账户的逐小时账务恒等式不成立：{check}")
     metrics = cm.evaluate(
         result.timestamps, result.equity, inputs["cta"].btc_ret, initial_equity=initial, periods_per_year=tri.carry.periods_per_year
@@ -452,23 +537,29 @@ def quad_level(
 
 def replay_tiers(
     inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs | None, unit: str, *, only_base: bool = False,
+    fill_model: qp.BarTouchFillModel | None = None,
 ) -> tuple[dict[float, tq.TriLevel], tq.TriLevel | None]:
     """四档成本各跑一遍完整回放，外加（配置了的话）小资金 Maker 专项档；AI 腿每遍新建一条。四档按永续单边费率为键（与
     :func:`src.portfolio.tri_pipeline.run_tri_levels` 相同）。``only_base`` 只跑基准档（阶段十二-B 的延迟成交对照）；本场配置的
-    保证金警戒与 AI 腿成交延迟在每一遍里都生效。"""
+    保证金警戒与 AI 腿成交延迟在每一遍里都生效；阶段二十四 Track 3 的跨支柱轧差（``carry.account.internal_netting``）在每一遍里都生效，
+    触价撮合模型（``cost.maker_fill_model: bar_touch_fallback``）只在 Maker 专项档那一遍挂上（口径 K21：四个 Taker 档逐位不变）。"""
     tri, cost = params.tri, params.tri.carry.cost
+    regime = None if ai_in is None else ai_in.regime  # 阶段二十四 Track 3 (A)：AI 腿的 Regime 序列（关闭时 None）
+    netting = params.internal_netting  # 阶段二十四 Track 3 (B)
 
     def leg(tag: str, fee: float) -> qp.AiLeg | None:
-        return None if ai_in is None else make_leg(ai_in.params, ai_in, unit, ai_cost(tri, tag, fee), execution_delay_hours=params.execution_delay_hours)
+        return None if ai_in is None else make_leg(
+            ai_in.params, ai_in, unit, ai_cost(tri, tag, fee), execution_delay_hours=params.execution_delay_hours, regime_scale=regime,
+        )
 
     if only_base:
         return {cost.fee_perp_one_way: quad_level(
             inputs, tri, cost.at(cost.fee_perp_one_way), ai_leg=leg(tier_tag(cost.fee_perp_one_way), cost.fee_perp_one_way), cta_cost=cost.fee_perp_one_way,
-            oi_cost=cost.fee_perp_one_way, guard=params.guard,
+            oi_cost=cost.fee_perp_one_way, guard=params.guard, netting=netting,
         )}, None
     levels = {
         level: quad_level(
-            inputs, tri, cost.at(level), ai_leg=leg(tier_tag(level), level), cta_cost=level, oi_cost=level, guard=params.guard
+            inputs, tri, cost.at(level), ai_leg=leg(tier_tag(level), level), cta_cost=level, oi_cost=level, guard=params.guard, netting=netting
         )
         for level in cost.all_levels
     }
@@ -478,7 +569,7 @@ def replay_tiers(
     maker = quad_level(
         inputs, tri, maker_cost, ai_leg=leg(bt.MAKER, maker_cta.fee_one_way), cta_cost=maker_cta.fee_one_way,
         cta_fee_taker=maker_cta.fee_taker_one_way, oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
-        guard=params.guard,
+        guard=params.guard, netting=netting, fill_model=fill_model,
     )
     return levels, maker
 
@@ -529,6 +620,12 @@ def account_block(level: tq.TriLevel, *, leverage: float) -> dict[str, Any]:
     )
     if result.deleverage is not None:  # 阶段十二-B：降杠杆统计（未开启时键集不变）
         account.update(deleverage_account_keys(result.deleverage))
+    if result.netting is not None:  # 阶段二十四 Track 3 (B)：轧差的返还 / 节省名义 / 恒等式误差（未开启时键集不变）
+        account.update(
+            **{f"netting_{key}": value for key, value in result.netting.items() if key in ("n_hours_with_netting", "n_symbol_hours")},
+            **qp.netting_totals(ledger, float(ledger["equity"][-1]) - result.initial_equity),
+            netting_notional_saved_by_legs=result.netting["notional_saved_by_legs"],
+        )
     if result.ai_result is not None:  # 挂了 AI 腿才有这几项（不挂时键集不变）
         account.update(
             max_ai_gross_leverage=cr.finite(ledger["ai_gross_leverage"].max()), avg_ai_gross_leverage=cr.finite(ledger["ai_gross_leverage"].mean()),
@@ -600,6 +697,8 @@ def unit_block(levels: dict[str, tq.TriLevel], maker: tq.TriLevel | None, *, lev
         }
         if result.ai_result is not None:
             block["ai_leg"] = ai_leg_block(result, n_months=n_months)
+        if result.fill_model is not None:  # 阶段二十四 Track 3 (C)：触价撮合模型的逐腿披露（只有挂了模型的那一档才有）
+            block["maker_fill_model"] = result.fill_model
         out["levels"][tag] = block
     return out
 
@@ -817,8 +916,29 @@ def build_summary(
         "groups": ai_in.groups, "reused_predictions_from": ai_in.provenance, "data": ai_in.info, "s_vol_source": "ai_attributed",
         "ensemble_groups": [list(group) for group in ai_in.params.ensemble_groups or ()],
     }
+    if ai_in is not None and params.group_preds:  # 阶段二十四 Track 3 (A)：组级预测的读取方式（正式 = 尾部子窗闸；冒烟 = 进程内训练）；关闭时没有这个键
+        summary["ai"]["group_preds_mode"] = q24.GROUP_MODE if ai_in.provenance else GROUP_MODE_SMOKE
     if ai_in is not None and params.panel_variant:
         summary["ai"]["panel_variant"] = params.panel_variant
+    if ai_in is not None and ai_in.regime is not None:  # 阶段二十四 Track 3 (A)：AI 腿的 Regime 序列在回放窗口上的只读描述（关闭时没有这个键）
+        first, last = ai_in.dense.hour_index(tri.carry.oos_start), ai_in.dense.hour_index(tri.carry.oos_end)
+        summary["ai"]["regime"] = {
+            "mode": ai_in.regime.mode, "code": bt.REGIME_CODE[ai_in.regime.mode], "defillama_lag": ai_in.regime.defillama_lag, "rule": bt.REGIME_RULE,
+            "panel": ai_in.regime_panel, **ai_in.regime.window(first, max(first, last)),
+        }
+    if params.internal_netting:  # 阶段二十四 Track 3 (B)：各重复单元各成本档的轧差返还与节省名义（跨组中位数与最小 ~ 最大）
+        summary["netting"] = {
+            tag: _compact(
+                blocks, tag, ("netting_fee_rebate", "netting_notional_saved", "netting_share_of_fees", "netting_n_hours_with_netting", "netting_identity_error"), "account",
+            )
+            for tag in tags
+        }
+    if params.maker_fill_model != qp.MAKER_IDEAL:  # 阶段二十四 Track 3 (C)：maker 档的触价撮合披露（ideal 时没有这个键）
+        summary["maker_fill_model"] = {
+            "model": params.maker_fill_model,
+            "units": {unit: blocks[unit]["levels"][bt.MAKER].get("maker_fill_model") for unit in units} if bt.MAKER in tags else {},
+            "rule": "买入 low < open / 卖出 high > open 严格击穿按 open + Maker 费率成交，否则按该小时 close + Taker 费率回退；紧急成交不变",
+        }
     summary["ai_leg"] = blocks[median_unit]["levels"][base_tag].get("ai_leg")
     summary["groups"] = blocks
     account_keys = ACCOUNT_SPREAD_KEYS + (ACCOUNT_AI_KEYS if ai_in is not None else ())
@@ -905,6 +1025,14 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
         })
         if params.execution_delay_hours:
             resolved["ai"]["execution_delay_hours"] = params.execution_delay_hours
+        if params.group_preds:  # 阶段二十四 Track 3 的登记（关闭时快照与阶段十二-B 逐字节相同）
+            resolved["ai"]["group_preds_mode"] = True
+            if params.reuse_preds_sha256:
+                resolved["ai"]["reuse_preds_sha256"] = dict(params.reuse_preds_sha256)
+    if params.internal_netting:
+        resolved["internal_netting"] = True
+    if params.maker_fill_model != qp.MAKER_IDEAL:
+        resolved["maker_fill_model"] = params.maker_fill_model
     document = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验，ai 段经 AI 线解析；"
                 "冒烟运行时 resolved 是缩短后的合成日历）",
@@ -1073,7 +1201,11 @@ def run_phase12a_quad(
     con.print(
         f"[3/6] 四支柱统一账户逐小时联合回放 × {tiers} 档费率 × {len(params.units)} 个重复单元（{tri.carry.oos_start:%Y-%m-%d} ~ {tri.carry.oos_end:%Y-%m-%d}）..."
     )
-    runs = {unit: replay_tiers(inputs, params, ai_in, unit, only_base=only_base) for unit in params.units}
+    fill_model = None  # 阶段二十四 Track 3 (C)：maker 档的触价撮合模型（只在该档生效；ideal 时不建）
+    if params.maker_fill_model != qp.MAKER_IDEAL and not only_base:
+        bars = inputs["carry"].bars
+        fill_model = qp.build_bar_touch_model(perp, spot, start=bars.start, n_hours=bars.n_hours)
+    runs = {unit: replay_tiers(inputs, params, ai_in, unit, only_base=only_base, fill_model=fill_model) for unit in params.units}
     zero, replays, oi_windows, oi_source = None, None, None, None  # replays 是压力重放的结果（别与开关参数 stress 重名）
     flat: tuple[tuple[int, int], ...] = ()
     if not params.enabled:

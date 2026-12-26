@@ -48,6 +48,20 @@ AI 腿 :class:`AiLeg` 只读复用 ``src.indep_ai.backtester`` 的纯函数（�
   按统一系数 ``f = min(1, 2.0 × Futures_Equity / Perp_Gross_Notional)``（盘后取值）等比减仓，全部按紧急 Taker 费率；新模式下它**取代**
   原先「只减半 Carry」的动作。缺省 ``carry_only`` 时本模块的代码路径与阶段十二-A 逐位相同。
 * **AI 腿延迟成交**（``ai.execution_delay_hours``，缺省 0）：排队指令记下自己的决策时刻，成交时刻不早于「决策时刻 + N 小时」。
+
+阶段二十四 Track 3 的三项升级（docs/PHASE24_REGISTER.md 第 3.6 节、口径 K18 ~ K22；全部默认关闭，关闭时与阶段十二-A / 十二-B 逐位相同）
+----------------------------------------------------------------------------------------------------------
+* **AI 腿对接阶段十八 ~ 二十三的规则**：:class:`AiLeg` 把规则原样交给 :func:`src.indep_ai.backtester._phase10_decision`（缩放后死区、
+  订单复核 / 保守订单复核、D 路径的部分调仓都在那里生效），另可带一条 :class:`src.indep_ai.batch2_features.RegimeScale`（``trading.regime_scale_mode``
+  打开时必给）并在决策点把 ``m_t`` 传进去；
+* **跨支柱内部轧差**（``carry.account.internal_netting``，缺省关闭）：四条永续腿在同一撮合小时按 1H ``open`` 成交的常规单（严格排除 Carry 现货腿、
+  止损 / 缺线强平与盘后紧急降杠杆）按合约配对，``Q_match = min(Q+, Q-)`` 的部分按 ``rebate = 2 × Q_match × P × min(r̄+, r̄-)`` 把手续费作为独立科目
+  返还现金（各腿的持仓与自己的费用科目不动）；逐小时账本多出 ``netting_notional_saved`` / ``netting_fee_rebate`` 两列，恒等式
+  ``equity − E0 = CTA + Carry + OI_Rev + AI + Σ rebate`` 的绝对误差断言 ``<= 1e-13``；
+* **真实 1H 触价回退 Maker 撮合模型**（``cost.maker_fill_model: bar_touch_fallback``，缺省 ``ideal``；只在 ``maker`` 档生效）：每笔常规开盘成交
+  买入 ``low < open`` / 卖出 ``high > open`` 严格击穿才按 ``open`` + Maker 费率成交，否则按该小时 ``close`` + Taker 费率回退；数量按
+  「目标名义 ÷ 成交价」重算；紧急成交（止损 / 强平 / 降杠杆）与 CTA 的限价分批止盈价格与费率都不变。
+  三条规则腿的引擎只多了一处「账户要看成交时才调用」的探针（``account.watch_fills`` / ``fill_terms`` / ``note_fill``），账户不看时零改动。
 """
 from __future__ import annotations
 
@@ -99,6 +113,74 @@ _OPEN, _ADD, _REVERSE, _REDUCE = "open", "add", "reverse", "reduce"  # AI 腿排
 CARRY_ONLY, DELEVERAGE_MODE = "carry_only", "all_perp_deleverage"  # 盘后保证金警戒的两种模式（阶段十二-B 2.2）
 DELEVERAGE = "deleverage"  # 主动降杠杆的成交 / 平仓原因（四条腿的逐笔记录里共用这一个标签）
 DELEVERAGE_TOL = 1e-9  # 「减仓系数是否为 1」的比较容差（浮点尾差）
+# ---- 阶段二十四 Track 3（全部默认关闭）----
+MAKER_IDEAL, BAR_TOUCH = "ideal", "bar_touch_fallback"  # maker 档的撮合模型：全部常规单按 Maker 成交 / 1H 触价回退
+MAKER_FILL_MODELS: tuple[str, ...] = (MAKER_IDEAL, BAR_TOUCH)
+NETTING_COLUMNS: dict[str, pl.DataType] = {  # 轧差打开时账本才多出的两列（本小时的流量）
+    "netting_notional_saved": pl.Float64,  # Σ_s 2 × Q_match × P_(t,s)（初始净值单位）
+    "netting_fee_rebate": pl.Float64,  # Σ_s 2 × Q_match × P_(t,s) × min(r̄+, r̄−)（计入 usdt_cash 的返还）
+}
+QUAD_LEDGER_SCHEMA_NETTING: dict[str, pl.DataType] = {**QUAD_LEDGER_SCHEMA, **NETTING_COLUMNS}
+NETTING_TOL = 1e-13  # 四支柱 + 轧差恒等式的绝对误差上限（规格书第 5.1 节 B）
+FILL_STAT_KEYS: tuple[str, ...] = (  # 触价模型逐腿的计数（每遍重放各记各的）
+    "n_regular", "notional_regular", "n_maker", "notional_maker", "n_taker_fallback", "notional_taker_fallback",
+    "maker_fee_notional", "fallback_fee_notional", "ideal_fee_notional", "adverse_slippage_notional",
+)
+
+
+@dataclass(frozen=True)
+class _BarBook:
+    """一个市场（永续或现货）在回放窗口上的 1H K 线：``index`` 是合约 → 行下标，数组 ``[合约, 小时]``（缺线为 NaN）。"""
+
+    index: dict[str, int]
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
+
+
+class BarTouchFillModel:
+    """阶段二十四 Track 3 (C)：真实 1H 触价回退的 Maker 撮合模型（只有纯定价；逐腿的计数记在账户里）。
+
+    买入（``side > 0``）要求 ``low[i] < open[i]`` 严格击穿、卖出（``side < 0``）要求 ``high[i] > open[i]`` 严格击穿：击穿按 ``open`` + Maker 费率
+    成交（``at_open`` 为真），否则在小时末按 ``close[i]`` + Taker 费率回退（``at_open`` 为假）。只在 ``maker`` 档由编排层挂到账户上。"""
+
+    def __init__(self, start: datetime, perp: _BarBook, spot: _BarBook) -> None:
+        self.start, self.perp, self.spot = start, perp, spot
+
+    def terms(
+        self, symbol: str, side: int, i: int, price: float, rate_maker: float, rate_taker: float, *, spot: bool = False,
+    ) -> tuple[float, float, bool]:
+        """``(成交价, 费率, 是否按开盘价成交)``；``price`` 是这一笔本来按 ``open[i]`` 成交的价格。"""
+        book = self.spot if spot else self.perp
+        j = book.index.get(symbol)
+        if j is None or not 0 <= i < book.close.shape[1]:
+            raise ValueError(f"触价撮合模型没有 {symbol} 在第 {i} 小时的 K 线（按开盘价成交的合约必须有自己的 K 线）")
+        high, low, close = float(book.high[j, i]), float(book.low[j, i]), float(book.close[j, i])
+        if not (np.isfinite(high) and np.isfinite(low) and np.isfinite(close)):
+            raise ValueError(f"触价撮合模型读到的 {symbol} 第 {i} 小时 K 线不完整（high / low / close 必须全部有限）")
+        touched = low < price if side > 0 else high > price  # 买入 low < open / 卖出 high > open，严格击穿
+        if touched:
+            return price, rate_maker, True
+        return close, rate_taker, False
+
+
+def build_bar_touch_model(perp: pl.DataFrame, spot: pl.DataFrame, *, start: datetime, n_hours: int) -> BarTouchFillModel:
+    """用回放读的永续 / 现货面板（含 ``high / low / close``）铺出回放窗口 ``[start, start + n_hours)`` 上的两本 K 线。"""
+    def book(frame: pl.DataFrame, key: str) -> _BarBook:
+        symbols = sorted(set(frame[key].to_list()))
+        index = {symbol: j for j, symbol in enumerate(symbols)}
+        hours = ((pl.col("timestamp") - pl.lit(start)).dt.total_hours()).cast(pl.Int64)
+        rows = frame.filter((hours >= 0) & (hours < n_hours)).select(
+            pl.col(key).replace_strict(index, default=None, return_dtype=pl.Int64).alias("_j"), hours.alias("_i"), "high", "low", "close",
+        ).drop_nulls("_j")
+        arrays = {name: np.full((len(symbols), n_hours), NAN) for name in ("high", "low", "close")}
+        if rows.height:
+            j, i = rows["_j"].to_numpy(), rows["_i"].to_numpy()
+            for name in arrays:
+                arrays[name][j, i] = rows[name].to_numpy().astype(float)
+        return _BarBook(index=index, **arrays)
+
+    return BarTouchFillModel(start, book(perp, "symbol"), book(spot, "spot_symbol"))
 
 
 @dataclass(frozen=True)
@@ -181,6 +263,7 @@ class AiLeg:
     def __init__(
         self, dense: DensePanel, pools: Mapping[datetime, Sequence[str]], preds: bt.Predictions, rules: bt.TradingRules, cost: bt.CostSpec, *,
         account: Any = None, flat_windows: Sequence[tuple[int, int]] = (), execution_delay_hours: int = 0,
+        regime_scale: Any = None,
     ) -> None:
         if not rules.phase10:
             raise ValueError("联合账户的 AI 腿只支持阶段十映射开启的交易规则（A3：cs_demean / mtm / 净敞口上限 / 组合波动缩放）")
@@ -194,6 +277,18 @@ class AiLeg:
         self.flat = tuple(flat_windows)
         self.delay = timedelta(hours=int(execution_delay_hours))  # 阶段十二-B 2.3：排队指令最早在「决策时刻 + delay」的 open 成交
         self.execution_delay_hours = int(execution_delay_hours)
+        # 阶段二十四 Track 3 (A)：因果 Regime 缩放序列（trading.regime_scale_mode 打开时必给，关闭时不传）——与独立 AI 线的 run_backtest 同一套核对
+        if rules.regime_scale_mode == bt.REGIME_OFF:
+            if regime_scale is not None:
+                raise ValueError("regime_scale 只在 trading.regime_scale_mode 打开时传入（关闭 = 原路径，逐位不变）")
+        elif regime_scale is None:
+            raise ValueError("trading.regime_scale_mode 打开时必须给出 Regime 缩放序列 regime_scale（src.indep_ai.batch2_features.regime_scale）")
+        elif (
+            regime_scale.mode != rules.regime_scale_mode or regime_scale.defillama_lag != rules.regime_defillama_lag
+            or regime_scale.start != dense.start or regime_scale.n_hours != dense.n_hours
+        ):
+            raise ValueError("regime_scale 与规则 / 稠密面板不一致：模式、DefiLlama 滞后、小时轴起点与长度都要相同")
+        self.regime_scale = regime_scale
         self.n_delay_deferred = 0  # 因延迟成交而顺延的（指令, 小时）次数；延迟为 0 时恒为 0
         self.n_deleverage_fills = 0  # 主动降杠杆的成交笔数（不计入 n_fills）
         self.positions: dict[int, bt._Pos] = {}
@@ -305,6 +400,24 @@ class AiLeg:
         self.cap_touched_now = False
         self.cap_scaled_now = 0.0
 
+    # ---- 阶段二十四 Track 3 (C)：账户挂了触价撮合模型时才改价 / 报成交（缺省账户不看成交，一个比特都不变）----
+    def _watching(self) -> bool:
+        return getattr(self.account, "watch_fills", False)
+
+    def _terms(self, j: int, side: int, t: datetime, price: float, rate: float) -> tuple[float, float, bool]:
+        if not self._watching():
+            return price, rate, True
+        return self.account.fill_terms(AI, self.dense.symbols[j], side, t, price, rate, self.cost.taker_one_way)
+
+    def _note(
+        self, j: int, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float, target_qty_at_open: float, held: float
+    ) -> None:
+        if self._watching():
+            self.account.note_fill(
+                AI, self.dense.symbols[j], side, qty, price, rate, at_open, open_price, abs(target_qty_at_open - held) * open_price,
+                self.cost.fee_one_way,
+            )
+
     # ---- 钩子 1：决策 ----
     def on_decided(self, t: datetime, i: int) -> None:
         """决策点（排队指令，不动现金）：退池 / 强制空仓 → 状态机与映射流水线（与独立 AI 线同一个函数）→ 2.2× 缩减。"""
@@ -322,6 +435,8 @@ class AiLeg:
         gross, row = bt._phase10_decision(
             self.positions, self.pending, self.current, self.lookup, hour, t, self.account.equity(), self.rules, self.account.vol_points(),
             targets, self.counts, self.dense, self.filter_rows, self.filter_fallback, flat,
+            # 阶段二十四 Track 3 (A)：决策时点的 Regime 系数 m_t（关闭时 None = 原分支）
+            regime=None if self.regime_scale is None else float(self.regime_scale.multipliers[hour]),
         )
         self.max_target = max(self.max_target, gross)
         self.counts["n_decisions"] += 1
@@ -352,14 +467,23 @@ class AiLeg:
                 continue
             pos = positions[j]
             price = float(dense.open[j, hour])
-            target_qty = order.target_notional / price  # 全平的目标名义为 0 → 目标数量精确为 0
-            opening = pos.qty == 0.0 or pos.qty * target_qty < 0.0 or abs(target_qty) > abs(pos.qty)
+            open_price = price
+            open_target = order.target_notional / price  # 按开盘价的目标数量：只用来给指令分类（回退价不改指令的方向与类别）
+            opening = pos.qty == 0.0 or pos.qty * open_target < 0.0 or abs(open_target) > abs(pos.qty)
             if opening != increase:
                 continue
             del self.pending[j]
-            if abs((target_qty - pos.qty) * price) <= 1e-12:  # 目标与现状无差的指令不产生成交
+            if abs((open_target - pos.qty) * price) <= 1e-12:  # 目标与现状无差的指令不产生成交
                 continue
-            self._fill(pos, j, t, order.kind, price, target_qty, self.cost.fee_one_way, order.weight, "open")
+            rate, at_open = self.cost.fee_one_way, True
+            side = 1 if open_target > pos.qty else -1  # 方向按开盘价下的目标数量定（回退价只改成交价与费率，不改指令方向）
+            if self._watching():  # 阶段二十四 Track 3 (C)：maker 档的触价撮合模型（回退时按 close 成交，数量按成交价重算）
+                price, rate, at_open = self._terms(j, side, t, price, rate)
+            target_qty = order.target_notional / price  # 全平的目标名义为 0 → 目标数量精确为 0
+            qty_delta = target_qty - pos.qty
+            held = pos.qty  # 成交前的持仓数量（_fill 之后 pos.qty 就是成交后的数量）
+            self._fill(pos, j, t, order.kind, price, target_qty, rate, order.weight, "open" if at_open else "close")
+            self._note(j, side, qty_delta, price, rate, at_open, open_price, open_target, held)
             self.counts["n_fills"] += 1
 
     def _fill(
@@ -506,9 +630,10 @@ class QuadAccount(tp.TriPillarAccount):
 
     def __init__(
         self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, ai: AiLeg | None = None, *, n_hours: int | None = None,
-        guard: MarginGuard | None = None,
+        guard: MarginGuard | None = None, netting: bool = False, fill_model: BarTouchFillModel | None = None, regime_overlay: Any = None,
     ) -> None:
-        super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours)
+        # 阶段二十四 Track 3：regime_overlay 是阶段二十四 Track 2 的纯规则外部体制叠加（缺省 None = 关闭，原样转给三支柱账户）
+        super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours, regime_overlay=regime_overlay)
         self.ai = ai
         self._ai_points: list[float] = []  # AI 腿归因日收益按日复利还原的「权益」序列（组合波动缩放只读已闭合的日子）
         self._ai_pnl_prev = 0.0  # 上一日收盘时 AI 腿的累计损益（含浮动）
@@ -519,6 +644,128 @@ class QuadAccount(tp.TriPillarAccount):
         self._pending_deleverage: dict[str, Any] | None = None  # 盘后触发、等下一小时开盘执行的那一次降杠杆
         self.deleverage_rows: list[dict[str, Any]] = []  # 每执行一次降杠杆记一行（盘后取值、减仓系数、四条腿各自的落袋损益 / 费用 / 成交名义）
         self._oi_deleverage: dict[tuple[str, datetime], list[tuple[datetime, float, float, float, float]]] = {}  # OI_Rev 降杠杆的侧账
+        # 阶段二十四 Track 3：跨支柱内部轧差（缺省关闭）与 maker 档的触价撮合模型（缺省 None = ideal）；两者都关闭时以下状态全程不被读写
+        self.netting = bool(netting)
+        self.fill_model = fill_model
+        self.open_fills: list[tuple[str, float, float, float, str]] = []  # 本小时按开盘价成交的常规单 (合约, 带符号数量, 价格, 费率, 腿)
+        self.netting_rebate_now = self.netting_saved_now = 0.0
+        self.netting_rebate_total = self.netting_saved_total = 0.0
+        self.n_netting_hours = self.n_netting_symbol_hours = 0
+        self.netting_saved_by_legs: dict[str, float] = {}  # 「买侧腿 × 卖侧腿」→ 累计节省名义
+        self.fill_counts: dict[str, dict[str, float]] = {leg: dict.fromkeys(FILL_STAT_KEYS, 0) for leg in QUAD_PILLARS}
+
+    # ---- 阶段二十四 Track 3：成交探针（三条规则腿的引擎只在 watch_fills 为真时调用）----
+    @property
+    def watch_fills(self) -> bool:
+        """轧差或触价撮合模型打开时为真：引擎据此决定是否向账户问成交价 / 报成交；为假时引擎一个比特都不变。"""
+        return self.netting or self.fill_model is not None
+
+    def _hour_of(self, t: datetime) -> int:
+        return int(round((t - self.carry.bars.start).total_seconds() / 3600.0))
+
+    def fill_terms(
+        self, leg: str, symbol: str, side: int, t: datetime, price: float, rate: float, rate_taker: float, *, spot: bool = False,
+    ) -> tuple[float, float, bool]:
+        """一笔常规开盘成交在触价模型下的 ``(成交价, 费率, 是否按开盘价成交)``；没有模型时原样返回。"""
+        if self.fill_model is None:
+            return price, rate, True
+        return self.fill_model.terms(symbol, side, self._hour_of(t), price, rate, rate_taker, spot=spot)
+
+    def note_fill(
+        self, leg: str, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float,
+        ideal_notional: float, rate_maker: float,
+    ) -> None:
+        """一笔常规成交成交之后：触价模型的逐腿计数（名义 / Maker 与回退的笔数与费用 / 逆向滑点）；轧差打开且按开盘价成交时进本小时的配对池。
+
+        ``ideal_notional`` 是这一笔单若按 ``open_price`` 以 Maker 成交时的名义（按名义下单的开仓单 = 目标名义；按数量成交的平仓单 =
+        ``|qty| × open_price``）：「相对理想 Maker 多付的手续费」以它为基准。"""
+        if qty == 0.0:
+            return
+        if self.fill_model is not None:
+            row = self.fill_counts[leg]
+            row["n_regular"] += 1
+            row["notional_regular"] += abs(qty) * price  # 名义按成交价计（回退时数量按成交价重算，名义不变）
+            row["ideal_fee_notional"] += ideal_notional * rate_maker  # 同一笔单若按开盘价以 Maker 成交本该付的手续费
+            if at_open:
+                row["n_maker"] += 1
+                row["notional_maker"] += abs(qty) * price
+                row["maker_fee_notional"] += abs(qty) * price * rate
+            else:
+                row["n_taker_fallback"] += 1
+                row["notional_taker_fallback"] += abs(qty) * price
+                row["fallback_fee_notional"] += abs(qty) * price * rate
+                row["adverse_slippage_notional"] += (price - open_price) * qty  # 买入在更高的 close / 卖出在更低的 close 成交为正（不利）
+        if self.netting and at_open:
+            self.open_fills.append((symbol, side * abs(qty), price, rate, leg))
+
+    def _settle_netting(self) -> None:
+        """本小时全部四条腿的开盘成交结束之后：逐合约配对买单与卖单，``Q_match = min(Q+, Q-)`` 的部分按保守公式返还手续费。
+
+        ``rebate = 2 × Q_match × P × min(r̄+, r̄-)``（``r̄`` 是该侧成交量加权费率）直接计入 ``usdt_cash``；同一合约同一撮合小时的开盘成交必然
+        同价，不同价即报错（账本有问题，结论作废）。"""
+        buys: dict[str, list[tuple[float, float, float, str]]] = {}
+        sells: dict[str, list[tuple[float, float, float, str]]] = {}
+        for symbol, qty, price, rate, leg in self.open_fills:
+            (buys if qty > 0.0 else sells).setdefault(symbol, []).append((abs(qty), price, rate, leg))
+        self.open_fills = []
+        rebate = saved = 0.0
+        for symbol, items in buys.items():
+            other = sells.get(symbol)
+            if not other:
+                continue
+            q_plus, q_minus = math.fsum(item[0] for item in items), math.fsum(item[0] for item in other)
+            matched = min(q_plus, q_minus)
+            if matched <= 0.0:
+                continue
+            prices = [item[1] for item in (*items, *other)]
+            if max(prices) != min(prices):
+                raise RuntimeError(f"内部轧差：{symbol} 在同一撮合小时的开盘成交不同价（{min(prices)} ~ {max(prices)}），账本有问题，结论作废")
+            price = prices[0]
+            r_plus = math.fsum(q * r for q, _, r, _ in items) / q_plus
+            r_minus = math.fsum(q * r for q, _, r, _ in other) / q_minus
+            part = 2.0 * matched * price
+            rebate += part * min(r_plus, r_minus)
+            saved += part
+            key = "+".join(sorted({leg for *_, leg in items})) + "×" + "+".join(sorted({leg for *_, leg in other}))
+            self.netting_saved_by_legs[key] = self.netting_saved_by_legs.get(key, 0.0) + part
+            self.n_netting_symbol_hours += 1
+        if rebate != 0.0:
+            self.post(rebate)
+        self.netting_rebate_now, self.netting_saved_now = rebate, saved
+        self.netting_rebate_total += rebate
+        self.netting_saved_total += saved
+        if saved > 0.0:
+            self.n_netting_hours += 1
+
+    def _netting_columns(self) -> dict[str, Any]:
+        return {"netting_notional_saved": self.netting_saved_now, "netting_fee_rebate": self.netting_rebate_now}
+
+    def netting_stats(self) -> dict[str, Any]:
+        """本场轧差的汇总（打开时才有）：返还手续费、节省名义、有配对的小时数与合约小时数、按「买侧腿 × 卖侧腿」的节省名义。"""
+        return {
+            "fee_rebate": self.netting_rebate_total, "notional_saved": self.netting_saved_total,
+            "n_hours_with_netting": self.n_netting_hours, "n_symbol_hours": self.n_netting_symbol_hours,
+            "notional_saved_by_legs": dict(sorted(self.netting_saved_by_legs.items())),
+        }
+
+    def fill_stats(self) -> dict[str, Any]:
+        """触价撮合模型逐腿（另加四腿合计 ``total``）的披露：常规单笔数与名义、Maker 成交率（按笔数 / 按名义）、回退 Taker 的逆向滑点（bps）、
+        相对理想 Maker 多付的手续费。"""
+        def block(row: dict[str, float]) -> dict[str, Any]:
+            n, notional = row["n_regular"], row["notional_regular"]
+            return {
+                **row,
+                "maker_fill_rate_by_count": row["n_maker"] / n if n else None,
+                "maker_fill_rate_by_notional": row["notional_maker"] / notional if notional else None,
+                "adverse_slippage_bps": row["adverse_slippage_notional"] / notional * 1e4 if notional else None,
+                "fee_paid_notional": row["maker_fee_notional"] + row["fallback_fee_notional"],
+                "extra_fee_vs_ideal": row["maker_fee_notional"] + row["fallback_fee_notional"] - row["ideal_fee_notional"],
+            }
+
+        out = {leg: block(row) for leg, row in self.fill_counts.items()}
+        total = {key: math.fsum(row[key] for row in self.fill_counts.values()) for key in FILL_STAT_KEYS}
+        out["total"] = block(total)
+        return out
 
     # ---- 现金与权益 ----
     def ai_unrealized(self) -> float:
@@ -612,6 +859,9 @@ class QuadAccount(tp.TriPillarAccount):
             if t.hour == 0 or i == 0:
                 self._ai_day_full = t.hour == 0
             self.ai.on_hour_begin(t, i)
+        if self.netting:  # 阶段二十四 Track 3 (B)：本小时的开盘成交池清空
+            self.open_fills = []
+            self.netting_rebate_now = self.netting_saved_now = 0.0
 
     def on_decided(self, t: datetime, i: int) -> None:
         super().on_decided(t, i)
@@ -629,6 +879,8 @@ class QuadAccount(tp.TriPillarAccount):
         super().on_open_increase(t, i)
         if self.ai is not None:
             self.ai.on_open_increase(t, i)
+        if self.netting:  # 阶段二十四 Track 3 (B)：四条腿本小时的开盘成交全部结束，配对并把返还的手续费记入现金
+            self._settle_netting()
 
     def on_settled(self, t: datetime, i: int) -> None:
         super().on_settled(t, i)
@@ -638,7 +890,7 @@ class QuadAccount(tp.TriPillarAccount):
     def on_hour_end(self, t: datetime, i: int) -> None:
         """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → AI 盯市与缺线保护 → 记一行账本（含保证金警戒检查；
         ``all_perp_deleverage`` 模式下另按杠杆条件检查并登记下一小时开盘的降杠杆）。"""
-        if self.ai is None and self.guard is None:
+        if self.ai is None and self.guard is None and not self.netting:
             return super().on_hour_end(t, i)
         self.carry.on_hour_end(t, i)
         if self.oi is not None:
@@ -651,6 +903,7 @@ class QuadAccount(tp.TriPillarAccount):
             **self._cta_columns(),
             **self._oi_columns(),
             **({} if self.ai is None else self._ai_columns()),
+            **(self._netting_columns() if self.netting else {}),  # 阶段二十四 Track 3 (B)：轧差打开时账本才多这两列
         }
         if self.guard is not None:
             self._check_margin_guard(t, i, row)
@@ -832,6 +1085,8 @@ class QuadResult:
     ai_cap: dict[str, Any] | None  # {n_cap_decisions, cap_scaled_notional}；None = 未挂 AI 腿
     deleverage: dict[str, Any] | None = None  # 阶段十二-B：all_perp_deleverage 的统计（含逐次记录 events）；None = 未开启
     ai_delay: dict[str, Any] | None = None  # 阶段十二-B：AI 腿延迟成交的诊断（execution_delay_hours > 0 时才有）；None = 缺省
+    netting: dict[str, Any] | None = None  # 阶段二十四 Track 3 (B)：跨支柱内部轧差的汇总（打开时才有）；None = 关闭
+    fill_model: dict[str, Any] | None = None  # 阶段二十四 Track 3 (C)：触价撮合模型的逐腿披露（挂了模型才有）；None = ideal / 非 maker 档
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.tri, name)
@@ -879,14 +1134,23 @@ def run_quad(
     with_cta: bool = True,
     ai: AiLeg | None = None,
     guard: MarginGuard | None = None,
+    netting: bool = False,
+    fill_model: BarTouchFillModel | None = None,
+    regime_overlay: Any = None,
 ) -> QuadResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放四条腿（``s_vol_source`` 固定为 ``account``）。
 
     规则三腿的构造、校验与推进顺序和 :func:`src.portfolio.tri_pillar.run_tri_pillar` 逐项相同；``ai`` 为 ``None`` 即三支柱账户，
     账本与 ``T3_ASVOL`` 逐位一致。AI 腿的稠密面板须覆盖整个回放窗口。``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` =
     原规则，代码路径不变；``all_perp_deleverage`` 时四条腿等比降杠杆）。
+    阶段二十四 Track 3 的三个参数缺省关闭：``netting``（跨支柱内部轧差，打开时账本多两列）、``fill_model``（maker 档的触价撮合模型）、
+    ``regime_overlay``（Track 2 的纯规则外部体制叠加，小时轴必须与回放窗口一致）。
     """
     bars = carry_inputs.bars
+    if regime_overlay is not None and (regime_overlay.scale.n_hours != bars.n_hours or regime_overlay.scale.start != bars.start):
+        raise ValueError(
+            f"Regime 缩放序列的小时轴（起点 {regime_overlay.scale.start}，{regime_overlay.scale.n_hours} 小时）必须与回放窗口（起点 {bars.start}，{bars.n_hours} 小时）一致"
+        )
     for label, other in (("CTA", cta_inputs.bars if with_cta else None), ("OI_Rev", oi_inputs.bars if oi_inputs is not None else None)):
         if other is not None and (other.start != bars.start or other.n_hours != bars.n_hours):
             raise ValueError(f"{label} 腿与 Carry 腿的回放窗口必须相同（起点与小时数一致）")
@@ -913,7 +1177,10 @@ def run_quad(
             oi_inputs.bars, oi_inputs.signals, oi_inputs.pools, oi_params.rules, oi_params.sizing, oi_params.engine, oi_cost or 0.0,
             bar_hours=oi_params.signals.bar_hours, fee_taker=oi_fee_taker,
         )
-    account = QuadAccount(carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours, guard=guard)
+    account = QuadAccount(
+        carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours, guard=guard, netting=netting, fill_model=fill_model,
+        regime_overlay=regime_overlay,
+    )
     carry.account = account
     if oi_engine is not None:
         oi_engine.bind_account(account)
@@ -937,7 +1204,10 @@ def run_quad(
         oi_result = oi_engine.result()
         if account._oi_deleverage:  # 阶段十二-B：把降杠杆落袋的损益与费用并回 OI_Rev 的逐笔表
             oi_result = _fold_oi_deleverage(oi_result, account._oi_deleverage)
-    ledger = pl.DataFrame(account.rows if ai is not None else [{**row, **AI_FLAT_ROW} for row in account.rows], schema=QUAD_LEDGER_SCHEMA)
+    ledger = pl.DataFrame(
+        account.rows if ai is not None else [{**row, **AI_FLAT_ROW} for row in account.rows],
+        schema=QUAD_LEDGER_SCHEMA_NETTING if netting else QUAD_LEDGER_SCHEMA,  # 阶段二十四 Track 3 (B)：轧差打开时账本才多两列
+    )
     timestamps = ledger["timestamp"] if ledger.height else bars.timestamps
     equity = ledger["equity"].to_numpy() if ledger.height else np.full(bars.n_hours, carry_params.account.initial_equity)
     deleverage = None
@@ -974,6 +1244,8 @@ def run_quad(
         ai_result=None if ai is None else ai.result(start=bars.start, end=bars.end, timestamps=timestamps, equity=equity, ledger=ledger),
         ai_cap=None if ai is None else ai.cap_stats(),
         deleverage=deleverage, ai_delay=ai_delay,
+        netting=account.netting_stats() if netting else None,  # 阶段二十四 Track 3
+        fill_model=None if fill_model is None else account.fill_stats(),
     )
 
 
@@ -1001,9 +1273,10 @@ def quad_attribution(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str
             "carry_unrealized_end": 0.0,
             "oi_sum_realized_pnl": 0.0, "oi_sum_fees": 0.0, "oi_sum_funding_pnl": 0.0, "oi_unrealized_end": 0.0,
             "ai_sum_realized_pnl": 0.0, "ai_sum_fees": 0.0, "ai_sum_funding_pnl": 0.0, "ai_unrealized_end": 0.0,
-        }
+        } | ({**{key: 0.0 for key in NETTING_KEYS}, "netting_share_of_fees": None} if "netting_fee_rebate" in ledger.columns else {})
     pnl = {p: float(pillar_series(ledger, p)[-1]) for p in QUAD_PILLARS}
     total = float(ledger["equity"][-1]) - initial_equity
+    netting = netting_totals(ledger, total)  # 阶段二十四 Track 3 (B)：轧差打开时另把返还的手续费作为独立科目（关闭时没有这些键）
 
     def total_of(*columns: str) -> float:
         return float(sum(float(ledger[column].sum()) for column in columns))
@@ -1016,7 +1289,8 @@ def quad_attribution(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str
         "cta_pnl": pnl["cta"], "carry_pnl": pnl["carry"], "oi_pnl": pnl["oi"], "ai_pnl": pnl["ai"],
         "cta_share_of_pnl": share(pnl["cta"]), "carry_share_of_pnl": share(pnl["carry"]),
         "oi_share_of_pnl": share(pnl["oi"]), "ai_share_of_pnl": share(pnl["ai"]),
-        "attribution_error": abs(total - sum(pnl.values())),
+        "attribution_error": abs(total - sum(pnl.values()) - netting.get("netting_fee_rebate", 0.0)),
+        **netting,
         "cta_sum_realized_pnl": total_of("cta_realized_pnl"), "cta_sum_fees": total_of("cta_fees"), "cta_sum_funding_pnl": total_of("cta_funding_pnl"),
         "cta_unrealized_end": float(ledger["cta_unrealized"][-1]),
         "carry_sum_basis_pnl": total_of("carry_realized_pnl"), "carry_sum_funding_pnl": total_of("carry_funding_pnl"),
@@ -1031,15 +1305,41 @@ def quad_attribution(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str
     }
 
 
+NETTING_KEYS: tuple[str, ...] = ("netting_fee_rebate", "netting_notional_saved", "netting_share_of_fees", "netting_identity_error")
+
+
+def netting_totals(ledger: pl.DataFrame, total_pnl: float) -> dict[str, Any]:
+    """阶段二十四 Track 3 (B)：轧差打开时账本里两列的全期合计、返还占四腿手续费合计的比例与全期恒等式误差
+    ``|total_pnl − (CTA + Carry + OI_Rev + AI) − Σ rebate|``（``total_pnl = equity_end − E0``）；关闭时是空字典。"""
+    if "netting_fee_rebate" not in ledger.columns:
+        return {}
+    rebate, saved = float(ledger["netting_fee_rebate"].sum()), float(ledger["netting_notional_saved"].sum())
+    fees = float(sum(float(ledger[column].sum()) for column in ("cta_fees", "carry_fees_spot", "carry_fees_perp", "oi_fees", "ai_fees")))
+    pillars = sum(float(pillar_series(ledger, p)[-1]) for p in QUAD_PILLARS)
+    return {
+        "netting_fee_rebate": rebate, "netting_notional_saved": saved,
+        "netting_share_of_fees": rebate / fees if fees != 0.0 else None,
+        "netting_identity_error": abs(total_pnl - pillars - rebate),
+    }
+
+
 def quad_account_check(ledger: pl.DataFrame, *, initial_equity: float) -> dict[str, float]:
     """账本自检：逐小时资产负债表恒等式 ``equity = USDT_Cash + Spot_MV + Perp_UPnL`` 与四支柱归因恒等式
-    ``equity = E0 + CTA + Carry + OI_Rev + AI`` 的最大绝对误差。"""
+    ``equity = E0 + CTA + Carry + OI_Rev + AI`` 的最大绝对误差；轧差打开时（阶段二十四 Track 3）归因恒等式另加逐小时的轧差返还，
+    并把同一误差另记为 ``max_netting_identity_error``（编排层按 ``NETTING_TOL`` 断言）。"""
     if ledger.height == 0:
         return {"max_balance_sheet_error": 0.0, "max_attribution_error": 0.0}
     balance = (ledger["equity"] - (ledger["usdt_cash"] + ledger["spot_mv"] + ledger["perp_upnl"])).abs().max()
     total_pnl = sum(pillar_series(ledger, p) for p in QUAD_PILLARS)
+    out: dict[str, float] = {}
+    if "netting_fee_rebate" in ledger.columns:
+        total_pnl = total_pnl + ledger["netting_fee_rebate"].cum_sum()
+        out["max_netting_identity_error"] = 0.0
     attribution = (ledger["equity"] - (initial_equity + total_pnl)).abs().max()
-    return {"max_balance_sheet_error": float(balance), "max_attribution_error": float(attribution)}
+    out.update({"max_balance_sheet_error": float(balance), "max_attribution_error": float(attribution)})
+    if "max_netting_identity_error" in out:
+        out["max_netting_identity_error"] = float(attribution)
+    return out
 
 
 def daily_returns(timestamps: pl.Series, equity: np.ndarray, ledger: pl.DataFrame, *, initial_equity: float) -> pl.DataFrame:

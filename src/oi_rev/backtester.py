@@ -582,27 +582,51 @@ class OiEngine:
         return float(overlay.scale.multipliers[i])
 
     # ---- 成交 ----
+    # ---- 阶段二十四 Track 3：成交探针（只有挂了要看成交的账户——联合层的跨支柱轧差 / 触价撮合模型——时才被调用；否则零改动）----
+    def _watching(self) -> bool:
+        return self.account is not None and getattr(self.account, "watch_fills", False)
+
+    def _fill_terms(self, symbol: str, side: int, t: datetime, price: float, rate: float) -> tuple[float, float, bool]:
+        return self.account.fill_terms("oi", symbol, side, t, price, rate, self.fee_taker)
+
+    def _note_fill(
+        self, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float, ideal_notional: float
+    ) -> None:
+        if self._watching():  # 没挂账户 / 账户不看成交（统一账户、三支柱账户）：不报
+            self.account.note_fill("oi", symbol, side, qty, price, rate, at_open, open_price, ideal_notional, self.fee)
+
     def open_position(self, order: _Order, t: datetime, price: float) -> None:
-        fee = order.notional * self.fee
+        open_price, rate, at_open = price, self.fee, True
+        if self._watching():  # 阶段二十四 Track 3 (C)：maker 档的触价撮合模型（回退时按 close 成交，数量按成交价重算）
+            price, rate, at_open = self._fill_terms(order.symbol, order.side, t, price, rate)
+        fee = order.notional * rate
         stop = price - self.rules.stop_k_atr * order.features.atr if order.side == 1 else price + self.rules.stop_k_atr * order.features.atr
         self._post(-fee)
         self.flow_fees += fee
         self.flow_traded += order.notional
+        qty = order.notional / price
         self.positions[order.symbol] = _Position(
-            symbol=order.symbol, side=order.side, qty=order.notional / price, entry_price=price, entry_time=t,
+            symbol=order.symbol, side=order.side, qty=qty, entry_price=price, entry_time=t,
             signal_time=order.signal_time, notional=order.notional, weight=order.weight, equity_at_entry=order.decision_equity,
             pool_rank=order.pool_rank, mechanism=order.mechanism, features=order.features, stop=stop, s_vol=self.scale_now,
             last_price=price, fee_open=fee,
         )
+        self._note_fill(order.symbol, order.side, qty, price, rate, at_open, open_price, abs(order.notional))  # 阶段二十四 Track 3：开仓成交报给账户（按名义下单）
 
     def close_position(self, pos: _Position, t: datetime, price: float, reason: str) -> None:
+        urgent = reason in URGENT_EXITS
+        rate = self.fee_taker if urgent else self.fee  # 硬止损 / 缺线强平按紧急费率（缺省与常规档相同）
+        open_price, at_open = price, True
+        if not urgent and pos.qty != 0.0 and self._watching():  # 阶段二十四 Track 3 (C)：常规平仓的触价撮合（紧急平仓价格与费率不变）
+            price, rate, at_open = self._fill_terms(pos.symbol, -pos.side, t, price, rate)
         realized = pos.side * pos.qty * (price - pos.entry_price)
-        rate = self.fee_taker if reason in URGENT_EXITS else self.fee  # 硬止损 / 缺线强平按紧急费率（缺省与常规档相同）
         fee_now = pos.qty * price * rate
         self._post(realized - fee_now)
         self.flow_realized += realized
         self.flow_fees += fee_now
         self.flow_traded += pos.qty * price
+        if not urgent and pos.qty != 0.0:  # 阶段二十四 Track 3：常规平仓成交报给账户（轧差配对 / 触价模型计数）
+            self._note_fill(pos.symbol, -pos.side, pos.qty, price, rate, at_open, open_price, abs(pos.qty) * open_price)
         del self.positions[pos.symbol]
         self.pending_exits.pop(pos.symbol, None)
         if reason == EXIT_STOP and self.rules.cooldown_bars:
