@@ -325,3 +325,43 @@ Track 3 的 `track3_native_multiscale_mlp.mandatory_gpu_runs`（3 场）/ `manda
 
 ## 追加记录
 
+### 追加 1（2026-12-27 22:00 ~ 2026-12-28 00:20；Step 0 与 Track 1 的落盘事实、Track 2 的一处特征口径澄清；写于 Track 2 任何一场训练启动之前）
+
+**Step 0**：`feat/p27-slow-scale-and-horizon`（`f647218`）以 `--no-ff` 合入 `main`（合并提交 `c09cd39`，已推送）；本分支的事前登记提交 `0c65f1e`（三份任务原件随登记入库，
+`dsr.PHASES` / `COST_AWARE_PREFIXES` 同步 `p28_`）。
+
+**Track 1 的工程与落盘事实**（代码提交 `ae9159e`，与 Track 2 的特征接线同一提交）
+- 落盘口径的两处实现澄清（K28-2 / K28-3）：(1) 非主源与主源按 `(timestamp, symbol, fold)` 主键对齐后**不核对 `y_true`**——各源的真实标签是各自跨度的含资金费收益
+  （24H / 168H / 336H），本来就不逐位相同；融合预测的 `y_true` 一律取主源世界的 24H `table.y`。(2) `weighted` 格的 `reused_predictions_from` 是它自己落盘的
+  `outputs/<格 ID>`（仓内相对 POSIX 路径），`macro_gate` 格不落盘预测、登记主源 `outputs/p23_blend_base_v2_r1`。
+- 干跑：`p28_mh_24_168_eq`（weighted）与 `p28_mh_24_gate168`（macro_gate）两格先在临时根 `E:/E_workspace/_scratch/p28/dry_t1` 上落盘核对
+  （`reuse_gate` 通过、门控计数在位、`summary.md` 可由渲染函数逐字节重生成），再正式跑。真实数据上的只读核对：11,508 个决策时点全部有合成信号
+  （成员不足 / 截面退化跳过 0），每组至少 19 个成员，截面标准差下限实测 1.86e-4（远高于 1e-8）。
+- 正式运行：`scripts/run_phase28_mh_blend.py --verbose` 于 2026-12-27 23:48:48 ~ 2026-12-28 00:08:19 在提交 `ae9159e` 的工作树上按矩阵顺序跑完 6 格（用时 1171 秒）；
+  6 个 `_complete.json` 登记的三件产物 SHA-256 逐一核对通过；4 个 `weighted` 格的 `blend_manifest.json` `reuse_gate = passed（check_reuse_config +
+  load_reused_groups，回读预测与进程内合成逐位相同）`，各 229,724 行 / 组（`outputs/<格 ID>/`，不入库）；账务恒等式最大误差 ≤ 2.5e-14。
+- 结果（只描述；`0.08%` 档，g1 / g2 / g3）：
+
+| 格 | 模式 | 净夏普 | 日线最大回撤 | 年化单边换手 | 门控拦新开 / 拦反手（g1） |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `p28_mh_24_168_eq` | weighted 0.5 / 0.5 | 1.5840 / 1.6488 / 1.5260 | -10.66% / -14.19% / -13.92% | 48.3× / 50.9× / 47.1× | — |
+| `p28_mh_24_168_7030` | weighted 0.7 / 0.3 | 1.6806 / 1.7081 / 1.7594 | -12.52% / -13.80% / -13.63% | 50.0× / 52.0× / 53.3× | — |
+| `p28_mh_24_168_336` | weighted 0.5 / 0.3 / 0.2 | 1.8030 / 1.6706 / 1.6030 | -11.99% / -14.45% / -13.91% | 48.8× / 47.9× / 45.1× | — |
+| `p28_mh_24_gate168` | macro_gate（h168） | 1.5651 / 1.6542 / 1.6983 | -12.19% / -12.60% / -13.65% | 49.7× / 54.8× / 59.3× | 71 / 14 |
+| `p28_mh_24_gate336` | macro_gate（h336） | 1.4443 / 1.6421 / 1.6708 | -12.19% / -12.60% / -14.13% | 46.5× / 53.1× / 58.6× | 96 / 21 |
+| `p28_mh_24_168_z100` | weighted 0.5 / 0.5（cs_zscore 1 / 0.25） | 1.4103 / 1.1948 / 1.6648 | -12.78% / -16.83% / -14.00% | 65.5× / 63.6× / 74.3× | — |
+
+  `K_AI28` 的机械判定（候选池 19 个齐全后）与配对 Bootstrap 见 `trigger.json` 与横向对比报告，这里不判。
+
+**Track 2 的一处口径澄清（K28-5 `ms_fund_sum_W` 的有效率；写于 Track 2 任何一场训练启动之前）**
+- 稠密面板的 `funding_rate` 在有效 K 线上恒有限（非结算小时记 0、无效槽位 NaN；`src/indep_ai/universe.py` 的建板口径），「有限费率个数 / (W / 8)」按字面数出来恒约为 8，
+  规则形同虚设。按登记的意图（每 8 小时一次结算）落地为：**结算网格（UTC 00 / 08 / 16 时所在的小时）上的有效 K 线数 / (W / 8)**，阈值 0.70 不变；窗口和仍是窗口内
+  全部有限资金费率之和（4 小时结算的币种照常全部计入）。`tests/test_phase28_multiscale.py` 的纯 Python 手算参考含这一条与单期 ±0.5% 截断。这与阶段十五-A 基差因子
+  「有效小时 < 48」的裁定同类，留研发团队确认。
+- 其余 13 维的有效率 = 窗口内有效 K 线根数 / W（窗口左端越过面板起点时按实际长度数、分母仍是 W；`ms_cs_rel_W` 随自己的 `ms_ret_W` 记 NaN，中位数只取非 NaN 成员）。
+
+**登记册同步**：`tests/test_phase23_orthogonal_alpha.py` 的 `BLEND_IGNORED_PREFIXES` 断言随 K28-7 追加 `"multiscale"`（阶段二十三的入库结果不变）；
+`INDEP_MODULES`（两份）与 `src/indep_ai/__init__.py` 的 `__all__` 新增 `multi_horizon.py` / `multiscale_features.py` / `models_multiscale.py`。
+
+**测试**：日常档（`-m "not slow"`，串行）2020 passed, 20 skipped，246.71 秒（提交 `ae9159e` 的工作树；skipped 都是按封存红线不读取的入库产物复现用例）；
+`tests/test_phase28_mh.py` 9 条、`tests/test_phase28_multiscale.py` Track 2 部分 9 条（含冒烟端到端）全部通过。
