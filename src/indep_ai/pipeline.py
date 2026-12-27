@@ -193,6 +193,7 @@ STAGE_P22 = "阶段二十二 千 U 永续合约执行与 AI 稳定性修复"  # 
 STAGE_P23 = "阶段二十三 Batch 2 正交扩维、因果 Regime 缩放与异构预测融合"  # run.name 以 p23_ 开头、或打开 Batch 2 特征组 / Regime 缩放的运行（只改报告抬头的标注；不改任何数值）
 STAGE_P25 = "阶段二十五 正交新支柱扩张（中市值 / 短周期 / Carry 扩容）与多支柱联合统一账户 Q_v3"  # run.name 以 p25_ 开头的运行：运行名前缀优先于开关标签（研发团队裁决，规格书 Step 0；只改报告抬头的标注）
 STAGE_P26 = "阶段二十六 慢周期 72H / 168H 异构 AI、干净版 Carry 10%、PCA / OU 统计套利与 5 年 Q_v2 / Q_v3 大考"  # run.name 以 p26_ 开头的运行：运行名前缀优先于开关标签（研发团队裁决，口径 K26-16；只改报告抬头的标注）
+STAGE_P27 = "阶段二十七 168H / 72H 量纲修复、量纲对齐 168H MLP 与 336H 周期探顶、闲置保证金机会型 Carry 10%、双周期 AI Q_v3 双窗大考与容量审计"  # run.name 以 p27_ 开头的运行：运行名前缀优先于开关标签（docs/PHASE27_REGISTER.md 口径 K27-14；只改报告抬头的标注）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
 BLEND_MODE = bld.BLEND_MODE  # 阶段二十三 Track 2：--blend-preds 的性质（两个源运行的组级预测做截面 Z-score 50 / 50 融合，不训练）
@@ -1036,7 +1037,7 @@ def build_world(
         panel, source = make_synthetic_panel(**SMOKE_PANEL), "synthetic"
     else:
         panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=columns)
-        source = repo_path_text(params.panel_dir) if params.run_name.startswith(("p25_", "p26_")) else str(params.panel_dir)  # 阶段二十五 / 二十六：新汇总统一记仓库相对路径（Step 0）；更早的运行照旧
+        source = repo_path_text(params.panel_dir) if params.run_name.startswith(("p25_", "p26_", "p27_")) else str(params.panel_dir)  # 阶段二十五 / 二十六：新汇总统一记仓库相对路径（Step 0）；更早的运行照旧
         if seal is not None:
             assert_sealed(panel, seal, f"面板 {source}")
     dense = build_dense(panel, params.data_start, params.data_end)
@@ -3643,6 +3644,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P25
     if params.run_name.startswith("p26_"):  # 阶段二十六：运行名前缀优先于开关标签（口径 K26-16；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P26
+    if params.run_name.startswith("p27_"):  # 阶段二十七：运行名前缀优先于开关标签（口径 K27-14；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P27
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -3670,7 +3673,7 @@ __all__ = [
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE25_UNIVERSE_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25",
+    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",

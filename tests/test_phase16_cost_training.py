@@ -444,7 +444,7 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_", "p23_", "p24_", "p26_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）+ 阶段二十三 6 份（Track 1 的六时点成本感知 MLP 三场与各自的并行选轮评估，tests/test_phase23_orthogonal_alpha.py 核对）+ 阶段二十四 1 份（Track 1B 的横截面注意力网络单时点成本感知训练，tests/test_phase24_cs_attn.py 核对）+ 阶段二十六 2 份（Track 2 的 72H / 168H 单时点成本感知多任务 MLP，tests/test_phase26_tracks.py 核对）
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_", "p23_", "p24_", "p26_", "p27_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）+ 阶段二十三 6 份（Track 1 的六时点成本感知 MLP 三场与各自的并行选轮评估，tests/test_phase23_orthogonal_alpha.py 核对）+ 阶段二十四 1 份（Track 1B 的横截面注意力网络单时点成本感知训练，tests/test_phase24_cs_attn.py 核对）+ 阶段二十六 2 份（Track 2 的 72H / 168H 单时点成本感知多任务 MLP，tests/test_phase26_tracks.py 核对）+ 阶段二十七 2 份（Track 2 的 168H 量纲对齐与 336H 单时点成本感知多任务 MLP，tests/test_phase27_slow_scale.py 核对）
 
 
 @pytest.mark.slow
