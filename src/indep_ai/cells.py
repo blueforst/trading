@@ -2777,7 +2777,10 @@ class P27Worlds(P25Worlds):
     """阶段二十七全部格共用的缓存（各来源运行自己的样本世界按四段指纹各建一个、组级预测、Regime 序列）；冒烟模式同阶段二十五。"""
 
 
-def p27_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P27Worlds, *, log: Callable[[str], None] = print) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+def p27_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P27Worlds, *, log: Callable[[str], None] = print,
+    stage: str = P27_STAGE, track: str | None = None,  # 阶段二十八 Track 3 的格沿用同一重放（只换阶段标签与轨道号）；缺省与阶段二十七逐字节相同
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
     """按登记重放一个 Phase 27 格（每格只跑一次）：全部 5 档 + 日频相位。返回 (入库汇总, 逐单明细)。"""
     started = time.perf_counter()
     params = p27_params(root, cell)
@@ -2789,7 +2792,7 @@ def p27_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P2
     start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
     regime_scale = worlds.regime(cell, world)
     summary: dict[str, Any] = {
-        "cell": cell.id, "stage": P27_STAGE, "track": p27_track_of(cell, matrix), "kind": "cell", "path": cell.path,
+        "cell": cell.id, "stage": stage, "track": p27_track_of(cell, matrix) if track is None else track, "kind": "cell", "path": cell.path,
         "mode": cell.mode, "defillama_lag": int(cell.defillama_lag), "stride": int(cell.stride), "prediction_run": cell.prediction_run,
         "hold_hours": int(cell.hold_hours), "signal_mode": cell.signal_mode,
         "pred_ema_halflife_days": cell.pred_ema_halflife_days, "pred_ema_reset_gap_days": P27_EMA_RESET_GAP_DAYS, "pred_ema_rule": bt.PRED_EMA_RULE,
@@ -2884,13 +2887,18 @@ def p27_cell_markdown(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def p27_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """Phase 27 格落盘（与阶段二十二 ~ 二十六同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
-    runs = root / P27_RUNS_DIR / str(summary["cell"])
+def p27_write_cell(
+    root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str, *,
+    runs_dir: str = P27_RUNS_DIR, detail_dir: str = P27_DETAIL_DIR, markdown: Callable[[Mapping[str, Any]], str] = p27_cell_markdown,
+) -> Path:
+    """Phase 27 格落盘（与阶段二十二 ~ 二十六同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。
+
+    阶段二十八 Track 3 的格经同一状态机落盘，只换目录与 Markdown（缺省与阶段二十七逐字节相同）。"""
+    runs = root / runs_dir / str(summary["cell"])
     state = cell_state(runs)
     if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
         raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
-    detail = root / P27_DETAIL_DIR / str(summary["cell"])
+    detail = root / detail_dir / str(summary["cell"])
     detail.mkdir(parents=True, exist_ok=True)
     for name, frame in details.items():
         frame.write_csv(detail / f"{name}.csv")
@@ -2901,7 +2909,7 @@ def p27_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str,
         json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
                    ensure_ascii=False, indent=1) + "\n",
     )
-    (runs / "summary.md").write_text(p27_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "summary.md").write_text(markdown(summary), encoding="utf-8", newline="\n")
     (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
     return _seal_cell(runs)
 
@@ -3137,6 +3145,8 @@ class P28Worlds(P25Worlds):
             market = b2f.synthetic_batch2(world.dense)[1] if self.smoke else b2f.load_market(b2f.default_panel_dir())
             self.regimes[key] = b2f.regime_scale(market, mode, start=world.dense.start, n_hours=world.dense.n_hours, defillama_lag=key[1])
         return self.regimes[key]
+
+
 def _p28_mh_keys(world: ai.World, member: Mapping[str, Any]) -> pl.DataFrame:
     """一份成员的 ``(timestamp, symbol, fold)`` 主键与行序号（样本表行序）。"""
     table, rows = world.table, np.asarray(member["rows"])
@@ -3465,3 +3475,286 @@ def p28_mh_load_summary(root: Path, cell: Cell28) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+# ======================================================================================
+# 阶段二十八 Track 3：三个零重训格与 K_AI28 / K_AI28_AUX 的触发判定（docs/PHASE28_REGISTER.md 第 3.4 / 3.5 节与口径 K28-11 / K28-13；
+# 全部只用 21 折开发窗的开发面板，零重训、零调参；每格只跑一次、触发判定只写一次）
+# ======================================================================================
+P28_MS_SECTION = "track3_native_multiscale_mlp"
+P28_T1_SECTION = P28_MH_SECTION
+P28_T2_SECTION = "track2_multiscale_features_and_lgbm"
+P28_MS_OUT_DIR = "reports/indep_ai/phase28_multiscale"
+P28_MS_RUNS_DIR = f"{P28_MS_OUT_DIR}/runs"
+P28_MS_DETAIL_DIR = f"{LOCAL_ROOT}/p28_ms_cells"
+P28_MS_TRIGGER_FILE = "trigger.json"
+P28_AI28_GATES = "pass_gates_ai28"
+P28_AI28_GATE, P28_AI28_AUX_GATE = "primary_replace_k_ai28", "orthogonal_aux_k_ai28_aux"
+P28_MS_TRACK = "t3"
+P28_RECENT_START = P27_RECENT_START  # 近 10 折（2023-12 ~ 2026-05）
+P28_T3_RULE_RUN = "p23_ref_t3_dev"  # ⑤ 的参照：纯开发窗的 T3_ASVOL（逐日序列由调用方经登记册核验后读入；本模块不读联合层）
+
+
+def p28_ms_cells(root: Path, matrix: Mapping[str, Any]) -> list[Cell27]:
+    """Track 3 登记的 3 个零重训格（矩阵 ``track3_native_multiscale_mlp.mandatory_cells``，登记顺序即落盘顺序）：沿用 ``Cell27`` 的覆写口径
+    （口径 K28-11）——来源 = 融合运行的组级预测、规则 = 融合配置的规则（24H 执行档）+ D 路径 ``resize_fraction`` + ``R0_DEF``。"""
+    out: list[Cell27] = []
+    for item in matrix[P28_MS_SECTION]["mandatory_cells"]:
+        source = str(item["source"])
+        if source.startswith(_P27_LOCAL_PREFIX):  # 矩阵里写成仓内相对路径（outputs/<融合运行名>），格定义里统一用运行名
+            source = source[len(_P27_LOCAL_PREFIX):]
+        cell = Cell27(
+            id=str(item["id"]), prediction_run=source, hold_hours=24, path="D" if item.get("resize_fraction") is not None else "A",
+            resize_fraction=None if item.get("resize_fraction") is None else float(item["resize_fraction"]),
+            mode=str(item.get("regime") or REGIME_OFF), defillama_lag=int(item.get("defillama_lag", 1)), entry_thresh=0.0, exit_thresh=0.0,
+        )
+        rules = p27_params(root, cell).rules  # 门槛取来源融合配置的规则（矩阵不另列）
+        out.append(dataclasses.replace(cell, entry_thresh=rules.entry_thresh, exit_thresh=rules.exit_thresh))
+    ids = [cell.id for cell in out]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Phase 28 Track 3 登记的格 ID 有重复")
+    return out
+
+
+def p28_ms_find_cell(root: Path, matrix: Mapping[str, Any], cell_id: str) -> Cell27:
+    for cell in p28_ms_cells(root, matrix):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 28 Track 3 登记的格清单里")
+
+
+def p28_ms_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P25Worlds, *, log: Callable[[str], None] = print,
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 28 Track 3 格（每格只跑一次）：与阶段二十七的格同一重放（全部 5 档 + 日频相位），阶段标签换成阶段二十八。"""
+    return p27_run_cell(root, matrix, cell, worlds, log=log, stage=P28_MH_STAGE, track=P28_MS_TRACK)
+
+
+def p28_ms_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    cell = p28_ms_find_cell(root, p28_mh_load_matrix(root), str(summary["cell"]))
+    resolved = yaml.safe_load(ai.snapshot(cfg, p27_params(root, cell)))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "kind", "path", "mode", "defillama_lag", "stride", "prediction_run", "hold_hours", "signal_mode", "pred_ema_halflife_days", "capital", "min_notional", "primary_tag")}
+    head["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p28_ms_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """格汇总的 Markdown（只描述）：主计分档各集成组的净夏普 / 年化收益 / 最大回撤 / 年化单边换手，另列 0.15% 压力档与相位下限。"""
+    primary = str(summary["primary_tag"])
+    lines = [
+        f"# {summary['cell']} — 阶段二十八 Track 3 零重训格（融合预测 `{summary['prediction_run']}` + D 路径 resize_fraction {summary['path_switch']['resize_fraction']:g}"
+        + ("" if summary.get("mode") in (None, "off") else f" + Regime {summary['mode']}") + "）", "",
+        f"- 来源融合运行的组级预测：`{summary['prediction_run']}`（{summary['hold_hours']}H 标签）；规则来源：`{summary['rules_source']}`",
+        f"- 窗口：{summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；主计分档 {primary}",
+        f"- 执行档：开仓 {summary['tier']['entry']:.4f} / 平仓 {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:.2f}；DefiLlama 滞后 {summary['defillama_lag']} 天；"
+        f"调仓日历 decision_stride_days = {summary['path_switch']['decision_stride_days']}（相位 {summary['path_switch']['decision_day_phase']} 时）",
+        "",
+        f"| 集成组 | 净夏普（{primary}） | 年化收益 | 日线最大回撤 | 年化单边换手 | 净夏普（0.15%） | 相位下限 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["groups"].items():
+        level, stress = block["levels"][primary], block["levels"].get("0.1500%")
+        phase_low = min((float(item["metrics"]["sharpe"]) for item in block["phases"].values()), default=None)
+        lines.append(
+            f"| {group} | {level['metrics']['sharpe']:.4f} | {level['metrics']['ann_return']:.2%} | {level['metrics']['max_drawdown']:.2%} | "
+            f"{level.get('turnover_annual', float('nan')):.1f}× | {'—' if stress is None else format(stress['metrics']['sharpe'], '.4f')} | "
+            f"{'—' if phase_low is None else format(phase_low, '.4f')} |"
+        )
+    if summary.get("execution_watch"):
+        lines += ["", "- 成交之后的全账户事后敞口观测（`execution_watch`）只观测、不补成交；逐组统计见 `summary.json`。"]
+    lines += ["", "- 每格只跑一次、零调参；本文件只描述，判定见 `reports/indep_ai/phase28_multiscale/trigger.json` 与横向对比报告。", ""]
+    return "\n".join(lines)
+
+
+def p28_ms_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 28 Track 3 格落盘（与阶段二十二 ~ 二十七同一状态机）；已落盘的格拒绝覆写。"""
+    return p27_write_cell(root, summary, details, snapshot, runs_dir=P28_MS_RUNS_DIR, detail_dir=P28_MS_DETAIL_DIR, markdown=p28_ms_cell_markdown)
+
+
+def p28_ms_land_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P25Worlds, *, log: Callable[[str], None] = print,
+) -> Path:
+    """跑一个 Phase 28 Track 3 格并落盘（已落盘的格拒绝覆盖）。"""
+    log(
+        f"[{cell.id}] 融合预测 {cell.prediction_run}；{cell.signal_mode} {cell.entry_thresh:g} / {cell.exit_thresh:g}；"
+        f"D 路径 resize_fraction {cell.resize_fraction:g} + Regime {cell.mode}"
+    )
+    summary, details = p28_ms_run_cell(root, matrix, cell, worlds, log=log)
+    return p28_ms_write_cell(worlds.out_root, summary, details, p28_ms_cell_snapshot(root, summary))
+
+
+def p28_ms_summary_path(root: Path, cell: Cell27) -> Path:
+    return root / P28_MS_RUNS_DIR / cell.id / "summary.json"
+
+
+def p28_ms_load_summary(root: Path, cell: Cell27) -> dict[str, Any]:
+    path = p28_ms_summary_path(root, cell)
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p28_candidate_order(matrix: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """K_AI28 的 19 个候选（登记顺序）：Track 1 的 6 格、Track 2 的 4 场、Track 3 的 3 场 MLP + 3 场融合 + 3 格；每项 ``(名称, 类别, 汇总所在目录)``。"""
+    track3 = matrix[P28_MS_SECTION]
+    return (
+        [(str(item["id"]), "cell", P28_MH_RUNS_DIR) for item in matrix[P28_T1_SECTION]["mandatory_cells"]]
+        + [(str(item["id"]), "run", "reports/indep_ai") for item in matrix[P28_T2_SECTION]["mandatory_runs"]]
+        + [(str(item["id"]), "run", "reports/indep_ai") for item in track3["mandatory_gpu_runs"]]
+        + [(str(item["id"]), "blend", "reports/indep_ai") for item in track3["mandatory_blends"]]
+        + [(str(item["id"]), "cell", P28_MS_RUNS_DIR) for item in track3["mandatory_cells"]]
+    )
+
+
+def p28_load_candidate(root: Path, name: str, kind: str, folder: str) -> dict[str, Any]:
+    path = root / folder / name / "summary.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{name} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p25_median_mdd(summary: Mapping[str, Any], tag: str) -> float:
+    """某成本档跨集成组的中位日线最大回撤（负数）。"""
+    return float(np.median([float(block["levels"][tag]["metrics"]["max_drawdown"]) for block in _p25_units(summary).values()]))
+
+
+def p28_abs_corr_vs_t3(
+    summary: Mapping[str, Any], tag: str, t3_daily: tuple[list[str], list[float]] | None,
+) -> tuple[float | None, dict[str, int]]:
+    """与纯开发窗 ``T3_ASVOL`` 参照的日收益 Pearson 相关（口径 K28-13 ⑤，与阶段二十三第五项同一算式）：候选的每个集成组与参照在共同日期上
+    逐日对齐后取相关系数的绝对值，三个配对取中位数；返回 ``(中位绝对值, {组: 共同天数})``。参照缺证（``None``）或任何一组不足 3 个共同日期 /
+    某侧方差为 0 时 ``(None, ...)``——不可判定、不算通过。"""
+    if t3_daily is None:
+        return None, {}
+    table = {day: value for day, value in zip(*t3_daily, strict=True)}
+    values: list[float] = []
+    overlap: dict[str, int] = {}
+    for unit, (dates, returns) in p25_daily(summary, tag).items():
+        pairs = [(table[day], float(value)) for day, value in zip(dates, returns, strict=True) if day in table]
+        overlap[unit] = len(pairs)
+        if len(pairs) < 3:
+            return None, overlap
+        left, right = (np.asarray([pair[k] for pair in pairs], dtype=np.float64) for k in (0, 1))
+        if left.std() == 0.0 or right.std() == 0.0:
+            return None, overlap
+        values.append(abs(float(np.corrcoef(left, right)[0, 1])))
+    return (float(np.median(values)) if values else None), overlap
+
+
+def _p28_candidate_rules(root: Path, summary: Mapping[str, Any], name: str) -> dict[str, Any]:
+    """候选的交易规则字典：零重训格的汇总自带 ``rules``；训练场 / 融合场的汇总不带门槛，从它们的配置解析（与运行时同一份文件）。"""
+    rules = summary.get("rules")
+    if rules:
+        return dict(rules)
+    path = root / "configs" / "indep_ai" / f"{name}.yaml"
+    if not path.exists():
+        return {}
+    return _rules_dict(ai.load_params(yaml.safe_load(path.read_text(encoding="utf-8")), run_id=name).rules)
+
+
+def p28_ai28_trigger(
+    root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str], list[float]] | None, t3_evidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """K_AI28 / K_AI28_AUX：19 个候选全部落盘之后的机械判定（只读；阈值逐项取自矩阵的 ``pass_gates_ai28``；口径 K28-13）。
+
+    ``t3_daily`` 是纯开发窗 ``p23_ref_t3_dev`` 的 ``(日期, 日收益)``（由调用方经登记册核验后读入；来源核验不通过时给 ``None`` 并把证据放进
+    ``t3_evidence``——⑤ 不可判定、不算通过）。``MH_best`` = Track 1 过线者里 ``0.08%`` 中位最高者、``MS_best`` = Track 2 / 3 过线者里最高者
+    （同分取登记顺序靠前）；``MS_aux`` = 未走主替换的 Track 2 / 3 候选里过 ``K_AI28_AUX`` 的最高者。"""
+    gates = matrix[P28_AI28_GATES]
+    main_gate, aux_gate = gates[P28_AI28_GATE], gates[P28_AI28_AUX_GATE]
+    order = p28_candidate_order(matrix)
+    candidates: dict[str, dict[str, Any]] = {}
+    for index, (name, kind, folder) in enumerate(order):
+        summary = p28_load_candidate(root, name, kind, folder)
+        tag = P28_MH_PRIMARY
+        corr_t3, overlap = p28_abs_corr_vs_t3(summary, tag, t3_daily)
+        values = {
+            "median_sharpe_008": p25_median_sharpe(summary, tag),
+            "median_mdd_008": p25_median_mdd(summary, tag),
+            "median_sharpe_015": p25_median_sharpe(summary, "0.1500%"),
+            "recent10_sharpe_008": p25_recent_sharpe(summary, tag, start=P28_RECENT_START),
+            "ann_turnover": p25_turnover(summary, tag),
+            "abs_corr_vs_t3": corr_t3,
+            "abs_corr_vs_regime_d": p25_abs_corr_vs_regime_d(root, summary, tag),
+            "seed_range_008": p25_seed_range(summary, tag),
+        }
+        alt = main_gate["sharpe_008_or_low_mdd"]
+        checks = {
+            "sharpe_008_or_low_mdd": values["median_sharpe_008"] >= float(alt["min_sharpe_008"])
+            or (values["median_sharpe_008"] >= float(alt["alt_sharpe_008"]) and values["median_mdd_008"] >= -abs(float(alt["alt_max_mdd"]))),
+            "sharpe_015": values["median_sharpe_015"] >= float(main_gate["min_sharpe_015"]),
+            "recent10_sharpe_008": values["recent10_sharpe_008"] >= float(main_gate["min_recent10_sharpe_008"]),
+            "ann_turnover": values["ann_turnover"] <= float(main_gate["max_ann_turnover"]),
+            "abs_corr_vs_t3": corr_t3 is not None and corr_t3 <= float(main_gate["max_abs_corr_vs_t3"]),
+            "seed_range": values["seed_range_008"] <= float(main_gate["max_seed_range"]),
+        }
+        rules = _p28_candidate_rules(root, summary, name)
+        track = "t1" if index < len(matrix[P28_T1_SECTION]["mandatory_cells"]) else ("t2" if index < len(matrix[P28_T1_SECTION]["mandatory_cells"]) + len(matrix[P28_T2_SECTION]["mandatory_runs"]) else "t3")
+        candidates[name] = {
+            "kind": kind, "track": track, "source": str(summary.get("prediction_run") or summary.get("reused_predictions_from") or name),
+            "path": str(summary.get("path") or "A"), "mode": str(summary.get("mode") or "off"), "stride": int(summary.get("stride") or 1),
+            "signal_mode": str(summary.get("signal_mode") or (summary.get("switches") or {}).get("signal_mode") or rules.get("signal_mode") or "cs_demean"),
+            "multi_horizon": summary.get("multi_horizon") or None,
+            "tier": summary.get("tier") or {"entry": rules.get("entry_thresh"), "exit": rules.get("exit_thresh"), "deadband": rules.get("rebalance_deadband")},
+            **values, "t3_overlap_days": overlap, "checks": checks, "passed": all(checks.values()),
+        }
+
+    def passed_in(tracks: tuple[str, ...]) -> list[str]:
+        return [name for name, item in candidates.items() if item["track"] in tracks and item["passed"]]
+
+    def describe(name: str | None) -> dict[str, Any] | None:
+        if name is None:
+            return None
+        keys = ("kind", "track", "source", "path", "mode", "stride", "signal_mode", "multi_horizon", "tier", "median_sharpe_008", "median_mdd_008", "seed_range_008", "ann_turnover")
+        return {"candidate": name, **{key: candidates[name][key] for key in keys}}
+
+    mh_pool, ms_pool = passed_in(("t1",)), passed_in(("t2", "t3"))
+    mh_best = max(mh_pool, key=lambda name: candidates[name]["median_sharpe_008"]) if mh_pool else None  # 同分取登记顺序靠前的（max 取第一个）
+    ms_best = max(ms_pool, key=lambda name: candidates[name]["median_sharpe_008"]) if ms_pool else None
+    for name, item in candidates.items():  # K_AI28_AUX：未走主替换的 Track 2 / 3 候选
+        item["aux_checks"] = None
+        if item["track"] in ("t2", "t3") and not item["passed"]:
+            corr = item["abs_corr_vs_regime_d"]
+            item["aux_checks"] = {
+                "abs_corr_vs_regime_d": corr is not None and corr <= float(aux_gate["max_abs_corr_vs_regime_d"]),
+                "sharpe_008": item["median_sharpe_008"] >= float(aux_gate["min_sharpe_008"]),
+                "sharpe_015": item["median_sharpe_015"] >= float(aux_gate["min_sharpe_015"]),
+                "recent10_sharpe_008": item["recent10_sharpe_008"] >= float(aux_gate["min_recent10_sharpe_008"]),
+                "ann_turnover": item["ann_turnover"] <= float(aux_gate["max_ann_turnover"]),
+                "seed_range": item["seed_range_008"] <= float(aux_gate["max_seed_range"]),
+            }
+            item["aux_passed"] = all(item["aux_checks"].values())
+        else:
+            item["aux_passed"] = False
+    aux_pool = [name for name, item in candidates.items() if item["aux_passed"]]
+    ms_aux = max(aux_pool, key=lambda name: candidates[name]["median_sharpe_008"]) if aux_pool else None
+    return {
+        "stage": P28_MH_STAGE, "gate": "K_AI28", "aux_gate": "K_AI28_AUX", "primary_tag": P28_MH_PRIMARY,
+        "thresholds": gates,
+        "candidates": candidates,
+        "MH_best": describe(mh_best), "MS_best": describe(ms_best), "MS_aux": describe(ms_aux),
+        "n_passed": sum(1 for item in candidates.values() if item["passed"]), "n_candidates": len(candidates),
+        "rule": (
+            "K_AI28：① 0.08% 档跨集成组中位净夏普 ≥ 1.65（或 ≥ 1.58 且跨组中位日线最大回撤 > -12.0%）、② 0.15% 档中位 ≥ 1.45、③ 近 10 折（2023-12 ~ 2026-05）"
+            " 日收益净夏普跨组中位 ≥ 1.95、④ 年化单边换手跨组中位 ≤ 65.0×、⑤ 与 p23_ref_t3_dev 的日收益 Pearson 相关（按集成组配对、共同日期对齐）"
+            "绝对值中位 ≤ 0.15（T3 缺证时不可判定、不算通过）、种子组极差 ≤ 0.25 同时满足；MH_best = Track 1 过线者里 0.08% 中位最高者、MS_best = "
+            "Track 2 / 3 过线者里最高者（同分取登记顺序靠前）。K_AI28_AUX：未走主替换的 Track 2 / 3 候选里，与 REGIME_D 的 |ρ| ≤ 0.65、0.08% ≥ 1.30、"
+            " 0.15% ≥ 1.10、近 10 折 ≥ 1.20、换手 ≤ 55×、极差 ≤ 0.25 同时满足者里 0.08% 最高者为 MS_aux。"
+        ),
+        "t3_reference": {"run": P28_T3_RULE_RUN, "status": None if t3_evidence is None else t3_evidence.get("status"),
+                         "reason": None if t3_evidence is None else t3_evidence.get("reason"), "n_days": None if t3_daily is None else len(t3_daily[0])},
+        "conventions": {"recent_start": P28_RECENT_START, "corr_tag": "两侧同取 0.08% 基准档", "seed_range": "三个集成组 0.08% 档净夏普 max − min",
+                        "median_mdd": "三个集成组 0.08% 档日线最大回撤的中位数（负数）"},
+    }
+
+
+def p28_ms_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
+    """触发判定落盘（只写一次；已存在即拒绝覆写）。"""
+    path = root / P28_MS_OUT_DIR / P28_MS_TRIGGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
+    _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    return path

@@ -12,13 +12,18 @@
    ``scale_gate`` 的凸权重与交易列的还原算式、梯度从交易列流到门控与三个周期头（口径 K28-8）；
 6. 训练接线：三个周期头的标签是登记的变换且 24H 头与 ``table.y_fit`` 同源、``split_rows`` 的 168h 跨度覆盖（``strict_v2`` 之外拒绝）、
    三场训练与三场融合配置逐键等于登记矩阵、配置装载与训练函数各自拒绝口径 K28-10 之外的组合、训练函数不读测试起点之后的稠密面板、
-   冒烟端到端（slow，含融合）。
+   冒烟端到端（slow，含融合）；
+7. Track 3 的三个零重训格与 ``K_AI28`` / ``K_AI28_AUX`` 触发判定（口径 K28-11 / K28-13）：矩阵登记的三个格（来源融合运行、D 路径 0.5×、
+   ``R0_DEF``、门槛取来源配置）、19 个候选的登记顺序、触发判定在伪造汇总上的机械判定（全部过线 / ⑤ 不过者被排除 / 只过辅助门槛者回落到
+   ``MS_aux`` / T3 参照缺证不算通过 / ① 的替代路线 / 只写一次）、与 T3 参照的相关按共同日期对齐、伪造预测走完整条落盘链路（slow）。
 """
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import math
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +38,7 @@ from landed_paths import normalize_text
 from src.config import DEV_SEALED_FROM, REPO_ROOT
 from src.indep_ai import batch2_features as b2f
 from src.indep_ai import blend as bld
+from src.indep_ai import cells as ce
 from src.indep_ai import cost_aware as ca
 from src.indep_ai import models_mlp as mlp
 from src.indep_ai import models_multiscale as msm
@@ -628,3 +634,224 @@ def test_smoke_runs_carry_mlp_multiscale_and_the_blends_end_to_end(tmp_path: Pat
         assert [source["side"] for source in summary["blend"]["sources"]] == ["A", "B"]  # 冒烟里源运行名是 smoke_<model.kind>
         assert sorted(source["run_id"] for source in summary["blend"]["sources"]) == sorted((f"smoke_{kind_a}", f"smoke_{kind_b}"))
         assert all(str(source["dir"]).replace("\\", "/").endswith(f"{side}/{f'smoke_{kind}'}") for source, side, kind in zip(summary["blend"]["sources"], (side_a, side_b), (kind_a, kind_b), strict=True))
+
+
+# ======================================================================================
+# 七、Track 3 的三个零重训格与 K_AI28 / K_AI28_AUX 触发判定（登记第 3.4 / 3.5 节、口径 K28-11 / K28-13）
+# ======================================================================================
+TRACK3 = MATRIX["track3_native_multiscale_mlp"]
+GROUPS = ("g1", "g2", "g3")
+CHECKS = ("sharpe_008_or_low_mdd", "sharpe_015", "recent10_sharpe_008", "ann_turnover", "abs_corr_vs_t3", "seed_range")
+FAKE_DATES = np.arange(np.datetime64("2021-03-02"), np.datetime64("2026-06-01")).astype(str).tolist()  # 1,917 天：与开发窗日频网格同构
+RECENT = np.asarray(FAKE_DATES) >= ce.P28_RECENT_START
+T3_DAYS = 1300  # T3 参照只覆盖后 1,300 天（真实的 p23_ref_t3_dev 也只是开发窗的一段）
+
+
+def _noise(seed: int, n: int = len(FAKE_DATES)) -> np.ndarray:
+    return 0.0005 + 0.01 * np.random.default_rng(seed).standard_normal(n)
+
+
+def _fake_returns(seed: int, *, recent_sharpe: float = 5.0) -> np.ndarray:
+    """全窗日收益：近段（2023-12 起）是「漂移 + 交替 ±1%」的确定性序列——净夏普恰为 ``recent_sharpe``（均值 / 标准差 × √365），其余是噪声。"""
+    out = _noise(seed)
+    flip = 0.01 * np.where(np.arange(int(RECENT.sum())) % 2 == 0, 1.0, -1.0)
+    out[RECENT] = recent_sharpe / math.sqrt(365.0) * 0.01 + flip
+    return out
+
+
+def _fake_summary(
+    returns: np.ndarray | dict[str, np.ndarray], *, kind: str, name: str, sharpe: float, sharpe_015: float, turnover: float = 40.0, mdd: float = -0.10,
+) -> dict[str, Any]:
+    """与入库汇总同构的伪造汇总（格用 ``groups``、训练场 / 融合场用 ``runs``）：0.08% 档净夏普围绕 ``sharpe`` 各差 ±0.10（种子组极差 0.20）。"""
+    per_group = returns if isinstance(returns, dict) else dict.fromkeys(GROUPS, returns)
+
+    def level(ret: np.ndarray, value: float) -> dict[str, Any]:
+        return {"metrics": {"sharpe": value, "max_drawdown": mdd, "ann_return": 0.30}, "daily_dates": list(FAKE_DATES), "daily_returns": ret.tolist(), "turnover_annual": turnover}
+
+    units = {group: {"levels": {"0.0800%": level(per_group[group], sharpe + 0.1 * (index - 1)), "0.1500%": level(per_group[group], sharpe_015 + 0.1 * (index - 1))}, "phases": {}} for index, group in enumerate(GROUPS)}
+    if kind == "cell":
+        return {"cell": name, "kind": "cell", "path": "D", "mode": "defensive", "stride": 1, "signal_mode": "cs_demean", "primary_tag": "0.0800%", "groups": units,
+                "tier": {"entry": 0.002, "exit": 0.0004, "deadband": 0.03}, "rules": {"signal_mode": "cs_demean", "entry_thresh": 0.002, "exit_thresh": 0.0004, "rebalance_deadband": 0.03}}
+    return {"run_id": name, "primary_tag": "0.0800%", "runs": units}
+
+
+def _write_fake(root: Path, folder: str, summary: dict[str, Any]) -> None:
+    path = root / folder / (summary["cell"] if "cell" in summary else summary["run_id"]) / "summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def _fake_world(tmp_path: Path, specs: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """19 个候选的伪造汇总按登记目录落进临时根（配置目录一并拷进去，让训练场的门槛走「从配置解析」那条路），另放一份纯噪声的 REGIME_D 参照；
+    返回根、T3 参照 ``(日期, 日收益)``、REGIME_D 参照的逐组日收益与登记顺序。"""
+    order = ce.p28_candidate_order(MATRIX)
+    for index, (name, kind, folder) in enumerate(order):
+        spec = {"sharpe": 1.70, "sharpe_015": 1.50, "recent_sharpe": 5.0} | (specs or {}).get(name, {})
+        _write_fake(tmp_path, folder, _fake_summary(_fake_returns(index, recent_sharpe=spec["recent_sharpe"]), kind=kind, name=name, **{k: v for k, v in spec.items() if k != "recent_sharpe"}))
+    shutil.copytree(AI_DIR, tmp_path / "configs" / "indep_ai")
+    regime_d = {group: _noise(900 + index) for index, group in enumerate(GROUPS)}
+    reference = {"groups": {group: {"levels": {"0.0800%": {"daily_dates": list(FAKE_DATES), "daily_returns": regime_d[group].tolist()}}} for group in GROUPS}}
+    path = tmp_path / ce.P23_RUNS_DIR / ce.P25_REGIME_D_RUN / "summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(reference), encoding="utf-8")
+    return {"root": tmp_path, "t3": (FAKE_DATES[-T3_DAYS:], _noise(777, T3_DAYS).tolist()), "regime_d": regime_d, "names": [name for name, _, _ in order]}
+
+
+def _trigger(fake: dict[str, Any], evidence: dict[str, Any] | None = None, *, missing_t3: bool = False) -> dict[str, Any]:
+    return ce.p28_ai28_trigger(fake["root"], MATRIX, None if missing_t3 else fake["t3"], {"status": "ok", "reason": None} if evidence is None else evidence)
+
+
+def test_the_three_track3_cells_are_registered_with_path_d_and_regime_defensive() -> None:
+    cells = ce.p28_ms_cells(REPO_ROOT, MATRIX)
+    assert [cell.id for cell in cells] == ["p28_ms_blend_24h_reg_d", "p28_ms_blend_gate_reg_d", "p28_ms_blend_28d_reg_d"]
+    assert [cell.prediction_run for cell in cells] == ["p28_ms_blend_24h", "p28_ms_blend_gate", "p28_ms_blend_28d_ablation"]
+    for cell, item in zip(cells, TRACK3["mandatory_cells"], strict=True):
+        rules = ce.p27_rules(REPO_ROOT, cell)
+        assert item["source"] == f"outputs/{cell.prediction_run}" and cell.hold_hours == 24 and cell.signal_mode == "cs_demean" and cell.stride == 1
+        assert cell.path == "D" and cell.resize_fraction == item["resize_fraction"] == 0.5 and cell.mode == item["regime"] == ce.REGIME_DEFENSIVE and cell.defillama_lag == 1
+        assert (rules.entry_thresh, rules.exit_thresh) == (cell.entry_thresh, cell.exit_thresh) == (0.0020, 0.0004) and rules.rebalance_deadband == 0.03
+        assert rules.resize_fraction == 0.5 and rules.regime_scale_mode == ce.REGIME_DEFENSIVE and rules.regime_defillama_lag == 1
+        assert rules.execution_watch and rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative
+        assert rules.decision_hours == 24 and rules.phase_budget is None and rules.decision_stride_days == 1
+        assert ce.p27_params_config(cell) == f"configs/indep_ai/{cell.prediction_run}.yaml"
+    assert [ce.p28_ms_summary_path(REPO_ROOT, cell).relative_to(REPO_ROOT).as_posix() for cell in cells] == [f"reports/indep_ai/phase28_multiscale/runs/{cell.id}/summary.json" for cell in cells]
+    assert ce.P28_MS_DETAIL_DIR == "outputs/p28_ms_cells" and ce.P28_MS_TRIGGER_FILE == "trigger.json" and ce.P28_MS_TRACK == "t3"
+    with pytest.raises(KeyError, match="p27_h168_blend_scaled"):
+        ce.p28_ms_find_cell(REPO_ROOT, MATRIX, "p27_h168_blend_scaled")
+
+
+def test_candidate_order_lists_the_nineteen_registered_candidates() -> None:
+    order = ce.p28_candidate_order(MATRIX)
+    assert [name for name, _, _ in order] == (
+        [item["id"] for item in MATRIX["track1_multi_horizon_zero_retrain"]["mandatory_cells"]] + list(RUNS)
+        + [item["id"] for item in TRACK3["mandatory_gpu_runs"]] + [item["id"] for item in TRACK3["mandatory_blends"]] + [item["id"] for item in TRACK3["mandatory_cells"]]
+    )
+    assert [kind for _, kind, _ in order] == ["cell"] * 6 + ["run"] * 7 + ["blend"] * 3 + ["cell"] * 3
+    assert sorted({folder for _, _, folder in order}) == sorted(["reports/indep_ai", ce.P28_MH_RUNS_DIR, ce.P28_MS_RUNS_DIR])
+    assert ce.p28_ms_cells(REPO_ROOT, MATRIX)[-1].id == order[-1][0] and order[-1][2] == ce.P28_MS_RUNS_DIR
+
+
+def test_ai28_trigger_passes_every_candidate_and_breaks_ties_by_registered_order(tmp_path: Path) -> None:
+    fake = _fake_world(tmp_path)
+    trigger = _trigger(fake)
+    assert trigger["n_candidates"] == trigger["n_passed"] == 19 and set(trigger["candidates"]) == set(fake["names"])
+    assert trigger["MH_best"]["candidate"] == "p28_mh_24_168_eq" and trigger["MS_best"]["candidate"] == "p28_base_lgbm_p168" and trigger["MS_aux"] is None
+    first = trigger["candidates"]["p28_mh_24_168_eq"]
+    assert first["checks"] == dict.fromkeys(CHECKS, True) and first["passed"] and first["aux_checks"] is None and not first["aux_passed"]
+    assert first["median_sharpe_008"] == pytest.approx(1.70) and first["median_mdd_008"] == -0.10 and first["median_sharpe_015"] == pytest.approx(1.50)
+    assert first["recent10_sharpe_008"] == pytest.approx(5.0, rel=0.01) and first["ann_turnover"] == 40.0 and first["seed_range_008"] == pytest.approx(0.20)
+    assert first["abs_corr_vs_t3"] <= 0.15 and first["abs_corr_vs_regime_d"] < 0.05 and first["t3_overlap_days"] == dict.fromkeys(GROUPS, T3_DAYS)
+    assert (first["kind"], first["track"], first["source"], first["path"], first["mode"], first["signal_mode"]) == ("cell", "t1", "p28_mh_24_168_eq", "D", "defensive", "cs_demean")
+    assert first["tier"] == {"entry": 0.002, "exit": 0.0004, "deadband": 0.03}
+    lgbm = ai.load_params(_config("p28_base_lgbm_p168"), run_id="p28_base_lgbm_p168").rules
+    assert trigger["candidates"]["p28_base_lgbm_p168"]["tier"] == {"entry": lgbm.entry_thresh, "exit": lgbm.exit_thresh, "deadband": lgbm.rebalance_deadband}  # 训练场的门槛从配置解析
+    assert trigger["candidates"]["p28_base_lgbm_p168"]["path"] == "A" and trigger["candidates"]["p28_base_lgbm_p168"]["mode"] == "off"
+    assert {name for name, item in trigger["candidates"].items() if item["track"] == "t3"} == set(fake["names"][10:])
+    assert {name for name, item in trigger["candidates"].items() if item["track"] == "t2"} == set(RUNS)
+    assert trigger["t3_reference"] == {"run": "p23_ref_t3_dev", "status": "ok", "reason": None, "n_days": T3_DAYS}
+    assert trigger["thresholds"] == MATRIX["pass_gates_ai28"] and trigger["MH_best"]["median_sharpe_008"] == pytest.approx(1.70)
+
+
+def test_ai28_trigger_drops_failed_candidates_and_falls_back_to_the_aux_gate(tmp_path: Path) -> None:
+    names = ce.p28_candidate_order(MATRIX)
+    aux_only = {"sharpe": 1.40, "sharpe_015": 1.20, "turnover": 50.0, "recent_sharpe": 1.5}  # 只过 K_AI28_AUX：0.08% 1.40 < 1.58、近段 1.50 < 1.95
+    specs = {name: dict(aux_only) for name, _, _ in names[6:]}
+    specs["p28_ms_mlp_gate"] = {"sharpe": 1.45, "sharpe_015": 1.20, "turnover": 50.0, "recent_sharpe": 1.5}
+    specs["p28_mh_24_168_7030"] = {"sharpe": 1.90, "sharpe_015": 1.60}
+    fake = _fake_world(tmp_path, specs)
+    same_as_t3 = _fake_returns(0)  # Track 1 分数最高的一格与 T3 参照在共同日期上逐日相同（|ρ| = 1）→ ⑤ 不过
+    same_as_t3[-T3_DAYS:] = np.asarray(fake["t3"][1])
+    _write_fake(fake["root"], ce.P28_MH_RUNS_DIR, _fake_summary(same_as_t3, kind="cell", name="p28_mh_24_168_eq", sharpe=2.50, sharpe_015=2.00))
+    _write_fake(fake["root"], "reports/indep_ai", _fake_summary(fake["regime_d"], kind="run", name="p28_ms_lgbm_24h", **{k: v for k, v in aux_only.items() if k != "recent_sharpe"}))  # 与 REGIME_D 逐日相同 → 辅助门槛的相关项不过
+    trigger = _trigger(fake)
+    items = trigger["candidates"]
+    assert trigger["n_passed"] == 5 and trigger["MH_best"]["candidate"] == "p28_mh_24_168_7030" and trigger["MH_best"]["median_sharpe_008"] == pytest.approx(1.90)
+    assert trigger["MS_best"] is None and trigger["MS_aux"]["candidate"] == "p28_ms_mlp_gate" and trigger["MS_aux"]["median_sharpe_008"] == pytest.approx(1.45)
+    top = items["p28_mh_24_168_eq"]
+    assert top["checks"]["abs_corr_vs_t3"] is False and top["checks"]["sharpe_008_or_low_mdd"] and top["checks"]["sharpe_015"] and not top["passed"]  # 分数最高也过不了 ⑤
+    assert top["checks"]["recent10_sharpe_008"] is False  # 换成参照的噪声后近段夏普也落了：无关紧要，⑤ 已经单独否决
+    assert top["abs_corr_vs_t3"] == pytest.approx(1.0) and top["aux_checks"] is None and not top["aux_passed"] and items["p28_mh_24_168_7030"]["aux_checks"] is None
+    for name, _, _ in names[6:]:
+        assert not items[name]["passed"] and items[name]["checks"]["sharpe_008_or_low_mdd"] is False
+        assert set(items[name]["aux_checks"]) == {"abs_corr_vs_regime_d", "sharpe_008", "sharpe_015", "recent10_sharpe_008", "ann_turnover", "seed_range"}
+        if name != "p28_ms_lgbm_24h":  # p28_ms_lgbm_24h 的日收益换成了 REGIME_D 的噪声：近段夏普与相关都不再受控，只在下面单独断言
+            assert items[name]["checks"]["recent10_sharpe_008"] is False and items[name]["recent10_sharpe_008"] == pytest.approx(1.5, rel=0.02)  # 奇数天 ±1 交替多出一个 +1：偏高约 1.3%
+            assert all(items[name]["aux_checks"][key] for key in ("recent10_sharpe_008", "ann_turnover")) and items[name]["abs_corr_vs_regime_d"] < 0.05
+    assert all(items[name]["aux_passed"] for name, _, _ in names[6:] if name != "p28_ms_lgbm_24h")
+    assert items["p28_ms_lgbm_24h"]["aux_checks"]["abs_corr_vs_regime_d"] is False and not items["p28_ms_lgbm_24h"]["aux_passed"]
+    assert items["p28_ms_lgbm_24h"]["abs_corr_vs_regime_d"] == pytest.approx(1.0)
+    assert [trigger["MS_aux"][key] for key in ("kind", "track")] == ["run", "t3"]
+
+
+def test_ai28_trigger_treats_a_missing_t3_reference_as_not_passed_and_writes_once(tmp_path: Path) -> None:
+    fake = _fake_world(tmp_path)
+    trigger = _trigger(fake, {"status": "blocked_source", "reason": "sha256 mismatch"}, missing_t3=True)
+    assert trigger["n_passed"] == 0 and trigger["MH_best"] is None and trigger["MS_best"] is None
+    assert all(item["checks"]["abs_corr_vs_t3"] is False and item["abs_corr_vs_t3"] is None and item["t3_overlap_days"] == {} for item in trigger["candidates"].values())
+    assert trigger["t3_reference"] == {"run": "p23_ref_t3_dev", "status": "blocked_source", "reason": "sha256 mismatch", "n_days": None}
+    path = ce.p28_ms_write_trigger(tmp_path, trigger)
+    assert path == tmp_path / "reports/indep_ai/phase28_multiscale/trigger.json" and json.loads(path.read_text(encoding="utf-8"))["n_passed"] == 0
+    with pytest.raises(FileExistsError, match="只写一次"):
+        ce.p28_ms_write_trigger(tmp_path, trigger)
+
+
+@pytest.mark.parametrize(("sharpe", "mdd", "expected"), [(1.70, -0.20, True), (1.60, -0.11, True), (1.60, -0.13, False), (1.57, -0.11, False)])
+def test_gate_item_1_takes_the_registered_alternative_route(tmp_path: Path, sharpe: float, mdd: float, expected: bool) -> None:
+    fake = _fake_world(tmp_path, {"p28_mh_24_168_eq": {"sharpe": sharpe, "sharpe_015": 1.50, "mdd": mdd}})
+    item = _trigger(fake)["candidates"]["p28_mh_24_168_eq"]
+    assert item["checks"]["sharpe_008_or_low_mdd"] is expected and item["passed"] is expected  # 其余五项都过：① 单独决定
+    assert all(item["checks"][key] for key in CHECKS if key != "sharpe_008_or_low_mdd") and item["median_mdd_008"] == mdd
+
+
+def test_abs_corr_vs_t3_aligns_on_common_dates_and_reports_missing_evidence() -> None:
+    summary = _fake_summary(_fake_returns(5), kind="cell", name="x", sharpe=1.70, sharpe_015=1.50)
+    dates = summary["groups"]["g1"]["levels"]["0.0800%"]["daily_dates"]
+    returns = summary["groups"]["g1"]["levels"]["0.0800%"]["daily_returns"]
+    corr, overlap = ce.p28_abs_corr_vs_t3(summary, "0.0800%", (dates[::-1], returns[::-1]))  # 参照乱序：按日期对齐，不按位置
+    assert corr == pytest.approx(1.0) and overlap == dict.fromkeys(GROUPS, len(dates))
+    assert ce.p28_abs_corr_vs_t3(summary, "0.0800%", None) == (None, {})
+    assert ce.p28_abs_corr_vs_t3(summary, "0.0800%", (dates[:2], returns[:2])) == (None, {"g1": 2})  # 不足 3 个共同日期即不可判定
+    flat = _fake_summary(np.zeros(len(dates)), kind="cell", name="x", sharpe=1.70, sharpe_015=1.50)
+    assert ce.p28_abs_corr_vs_t3(flat, "0.0800%", (dates, returns)) == (None, {"g1": len(dates)})  # 一侧方差为 0：第一组即不可判定
+
+
+@pytest.mark.slow
+def test_track3_cell_lands_through_the_shared_state_machine_on_fabricated_predictions(tmp_path: Path) -> None:
+    cell = ce.p28_ms_find_cell(REPO_ROOT, MATRIX, "p28_ms_blend_gate_reg_d")
+    worlds = ce.P28Worlds(REPO_ROOT, smoke=True, out_root=tmp_path)
+    world = worlds.world(ce.p27_params(REPO_ROOT, cell))
+    tests = [ai.split_indices(world.table, world.codes, k)[2] for k in range(len(world.folds))]
+    rows = np.concatenate(tests)
+    fold_ids = np.concatenate([np.full(part.size, k, dtype=np.int32) for k, part in enumerate(tests)])
+    hours, label = world.table.hour_idx[rows], worlds.source(cell).as_posix()
+    worlds.fabricated[label] = {}  # 伪造三组预测（与 scripts/run_phase23_cells.py --smoke-test 同一构造）
+    for index in range(3):
+        rng = np.random.default_rng(1000 * (index + 1))
+        pred = 0.0035 * np.sin(hours / 37.0 + world.table.symbol_idx[rows]) + 0.0025 * rng.standard_normal(rows.size)
+        worlds.fabricated[label][f"g{index + 1}"] = {"rows": rows, "pred": pred.astype(np.float64), "fold_ids": fold_ids, "member_folds": {str(s): [{"best_epoch": 1, "n_epochs": 2} for _ in world.folds] for s in range(3)}}
+    path = ce.p28_ms_land_cell(REPO_ROOT, MATRIX, cell, worlds, log=lambda line: None)
+    assert path == tmp_path / ce.P28_MS_RUNS_DIR / cell.id
+    assert sorted(item.name for item in path.iterdir()) == ["_complete.json", "_source.json", "config_snapshot.yaml", "summary.json", "summary.md"]
+    summary = json.loads((path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["stage"] == ai.STAGE_P28 and summary["track"] == "t3" and summary["cell"] == cell.id and summary["kind"] == "cell"
+    assert summary["prediction_run"] == "p28_ms_blend_gate" and summary["reused_predictions_from"] == "outputs/p28_ms_blend_gate" and summary["rules_source"] == "configs/indep_ai/p28_ms_blend_gate.yaml"
+    assert summary["path"] == "D" and summary["path_switch"]["resize_fraction"] == 0.5 and summary["mode"] == "defensive" and summary["defillama_lag"] == 1
+    assert summary["signal_mode"] == "cs_demean" and summary["tier"] == {"entry": 0.002, "exit": 0.0004, "deadband": 0.03} and summary["hold_hours"] == 24
+    assert summary["regime"]["mode"] == "defensive" and summary["regime"]["defillama_lag"] == 1 and summary["rules"]["resize_fraction"] == 0.5
+    assert set(summary["groups"]) == set(GROUPS) and all(set(block["levels"]) == set(summary["cost"]["levels"]) and set(block["phases"]) == {"0", "4", "8", "12", "16", "20"} for block in summary["groups"].values())
+    assert summary["identity"] is False and summary["constrained"] is False and summary["elapsed_sec"] > 0
+    done = json.loads((path / "_complete.json").read_text(encoding="utf-8"))
+    assert all(hashlib.sha256((path / name).read_bytes()).hexdigest() == item["sha256"] for name, item in done["artifacts"].items())
+    assert set(done["artifacts"]) == set(ce.CELL_ARTIFACTS) and "_source.json" not in done["artifacts"] and done["source"] == done["artifacts"]["summary.json"]
+    assert ce.p28_ms_cell_markdown(summary) == (path / "summary.md").read_text(encoding="utf-8")
+    assert "# p28_ms_blend_gate_reg_d — 阶段二十八 Track 3 零重训格（融合预测 `p28_ms_blend_gate` + D 路径 resize_fraction 0.5 + Regime defensive）" in (path / "summary.md").read_text(encoding="utf-8")
+    snapshot = yaml.safe_load((path / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    assert snapshot["cell"]["track"] == "t3" and snapshot["cell"]["prediction_run"] == "p28_ms_blend_gate" and snapshot["resolved"]["trading"]["resize_fraction"] == 0.5
+    assert snapshot["resolved"]["trading"]["regime_scale_mode"] == "defensive" and snapshot["config"]["run"]["name"] == "p28_ms_blend_gate"
+    details = sorted(item.name for item in (tmp_path / ce.P28_MS_DETAIL_DIR / cell.id).iterdir())
+    assert {"ledger_g1.csv", "fills_g1.csv", "ledger_g3.csv", "fills_g3.csv"} <= set(details) and all(name.endswith(".csv") for name in details)
+    assert ce.cell_state(path)["state"] == ce.STATE_COMPLETED
+    with pytest.raises(FileExistsError, match="每格只跑一次"):
+        ce.p28_ms_land_cell(REPO_ROOT, MATRIX, cell, worlds, log=lambda line: None)
+    assert ce.p28_ms_load_summary(tmp_path, cell) == summary and ce.p28_ms_summary_path(tmp_path, cell) == path / "summary.json"
+
