@@ -78,9 +78,15 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ``scripts/run_phase24_cells.py``）。
 * :mod:`src.indep_ai.models_cs_attn`：阶段二十四 Track 1B 的横截面注意力多任务网络 ``mlp_cs_attn``（同一决策时点的入池合约作为一个无序集合，
   1 层 pre-LN 多头自注意力 + 与 ``M0`` 相同的 5 个任务头，31,781 个可训练参数；``torch`` 只在构网与预测的函数里惰性导入）。
+* :mod:`src.indep_ai.multi_horizon`：阶段二十八 Track 1 的零重训信号层大小周期结合（截面标准化加权融合与门控分数，纯函数）；
+* :mod:`src.indep_ai.multiscale_features`：阶段二十八 Track 2 的 14 维跨尺度长周期特征（只读稠密面板 ``[t − 1440h, t − 1h]``，纯函数）；
+* :mod:`src.indep_ai.models_multiscale`：阶段二十八 Track 3 的原生多尺度多头网络 ``mlp_multiscale``（Pre-LN 瓶颈残差主干 + 24 / 72 / 168H 三头 +
+  ``head_24h`` / ``scale_gate`` 两种融合；``torch`` 只在构网与预测的函数里惰性导入）。
 """
 
 __all__ = ["backtester", "batch2_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
            "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution",
-           "exposure_audit", "grid_5m", "models_cs_attn", "models_mlp", "models_tcn", "models_tcn_dual", "models_tree", "order_review", "pipeline", "reject_model",
+           "exposure_audit", "grid_5m", "models_cs_attn", "models_mlp", "models_multiscale", "models_tcn", "models_tcn_dual", "models_tree", "multi_horizon", "multiscale_features",
+           "order_review", "pipeline",
+           "reject_model",
            "report", "train_schedule", "turnover", "universe"]

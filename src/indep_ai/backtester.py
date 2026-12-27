@@ -214,6 +214,7 @@ RESIZE_FRACTION_RULE = (
 )
 # ---- 阶段二十七 Track 1：因果预测平滑（docs/PHASE27_REGISTER.md 第 3.2 节 / 口径 K27-2；默认 None = 关闭 = 阶段二十六及以前的原行为）----
 PHASE27_TRADING_KEYS: tuple[str, ...] = ("pred_ema_halflife_days",)
+PHASE28_TRADING_KEYS: tuple[str, ...] = ("macro_gate_min_z",)  # 阶段二十八 Track 1 新增的 trading 键（默认 None = 关闭）
 PRED_EMA_RESET_GAP_DAYS = 7.0  # 距上一次有效决策点超过 7 天（按 > 比较）的合约以当期原始预测重新初始化，不跨月沿用陈旧值
 PRED_EMA_RULE = (
     "按合约维护原始有效预测的指数移动平均：α = 1 − 2^(−Δd / H)，Δd 为距上一次有效决策点的天数、H 为半衰期（天）；首期取原始预测，"
@@ -224,6 +225,11 @@ WEAK_ENTRY_FILTER_RULE = (
     "有可选新腿候选的决策日，取 |score| 最小的候选；若它的 |score| 不高于过去 weak_entry_filter_lookback_days 个已完成决策日里同 kind 候选"
     " |score| 的 weak_entry_filter_quantile 分位，拒绝这一笔（空仓新开保持空仓并撤销未成交的开仓指令，反手降级为只平旧仓）；"
     "历史不足回看天数不拒，每个决策日至多拒绝一笔"
+)
+MACRO_STAY, MACRO_EXIT = "macro_stay", "macro_exit"  # 阶段二十八 Track 1：大周期方向门控把空仓新开 / 反手降级（逐笔事件与决策追踪的 filter_action）
+MACRO_GATE_RULE = (
+    "非对称大周期方向门控：每个决策时点，状态机动作为 open / reverse 且 sign(24H 截面去均值分数) × z_slow < macro_gate_min_z 的候选被拦"
+    "（空仓新开保持空仓并撤销未成交的开仓指令，反手降级为只平旧仓）；hold / resize / exit 不受影响，已有持仓按 24H 平仓止损"
 )
 CONSERVATIVE_SCENARIOS: tuple[str, ...] = ("long_only", "short_only", "all_filled", "pending_restore")
 REBALANCE_ANCHOR = date(2021, 3, 1)  # 主动调仓日历的锚点（UTC）：相位按「(日期 − 锚点) % stride」计，跨折连续，不依赖回放起点
@@ -330,6 +336,8 @@ class TradingRules:
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    # ---- 阶段二十八 Track 1：非对称大周期方向门控（默认 None = 关闭；排在全部新键之前——从 pred_ema_halflife_days 起的旧键相对位置被测试锁定）----
+    macro_gate_min_z: float | None = None  # 慢周期截面 Z-score 的门控下限：sign(s) × z_slow < 它时空仓新开保持空仓、反手降级为只平旧仓；None = 关闭
     # ---- 阶段二十七 Track 1：因果预测平滑（默认 None = 关闭；排在全部新键之前——从 max_adv_participation 起的旧键相对位置被测试锁定）----
     pred_ema_halflife_days: float | None = None  # 原始有效预测的 EMA 半衰期（天），α = 1 − 2^(−Δd / H)；None = 关闭
     # ---- 阶段二十五 Track 1：中市值流动性参与度硬帽（默认关闭；排在阶段二十三 Track 0 的两个键之前——从 regime_scale_mode 起的旧键相对位置被测试锁定）----
@@ -453,6 +461,13 @@ class TradingRules:
                 raise ValueError("pred_ema_halflife_days（阶段二十七 Track 1 因果预测平滑）只与阶段十交易映射同时使用")
             if self.phase_budget is not None:
                 raise ValueError("pred_ema_halflife_days 不与 phase_budget（六时点组合账户引擎）同时使用")
+        if self.macro_gate_min_z is not None:  # 阶段二十八 Track 1：大周期方向门控只配 cs_demean 的 A / D 路径
+            if isinstance(self.macro_gate_min_z, bool) or not math.isfinite(self.macro_gate_min_z) or self.macro_gate_min_z >= 0.0:
+                raise ValueError("macro_gate_min_z 必须是负的有限数或为 null（门控只拦逆大周期的新腿）")
+            if not self.phase10 or self.signal_mode != CS_DEMEAN:
+                raise ValueError("macro_gate_min_z（阶段二十八 Track 1 大周期方向门控）只与阶段十映射 + cs_demean 同时使用")
+            if self.phase_budget is not None:
+                raise ValueError("macro_gate_min_z 不与 phase_budget（六时点组合账户引擎）同时使用")
         if self.max_adv_participation is not None and not self.phase10:
             raise ValueError("max_adv_participation（阶段二十五 Track 1 流动性参与度硬帽）只与阶段十交易映射同时使用")
         if self.max_adv_participation is not None and self.phase_budget is not None:
@@ -564,6 +579,11 @@ class TradingRules:
     def phase27(self) -> bool:
         """阶段二十七 Track 1 的因果预测平滑开启（``pred_ema_halflife_days`` 给出）。"""
         return self.pred_ema_halflife_days is not None
+
+    @property
+    def phase28(self) -> bool:
+        """阶段二十八 Track 1 的大周期方向门控开启（``macro_gate_min_z`` 给出）。"""
+        return self.macro_gate_min_z is not None
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1094,6 +1114,17 @@ WEAK_FILTER_SCHEMA: dict[str, pl.DataType] = {  # 阶段二十弱信号滤网开
     "n_pooled": pl.UInt32,  # 同类历史候选数
     "n_history_days": pl.UInt32,  # 判断时已有的已完成决策日数
 }
+MACRO_GATE_SCHEMA: dict[str, pl.DataType] = {  # 阶段二十八 Track 1 大周期方向门控开启时，每一条被拦截的新腿一行
+    "hour_idx": pl.Int64,  # 决策时点（小时下标）
+    "symbol": pl.String,
+    "action": pl.String,  # macro_stay（空仓新开被拦截，保持空仓）/ macro_exit（反手降级为只平旧仓）
+    "kind": pl.String,  # 被拦候选的 kind：open / reverse
+    "direction": pl.Int8,  # 被拦截的新方向：+1 做多 / −1 做空
+    "weight": pl.Float64,  # 状态机给出的目标权重绝对值（账户级约束之前）
+    "notional": pl.Float64,  # 受影响名义 = |目标权重| × 决策时点权益（初始净值单位）
+    "score": pl.Float64,  # 送入状态机的 24H 截面去均值分数（带符号）
+    "z_slow": pl.Float64,  # 慢源在同一决策时点的截面 Z-score
+}
 DECISION_TRACE_SCHEMA: dict[str, pl.DataType] = {  # 阶段十六只读决策追踪：每个决策点、每个进入最终目标的合约一行（run_backtest(decision_trace=...) 给出时才记录）
     "hour_idx": pl.Int64,  # 决策时点（小时下标）
     "symbol": pl.String,
@@ -1190,6 +1221,7 @@ class BacktestResult:
     review: dict[str, Any] | None = None  # 阶段十八 P0：订单复核打开时的账本级汇总（有效订单组合的超限次数 / 最大值、复核计数、必要减仓的费用），否则 None
     calendar: dict[str, Any] | None = None  # 阶段十八：主动调仓日历（decision_stride_days > 1）的登记，否则 None
     weak_filter: dict[str, Any] | None = None  # 阶段二十：弱信号滤网开启时 {quantile, lookback_days, rule, events, counts}，否则 None
+    macro_gate: dict[str, Any] | None = None  # 阶段二十八 Track 1：大周期方向门控开启时 {min_z, rule, events, counts}，否则 None
     execution: dict[str, Any] | None = None  # 阶段二十二 P0-B：离散数量成交开启时 {min_notional, qty_step, margin_rate, reduce_exempt, min_notional_strict, events, counts}，否则 None
     budget: dict[str, Any] | None = None  # 阶段二十二 P0-C 的 B：六时点组合账户的分子策略统计（逐子策略成交 / 持仓归因、净额与内部抵消、数量守恒误差），否则 None
     watch_rows: list[dict[str, Any]] | None = None  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测行（trading.execution_watch 打开时才有；离散路径的行在 execution["watch"]）
@@ -1397,6 +1429,7 @@ def _phase10_decision(
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
     regime: float | None = None, adv_cap: Mapping[int, float] | None = None, ema: _PredEMA | None = None,
+    entry_gate: Mapping[int, float] | None = None, macro_events: list[tuple] | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1422,6 +1455,9 @@ def _phase10_decision(
     阶段二十（``weak`` 给出时，即 ``rules.phase20``；缺省 None = 这一段不存在）：资金费过滤与崩盘防线之后、组合约束之前过弱信号滤网
     （:func:`weak_entry_reject`）——被拒的空仓新开改记 ``stay``（目标 0，未成交的开仓指令随之撤销）、反手降级为只平旧仓的 ``exit``；
     这个决策日的候选（拒绝之前的全部候选）在裁决之后才追加进历史。
+    阶段二十八 Track 1（``entry_gate`` 给出时，即 ``rules.macro_gate_min_z``；缺省 None = 这一段不存在）：弱信号滤网之后、组合约束之前过
+    大周期方向门控——状态机动作为 ``open`` / ``reverse`` 且 ``sign(分数) × z_slow < macro_gate_min_z`` 的候选：空仓新开改记 ``stay``、反手
+    降级为只平旧仓的 ``exit``；``hold`` / ``resize`` / ``exit`` 不受影响（:data:`MACRO_GATE_RULE`）。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
     if weak is not None:
@@ -1501,6 +1537,19 @@ def _phase10_decision(
                     filter_action[reject] = action
                     initial[reject], kinds[reject] = 0.0, STAY if action == WEAK_STAY else EXIT
                     weak.counts["n_weak_stay" if action == WEAK_STAY else "n_weak_exit"] += 1
+        if entry_gate is not None and macro_events is not None:  # 阶段二十八 Track 1：大周期方向门控（开关关闭时 entry_gate 为 None，这一段不存在）
+            for j in sorted(initial):
+                z_slow = entry_gate.get(j)
+                if kinds[j] not in (OPEN, REVERSE) or j not in raw or z_slow is None or not math.isfinite(z_slow):
+                    continue
+                score = raw[j][0]
+                if (1.0 if score > 0.0 else -1.0 if score < 0.0 else 0.0) * z_slow < rules.macro_gate_min_z:
+                    action = MACRO_STAY if kinds[j] == OPEN else MACRO_EXIT
+                    macro_events.append(
+                        (i, dense.symbols[j], action, kinds[j], 1 if initial[j] > 0.0 else -1, abs(initial[j]), abs(initial[j]) * equity_dec, score, z_slow)
+                    )
+                    filter_action[j] = action
+                    initial[j], kinds[j] = 0.0, STAY if action == MACRO_STAY else EXIT
     if weak is not None:  # 当日决策做完之后才把这一天的候选（拒绝之前的全部候选）追加进历史：只用严格早于本决策日的信息
         weak.history.append([(kind, abs(score)) for _, _, kind, score in weak.day])
         weak.day = []
@@ -1650,6 +1699,7 @@ def run_backtest(
     init_state: BacktestState | None = None, return_state: bool = False, exposure_trace: ExposureTrace | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
     decision_hook: Callable[..., None] | None = None, regime_scale: RegimeScale | None = None,
+    entry_gate: Mapping[int, Mapping[int, float]] | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1676,9 +1726,17 @@ def run_backtest(
         regime_scale: 阶段二十三 Track 0 的因果 Regime 缩放序列（缺省 ``None`` = 关闭、逐位不变）：``trading.regime_scale_mode`` 打开时必给，
             与 ``dense`` 同一小时轴、模式与 DefiLlama 滞后一致；每个决策点把自己那个小时的系数 ``m_t`` 交给 :func:`map_targets`
             （口径 K5）。关闭时给出序列、或打开时没给，都直接报错——不存在「声明了却不生效」的回放。
+        entry_gate: 阶段二十八 Track 1 的大周期方向门控分数（缺省 ``None`` = 关闭、逐位不变）：``trading.macro_gate_min_z`` 打开时必给，
+            ``{小时下标: {合约下标: z_slow}}``（:func:`src.indep_ai.multi_horizon.gate_scores`）；每个决策点把自己那个小时的映射交给
+            :func:`_phase10_decision`，只拦逆大周期的 ``open`` / ``reverse`` 新腿。关闭时给出、或打开时没给，都直接报错。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
+    if entry_gate is None:  # 阶段二十八 Track 1：大周期方向门控的开关与门控分数必须同时给出 / 同时不给出
+        if rules.macro_gate_min_z is not None:
+            raise ValueError("trading.macro_gate_min_z 打开时必须给出门控分数 entry_gate（multi_horizon.gate_scores）")
+    elif rules.macro_gate_min_z is None:
+        raise ValueError("entry_gate 只在 trading.macro_gate_min_z 打开时传入（关闭 = 原路径，逐位不变）")
     if regime_scale is None:
         if rules.phase23:
             raise ValueError("trading.regime_scale_mode 打开时必须给出 Regime 缩放序列 regime_scale（src.indep_ai.batch2_features.regime_scale）")
@@ -1739,6 +1797,7 @@ def run_backtest(
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
     weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
+    macro_rows: list[tuple] = []  # 阶段二十八 Track 1：大周期方向门控的逐笔事件（开关关闭时始终为空、不进结果）
     ema = _PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（开关关闭时不存在）
     if ema is not None and init_state is not None and init_state.pred_ema is not None:
         ema.state = dict(init_state.pred_ema)  # 分块续跑：上一块末的平滑状态原样接力（与连续回放逐位相同）
@@ -1823,6 +1882,7 @@ def run_backtest(
                     reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()), weak=weak,
                     regime=None if regime_scale is None else float(regime_scale.multipliers[i]),
                     adv_cap=adv_caps, ema=ema,
+                    entry_gate=None if entry_gate is None else entry_gate.get(i), macro_events=macro_rows if entry_gate is not None else None,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -2056,6 +2116,17 @@ def run_backtest(
                 "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
             },
         }
+    macro_gate = None
+    if entry_gate is not None:  # 阶段二十八 Track 1：大周期方向门控的登记（开关关闭时没有这个键）
+        events = pl.DataFrame(macro_rows, schema=MACRO_GATE_SCHEMA, orient="row")
+        macro_gate = {
+            "min_z": rules.macro_gate_min_z, "rule": MACRO_GATE_RULE, "events": events,
+            "counts": {
+                "n_macro_stay": int((events["action"] == MACRO_STAY).sum()) if events.height else 0,
+                "n_macro_exit": int((events["action"] == MACRO_EXIT).sum()) if events.height else 0,
+                "affected_notional": float(events["notional"].sum()) if events.height else 0.0,
+            },
+        }
     if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的登记（开关关闭时没有这个键）
         calendar = {
             "stride_days": rules.decision_stride_days, "day_phase": rules.decision_day_phase, "anchor": REBALANCE_ANCHOR.isoformat(),
@@ -2088,7 +2159,7 @@ def run_backtest(
             "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
         },
         state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity), None if ema is None else ema.snapshot()),
-        exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter, execution=execution,
+        exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter, execution=execution, macro_gate=macro_gate,
         watch_rows=None if watch is None or discrete is not None else list(watch.watch),  # 阶段二十二-FIX 返工 08（开关关闭时两项都是 None）
         watch_coverage=None if watch is None or not rules.execution_watch else dict(watch.coverage),
     )
@@ -2375,6 +2446,8 @@ def evaluate(
         out["weak_entry_filter"] = {
             "quantile": result.weak_filter["quantile"], "lookback_days": result.weak_filter["lookback_days"], **result.weak_filter["counts"],
         }
+    if result.macro_gate is not None:  # 阶段二十八 Track 1：大周期方向门控的触发计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
+        out["macro_gate"] = {"min_z": result.macro_gate["min_z"], **result.macro_gate["counts"]}
     if result.execution is not None:  # 阶段二十二 P0-B：离散数量成交的计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
         out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts", "watch")} | result.execution["counts"]
     if result.watch_coverage is not None:  # 阶段二十二-FIX 返工 08：事后敞口观测的覆盖（trading.execution_watch 打开时才有）
@@ -2390,7 +2463,7 @@ def replay(
     base_tag: str, start: datetime, end: datetime, btc_ret: dict[date, float], phases: tuple[int, ...] = PHASE_HOURS,
     shock_top_quantile: float = 0.05, aux: AuxPanel | None = None,
     calibration_betas: Mapping[tuple[int, int], float] | None = None, folds: Sequence[Any] | None = None,
-    regime_scale: RegimeScale | None = None,
+    regime_scale: RegimeScale | None = None, entry_gate: Mapping[int, Mapping[int, float]] | None = None,
 ) -> dict[str, Any]:
     """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。
 
@@ -2410,7 +2483,7 @@ def replay(
     for tag, cost in levels.items():
         result = run_backtest(
             dense, pools, preds, rules, cost, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds,
-            regime_scale=regime_scale,
+            regime_scale=regime_scale, entry_gate=entry_gate,
         )
         out["levels"][tag] = evaluate(
             result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag or rules.phase10
@@ -2428,6 +2501,8 @@ def replay(
                 out["crash_guard_events"] = result.crash_guard["events"]
             if result.weak_filter is not None:  # 阶段二十：基准档的逐笔弱信号滤网事件（只读对账用，开关关闭时没有这个键）
                 out["weak_entry_filter_events"] = result.weak_filter["events"]
+            if result.macro_gate is not None:  # 阶段二十八 Track 1：基准档的逐笔大周期方向门控事件（只读对账用；开关关闭时没有这个键）
+                out["macro_gate_events"] = result.macro_gate["events"]
             if result.execution is not None:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（拒单 / 舍入 / 部分成交 / 成交之后复核；开关关闭时没有这个键）
                 out["execution_events"] = result.execution["events"]
                 out["execution_watch"] = result.execution["watch"]  # 阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（只观测，只在有超限小时时有行）
@@ -2445,7 +2520,7 @@ def replay(
     for hour in hours:
         result = run_backtest(
             dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux,
-            calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale,
+            calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale, entry_gate=entry_gate,
         )
         out["phases"][str(hour)] = evaluate(result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
     if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的相位敏感性——基准档上其余全部相位各一条完整逐小时重放（主相位就是上面那条）

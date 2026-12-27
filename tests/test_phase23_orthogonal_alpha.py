@@ -806,7 +806,7 @@ def test_check_blend_config_ignores_model_and_batch2_but_not_the_sample_rows(tmp
     regime = _config("p23_lgbm_base_v2")  # Regime 是 trading 键，不在复用签名里
     regime["trading"]["regime_scale_mode"] = "defensive"
     ai.check_blend_config(mine, source(regime, "regime"), smoke=True)
-    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2")
+    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2", "multiscale")  # 阶段二十八 Track 2 追加了跨尺度特征键
     for section, key, value in (("folds", "purge_hours", 48), ("universe", "top_n", 30), ("data", "end", "2026-05-30 23:00:00")):
         shifted = _config("p23_lgbm_base_v2")
         shifted[section][key] = value
