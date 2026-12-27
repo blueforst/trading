@@ -98,6 +98,7 @@ from . import cs_loss as csl
 from . import grid_5m as g5
 from . import models_cs_attn as csa
 from . import models_mlp as mlp
+from . import models_multiscale as msm
 from . import models_tcn_dual as dual
 from . import models_tree as tr
 from . import report as rp
@@ -160,12 +161,13 @@ REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.
 MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
                                 tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
                                 mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN",
-                                csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络"}
+                                csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络", msm.MLP_MULTISCALE: "阶段二十八 原生多尺度多头网络"}
 EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
-                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN)
+                                mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮",
+                                msm.MLP_MULTISCALE: "训练轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE)
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
-PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -578,6 +580,26 @@ class AiParams:
                 + (f"；{self.cs_loss_text()}" if getattr(self, "cs_loss", None) is not None else "")
                 + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
             )
+        if name == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3（口径 K28-8）
+            p: msm.MsParams = self.model_params
+            gated = p.fusion_mode == msm.FUSION_SCALE_GATE
+            fusion_note = "凸门控 softmax(Linear(96, 3)) 融合三头" if gated else "交易预测 = 24H 头"
+            stop_note = "验证段三头 Huber 的算术平均" if gated else "验证段 24H 头 Huber"
+            return (
+                f"原生多尺度多头网络：Stem {self.n_table_features}→{p.stem_width}（LayerNorm+GELU+Dropout {p.dropout:g}）→ Pre-LN 瓶颈残差块 "
+                f"{p.stem_width}→{p.bottleneck_width}→{p.stem_width} → Readout {p.stem_width}→{p.readout_width}，三个周期头 {list(p.multi_horizons)}"
+                f" + 4 个风险辅助头（{fusion_note}），"
+                f"{msm.param_count(self.n_table_features, p):,} 个可训练参数；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                + (
+                    f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
+                    if self.cost_aware is not None else ""
+                )
+                + f"≤{p.max_epochs} 轮早停耐心 {p.patience}（{stop_note}），"
+                f"grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，周期头权重 {p.horizon_aux_weight:g} / 风险辅助头权重 {p.risk_aux_weight:g}"
+                + (f" / 交易项监督权重 {p.mix_sup_weight:g}" if gated else "")
+            )
         if name == csa.CS_ATTN:  # 阶段二十四 Track 1B
             p: csa.CsAttnParams = self.model_params
             return (
@@ -641,6 +663,7 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
         mlp.MLP_MULTITASK: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),
         dual.TCN_DUAL: (dual.DualParams, set(dual.DualParams.__dataclass_fields__)),  # 阶段十五-B 第二批
         csa.CS_ATTN: (csa.CsAttnParams, set(csa.CsAttnParams.__dataclass_fields__)),  # 阶段二十四 Track 1B
+        msm.MLP_MULTISCALE: (msm.MsParams, set(msm.MsParams.__dataclass_fields__)),  # 阶段二十八 Track 3
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
@@ -855,8 +878,8 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     kind, model_params = _model_params(model)
     if trading.get("max_adv_participation") is not None and int(universe.get("adv_window_bars", bt.ADV_PARTICIPATION_WINDOW_BARS)) != bt.ADV_PARTICIPATION_WINDOW_BARS:
         raise ValueError(f"trading.max_adv_participation 的因果 ADV 窗口固定为 {bt.ADV_PARTICIPATION_WINDOW_BARS} 小时：universe.adv_window_bars 必须与它相同")
-    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN):
-        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）或 mlp_cs_attn（阶段二十四），得到 {kind!r}")
+    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE):
+        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四）或 mlp_multiscale（阶段二十八），得到 {kind!r}")
     if kind == csa.CS_ATTN:  # 阶段二十四 Track 1B（口径 K11）：只配交易项打开的单时点成本感知训练；多时点 / 截面损失 / 训练安排 / 曲线登记声明即报错
         if cost_aware is None or not cost_aware.enabled:
             raise ValueError("model.kind: mlp_cs_attn 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0，单时点 utc00）")
@@ -867,6 +890,27 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             raise ValueError("model.kind: mlp_cs_attn 不配弱信号滤网 / 主动调仓日历")
         if diagnostics.get("training_curves", False):
             raise ValueError("model.kind: mlp_cs_attn 不登记 diagnostics.training_curves")
+    if kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3（口径 K28-10）：只配交易项打开的单时点成本感知训练 + strict_v2；其余组合声明即报错
+        if cost_aware is None or not cost_aware.enabled:
+            raise ValueError("model.kind: mlp_multiscale 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0，单时点 utc00）")
+        if schedule is None or schedule.boundary_version != ts.BOUNDARY_STRICT_V2:
+            raise ValueError("model.kind: mlp_multiscale 只配 model.params.boundary_version: strict_v2（168H 头的标签必须严格落在本段内）")
+        if schedule.sample_order != ts.SAMPLE_SHUFFLE or schedule.label_horizon_hours is not None or schedule.shuffle_chunks \
+                or cs_loss is not None or trade_phases is not None:
+            raise ValueError("model.kind: mlp_multiscale 不配训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）/ cs_loss / trade_phases / select_by_trade")
+        if int(folds["purge_hours"]) < msm.LABEL_REACH_HOURS:
+            raise ValueError(f"model.kind: mlp_multiscale 要求 folds.purge_hours >= {msm.LABEL_REACH_HOURS}（盖住 168H 头的标签），得到 {folds['purge_hours']}")
+        if int(window.get("hold_hours", WindowParams().hold_hours)) != msm.SCALE_BASE_HOURS:
+            raise ValueError("model.kind: mlp_multiscale 只配 window.hold_hours: 24（交易预测是 24H 量纲；72 / 168H 只是辅助头）")
+        if str(window.get("label_mode", LABEL_ABSOLUTE)) != LABEL_RESIDUAL:
+            raise ValueError("model.kind: mlp_multiscale 只配 window.label_mode: cs_residual（三个周期头的标签都是同一决策时点内去均值的残差）")
+        if float(trading.get("weak_entry_filter_quantile") or 0.0) > 0.0 or int(trading.get("decision_stride_days", 1)) > 1:
+            raise ValueError("model.kind: mlp_multiscale 不配弱信号滤网 / 主动调仓日历")
+        if trading.get("phase_budget") is not None:
+            raise ValueError("model.kind: mlp_multiscale 只配单时点 utc00（不配 trading.phase_budget）")
+        if float(trading.get("decision_hours", 24)) != 24 or str(trading.get("signal_mode") or bt.CS_DEMEAN) != bt.CS_DEMEAN \
+                or trading.get("calibration") is not None or trading.get("crash_guard") is not None or trading.get("no_reversal"):
+            raise ValueError("model.kind: mlp_multiscale 只配 D0 交易规则（每日 UTC 00 决策、cs_demean、无 D1 校准、无崩盘防线、不反手关闭）")
     if cs_loss is not None:  # 阶段十九 P1-B：横截面损失只配 C0-seq 骨架的纯监督训练（λ_f = λ_g = 0）
         if cost_aware is None or cost_aware.enabled:
             raise ValueError("model.params.cs_loss 只配 cost_aware 的纯监督路径（λ_f = λ_g = 0，C0-seq 骨架）")
@@ -974,7 +1018,7 @@ def smoke_params(params: AiParams) -> AiParams:
     model_params = params.model_params
     if params.model_kind == TCN:
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
-    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN):  # 冒烟只跑 2 轮（正式配置的超参不变）
+    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE):  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
@@ -1257,7 +1301,10 @@ def fit_fold(
     """
     table = world.table
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排（None = 全关；旧测试的轻量参数对象没有这个属性 → 关闭）
-    fit, val, test = ts.split_rows(table, world.codes, world.folds[fold], schedule, params.window.hold_hours)  # 阶段二十二-FIX P0-1：带版本的边界切分
+    fit, val, test = ts.split_rows(  # 阶段二十二-FIX P0-1：带版本的边界切分；阶段二十八：mlp_multiscale 的标签跨度按 168h 严格截断（口径 K28-10）
+        table, world.codes, world.folds[fold], schedule, params.window.hold_hours,
+        reach_hours=msm.LABEL_REACH_HOURS if params.model_kind == msm.MLP_MULTISCALE else None,
+    )
     clip, spec, target = params.window.label_clip, params.model_params, table.y_fit  # 训练目标：绝对 / 残差 / 排序高斯标签
     cost_aware = getattr(params, "cost_aware", None)  # 阶段十六：交易成本感知训练（旧测试的轻量参数对象没有这个属性 → 关闭）
     if params.window.label_mode == LABEL_RANK_GAUSS:  # Z 值 × 折内尺度 = 原始 24H 标签在拟合段各决策时点横截面标准差的中位数（回到收益量纲）
@@ -1276,6 +1323,8 @@ def fit_fold(
             table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance,
             sample_weight=None if weight is None else weight[fit], eval_weight=None if weight is None else weight[val],
         )
+    elif params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度多头网络的时间块成本感知训练（单时点）
+        result = ca.fit_predict_multiscale(world, params, fold, seed, curves=getattr(params, "training_curves", False))
     elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind == csa.CS_ATTN:  # 阶段十六：按时间块训练，交易项经可导账本回传
         if aux_labels is None:
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
@@ -1340,6 +1389,8 @@ def fit_fold(
         row["n_params"], row["n_features"] = int(info["n_params"]), int(info["n_features"])
     if cost_aware is not None:  # 阶段十六：交易成本感知训练的逐折登记（只描述）
         row["cost_aware"] = info["cost_aware"]
+    if "multiscale" in info:  # 阶段二十八 Track 3：门控诊断的逐折登记（只描述；口径 K28-10）
+        row["multiscale"] = info["multiscale"]
     if "cs_loss" in info:  # 阶段十九 P1-B：横截面损失的逐折登记（只描述）
         row["cs_loss"] = info["cs_loss"]
     if getattr(result, "pred_test_alt", None) is not None:  # 并行选轮对照的测试预测另传（不进 row 登记）：阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade
@@ -1443,6 +1494,8 @@ def fold_code_modules(kind: str) -> tuple[str, ...]:
         return ("models_mlp.py", *shared)
     if kind == csa.CS_ATTN:  # 阶段二十四 Track 1B：横截面注意力网络借用 models_mlp 的预测 / 缩放助手
         return ("models_cs_attn.py", "models_mlp.py", *shared)
+    if kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度网络借用 models_mlp 的预测 / 缩放助手
+        return ("models_multiscale.py", "models_mlp.py", *shared)
     if kind == TCN_DUAL:
         return ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", *shared)
     return ("models_tree.py", *shared)
@@ -2349,6 +2402,48 @@ def _schedule_unit(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def multiscale_summary(params: AiParams, public: dict[str, Any]) -> dict[str, Any]:
+    """阶段二十八 Track 3：跨 ``种子 × 折`` 的门控诊断（只描述；口径 K28-10）。每折测试段的 ``[g_24, g_72, g_168]`` 均值 → 逐列的
+    中位数与 ``[min, max]``；另给逐列均值的标准差的中位数、最佳轮上三个周期头的验证 Huber 的中位数与标签有效数。"""
+    rows = [row for unit in public.values() for member in runs_all(unit["training"]) for row in member if row.get("multiscale")]
+    horizons = [str(hours) for hours in msm.MULTISCALE_HORIZONS]
+    if not rows:
+        return {"fusion_mode": params.model_params.fusion_mode, "n_runs": 0, "gate_weights": {}, "rule": msm.RULE_TEXT}
+    means = np.array([row["multiscale"]["gate_weights"]["mean"] for row in rows], dtype=np.float64)
+    stds = np.array([row["multiscale"]["gate_weights"]["std"] for row in rows], dtype=np.float64)
+
+    def column(values: np.ndarray, k: int) -> dict[str, float]:
+        return {"median": float(np.median(values[:, k])), "min": float(values[:, k].min()), "max": float(values[:, k].max())}
+
+    def huber_median(key: str) -> dict[str, float | None]:
+        """最佳轮上三个周期头的 Huber 在全部 ``种子 × 折`` 上的中位数（某头有缺失读数时记 None）。"""
+        lists = [row["multiscale"][key] for row in rows if row["multiscale"].get(key) is not None]
+        out: dict[str, float | None] = {}
+        for k, name in enumerate(horizons):
+            values = [item[k] for item in lists if item[k] is not None and math.isfinite(item[k])]
+            out[name] = float(np.median(values)) if lists and len(values) == len(lists) else None
+        return out
+
+    mix = [row["multiscale"]["mix_huber"] for row in rows if row["multiscale"].get("mix_huber") is not None]
+    return {
+        "fusion_mode": params.model_params.fusion_mode,
+        "n_runs": len(rows),
+        "gate_weights": {name: column(means, k) for k, name in enumerate(horizons)},
+        "gate_std_median": {name: float(np.median(stds[:, k])) for k, name in enumerate(horizons)},
+        "val_horizon_huber_median": huber_median("val_horizon_huber"),
+        "fit_horizon_huber_median": huber_median("fit_horizon_huber"),
+        "mix_huber_median": {side: (float(np.median([item[side] for item in mix if item[side] is not None])) if mix and all(item[side] is not None for item in mix) else None)
+                             for side in ("fit", "val")} if mix else None,
+        "n_valid_labels": {
+            name: {"fit": int(sum(row["multiscale"]["n_valid_labels"][name]["fit"] for row in rows)),
+                   "val": int(sum(row["multiscale"]["n_valid_labels"][name]["val"] for row in rows))}
+            for name in horizons
+        },
+        "label_reach_hours": int(msm.LABEL_REACH_HOURS),
+        "rule": msm.RULE_TEXT,
+    }
+
+
 def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排打开时 model 段才多出它的键（全关时逐字节不变）
     info: dict[str, Any] = {
@@ -2371,6 +2466,8 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
             n_params = dual.param_count(params.model_params)
         elif params.model_kind == csa.CS_ATTN:  # 阶段二十四 Track 1B：横截面注意力网络的闭式参数量（矩阵 expected_params）
             n_params = csa.cs_attn_param_count(params.n_table_features, params.model_params)
+        elif params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度网络的闭式参数量
+            n_params = msm.param_count(params.n_table_features, params.model_params)
         else:
             n_params = mlp.param_count(params.model_kind, params.n_table_features, params.model_params)
         if params.model_kind in PARAM_KINDS and getattr(params, "phase15", False):  # 闭式参数量 = 实际可训练张量元素总数（逐折登记的 n_params）
@@ -2643,6 +2740,8 @@ def build_summary(
                 "columns": [], "by_fold": {},
                 "rule": "折内仅用拟合段估计中位数填补与标准化统计量；拟合段整列缺失的列对全部行固定填 0.0（不按覆盖率筛币或删月份）",
             }
+    if params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：门控诊断（只描述；口径 K28-10）
+        summary["multiscale"] = multiscale_summary(params, public)
     if params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：分钟分支的结构登记（只描述；整窗全屏蔽的样本数按第一个重复单元的逐折登记合计）
         spec: dual.DualParams = params.model_params
         folds = runs_all(runs[str(units[0])]["training"])

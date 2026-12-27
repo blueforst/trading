@@ -149,7 +149,7 @@ def _classes() -> dict[str, type]:
                 horizon = self.head_ret(z)  # [N, 3]：[p̂_24, p̂_72, p̂_168]（各自的标准化尺度）
                 risk = self.head_risk(z)  # [N, 4]
                 if self.gate is None:
-                    gate = F.one_hot(torch.zeros((x.shape[0],), dtype=torch.long), N_HORIZON_HEADS).to(horizon.dtype)
+                    gate = F.one_hot(torch.zeros((x.shape[0],), dtype=torch.long, device=horizon.device), N_HORIZON_HEADS).to(horizon.dtype)
                     trade = horizon[:, 0]
                 else:
                     gate = F.softmax(self.gate(z), dim=-1)  # 凸权重 Σ g = 1

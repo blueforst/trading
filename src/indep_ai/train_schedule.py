@@ -154,7 +154,9 @@ def _strict_rows(table: Any, rows: np.ndarray, next_start: Any, horizon: int) ->
     return rows[table.hour_idx[rows] <= limit]
 
 
-def split_rows(table: Any, codes: np.ndarray, fold: Any, schedule: Any, hold_hours: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def split_rows(
+    table: Any, codes: np.ndarray, fold: Any, schedule: Any, hold_hours: int, reach_hours: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """一折的 ``(fit, val, test)`` 行下标——阶段二十二-FIX P0-1 的带版本边界切分（不动锁定的 ``dataset.py``）。
 
     ``legacy``（缺省，或根本没有训练安排）：就是 :func:`src.indep_ai.dataset.split_indices`，逐位不变。``strict_v2``：拟合 / 验证段另丢掉
@@ -164,11 +166,18 @@ def split_rows(table: Any, codes: np.ndarray, fold: Any, schedule: Any, hold_hou
     旧口径把验证末时点定在测试起点前 24h 且包含末时点，这一时点的标签恰好用到测试首小时的开盘价，而该 K 线是否有效又取决于它整小时的
     成交额；拟合末端对验证起点是同一结构。测试段照旧收全部入窗样本（预测只看 ``t`` 之前的 K 线）。全部训练入口（标准小批量、树模型与
     时间块的成本感知路径）都经这里取行，标准化统计量、折内标签缩放与早停验证段随之只依赖本段。
+
+    阶段二十八 Track 3：``reach_hours`` 给出时（``mlp_multiscale`` 的 168H 辅助头，口径 K28-10）跨度取 ``max(label_reach, reach_hours)``；
+    它只在 ``strict_v2`` 下有定义——``legacy`` 边界下声明即报错（配置装载时已拦，这里再拦一次）。缺省 ``None`` 时与此前逐位相同。
     """
     fit, val, test = ds.split_indices(table, codes, int(fold.index))
     if schedule is None or schedule.boundary_version == BOUNDARY_LEGACY:
+        if reach_hours is not None:
+            raise ValueError("split_rows 的跨度覆盖（reach_hours）只在 model.params.boundary_version: strict_v2 下有定义")
         return fit, val, test
     reach = label_reach(schedule, hold_hours)
+    if reach_hours is not None:
+        reach = max(reach, int(reach_hours))
     return _strict_rows(table, fit, fold.val_start, reach), _strict_rows(table, val, fold.test_start, reach), test
 
 
