@@ -795,7 +795,9 @@ P26_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十六 Track 4 的联合运�
 P27_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十七的联合运行（docs/phase27_matrix.yaml track3_idle_carry.mandatory_runs 三场必跑 + track4_dual_horizon_q_v3 触发了的条件场：K_SLOW27 / K_CARRY_IDLE 都不过线 → 只有胜出候选的触价 Maker 核验；5 年窗复用 p27_q3_carry_idle_5y）
     "p27_q3_carry_idle", "p27_q3_carry_idle_5y", "p27_q3_carry_pm75_ro", "p27_q3_best_mk",
 )
-P28_JOINT_CONFIGS: tuple[str, ...] = ()  # 阶段二十八 Track 4 的条件联合运行 Q_v3（docs/phase28_matrix.yaml track4_joint_q_v3.conditional_runs；只落 trigger.json 触发了的场，由 scripts/run_phase28_track4.py --make-configs 生成，生成前为空）
+P28_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十八 Track 4 的条件联合运行 Q_v3（docs/phase28_matrix.yaml track4_joint_q_v3.conditional_runs；K_AI28 过线 3 / 19 且都是 Track 1 格 → 只有 MH_best 主替换 + 由它派生的触价 Maker 核验与 5 年窗；MS_best / MS_aux 不存在 → p28_q3_ms_replace / p28_q3_ms_aux 不触发）
+    "p28_q3_mh_replace", "p28_q3_best_mk", "p28_q3_best_5y",
+)
 P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
     "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",
     "p12b_sens_q1_fund", "p12b_sens_q1_metrics", "p12b_sens_q1_both", "p12b_sens_q2_fund", "p12b_sens_q2_metrics", "p12b_sens_q2_both",
