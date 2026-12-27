@@ -69,6 +69,8 @@ def _leg_targets(
 ) -> tuple[dict[int, float], dict[int, float], dict[int, float], dict[int, str], dict[str, Any]]:
     """一条腿自己的初始目标 → 账户级约束之后的目标（``backtester._phase10_decision`` 的前半段；``lookup`` / ``day_equity`` / ``regime`` 都是
     这一条腿自己的）。返回 ``(账面权重, 初始目标, 最终目标, 动作, 流水线诊断)``。"""
+    if rules.pred_ema_halflife_days is not None:  # 阶段二十七 Track 1：资金级融合引擎不配因果预测平滑（口径 K27-2：配了直接报错，不静默跳过）
+        raise ValueError("pred_ema_halflife_days（阶段二十七 Track 1 因果预测平滑）不与 capital_blend（阶段二十四的资金级融合引擎）同时使用")
     book, state = bt._book_weights(own, own_pending, equity_dec, rules)
     scores = bt._decision_scores(lookup, current, i, rules)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)

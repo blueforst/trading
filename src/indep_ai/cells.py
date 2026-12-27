@@ -488,6 +488,9 @@ def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
     if not rules.phase25_adv_cap:  # 阶段二十五 Track 1：参与度硬帽关闭时同样不登记（两个键都只是它的常数）
         for key in bt.PHASE25_TRADING_KEYS:
             out.pop(key, None)
+    if not rules.phase27:  # 阶段二十七 Track 1：因果预测平滑关闭时同样不登记（与登记落盘时逐字节相同）
+        for key in bt.PHASE27_TRADING_KEYS:
+            out.pop(key, None)
     return out
 
 
@@ -2641,3 +2644,351 @@ def p26_seal_cell(runs: Path) -> Path:
                    ensure_ascii=False, indent=1) + "\n",
     )
     return _seal_cell(runs)
+
+
+# ======================================================================================
+# 阶段二十七 Track 1 / Track 2：慢周期量纲修复的零重训格与 K_SLOW27 触发判定
+# （docs/PHASE27_REGISTER.md 第 3.2 / 3.3 节与口径 K27-3 / K27-4；全部只用 21 折开发窗的开发面板，零重训、零调参；每格只跑一次）
+# ======================================================================================
+P27_MATRIX_PATH = "docs/phase27_matrix.yaml"
+P27_STAGE = ai.STAGE_P27
+P27_T1_SECTION = "track1_dimensional_repair_cells"
+P27_T2_SECTION = "track2_scale_aligned_and_336h"
+P27_OUT_DIR = "reports/indep_ai/phase27_slow"
+P27_RUNS_DIR = f"{P27_OUT_DIR}/runs"
+P27_DETAIL_DIR = f"{LOCAL_ROOT}/p27_cells"
+P27_TRIGGER_FILE = "trigger.json"
+P27_GATE = "pass_gate_k_slow27"
+P27_PRIMARY = "0.0800%"
+P27_RECENT_START = "2023-12-01"  # 近 10 折（2023-12 ~ 2026-05）
+P27_REGIME_D_RUN = P25_REGIME_D_RUN  # 相关性判据的参照：Phase 23 的 Top-20 24H REGIME_D 格
+P27_TRIGGER_RUN = "p27_q3_dual_ai_05"
+P27_MAX_SEED_RANGE = "max_seed_range_for_q3"  # 进 Q_v3 的极差条件（不是五条判据之一）
+P27_EMA_RESET_GAP_DAYS = bt.PRED_EMA_RESET_GAP_DAYS
+
+
+@dataclass(frozen=True)
+class Cell27:
+    """阶段二十七的一个零重训格（登记在 ``docs/phase27_matrix.yaml`` 的 ``track1_dimensional_repair_cells.mandatory_cells``（Track 1 的 8 格）与
+    ``track2_scale_aligned_and_336h.mandatory_cells``（Track 2 的 4 格））：复用来源运行的组级预测，只换信号模式、开平仓门槛、因果预测平滑、
+    路径与 Regime（口径 K27-3）。"""
+
+    id: str
+    prediction_run: str  # 预测来源运行名（训练场或融合运行；组级预测 ``predictions_g*.parquet`` 与配置 ``configs/indep_ai/<运行名>.yaml``）
+    hold_hours: int  # 来源运行的标签跨度（登记用；规则取自来源运行的配置）
+    signal_mode: str = bt.CS_DEMEAN  # cs_demean（门槛是收益单位）| cs_zscore（门槛是 σ 单位）
+    entry_thresh: float = 0.0020
+    exit_thresh: float = 0.0004
+    pred_ema_halflife_days: float | None = None  # 因果预测平滑的半衰期（天）；None = 关
+    path: str = "D"  # A | D
+    resize_fraction: float | None = None  # D 路径的同向调仓比例；None = A 路径
+    mode: str = REGIME_OFF  # off | defensive
+    defillama_lag: int = 1
+    stride: int = 1  # 阶段二十七只登记每日决策的格（保留字段与阶段二十六的汇总口径对齐）
+
+    def __post_init__(self) -> None:
+        if (self.path == "D") != (self.resize_fraction is not None):
+            raise ValueError(f"{self.id}：D 路径与 resize_fraction 必须同时给出")
+
+
+_P27_LOCAL_PREFIX = f"{LOCAL_ROOT}/"  # 矩阵里 Track 1 的来源写成仓内相对路径（outputs/<运行名>），格定义里统一用运行名
+
+
+def _p27_cell(item: Mapping[str, Any]) -> Cell27:
+    source = str(item["source"])
+    if source.startswith(_P27_LOCAL_PREFIX):  # Track 1 的登记写法；Track 2 的登记直接写运行名
+        source = source[len(_P27_LOCAL_PREFIX):]
+    return Cell27(
+        id=str(item["id"]), prediction_run=source, hold_hours=int(item["hold_hours"]), signal_mode=str(item["signal_mode"]),
+        entry_thresh=float(item["entry_thresh"]), exit_thresh=float(item["exit_thresh"]),
+        pred_ema_halflife_days=None if item.get("pred_ema_halflife_days") is None else float(item["pred_ema_halflife_days"]),
+        path="D" if item.get("resize_fraction") is not None else "A",
+        resize_fraction=None if item.get("resize_fraction") is None else float(item["resize_fraction"]),
+        mode=str(item.get("regime") or REGIME_OFF),
+    )
+
+
+def p27_load_matrix(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / P27_MATRIX_PATH).read_text(encoding="utf-8"))
+
+
+def p27_track1_cells(matrix: Mapping[str, Any]) -> list[Cell27]:
+    """Track 1 登记的 8 个零重训量纲修复格（矩阵 ``track1_dimensional_repair_cells.mandatory_cells``，登记顺序即落盘顺序）。"""
+    return [_p27_cell(item) for item in matrix[P27_T1_SECTION]["mandatory_cells"]]
+
+
+def p27_track2_cells(matrix: Mapping[str, Any]) -> list[Cell27]:
+    """Track 2 登记的 4 个零重训格（矩阵 ``track2_scale_aligned_and_336h.mandatory_cells``）。"""
+    return [_p27_cell(item) for item in matrix[P27_T2_SECTION]["mandatory_cells"]]
+
+
+def p27_all_cells(matrix: Mapping[str, Any]) -> list[Cell27]:
+    """矩阵登记的全部 12 个零重训格（Track 1 的 8 个在前、Track 2 的 4 个在后）。"""
+    cells = [*p27_track1_cells(matrix), *p27_track2_cells(matrix)]
+    ids = [cell.id for cell in cells]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Phase 27 登记的格 ID 有重复")
+    return cells
+
+
+def p27_track_of(cell: Cell27, matrix: Mapping[str, Any]) -> str:
+    return "t1" if cell.id in {item.id for item in p27_track1_cells(matrix)} else "t2"
+
+
+def p27_find_cell(matrix: Mapping[str, Any], cell_id: str) -> Cell27:
+    for cell in p27_all_cells(matrix):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 27 登记的格清单里")
+
+
+def p27_params_config(cell: Cell27) -> str:
+    return f"configs/indep_ai/{cell.prediction_run}.yaml"
+
+
+def p27_params(root: Path, cell: Cell27) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数（来源运行的配置；只换运行名）。"""
+    return ai.load_params(yaml.safe_load((root / p27_params_config(cell)).read_text(encoding="utf-8")), run_id=cell.id)
+
+
+def p27_rules(root: Path, cell: Cell27) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：来源运行的规则（预算 / 决策时钟 / 资金费过滤都在它的配置里）+ 矩阵列出的覆写键
+    （信号模式 / 门槛 / 预测平滑 / 路径 / Regime；口径 K27-3）。"""
+    rules = p27_params(root, cell).rules
+    if rules.phase_budget is not None:
+        raise ValueError(f"{cell.id}：Phase 27 只登记 A / D 两条路径")
+    rules = dataclasses.replace(
+        rules, signal_mode=cell.signal_mode, entry_thresh=cell.entry_thresh, exit_thresh=cell.exit_thresh,
+        pred_ema_halflife_days=cell.pred_ema_halflife_days, resize_fraction=cell.resize_fraction,
+        regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag), execution_watch=True,
+    )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    if rules.decision_hours != 24:
+        raise ValueError(f"{cell.id}：Phase 27 的格只配每日 UTC 00 决策的来源运行（decision_hours = 24）")
+    return rules
+
+
+class P27Worlds(P25Worlds):
+    """阶段二十七全部格共用的缓存（各来源运行自己的样本世界按四段指纹各建一个、组级预测、Regime 序列）；冒烟模式同阶段二十五。"""
+
+
+def p27_run_cell(root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P27Worlds, *, log: Callable[[str], None] = print) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 27 格（每格只跑一次）：全部 5 档 + 日频相位。返回 (入库汇总, 逐单明细)。"""
+    started = time.perf_counter()
+    params = p27_params(root, cell)
+    world = worlds.world(params)
+    rules = p27_rules(root, cell)
+    members, source = worlds.groups(cell, params, world)
+    primary = P27_PRIMARY
+    levels, phases = params.cost.levels, bt.PHASE_HOURS
+    start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
+    regime_scale = worlds.regime(cell, world)
+    summary: dict[str, Any] = {
+        "cell": cell.id, "stage": P27_STAGE, "track": p27_track_of(cell, matrix), "kind": "cell", "path": cell.path,
+        "mode": cell.mode, "defillama_lag": int(cell.defillama_lag), "stride": int(cell.stride), "prediction_run": cell.prediction_run,
+        "hold_hours": int(cell.hold_hours), "signal_mode": cell.signal_mode,
+        "pred_ema_halflife_days": cell.pred_ema_halflife_days, "pred_ema_reset_gap_days": P27_EMA_RESET_GAP_DAYS, "pred_ema_rule": bt.PRED_EMA_RULE,
+        "constrained": False, "identity": False, "capital": float(rules.initial_equity), "min_notional": rules.min_notional,
+        "min_notional_strict": rules.min_notional_strict, "qty_step": rules.qty_step, "margin_rate": rules.margin_rate, "reduce_exempt": rules.reduce_exempt,
+        "predictions": source.relative_to(worlds.root).as_posix(), "reused_predictions_from": source.relative_to(worlds.root).as_posix(),
+        "rules_source": p27_params_config(cell), "primary_tag": primary,
+        "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
+        "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
+        "cost": {"primary_tag": primary, "base_tag": primary, "fee_one_way": params.cost.levels[primary].fee_one_way, "levels": list(levels)},
+        "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
+        "n_rows": int(sum(int(np.asarray(member["rows"]).size) for member in members.values())),
+        "prediction_sha256": worlds.sha.get(source.as_posix(), {}),
+        "rules": _rules_dict(rules), "groups": {}, "execution": {},
+        "path_switch": {
+            "phase_budget": None, "resize_fraction": rules.resize_fraction,
+            "decision_stride_days": rules.decision_stride_days, "decision_day_phase": rules.decision_day_phase,
+        },
+    }
+    details: dict[str, pl.DataFrame] = {}
+    for group, member in members.items():
+        replayed = bt.replay(
+            world.dense, world.universe.pools, dg.predictions_of(world, member), rules, levels, base_tag=primary, start=world.oos_start,
+            end=world.oos_end, btc_ret=world.btc_ret, phases=phases, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
+            folds=world.folds, regime_scale=regime_scale,
+        )
+        for level in replayed["levels"].values():  # 换手按初始权益归一化（G2 第 4 项口径）
+            level["turnover_annual"] = 12.0 * level["turnover"]["monthly_one_way_turnover"] / float(rules.initial_equity)
+            level["traded_multiple"] = level["turnover"]["one_way_traded_multiple"] / float(rules.initial_equity)
+        summary["groups"][group] = {"levels": replayed["levels"], "phases": replayed["phases"]}
+        if "regime" in replayed:
+            summary["regime"] = {
+                "mode": cell.mode, "code": bt.REGIME_CODE[cell.mode], "defillama_lag": int(cell.defillama_lag), "rule": bt.REGIME_RULE, **replayed["regime"],
+            }
+        details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
+        if "execution_events" in replayed:
+            details[f"execution_events_{group}"] = replayed["execution_events"]
+            summary["execution"][group] = execution_stats(
+                world.dense, replayed["ledger"], replayed["fills"], replayed["execution_events"], replayed["levels"][primary]["execution"],
+                min_notional=float(rules.min_notional), margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=replayed.get("execution_watch"), coverage=replayed.get("execution_watch_coverage"),
+            )
+        elif "execution_watch" in replayed:
+            summary.setdefault("execution_watch", {})[group] = exposure_watch_stats(replayed.get("execution_watch"), replayed.get("execution_watch_coverage"))
+        if replayed.get("execution_watch") is not None and replayed["execution_watch"].height:
+            details[f"execution_watch_{group}"] = replayed["execution_watch"]
+        log(f"  {group}: 净夏普 {replayed['levels'][primary]['metrics']['sharpe']:.4f}（{primary} 档），成交 {replayed['fills'].height} 笔")
+    summary["elapsed_sec"] = time.perf_counter() - started
+    return summary, details
+
+
+def p27_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    cell = p27_find_cell(p27_load_matrix(root), str(summary["cell"]))
+    resolved = yaml.safe_load(ai.snapshot(cfg, p27_params(root, cell)))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "kind", "path", "mode", "defillama_lag", "stride", "prediction_run", "hold_hours", "signal_mode", "pred_ema_halflife_days", "capital", "min_notional", "primary_tag")}
+    head["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p27_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """格汇总的 Markdown（只描述）：主计分档各集成组的净夏普 / 年化收益 / 最大回撤 / 年化单边换手，另列 0.15% 压力档与相位下限。"""
+    primary = str(summary["primary_tag"])
+    what = "D 路径" if summary["path"] == "D" else "A 路径"
+    ema = summary.get("pred_ema_halflife_days")
+    gap = summary.get("pred_ema_reset_gap_days", P27_EMA_RESET_GAP_DAYS)
+    smoothing = "关闭" if ema is None else f"半衰期 {ema:g} 天（缺席超过 {gap:g} 天重置）"
+    lines = [
+        f"# {summary['cell']} — 阶段二十七 Track {1 if summary['track'] == 't1' else 2} 零重训量纲修复格（{summary['signal_mode']} {summary['tier']['entry']:g} / {summary['tier']['exit']:g} / {what}"
+        + ("" if summary.get("mode") in (None, "off") else f" / Regime {summary['mode']}") + ("" if ema is None else f" / 预测平滑 {ema:g} 天") + "）", "",
+        f"- 来源运行的组级预测：`{summary['prediction_run']}`（{summary['hold_hours']}H 标签）；规则来源：`{summary['rules_source']}`",
+        f"- 窗口：{summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；主计分档 {primary}",
+        f"- 执行档：开仓 {summary['tier']['entry']:.4f} / 平仓 {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:.2f}；D 路径 resize_fraction = {summary['path_switch']['resize_fraction']}；"
+        f"调仓日历 decision_stride_days = {summary['path_switch']['decision_stride_days']}（相位 {summary['path_switch']['decision_day_phase']} 时）",
+        f"- 因果预测平滑：{smoothing}；平滑发生在截面去均值 / 标准化之前，只用已过去的决策点",
+        "",
+        f"| 集成组 | 净夏普（{primary}） | 年化收益 | 日线最大回撤 | 年化单边换手 | 净夏普（0.15%） | 相位下限 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["groups"].items():
+        level, stress = block["levels"][primary], block["levels"].get("0.1500%")
+        phase_low = min((float(item["metrics"]["sharpe"]) for item in block["phases"].values()), default=None)
+        lines.append(
+            f"| {group} | {level['metrics']['sharpe']:.4f} | {level['metrics']['ann_return']:.2%} | {level['metrics']['max_drawdown']:.2%} | "
+            f"{level.get('turnover_annual', float('nan')):.1f}× | {'—' if stress is None else format(stress['metrics']['sharpe'], '.4f')} | "
+            f"{'—' if phase_low is None else format(phase_low, '.4f')} |"
+        )
+    if summary.get("execution_watch"):
+        lines += ["", "- 成交之后的全账户事后敞口观测（`execution_watch`）只观测、不补成交；逐组统计见 `summary.json`。"]
+    lines += ["", "- 每格只跑一次、零调参；本文件只描述，判定见本轨的 `trigger.json` 与横向对比报告。", ""]
+    return "\n".join(lines)
+
+
+def p27_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 27 格落盘（与阶段二十二 ~ 二十六同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+    runs = root / P27_RUNS_DIR / str(summary["cell"])
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
+        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
+    detail = root / P27_DETAIL_DIR / str(summary["cell"])
+    detail.mkdir(parents=True, exist_ok=True)
+    for name, frame in details.items():
+        frame.write_csv(detail / f"{name}.csv")
+    runs.mkdir(parents=True, exist_ok=True)
+    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(
+        runs / SOURCE_MARK,
+        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                   ensure_ascii=False, indent=1) + "\n",
+    )
+    (runs / "summary.md").write_text(p27_cell_markdown(summary), encoding="utf-8", newline="\n")
+    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
+    return _seal_cell(runs)
+
+
+def p27_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P27Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 27 格并落盘（已落盘的格拒绝覆盖）。"""
+    what = "D 路径" if cell.path == "D" else "A 路径"
+    log(
+        f"[{cell.id}] {cell.signal_mode} {cell.entry_thresh:g} / {cell.exit_thresh:g} {what} 预测集 {cell.prediction_run}"
+        + ("" if cell.pred_ema_halflife_days is None else f" 预测平滑 {cell.pred_ema_halflife_days:g} 天")
+        + ("" if cell.mode == b2f.REGIME_OFF else f" + Regime {cell.mode}")
+    )
+    summary, details = p27_run_cell(root, matrix, cell, worlds, log=log)
+    return p27_write_cell(worlds.out_root, summary, details, p27_cell_snapshot(root, summary))
+
+
+def p27_summary_path(root: Path, cell: Cell27) -> Path:
+    return root / P27_RUNS_DIR / cell.id / "summary.json"
+
+
+def p27_load_summary(root: Path, cell: Cell27) -> dict[str, Any]:
+    path = p27_summary_path(root, cell)
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p27_candidate_order(matrix: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """K_SLOW27 的 18 个候选（登记顺序）：Track 2 训练场 / 融合运行 6 个 + 零重训格 12 个（Track 1 的 8 个在前），附类别（run / blend / cell）。"""
+    order = [(str(item["id"]), "blend" if str(item.get("type")) == "zero_retrain_blend" else "run") for item in matrix[P27_T2_SECTION]["mandatory_runs"]]
+    return order + [(cell.id, "cell") for cell in p27_all_cells(matrix)]
+
+
+def p27_load_candidate(root: Path, matrix: Mapping[str, Any], name: str, kind: str) -> dict[str, Any]:
+    if kind == "cell":
+        return p27_load_summary(root, p27_find_cell(matrix, name))
+    path = root / "reports/indep_ai" / name / "summary.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{name} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p27_slow_trigger(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """K_SLOW27：6 场 Track 2 运行 + 12 个格全部落盘之后的触发判定（只读；阈值逐项取自矩阵的 ``pass_gate_k_slow27``；口径 K27-4）。"""
+    gate = matrix[P27_GATE]
+    candidates: dict[str, dict[str, Any]] = {}
+    for name, kind in p27_candidate_order(matrix):
+        summary = p27_load_candidate(root, matrix, name, kind)
+        values = {
+            "median_sharpe_008": p25_median_sharpe(summary, P27_PRIMARY),
+            "median_sharpe_015": p25_median_sharpe(summary, "0.1500%"),
+            "recent10_sharpe_008": p25_recent_sharpe(summary, P27_PRIMARY, start=P27_RECENT_START),
+            "ann_turnover": p25_turnover(summary, P27_PRIMARY),
+            "abs_corr_vs_regime_d": p25_abs_corr_vs_regime_d(root, summary, P27_PRIMARY),
+        }
+        checks = {
+            "median_sharpe_008": values["median_sharpe_008"] >= float(gate["min_sharpe_008"]),
+            "median_sharpe_015": values["median_sharpe_015"] >= float(gate["min_sharpe_015"]),
+            "recent10_sharpe_008": values["recent10_sharpe_008"] >= float(gate["min_recent10_sharpe_008"]),
+            "ann_turnover": values["ann_turnover"] <= float(gate["max_ann_turnover"]),
+            "abs_corr_vs_regime_d": values["abs_corr_vs_regime_d"] is not None and values["abs_corr_vs_regime_d"] <= float(gate["max_abs_corr_vs_regime_d"]),
+        }
+        seed_range = p25_seed_range(summary, P27_PRIMARY)
+        rules = summary.get("rules") or {}
+        candidates[name] = {
+            "kind": kind, "source": str(summary.get("prediction_run") or summary.get("reused_predictions_from") or name),
+            "path": str(summary.get("path") or "A"), "mode": str(summary.get("mode") or "off"), "stride": int(summary.get("stride") or 1),
+            "signal_mode": str(summary.get("signal_mode") or (summary.get("switches") or {}).get("signal_mode") or rules.get("signal_mode") or "cs_demean"),
+            "pred_ema_halflife_days": summary.get("pred_ema_halflife_days"),
+            "tier": summary.get("tier") or {"entry": rules.get("entry_thresh"), "exit": rules.get("exit_thresh"), "deadband": rules.get("rebalance_deadband")},
+            **values, "seed_range_008": seed_range, "checks": checks, "passed": all(checks.values()),
+            "q3_eligible": all(checks.values()) and seed_range <= float(gate[P27_MAX_SEED_RANGE]),
+        }
+    eligible = [name for name, item in candidates.items() if item["q3_eligible"]]
+    best = max(eligible, key=lambda name: (candidates[name]["median_sharpe_008"], -list(candidates).index(name))) if eligible else None  # 同分取登记顺序靠前的
+    return {
+        "stage": P27_STAGE, "track": "slow27", "gate": "K_SLOW27", "primary_tag": P27_PRIMARY, "thresholds": gate,
+        "candidates": candidates,
+        "passed": best is not None,
+        "best": None if best is None else {"label": "Slow_best", "candidate": best, **{key: candidates[best][key] for key in ("kind", "source", "path", "mode", "stride", "signal_mode", "pred_ema_halflife_days", "tier", "median_sharpe_008", "seed_range_008")}},
+        "n_passed": sum(item["passed"] for item in candidates.values()), "trigger_run": P27_TRIGGER_RUN,
+        "rule": "五条同时满足才过线；Slow_best = 过线者里种子组极差 <= max_seed_range_for_q3 的候选中 0.08% 档跨组中位净夏普最高的一个；都不满足则 K_SLOW27 不过线，条件联合运行严禁补跑",
+        "conventions": {"recent_start": P27_RECENT_START, "corr_tag": "两侧同取 0.08% 基准档", "seed_range": "三个集成组 0.08% 档净夏普 max − min"},
+    }
+
+
+def p27_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
+    """触发判定落盘（只写一次；已存在即拒绝覆写）。"""
+    path = root / P27_OUT_DIR / P27_TRIGGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
+    _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    return path

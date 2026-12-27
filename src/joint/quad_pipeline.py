@@ -410,6 +410,7 @@ def config_line(params: QuadParams) -> str:
             else ""
         )
         + ("；缩放后死区 / 订单复核（保守）开启" if (rules.deadband_post_scale and rules.order_risk_review) else "")
+        + (f"；因果预测平滑 {rules.pred_ema_halflife_days:g} 天" if rules.pred_ema_halflife_days is not None else "")  # 阶段二十七 Track 1
     )
     if params.extra_ai:  # 阶段二十五：扩展 AI 腿（声明顺序；预算标签 + 预测源 + 各自的 Regime 开关）
         out += "；扩展 AI 腿：" + "、".join(

@@ -467,6 +467,8 @@ class AiParams:
             switches.append(
                 f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{bt.REGIME_RULE}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
             )
+        if rules.pred_ema_halflife_days is not None:  # 阶段二十七 Track 1 因果预测平滑（默认关闭：关闭时这一行不存在）
+            switches.append(f"因果预测平滑（半衰期 {rules.pred_ema_halflife_days:g} 天；{bt.PRED_EMA_RULE}）")
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
             switches.append(f"交易成本感知训练（{self.cost_aware.chunk_days} 日时间块逐块一步，λ_f = {self.cost_aware.lambda_fee:g}、λ_g = {self.cost_aware.lambda_gross:g}"
                             + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "）")
@@ -1492,6 +1494,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         rules.pop("phase_budget", None)
     if params.rules.resize_fraction is None:
         rules.pop("resize_fraction", None)
+    if params.rules.pred_ema_halflife_days is None:  # 阶段二十七 Track 1 的因果预测平滑：关闭时不计入，指纹逐位不变
+        rules.pop("pred_ema_halflife_days", None)
     if params.rules.decision_stride_days == 1:  # 主动调仓日历关闭时两个键都不计入
         rules.pop("decision_stride_days")
         rules.pop("decision_day_phase")
@@ -2714,6 +2718,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["universe"]:
             sections["universe"].pop(key, None)
     for key in bt.PHASE25_TRADING_KEYS:  # 阶段二十五 Track 1 的新键同理（默认关闭时快照与阶段二十四及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
+    for key in bt.PHASE27_TRADING_KEYS:  # 阶段二十七 Track 1 的新键同理（因果预测平滑；默认关闭时快照与阶段二十六及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）

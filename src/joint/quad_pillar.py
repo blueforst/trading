@@ -348,6 +348,7 @@ class AiLeg:
         self.cap_scaled_now = 0.0
         self.n_cap_hours = 0  # AI 腿的新开 / 加仓被 2.2× 上限缩减的决策点数
         self.cap_scaled_total = 0.0  # 被缩减掉的新开 / 加仓名义合计（初始净值单位）
+        self.pred_ema = bt._PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（关闭时 None）
         if account is None:
             self.bind_account(StandaloneAccount(rules.initial_equity))
 
@@ -434,6 +435,8 @@ class AiLeg:
             self.current = [self.index_of[s] for s in self.pools[self.stamps[self.pointer]] if s in self.index_of]
             self.current_set = set(self.current)
             self.pointer += 1
+            if self.pred_ema is not None:  # 阶段二十七 Track 1：退池合约的预测平滑状态删除（与独立 AI 线的 run_backtest 同一步；关闭时这一行不存在）
+                self.pred_ema.retire(self.current_set)
         self.flow = [0.0, 0.0, 0.0]
         self.funding_flow = 0.0
         self.cap_touched_now = False
@@ -476,6 +479,8 @@ class AiLeg:
             targets, self.counts, self.dense, self.filter_rows, self.filter_fallback, flat,
             # 阶段二十四 Track 3 (A)：决策时点的 Regime 系数 m_t（关闭时 None = 原分支）
             regime=None if self.regime_scale is None else float(self.regime_scale.multipliers[hour]),
+            # 阶段二十七 Track 1：因果预测平滑的状态（关闭时 None = 这一段不存在）
+            ema=self.pred_ema,
         )
         self.max_target = max(self.max_target, gross)
         self.counts["n_decisions"] += 1

@@ -118,6 +118,13 @@ sqrt(24), 0.01, 0.30)``：
 ``weak_entry_filter_lookback_days`` 个已完成决策日**里同 ``kind`` 候选 ``|score|`` 的 ``quantile`` 分位，就拒绝这一笔——空仓新开保持空仓
 （``stay``）、反手降级为只平旧仓（``exit``）。历史在本条回放内按决策日积累、当日决策做完之后才追加（严格因果），不足回看天数不拒；
 口径与 Phase 19 P2 的纯规则对照 ②（:func:`src.indep_ai.reject_model.rule_should_reject`）逐条一致（:func:`weak_entry_reject`）。
+
+阶段二十七 Track 1：因果预测平滑（``trading.pred_ema_halflife_days``，默认 ``None`` = 关闭；docs/PHASE27_REGISTER.md 第 3.2 节、口径 K27-2）
+----------------------------------------------------------------------------------------------------------------------------
+开启后每个合约的原始有效预测在进入 ``cs_demean / cs_zscore`` 之前先做一次按决策点维护的指数移动平均（:class:`_PredEMA`）：
+``α = 1 − 2^(−Δd / H)``，``ỹ = (1 − α) · ỹ_prev + α · ŷ``，``Δd`` 是距该合约上一次有效决策点的天数；首期取原始预测，合约退池或距上一次
+有效决策点超过 :data:`PRED_EMA_RESET_GAP_DAYS` 天时重置。状态只在读预测、走状态机的决策点更新，绝不读取任何未来值；开关关闭时
+:func:`_decision_scores` 的代码路径与数值逐位不变。
 """
 from __future__ import annotations
 
@@ -204,6 +211,13 @@ PHASE_BUDGET_RULE = (
 RESIZE_FRACTION_RULE = (
     "部分调仓：可选的同向调整（未被死区抑制的 resize 与出了防抖死区的 hold / kept）只执行目标差额的这一比例；"
     "开仓、反手、平仓、退池与必要减仓不变"
+)
+# ---- 阶段二十七 Track 1：因果预测平滑（docs/PHASE27_REGISTER.md 第 3.2 节 / 口径 K27-2；默认 None = 关闭 = 阶段二十六及以前的原行为）----
+PHASE27_TRADING_KEYS: tuple[str, ...] = ("pred_ema_halflife_days",)
+PRED_EMA_RESET_GAP_DAYS = 7.0  # 距上一次有效决策点超过 7 天（按 > 比较）的合约以当期原始预测重新初始化，不跨月沿用陈旧值
+PRED_EMA_RULE = (
+    "按合约维护原始有效预测的指数移动平均：α = 1 − 2^(−Δd / H)，Δd 为距上一次有效决策点的天数、H 为半衰期（天）；首期取原始预测，"
+    "退池或缺席超过 7 天重置；平滑发生在截面去均值 / 标准化之前，只用已过去的决策点"
 )
 WEAK_STAY, WEAK_EXIT = "weak_stay", "weak_exit"  # 弱信号滤网把空仓新开 / 反手降级（逐笔事件与决策追踪的 filter_action）
 WEAK_ENTRY_FILTER_RULE = (
@@ -316,6 +330,8 @@ class TradingRules:
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    # ---- 阶段二十七 Track 1：因果预测平滑（默认 None = 关闭；排在全部新键之前——从 max_adv_participation 起的旧键相对位置被测试锁定）----
+    pred_ema_halflife_days: float | None = None  # 原始有效预测的 EMA 半衰期（天），α = 1 − 2^(−Δd / H)；None = 关闭
     # ---- 阶段二十五 Track 1：中市值流动性参与度硬帽（默认关闭；排在阶段二十三 Track 0 的两个键之前——从 regime_scale_mode 起的旧键相对位置被测试锁定）----
     max_adv_participation: float | None = None  # 单币目标名义占该币当月因果 30 日 ADV 的上限比例（如 0.002 = 0.2%）；None = 关闭
     reference_capital_usd: float = 100_000.0  # 换算名义金额用的参考组合资金（USDT）；只在 max_adv_participation 开启时生效
@@ -430,6 +446,13 @@ class TradingRules:
             raise ValueError("max_adv_participation 必须落在 (0, 1] 内或为 null")
         if isinstance(self.reference_capital_usd, bool) or not math.isfinite(self.reference_capital_usd) or self.reference_capital_usd <= 0.0:
             raise ValueError("reference_capital_usd 必须 > 0 且有限")
+        if self.pred_ema_halflife_days is not None:
+            if isinstance(self.pred_ema_halflife_days, bool) or not math.isfinite(self.pred_ema_halflife_days) or self.pred_ema_halflife_days <= 0.0:
+                raise ValueError("pred_ema_halflife_days 必须 > 0 且有限，或为 null")
+            if not self.phase10:
+                raise ValueError("pred_ema_halflife_days（阶段二十七 Track 1 因果预测平滑）只与阶段十交易映射同时使用")
+            if self.phase_budget is not None:
+                raise ValueError("pred_ema_halflife_days 不与 phase_budget（六时点组合账户引擎）同时使用")
         if self.max_adv_participation is not None and not self.phase10:
             raise ValueError("max_adv_participation（阶段二十五 Track 1 流动性参与度硬帽）只与阶段十交易映射同时使用")
         if self.max_adv_participation is not None and self.phase_budget is not None:
@@ -536,6 +559,11 @@ class TradingRules:
     def phase25_adv_cap(self) -> bool:
         """阶段二十五 Track 1 的流动性参与度硬帽开启（``max_adv_participation`` 给出）。"""
         return self.max_adv_participation is not None
+
+    @property
+    def phase27(self) -> bool:
+        """阶段二十七 Track 1 的因果预测平滑开启（``pred_ema_halflife_days`` 给出）。"""
+        return self.pred_ema_halflife_days is not None
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1178,10 +1206,12 @@ class BacktestState:
     pending: dict[int, _Order]
     cash: float
     day_equity: tuple[float, ...]
+    pred_ema: dict[int, tuple[float, int]] | None = None  # 阶段二十七 Track 1：预测平滑的状态 {合约: (平滑值, 上次有效决策点的小时下标)}；开关关闭时为 None
 
     def copy(self) -> BacktestState:
         return BacktestState(
-            {j: dataclasses.replace(pos) for j, pos in self.positions.items()}, dict(self.pending), self.cash, tuple(self.day_equity)
+            {j: dataclasses.replace(pos) for j, pos in self.positions.items()}, dict(self.pending), self.cash, tuple(self.day_equity),
+            None if self.pred_ema is None else dict(self.pred_ema),
         )
 
 
@@ -1237,14 +1267,65 @@ def _book_weights(
     return book, state
 
 
-def _decision_scores(lookup: dict, current: Sequence[int], i: int, rules: TradingRules, *, beta: float = 1.0) -> dict[int, tuple[float, float]] | None:
+class _PredEMA:
+    """阶段二十七 Track 1 的因果预测平滑状态（只在 ``trading.pred_ema_halflife_days`` 开启时构造；docs/PHASE27_REGISTER.md 口径 K27-2）。
+
+    每个合约记 ``(平滑值, 上一次有效决策点的小时下标)``。:meth:`smooth` 在一个决策点上对全部有效预测更新状态并返回平滑后的
+    ``(预测, sigma_day)``：首期取原始预测；距上一次有效决策点超过 :data:`PRED_EMA_RESET_GAP_DAYS` 天的合约以当期原始预测重新初始化
+    （``n_resets`` 计数）；否则 ``α = 1 − 2^(−Δd / H)``、``ỹ = (1 − α) · ỹ_prev + α · ŷ``。:meth:`retire` 在月初币池刷新时删掉不在新池里的
+    合约。只读当前与过去的决策点，不读任何未来值。
+    """
+
+    __slots__ = ("halflife_days", "state", "n_resets")
+
+    def __init__(self, rules: TradingRules) -> None:
+        assert rules.pred_ema_halflife_days is not None
+        self.halflife_days = float(rules.pred_ema_halflife_days)
+        self.state: dict[int, tuple[float, int]] = {}
+        self.n_resets = 0
+
+    def retire(self, members: Collection[int]) -> None:
+        """月初币池刷新之后调用：不在当月币池里的合约状态删除（退池不跨月沿用）。"""
+        for j in [j for j in self.state if j not in members]:
+            del self.state[j]
+
+    def smooth(self, valid: Mapping[int, tuple[float, float]], i: int) -> dict[int, tuple[float, float]]:
+        out: dict[int, tuple[float, float]] = {}
+        for j, (raw, sigma) in valid.items():
+            prev = self.state.get(j)
+            if prev is None:
+                value = raw
+            else:
+                gap_days = (i - prev[1]) / 24.0
+                if gap_days > PRED_EMA_RESET_GAP_DAYS:
+                    value, self.n_resets = raw, self.n_resets + 1
+                elif i == prev[1]:
+                    value = prev[0]  # 同一决策点上的第二次调用（只读诊断）：状态不动
+                else:
+                    alpha = 1.0 - 2.0 ** (-gap_days / self.halflife_days)
+                    value = (1.0 - alpha) * prev[0] + alpha * raw
+            self.state[j] = (value, i)
+            out[j] = (value, sigma)
+        return out
+
+    def snapshot(self) -> dict[int, tuple[float, int]]:
+        return dict(self.state)
+
+
+def _decision_scores(
+    lookup: dict, current: Sequence[int], i: int, rules: TradingRules, *, beta: float = 1.0, ema: _PredEMA | None = None,
+) -> dict[int, tuple[float, float]] | None:
     """进入状态机的 ``(去均值 / 标准化) 预测, sigma_day)``；``cs_demean`` 下有效预测不足 2 个、``cs_zscore`` 下不足 4 个或截面退化的
     时候返回 None（当期不进入状态机）。
 
     阶段十四-G2 的 D1（``rules.calibration`` 开启时）：截面去均值后的分数再乘上该折固定的校准斜率 ``beta``（``tilde_s = beta * s_i``，
     规格书 3.2）；``beta = 1.0`` 时与 D0 逐位相同。
+    阶段二十七 Track 1（``ema`` 给出时，即 ``rules.pred_ema_halflife_days`` 开启；缺省 None = 这一段不存在）：有效预测先过因果 EMA
+    （:class:`_PredEMA`），再去均值 / 标准化。
     """
     valid = {j: lookup[(i, j)] for j in current if (i, j) in lookup}
+    if ema is not None:
+        valid = ema.smooth(valid, i)
     if rules.signal_mode == RAW:
         return valid
     if rules.signal_mode == CS_ZSCORE:  # 阶段十二-A：横截面 Z-score（开关关闭时走不到这里，cs_demean 的算式不变）
@@ -1315,7 +1396,7 @@ def _phase10_decision(
     crash_rows: list[tuple] | None = None, beta: float = 1.0, decision_trace: list[tuple] | None = None, signal: bool = True,
     exposure: ExposureTrace | None = None, review_scenarios: dict[str, Any] | None = None,
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
-    regime: float | None = None, adv_cap: Mapping[int, float] | None = None,
+    regime: float | None = None, adv_cap: Mapping[int, float] | None = None, ema: _PredEMA | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1350,7 +1431,7 @@ def _phase10_decision(
             counts["n_skipped_decisions"] = counts.get("n_skipped_decisions", 0) + 1  # 主动调仓日历的跳过日（只在 decision_stride_days > 1 时出现这个计数键）
         scores = None
     else:
-        scores = _decision_scores(lookup, current, i, rules, beta=beta)
+        scores = _decision_scores(lookup, current, i, rules, beta=beta, ema=ema)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
     kinds: dict[int, str] = {j: kind for j, (_, kind) in exits.items()}
     raw: dict[int, tuple[float, float, float, float, str]] = {}  # 追踪用：合约 → (分数, sigma_day, w_base, 状态机目标权重, 状态机动作)
@@ -1658,6 +1739,9 @@ def run_backtest(
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
     weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
+    ema = _PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（开关关闭时不存在）
+    if ema is not None and init_state is not None and init_state.pred_ema is not None:
+        ema.state = dict(init_state.pred_ema)  # 分块续跑：上一块末的平滑状态原样接力（与连续回放逐位相同）
     discrete = None if not rules.phase22 else DiscreteExecution(ExecRules(  # 阶段二十二 P0-B：离散数量成交只在开关打开时接管「开盘成交」这一步
         rules.min_notional, rules.qty_step, rules.margin_rate, not rules.min_notional_strict, rules.min_notional_strict, rules.net_exposure_cap,
         rules.max_gross_leverage,
@@ -1705,6 +1789,10 @@ def run_backtest(
             current_set = set(current)
             if rules.max_adv_participation is not None:  # 阶段二十五 Track 1：月初刷新当月币池的 ADV 参与度硬帽（关闭时这一行不存在）
                 adv_caps = adv_participation_caps(dense, current, stamps[pointer], rules)
+            if ema is not None and stamps[pointer] >= start:  # 阶段二十七 Track 1：月初刷新之后删掉不在新池里的合约的预测平滑状态（退池不跨月沿用；关闭时这一行不存在）。
+                # 只对回放起点及之后的月初刷新执行：分块续跑的首个小时会把起点之前的全部月度币池按顺序补刷新一遍，那里的状态是上一块
+                # 末原样接力的、已经按当时的币池清理过——再按旧池清理会误删（单测核对分块续跑与连续回放逐位相同）
+                ema.retire(current_set)
             pointer += 1
         flows = [0.0, 0.0, 0.0, 0.0]  # [现金收支, 价格损益, 费用, 成交名义]
         funding_flow = 0.0
@@ -1734,7 +1822,7 @@ def run_backtest(
                     signal=signal_day(now, rules), exposure=exposure, review_scenarios=scenario_stats,
                     reward_probe=reward_probe, reward_reject=() if reward_reject is None else reward_reject.get(i, ()), weak=weak,
                     regime=None if regime_scale is None else float(regime_scale.multipliers[i]),
-                    adv_cap=adv_caps,
+                    adv_cap=adv_caps, ema=ema,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -1999,7 +2087,7 @@ def run_backtest(
         no_reversal=None if not rules.no_reversal else {
             "n_exit_flip": int((pl.DataFrame(fill_rows, schema=FILL_SCHEMA, orient="row")["kind"] == EXIT_FLIP).sum()), "rule": NO_REVERSAL_RULE,
         },
-        state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity)),
+        state=None if not return_state else BacktestState(positions, pending, cash, tuple(day_equity), None if ema is None else ema.snapshot()),
         exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter, execution=execution,
         watch_rows=None if watch is None or discrete is not None else list(watch.watch),  # 阶段二十二-FIX 返工 08（开关关闭时两项都是 None）
         watch_coverage=None if watch is None or not rules.execution_watch else dict(watch.coverage),

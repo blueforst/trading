@@ -376,7 +376,10 @@ def counterfactual_hook(
 ) -> Callable[..., None]:
     """回测器只读钩子（``run_backtest(..., decision_hook=...)``）：每个决策点在决策之前把账户状态复制一份，对 ``lookups`` 里的每一份
     分数表（本组 + 其他组）各算一次当次订单，只留下有效组合向量，副本随即丢弃——不改这条回放的任何状态。"""
-    if rules.crash_guard is not None or rules.phase20 or rules.calibration is not None or rules.decision_stride_days != 1 or not rules.phase10:
+    if (
+        rules.crash_guard is not None or rules.phase20 or rules.calibration is not None or rules.decision_stride_days != 1 or not rules.phase10
+        or rules.pred_ema_halflife_days is not None  # 阶段二十七 Track 1：只读钩子不配因果预测平滑（配了直接报错，不静默跳过）
+    ):
         raise ValueError("只读钩子只在阶段十映射、且弱信号滤网 / 崩盘防线 / D1 校准 / 主动调仓日历都关闭的规则上有定义")
 
     def hook(i: int, now: datetime, state: bt.BacktestState, current: Sequence[int], targets: Mapping[int, tuple[float, str]], equity_dec: float) -> None:
