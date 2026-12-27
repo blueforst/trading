@@ -242,6 +242,8 @@ def check_ai_input27(root: Path, name: str, kind: str, matrix: Mapping[str, Any]
         "identity": identity, "n_verified": verified, "kind": kind, "source": source, "elapsed_sec": summary.get("elapsed_sec"), "workers": int(summary.get("workers") or 1),
         "model": model.get("label") if isinstance(model, dict) else None, "model_kind": model_kind, "blend": blend,
         "n_features": model.get("n_features") if isinstance(model, dict) else None,
+        # 执行档（与登记核对过的值）：落盘的 trigger.json 只给格写了执行档（训练场 / 融合运行的汇总没有顶层 rules，那里是 null），报告的门槛列从这里取
+        "tier": {"entry": entry, "exit": exit_, "deadband": deadband},
     }
 
 
@@ -712,11 +714,12 @@ def build_p27_report(
     joint_checks: dict[str, Any] = {run_id: c24.check_joint_run(root, run_id, matrix24_spec[run_id], summaries[run_id], seals) for run_id in matrix24_spec}
     joint_checks.update({run_id: c26.check_joint_run26(root, run_id, refs26[run_id], summaries[run_id], seals) for run_id in references})
     joint_checks.update({run_id: check_joint_run27(root, run_id, specs[run_id], summaries[run_id], slow_best, seals) for run_id in specs})
-    for block in joint_checks.values():  # 阶段二十四的核对块不带逐档上限：两场基线都在近期窗上，上限就是注册常数（口径 K26-17）
-        if block.get("netting_identity") is not None:
+    for block in joint_checks.values():  # 阶段二十四的核对块不带逐档上限：两场基线都在近期窗上，上限就是注册常数（口径 K26-17）；阶段二十六 / 二十七的块自带按窗口与期末权益放大的逐档上限，不覆盖
+        if block.get("netting_identity") is not None and block.get("netting_identity_tol") is None:
             block["netting_identity_tol"] = {"min": qp.NETTING_TOL, "max": qp.NETTING_TOL, "registered": float(qp.NETTING_TOL)}
     by_tag: dict[str, dict[str, Any]] = {tag: {run_id: c24.joint_view(summaries[run_id], tag) for run_id in all_runs} for tag in JOINT_TAGS}
     accounts = {run_id: {key: summaries[run_id]["account"].get(key) for key in ACCOUNT_KEYS} for run_id in all_runs}  # 中位集成组基准档账块
+    pillars_mid = {run_id: {key: summaries[run_id]["pillars"].get(key) for key in c24.PILLAR_KEYS} for run_id in all_runs}  # 中位集成组基准档的逐支柱净损益（与登记追加 1 的表同一个读数）
     if best_q3 is not None and Q3_MK in specs:
         identical = c24.taker_tiers_identical(summaries[Q3_MK], summaries[best_q3])
         if not identical["equal"]:
@@ -777,6 +780,7 @@ def build_p27_report(
     )
     object_ = c26.capacity_object(promotion)
     capacity = c26.capacity_audit(root, str(object_["run_id"]))
+    capacity["stage"] = STAGE  # 与阶段二十六逐项同口径（K27-12），只有阶段标签是本轮的
     capacity["basis"] = object_["basis"]
     capacity["passed_all"] = object_["passed_all"]
 
@@ -794,7 +798,7 @@ def build_p27_report(
         "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": seal["sealed"],
         "window": {"ai": c24.AI_WINDOW, "recent": WINDOWS["recent"]["label"], "five_year": WINDOWS["five_year"]["label"]}, "boot": settings,
         "boot_registered": boot is None,
-        "slow": {"trigger": slow["trigger"], "landed_trigger": slow_consistency, "checks": slow["checks"], "order": slow["order"], "out_dir": slow["out_dir"]},
+        "slow": {"trigger": slow["trigger"], "landed_trigger": slow_consistency, "checks": slow["checks"], "order": slow["order"], "out_dir": slow["out_dir"], "sources": slow["sources"]},
         "horizon": {"family": horizon, "labels": {run_id: f"{hours}H" for hours, run_id, *_ in HORIZON_FAMILY}},
         "mlp_contrast": mlp_contrast27(root, "p27_h168_mlp_scaled", "p26_h168_mlp_28", settings),
         "carry_idle": {"trigger": carry["trigger"], "landed_trigger": carry_consistency, "out_dir": carry["out_dir"]},
@@ -804,7 +808,7 @@ def build_p27_report(
             "contrasts": {name: dict(weights) for name, weights in contrasts.items()}, "bootstrap": bootstrap, "five_year": five_runs, "contrasts_five": {name: dict(weights) for name, weights in five_contrasts.items()},
             "bootstrap_five": bootstrap_five, "taker_identical": identical,
             "views": {tag: {run_id: view_of(run_id, tag) for run_id in all_runs} for tag in JOINT_TAGS},
-            "segments": five_year, "labels": Q3_LABELS, "mandatory": mandatory, "read_only": CARRY_PM75, "accounts": accounts,
+            "segments": five_year, "labels": Q3_LABELS, "mandatory": mandatory, "read_only": CARRY_PM75, "accounts": accounts, "pillars_mid": pillars_mid,
         },
         "track4c": capacity,
         "gate7": {"threshold": float(dsr.DSR_PASS), "pool": {key: pool[key] for key in c21.POOL_KEYS} | {"n_days": pool["window"]["n_days"]}, "pool_until": POOL_UNTIL,
@@ -881,7 +885,7 @@ def p27_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     candidates = trigger["candidates"]
     views = data["track4"]["views"]
     baseline_id = data["track4"]["baseline"]
-    baseline, idle_view, carry10_view = views[BASE_TAG][baseline_id], views[BASE_TAG][CARRY_IDLE], views[BASE_TAG][CARRY10_RECENT]
+    baseline, carry10_view = views[BASE_TAG][baseline_id], views[BASE_TAG][CARRY10_RECENT]
     best_t1 = max(TRACK1_CELLS, key=lambda name: (candidates[name]["median_sharpe_008"], -TRACK1_CELLS.index(name)))
     turnover = {name: candidates[name]["ann_turnover"] for name in TRACK1_CELLS}
     sources = {row["run_id"]: row for row in data["slow"]["sources"]}
@@ -925,9 +929,9 @@ def p27_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
                 f"近期窗 `{CARRY_IDLE}`：0.08% 档跨组中位净夏普 {_num(recent['sharpe'])}（基线 `{baseline_id}` {_num(baseline['sharpe'])}，全量 Carry 10% 的 `{CARRY10_RECENT}` {_num(carry10_view['sharpe'])}）、"
                 f"累计 {_pct(recent['total_return'], 2, signed=True)}、日线最大回撤 {_pct(recent['max_drawdown'])}；封顶压缩 {_int(_cap_of(data, CARRY_IDLE))} 次"
                 f"（基线 {_int(_cap_of(data, baseline_id))}、全量 Carry 10% {_int(_cap_of(data, CARRY10_RECENT))}）；机会型副档放行成交 {_int(idle_counts.get('n_idle_opens'))} 对、"
-                f"因杠杆 / 现货占用闸拦截 {_int(idle_counts.get('n_idle_blocked_leverage'))} 个候选；逐支柱净损益 CTA {_num(idle_view['pillars']['cta_pnl'], 4)} / Carry "
-                f"{_num(idle_view['pillars']['carry_pnl'], 4)} / OI {_num(idle_view['pillars']['oi_pnl'], 4)} / AI {_num(idle_view['pillars']['ai_pnl'], 4)}"
-                f"（基线 {' / '.join(_num(baseline['pillars'][key], 4) for key in pillars)}）。5 年窗 `{CARRY_IDLE_5Y}`：0.08% 档跨组中位净夏普 {_num(five['sharpe'])}、"
+                f"因杠杆 / 现货占用闸拦截 {_int(idle_counts.get('n_idle_blocked_leverage'))} 个候选；逐支柱净损益（中位集成组）CTA {_num(_pillars_of(data, CARRY_IDLE)['cta_pnl'], 4)} / Carry "
+                f"{_num(_pillars_of(data, CARRY_IDLE)['carry_pnl'], 4)} / OI {_num(_pillars_of(data, CARRY_IDLE)['oi_pnl'], 4)} / AI {_num(_pillars_of(data, CARRY_IDLE)['ai_pnl'], 4)}"
+                f"（基线 {' / '.join(_num(_pillars_of(data, baseline_id)[key], 4) for key in pillars)}）。5 年窗 `{CARRY_IDLE_5Y}`：0.08% 档跨组中位净夏普 {_num(five['sharpe'])}、"
                 f"封顶压缩 {_int(five['n_cap_decisions'])} 次。K_CARRY_IDLE {'过线' if carry['passed'] else '不过线'}；统一保证金只读参考见单列附录（不进主榜）。"
             ),
         },
@@ -950,7 +954,7 @@ def _slow_table(data: Mapping[str, Any], names: Sequence[str]) -> list[str]:
     rows = []
     for name in names:
         item = candidates[name]
-        tier = item["tier"]
+        tier = data["slow"]["checks"].get(name, {}).get("tier") or item["tier"]
         rows.append([
             f"`{name}`", {"run": "训练", "blend": "融合", "cell": "格"}[item["kind"]], str(item["signal_mode"]).replace("cs_", ""), f"{float(tier['entry']):g} / {float(tier['exit']):g}",
             _num(item["pred_ema_halflife_days"], 1) if item.get("pred_ema_halflife_days") is not None else "关",
@@ -975,13 +979,18 @@ def _joint_table(data: Mapping[str, Any], run_ids: Sequence[str]) -> list[str]:
     return _table(("运行", "说明", "0.08% 净夏普", "年化", "累计", "日线最大回撤", "0.15%", "Maker", "封顶压缩", "最低保证金率(中位组)", "降杠杆触发(中位组)"), rows, left=2)
 
 
+def _pillars_of(data: Mapping[str, Any], run_id: str) -> dict[str, Any]:
+    """逐支柱净损益：中位集成组基准档（``summary["pillars"]``）；没有登记这一块的合成数据退回跨组视图。"""
+    mid = (data["track4"].get("pillars_mid") or {}).get(run_id)
+    return dict(mid) if mid else data["track4"]["views"][BASE_TAG][run_id]["pillars"]
+
+
 def _pillar_table(data: Mapping[str, Any], run_ids: Sequence[str]) -> list[str]:
-    views = data["track4"]["views"]
-    base_id = run_ids[0]
     rows = []
+    base_id = run_ids[0]
     for run_id in run_ids:
-        pillars = views[BASE_TAG][run_id]["pillars"]
-        delta = " / ".join(_num(pillars[key] - views[BASE_TAG][base_id]["pillars"][key], 4, signed=True) for key in ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl"))
+        pillars, base_pillars = _pillars_of(data, run_id), _pillars_of(data, base_id)
+        delta = " / ".join(_num(pillars[key] - base_pillars[key], 4, signed=True) for key in ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl"))
         rows.append([f"`{run_id}`", *(_num(pillars[key], 4) for key in ("cta_pnl", "carry_pnl", "oi_pnl", "ai_pnl", "total_pnl")), delta])
     return _table(("运行", "CTA", "Carry", "OI_Rev", "AI", "合计", "对首行各支柱的差（CTA / Carry / OI / AI）"), rows, left=1)
 
@@ -1096,9 +1105,10 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     add("")
     add("## 四、K_SLOW27 判定（18 个候选同池）")
     add("")
+    best_tier = (data["slow"]["checks"].get(trigger["best"]["candidate"], {}).get("tier") if trigger["passed"] else None) or (trigger["best"]["tier"] if trigger["passed"] else {})
     add(f"- 过线 {trigger['n_passed']} / {len(trigger['candidates'])}；K_SLOW27 **{'过线' if trigger['passed'] else '不过线'}**"
-        + (f"；Slow_best = `{trigger['best']['candidate']}`（{trigger['best']['kind']}，预测源 `{trigger['best']['source']}`，{trigger['best']['signal_mode']} {float(trigger['best']['tier']['entry']):g} / "
-           f"{float(trigger['best']['tier']['exit']):g}）" if trigger["passed"] else "") + "。")
+        + (f"；Slow_best = `{trigger['best']['candidate']}`（{trigger['best']['kind']}，预测源 `{trigger['best']['source']}`，{trigger['best']['signal_mode']} "
+           f"{float(best_tier['entry']):g} / {float(best_tier['exit']):g}）" if trigger["passed"] else "") + "。")
     add("- 判据：" + "；".join(f"{label} {direction} {threshold}" for label, direction, threshold in (
         ("① 0.08% 档跨组中位净夏普", "≥", _num(trigger["thresholds"]["min_sharpe_008"], 2)), ("② 0.15% 档", "≥", _num(trigger["thresholds"]["min_sharpe_015"], 2)),
         ("③ 近 10 折", "≥", _num(trigger["thresholds"]["min_recent10_sharpe_008"], 2)), ("④ 年化单边换手", "≤", f"{_num(trigger['thresholds']['max_ann_turnover'], 1)}×"),
@@ -1109,7 +1119,7 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     add("")
     add("\n".join(_joint_table(data, [track4["baseline"], CARRY10_RECENT, CARRY_IDLE])))
     add("")
-    add("### 逐支柱净损益（近期窗 0.08% 档，跨组中位数；初始净值单位；封顶压缩 / 最低保证金率 / 降杠杆触发在上表、取中位集成组账块）")
+    add("### 逐支柱净损益（近期窗 0.08% 档，中位集成组；初始净值单位；上表的绩效是跨组中位数，封顶压缩 / 最低保证金率 / 降杠杆触发与这张表同取中位集成组账块）")
     add("")
     add("\n".join(_pillar_table(data, [track4["baseline"], CARRY10_RECENT, CARRY_IDLE])))
     add("")
@@ -1139,10 +1149,10 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     add("")
     add("- 触发清单：" + ("、".join(f"`{name}`（{track4['labels'][name]}）" for name in track4["plan"]) or "无（K_SLOW27 未过线）") + "。")
     add((f"- 胜出的近期窗 Classic Q_v3：`{track4['best_q3']}`（0.08% 档跨组中位净夏普 {_num(track4['recent_sharpes'][track4['best_q3']])}）。" if track4["best_q3"] else "- 近期窗没有 Classic Q_v3。"))
-    dual = [name for name in track4["recent_candidates"] if name in (DUAL_05, DUAL_075, Q3_FULL)]
-    if dual:
+    recent_plan = [name for name in track4["plan"] if name not in track4["five_year"]]
+    if recent_plan:
         add("")
-        add("\n".join(_joint_table(data, [track4["baseline"], *dual])))
+        add("\n".join(_joint_table(data, [name for name in (track4["baseline"], track4["baseline_mk"], CARRY_IDLE, *recent_plan) if name in data["track4"]["views"][BASE_TAG]])))
         add("")
     add("### Q_v3 五条晋级门禁（纯开发窗、Classic 口径；只描述，不触发盲测解封）")
     add("")
@@ -1175,7 +1185,7 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     gate7 = data["gate7"]
     pool = gate7["pool"]
     add(f"- 试验池（只计 {gate7['pool_until']} 及更早入库的运行）：{int(pool['n_runs'])} 场、n_raw {int(pool['n_raw'])}、n_eff {_num(pool['n_eff'], 4)}、"
-        f"期望最大夏普（年化、按 n_eff）{_num(pool['expected_max_sr'], 4)}；门槛 中位集成组 DSR(N_eff) ≥ {_num(gate7['threshold'], 2)}："
+        f"期望最大夏普（年化）按 n_raw {_num(pool['expected_max_sr']['n_raw']['annual'], 4)}、按 n_eff {_num(pool['expected_max_sr']['n_eff']['annual'], 4)}；门槛 中位集成组 DSR(N_eff) ≥ {_num(gate7['threshold'], 2)}："
         f"过 {gate7['n_passed']} / {len(gate7['by_code'])}，三个集成组全过 {gate7['n_all_groups_passed']}（只观察，不作一票否决）。")
     if gate7["by_code"]:
         add("")
@@ -1211,7 +1221,10 @@ def write_capacity_outputs(root: Path, audit: Mapping[str, Any]) -> list[Path]:
     if existing:
         raise FileExistsError(f"{OUT_DIR} 里已经有 {existing}：容量审计只写一次")
     written = []
-    for name, text in (("capacity_audit.md", "\n".join(c26.render_capacity_markdown(audit)) + "\n"), ("capacity_audit.json", json.dumps(jsonable(audit), ensure_ascii=False, indent=1) + "\n")):
+    for name, text in (
+        ("capacity_audit.md", "\n".join([f"# 阶段二十七 Track 4C · 资金容量与市场冲击审计 · `{audit['run_id']}`", ""] + c26.render_capacity_markdown(audit, title=False)) + "\n"),
+        ("capacity_audit.json", json.dumps(jsonable(audit), ensure_ascii=False, indent=1) + "\n"),
+    ):
         target = path / name
         target.write_text(text, encoding="utf-8")
         written.append(target)

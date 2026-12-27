@@ -791,8 +791,8 @@ P26_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十六 Track 4 的联合运�
     # 触发了的 Q_v3（K_CARRY26 过线 → p26_q3_carry；K_SLOW / K_STATARB 不过线 → 没有 p26_q3_slow / p26_q3_full / p26_q3_statarb）+ 胜出候选的两个衍生场
     "p26_q_base_a3_5y", "p26_q_v2_5y", "p26_q3_carry", "p26_q3_best_mk", "p26_q3_best_5y",
 )
-P27_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十七的联合运行（docs/phase27_matrix.yaml track3_idle_carry.mandatory_runs 三场必跑 + track4_dual_horizon_q_v3 触发了的条件场）
-    "p27_q3_carry_idle", "p27_q3_carry_idle_5y", "p27_q3_carry_pm75_ro",
+P27_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十七的联合运行（docs/phase27_matrix.yaml track3_idle_carry.mandatory_runs 三场必跑 + track4_dual_horizon_q_v3 触发了的条件场：K_SLOW27 / K_CARRY_IDLE 都不过线 → 只有胜出候选的触价 Maker 核验；5 年窗复用 p27_q3_carry_idle_5y）
+    "p27_q3_carry_idle", "p27_q3_carry_idle_5y", "p27_q3_carry_pm75_ro", "p27_q3_best_mk",
 )
 P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
     "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",

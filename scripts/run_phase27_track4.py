@@ -8,6 +8,7 @@
 用法：
     uv run python scripts/run_phase27_track4.py --plan            只读：打印触发清单与每一场的落盘状态（不写任何文件）
     uv run python scripts/run_phase27_track4.py --make-configs    为触发了、但还没有配置的条件场生成 configs/joint/<名>.yaml（只生成不存在的）
+    uv run python scripts/run_phase27_track4.py --make-configs --only p27_q3_dual_ai_05,p27_q3_dual_ai_075    只生成这两场（胜出者要等它们落盘才定）
 启动各场（串行、只跑一次）：uv run python scripts/run_phase12a_quad.py --config configs/joint/<名>.yaml --run-id <名> --no-stress
 """
 from __future__ import annotations
@@ -174,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段二十七 Track 4：条件触发的机械判定与条件场配置生成")
     parser.add_argument("--plan", action="store_true", help="只读：打印触发清单与落盘状态")
     parser.add_argument("--make-configs", action="store_true", help="为触发了、但还没有配置的条件场生成配置（只生成不存在的）")
+    parser.add_argument("--only", default="", help="与 --make-configs 连用：只生成逗号分隔的这几个条件场（都必须在触发清单里；双周期场先跑、胜出者定了再派生 _mk / _5y）")
     parser.add_argument("--root", default=str(_ROOT), help="仓库根目录")
     args = parser.parse_args(argv)
     if not (args.plan or args.make_configs):
@@ -184,7 +186,15 @@ def main(argv: list[str] | None = None) -> int:
           f"近期窗 Classic Q_v3 已落盘 {state['classic']}，胜出 {state['best']}；触发清单 {state['plan']}")
     for name, status in state["status"].items():
         print(f"  {name}: {status}")
-    if args.make_configs:
+    if args.only:
+        wanted = [item.strip() for item in args.only.split(",") if item.strip()]
+        unknown = [name for name in wanted if name not in state["plan"]]
+        if unknown or not args.make_configs:
+            parser.error(f"--only 只能列触发清单里的条件场并对 --make-configs 使用：不在清单里的是 {unknown}")
+        for name in wanted:
+            if state["status"][name] == "pending":
+                print("wrote", make_config(root, name, state).as_posix())
+    elif args.make_configs:
         for name in state["plan"]:
             if state["status"][name] == "pending":
                 print("wrote", make_config(root, name, state).as_posix())

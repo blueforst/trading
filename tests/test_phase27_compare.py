@@ -232,7 +232,7 @@ def _fake_data() -> dict[str, Any]:
                    "five_year": [cp.BASELINE_5Y, cp.CARRY10_5Y, cp.CARRY_IDLE_5Y], "bootstrap_five": {f"{cp.CARRY_IDLE_5Y} − {cp.BASELINE_5Y}": {span: {cp.BASE_TAG: boot} for span in ("full_5y", "early_era", "recent_era")}},
                    "segments": five, "views": views, "taker_identical": None, "contrasts": {}, "contrasts_five": {}},
         "track4c": {"run_id": cp.BASELINE_RECENT, "capital_usd": None, "basis": "回落"},
-        "gate7": {"threshold": 0.95, "pool": {"n_runs": 90, "n_raw": 270, "n_eff": 2.8, "expected_max_sr": 0.27}, "pool_until": cp.POOL_UNTIL, "n_passed": 0, "n_all_groups_passed": 0, "by_code": {}, "not_in_scan": []},
+        "gate7": {"threshold": 0.95, "pool": {"n_runs": 90, "n_raw": 270, "n_eff": 2.8, "expected_max_sr": {"n_raw": {"daily": 0.05, "annual": 1.1}, "n_eff": {"daily": 0.01, "annual": 0.27}}}, "pool_until": cp.POOL_UNTIL, "n_passed": 0, "n_all_groups_passed": 0, "by_code": {}, "not_in_scan": []},
         "checks": {"joint": {run_id: {"identity": 1e-14, "n_verified": 15, "netting_identity": 1e-14, "carry_counts": {"n_idle_entry_signals": 4331, "n_idle_blocked_leverage": 3548, "n_idle_blocked_spot": 758, "n_idle_opens": 25}} for run_id in (*cp.q27.CARRY_IDLE_RUNS, cp.BASELINE_RECENT, cp.CARRY10_RECENT)},
                    "triggers_consistent": True},
         "caveats": cp.P27_CAVEATS,

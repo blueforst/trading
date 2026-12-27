@@ -63,3 +63,13 @@
 `K_CARRY_IDLE` 不过线（`reports/joint/phase27_slow_scale_and_horizon/carry_idle_trigger.json`，只写一次）：近期窗两条读数都过（净夏普 2.3636 > 2.309、累计 1.4780 ≥ 1.4329），5 年窗净夏普 1.9464 < 1.996 且封顶压缩 76 ≥ 65。
 
 启动（各只跑一次；`--no-stress`；三场串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/compare_phase27.py --carry-idle-trigger`（三场落盘后写一次判定）与 `scripts/compare_phase27.py`（横向对比 → `reports/joint/phase27_slow_scale_and_horizon/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`）。
+
+## 本轮验证（阶段二十七 Track 4：双周期异构 `Q_v3` 条件运行、晋级门禁与容量审计；条件触发、串行、各只跑一次）
+
+登记在 `docs/PHASE27_REGISTER.md`（第 3.5 节、口径 K27-11 ~ K27-13）与 `docs/phase27_matrix.yaml` 的 `track4_dual_horizon_q_v3`。条件触发只看两份触发判定的机械结果（`reports/indep_ai/phase27_slow/trigger.json` 的 `K_SLOW27` 与 `reports/joint/phase27_slow_scale_and_horizon/carry_idle_trigger.json` 的 `K_CARRY_IDLE`）：`K_SLOW27` 不过线（0 / 18）→ 两场双周期配比 `p27_q3_dual_ai_05` / `p27_q3_dual_ai_075` 不触发，联合层默认关闭的 `extra_ai_legs`（含阶段二十六的腿键 `shared_universe`）在本阶段没有任何正式运行使用（只由单测、腿构造器的真实解析核对与合成世界冒烟覆盖）；`K_SLOW27` 与 `K_CARRY_IDLE` 都不过线 → 合体场 `p27_q3_full` 不触发；存在近期窗 Classic `Q_v3` 场（必跑的 `p27_q3_carry_idle`）→ 胜出候选（0.08% 档跨组中位净夏普 2.364，也是唯一一场）另跑触价 Maker 核验 `p27_q3_best_mk`；胜出者恰是 `p27_q3_carry_idle` → 5 年窗直接复用 `p27_q3_carry_idle_5y`，`p27_q3_best_5y` 不跑。未触发的不补跑，`configs/joint/` 没有落那四份配置。
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p27_q3_best_mk` | 近期窗（913 天）条件运行：胜出候选 `p27_q3_carry_idle` 只换 `cost.maker_fill_model: bar_touch_fallback`（1H 触价回退 Maker，只在 Maker 档生效；Taker 四档与胜出候选逐位相同），由 `scripts/run_phase27_track4.py --make-configs` 按两份触发判定机械生成：0.08% 档跨组中位净夏普 2.364、年化 43.73%、累计 +147.80%、日线最大回撤 -11.80%；0.15% 档 2.023；Maker 档 2.340 / 年化 43.63%；中位集成组 `g3` 的最低保证金率 37.75%、保证金警戒触发 4 次、封顶压缩 21 次；机会型候选 4,331 个、成交 25 对；内部轧差 16 个小时（返还 +0.07% 初始净值，占四腿手续费 0.39%）；6.9 分钟 |
+
+五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase27_slow_scale_and_horizon/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase27.py --gate-1 passed --test-record outputs/_gate1/p27.json --capacity-audit`）。触发清单与配置生成：`uv run python scripts/run_phase27_track4.py --plan` / `--make-configs`。
