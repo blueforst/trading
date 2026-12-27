@@ -413,3 +413,15 @@ Track 1 的 `track1_dimensional_repair_cells.mandatory_cells`（8 格，`ema_res
 | `p27_q3_best_mk` | 2.364 / 2.023 / 2.340 | 43.73% | +147.80% | -11.80% | `g3` 37.75% | 4 | 21 | 6.9 |
 
 启动（只跑一次；`--no-stress`；串行）：配置由 `scripts/run_phase27_track4.py --make-configs` 按两份触发判定机械生成，`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。
+
+### 追加 3（收口；2026-12-27 21:20；Gate 1 记录、正式横向对比与全量档的收口事实）
+
+- **Gate 1 记录**：`outputs/_gate1/p27.json`（格式 v4）在游离 HEAD 的干净检出 `4138a39` 上实际跑出——2733 passed、0 failed、0 error、0 skipped，pytest 29 分 2 秒（pytest 自报 1742.0 秒；记录器墙钟 1780.9 秒，含可信收集与 Ruff——报告提交 `cf3c788` 的说明里写的「pytest 29 分 41 秒」是后者；计划任务 BelowNormal 优先级；应收 / 实跑测试 ID 逐条对账；Ruff ok（逐条比对过的既有告警 6 条，全部在锁定区 `src/judge/`））。
+- **正式横向对比**：`scripts/compare_phase27.py --gate-1 passed --test-record outputs/_gate1/p27.json --capacity-audit` 在同一检出上生成 `reports/joint/phase27_slow_scale_and_horizon/comparison.{md,json}` 与 `capacity_audit.{md,json}`（与 Gate 1 记录同一提交；生成时刻 2026-12-27T12:44:42 UTC）。
+- **判定（只描述，不触发盲测解封）**：`K_SLOW27` 不过线（0 / 18）；`K_CARRY_IDLE` 不过线；`Q_v3` 五条晋级门禁全过的：没有（`p27_q3_carry_idle` 过 2 / 5（通过 ①、⑤；未过 ②、③、④））。不提名。
+- **全量档**：`cf3c788` 的游离检出上 2,743 passed, 107 skipped，32 分 41 秒（计划任务 BelowNormal 优先级；skipped 都是按封存红线不读取的 `historical` 复现用例，不计入 passed）。
+- **红线核对**：基线 `9faefc7` 到 `cf3c788`，锁定区（`src/data/`、`src/judge/`、`src/paper/`、`src/indep_ai/dataset.py`、`src/indep_ai/models_mlp.py`、`configs/{base,spot,metrics}.yaml`、`tests/test_anti_leakage.py`）`git diff --stat` 为空（收口时由 git 逐项核对，合并提交的树与 `fea659b` 相同）；`src/indep_ai/` 的 AST 隔离不变；封存盲测集（`2026-06-01` 起）与实盘前瞻封存区（`2026-12-01` 起）一个字节都没有读。
+- **墙钟**：从合并提交 `9faefc7`（12-27 15:21）到本追加落盘约 5 小时 59 分（执行指令规划墙钟约 5.9 小时、预算 8 小时）；GPU 链 15:42:14 ~ 19:35:45（234 分钟，规划「GPU ~2.65 小时」，两场 MLP 各约 110 分钟，见追加 2）。
+- **提交**：`9faefc7`（Step 0：`feat/p26-slow-statarb-carry`（`fea659b`）以 `--no-ff` 合入 `main`，合并提交的树与 `fea659b` 逐字节相同；从它切出分支）；`c6d263d`（登记与三份原件）；`0d34947`（Track 2 工程底座：六份配置，门槛按 √(H/24) 对齐）；`028ee24`（两场 336H LightGBM）；`5ac74a0`（Track 1 工程底座：`trading.pred_ema_halflife_days` 因果预测平滑、`Cell27` 与 `K_SLOW27` 判定）；`464c420`（Track 1 八格）；`20dddd4`（Track 3 三场与 `K_CARRY_IDLE`）；`0072ccf`（周期定律总表按任务书引用序列取主干）；`7841d33`（横向对比在真实数据上跑通前的四处修正、`slow_ai` 腿的解析核对 / 合成冒烟）；`4138a39`（代码最终提交：Track 2 六场与四格、`K_SLOW27`、Track 4 的 `p27_q3_best_mk`、横向对比在真实数据上干跑后的修正、配置索引与登记追加 2——Gate 1 记录所在的提交）；`cf3c788`（由 Gate 1 记录生成的横向对比与容量审计；全量档在它的游离检出上跑出）；最后是文档提交；分支 `feat/p27-slow-scale-and-horizon` 已推送、未合并 `main`（合并留研发团队裁定）。
+- **试验池口径的观察（留研发团队裁定）**：第七项的试验池由 `dsr.scan_dev_runs` 只扫描 `reports/indep_ai/` 一级目录里的入库运行；阶段十八 / 二十的零重训格当时落在一级目录、计入了试验池，阶段二十二起各阶段的格落在阶段子目录（本轮是 `reports/indep_ai/phase27_slow/runs/`），不再计入——`reports/indep_ai/phase*/runs/` 下共 174 个格（phase22_execution_stability 78 / phase23_orthogonal_alpha 63 / phase24_research 7 / phase25_midcap 6 / phase25_short 2 / phase26_slow 6 / phase27_slow 12）都不在试验池里；`K_SLOW27` 的 18 个候选里只有 6 场训练 / 融合运行进了试验池、12 个格没有；本轮的 `N_eff` 与 `DSR` 都按这个既有口径计算，没有改动扫描器。
+- **周期定律引用值的显示**：横向对比里引用值与重算值的核对按引用位数四舍五入（4H / 8H / 24H / 72H 三位、168H 四位），报告把两个数统一显示成四位小数——8H 一行的「引用 0.0560 / 重算 0.0556✓」是三位小数下的一致，168H 的「引用 0.1464 / 重算 0.1475✗」是真不符（追加 2）。
