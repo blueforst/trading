@@ -189,8 +189,9 @@ def _fake_data() -> dict[str, Any]:
     views = {tag: {run_id: {"sharpe": 2.3, "ann_return": 0.43, "total_return": 1.43, "max_drawdown": -0.12, "min_margin_ratio": 0.38, "n_triggers": 4, "pillars": {"cta_pnl": 0.2, "carry_pnl": 0.06, "oi_pnl": 0.2, "ai_pnl": 0.97, "total_pnl": 1.43}}
                        for run_id in (cp.BASELINE_RECENT, cp.BASELINE_RECENT_MK, cp.BASELINE_5Y, cp.CARRY10_RECENT, cp.CARRY10_5Y, *cp.q27.CARRY_IDLE_RUNS)} for tag in cp.JOINT_TAGS}
     horizon = [{"hold_hours": hours, "run_id": run_id, "features": features, "rank_ic": 0.1, "icir": 1.0, "rmse_residual": 0.04, "ann_turnover": 60.0, "sharpe_008": 1.0, "sharpe_015": 0.9,
-                "sharpe_maker": 1.2, "recent10_sharpe_008": 0.8, "abs_corr_vs_regime_d": 0.5, "signal_mode": "cs_demean", "entry_thresh": 0.002, "exit_thresh": 0.0004}
-               for hours, run_id, features in cp.HORIZON_FAMILY]
+                "sharpe_maker": 1.2, "recent10_sharpe_008": 0.8, "abs_corr_vs_regime_d": 0.5, "signal_mode": "cs_demean", "entry_thresh": 0.002, "exit_thresh": 0.0004,
+                "label": _label, "primary": _primary, "quoted_rank_ic": cp.HORIZON_BOOK.get(hours), "quoted_consistent": hours in cp.HORIZON_BOOK}
+               for hours, run_id, features, _label, _primary in cp.HORIZON_FAMILY]
     contrast = {"left": cp.MLP_LEFT, "right": cp.MLP_RIGHT, "levels": {name: {"sharpe_008": 1.0, "sharpe_015": 0.9, "seed_range_008": 0.2, "ann_turnover": 100.0, "recent10_sharpe_008": 0.8,
                                                                                     "total_return_008": 1.5, "elapsed_sec": 600.0} for name in (cp.MLP_LEFT, cp.MLP_RIGHT)},
                 "delta_sharpe_008": 0.0, "delta_sharpe_015": 0.0, "delta_seed_range_008": 0.0, "delta_ann_turnover": 0.0, "delta_recent10_sharpe_008": 0.0}

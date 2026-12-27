@@ -86,10 +86,14 @@ SLOW_BUDGET = {key: 0.5 * value for key, value in MAIN_BUDGET.items()}
 MAIN_BUDGET_075 = {key: 0.75 * value for key, value in MAIN_BUDGET.items()}
 CARRY_BASE = {"entry_ann_fund_7d": 0.15, "entry_ann_fund_3d": 0.15, "exit_ann_fund_7d": 0.05}
 CARRY_BEST10 = {"entry_ann_fund_7d": 0.10, "entry_ann_fund_3d": 0.10, "exit_ann_fund_7d": 0.03}
-HORIZON_FAMILY: tuple[tuple[int, str, str], ...] = (  # 周期定律总表的主干：各周期的 LightGBM 训练场（4H 只有 P+M 36 维一场，如实标注）
-    (4, "p25_h4_lgbm_pm", "36 维（P+M）"), (8, "p25_h8_lgbm_28", "28 维"), (24, "p23_lgbm_base_v2", "28 维"),
-    (72, "p26_h72_lgbm_28", "28 维"), (168, "p26_h168_lgbm_28", "28 维"), (336, "p27_h336_lgbm_28", "28 维"),
+HORIZON_FAMILY: tuple[tuple[int, str, str, str, bool], ...] = (  # 周期定律总表：(周期, 运行, 特征, 类别, 是否任务书引用序列上的那一场)
+    (4, "p25_h4_lgbm_pm", "36 维（P+M）", "LGBM", True), (8, "p25_h8_lgbm_28", "28 维", "LGBM", True),
+    (24, "p23_blend_base_v2_r1", "28 维", "融合", True), (24, "p23_lgbm_base_v2", "28 维", "LGBM 对照", False),
+    (72, "p26_h72_blend_28", "28 维", "融合", True), (72, "p26_h72_lgbm_28", "28 维", "LGBM 对照", False),
+    (168, "p26_h168_blend_28", "28 维", "融合", True), (168, "p26_h168_lgbm_28", "28 维", "LGBM 对照", False),
+    (336, "p27_h336_blend_28", "28 维", "融合", True), (336, "p27_h336_lgbm_28", "28 维", "LGBM 对照", False),
 )
+HORIZON_BOOK: dict[int, float] = {4: 0.042, 8: 0.056, 24: 0.103, 72: 0.119, 168: 0.1464}  # 任务书第 0 节引用的 RankIC 序列（4H / 8H 没有融合场，取 LightGBM）
 P27_CAVEATS: tuple[str, ...] = (
     "全部判决只描述开发与内部验证池上的已入库结果，不触发盲测解封；条件触发的运行未触发不补跑、触发了必须跑齐。",
     "统一保证金只读参考 p27_q3_carry_pm75_ro（spot_collateral_ratio 0.75）单独成表，不进主晋级榜、不与 Classic 场混排。",
@@ -212,7 +216,9 @@ def check_ai_input27(root: Path, name: str, kind: str, matrix: Mapping[str, Any]
         entry, exit_, deadband = _tier_of(run_spec)
         want.update({"trading.entry_thresh": entry, "trading.exit_thresh": exit_, "trading.rebalance_deadband": deadband})
         if kind_model == "mlp_multitask":
-            want["model.params.cost_aware.single_phase"] = str(run_spec["cost_aware_single_phase"])
+            # 登记的「单时点 utc00」= 不写 trade_phases / select_by_trade 的默认单时点时间块成本感知路径（阶段二十六口径 K26-3），没有单独的键
+            if flat.get("model.params.cost_aware.trade_phases") is not None or flat.get("model.params.cost_aware.select_by_trade") is not None:
+                raise ValueError(f"{label} 的成本感知训练不是登记的单时点 utc00 路径（trade_phases / select_by_trade 应不写）")
             want["model.params.cost_aware.surrogate_tau"] = float(run_spec["surrogate_tau"])
             if int(summary.get("workers") or 1) != int(run_spec["workers"]):
                 raise ValueError(f"{label} 的 workers 是 {summary.get('workers')!r}，登记是 {run_spec['workers']}")
@@ -280,13 +286,17 @@ def _horizon_facts(root: Path, name: str, seals: list[dict[str, Any]]) -> dict[s
 
 
 def horizon_rows27(root: Path, seals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """「周期定律总表」：4H → 8H → 24H → 72H → 168H → 336H 的 LightGBM 训练场逐周期一行（只描述；各周期的执行档随周期对齐，见每行的门槛）。"""
+    """「周期定律总表」：4H → 336H 逐周期一行（只描述；各周期的执行档随周期对齐，见每行的门槛）。任务书第 0 节引用的 RankIC 序列在有融合场的周期上取的是
+    融合运行（24H / 72H / 168H），这里沿用它作主干（``primary``），另列同周期的 LightGBM 训练场作对照；引用值与重算值逐项核对、如实披露。"""
     rows = []
-    for hours, name, features in HORIZON_FAMILY:
+    for hours, name, features, label, primary in HORIZON_FAMILY:
         row = _horizon_facts(root, name, seals)
         if row["hold_hours"] != hours:
             raise ValueError(f"周期定律总表：{name} 的标签跨度 {row['hold_hours']} 不是 {hours}")
-        row["features"] = features
+        row.update(features=features, label=label, primary=primary)
+        if primary and hours in HORIZON_BOOK:
+            row["quoted_rank_ic"] = HORIZON_BOOK[hours]
+            row["quoted_consistent"] = c26.quoted_match(row["rank_ic"], HORIZON_BOOK[hours])
         rows.append(row)
     return rows
 
@@ -745,7 +755,7 @@ def build_p27_report(
         five_contrasts[f"{Q3_5Y} − {BASELINE_5Y}"] = {Q3_5Y: 1.0, BASELINE_5Y: -1.0}
     bootstrap_five = {name: {span: c26._contrast_entry(spans[span], weights, settings, JOINT_TAGS, cache, span) for span in ("full_5y", "early_era", "recent_era")} for name, weights in five_contrasts.items()}
 
-    horizon = horizon_rows27(root, seals)  # 周期定律总表的 6 场也各留一份封存核验记录
+    horizon = horizon_rows27(root, seals)  # 周期定律总表的各场也各留一份封存核验记录
     # 封存核验：每一份进入报告的输入都留有核验记录（18 个候选 + 周期定律 6 场 + 联合运行）
     expected_inputs = len(slow["order"]) + len(SOURCE_RUNS) + len(HORIZON_FAMILY) + len(all_runs)
     seal = c22.seal_verdict(seals, expected_inputs)
@@ -873,7 +883,7 @@ def p27_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     turnover = {name: candidates[name]["ann_turnover"] for name in TRACK1_CELLS}
     sources = {row["run_id"]: row for row in data["slow"]["sources"]}
     left, right, ci = contrast["levels"][contrast["left"]], contrast["levels"][contrast["right"]], contrast[BASE_TAG]["sharpe"]
-    law = {row["hold_hours"]: row for row in data["horizon"]["family"]}
+    law = {row["hold_hours"]: row for row in data["horizon"]["family"] if row["primary"]}
     recent, five = carry["recent"], carry["five_year"]
     track4, capacity, promotion = data["track4"], data["track4c"], data["track4"]["promotion"]
     idle_counts = data["checks"]["joint"][CARRY_IDLE]["carry_counts"]
@@ -1063,14 +1073,20 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     )))
     add("")
     add("\n".join(c26._bootstrap26({f"{contrast['left']} − {contrast['right']}": {tag: contrast[tag] for tag in (BASE_TAG, STRESS_TAG)}})))
-    add("### 周期定律总表（LightGBM 训练场，4H → 336H；只描述；各周期的执行档随周期对齐，见末列）")
+    add("### 周期定律总表（4H → 336H；只描述；主干 = 任务书引用序列上的那一场——有融合场的周期取融合运行，另列同周期的 LightGBM 训练场作对照）")
     add("")
     add("\n".join(_table(
-        ("周期", "运行", "特征", "RankIC", "ICIR", "残差 RMSE", "换手", "0.08%", "0.15%", "Maker", "近 10 折", "|ρ|(24H)", "信号 / 门槛"),
-        [[f"{row['hold_hours']}H", f"`{row['run_id']}`", row["features"], _num(row["rank_ic"], 4), _num(row["icir"], 3), _pct(row["rmse_residual"], 2), f"{_num(row['ann_turnover'], 1)}×",
-          _num(row["sharpe_008"]), _num(row["sharpe_015"]), _num(row["sharpe_maker"]), _num(row["recent10_sharpe_008"]), _num(row["abs_corr_vs_regime_d"]),
-          f"{str(row['signal_mode']).replace('cs_', '')} {float(row['entry_thresh']):g} / {float(row['exit_thresh']):g}"] for row in data["horizon"]["family"]], left=3,
+        ("周期", "运行", "类别 / 特征", "RankIC", "ICIR", "残差 RMSE", "换手", "0.08%", "0.15%", "Maker", "近 10 折", "|ρ|(24H)", "信号 / 门槛"),
+        [[f"{row['hold_hours']}H", f"`{row['run_id']}`", f"{row['label']} / {row['features']}", _num(row["rank_ic"], 4), _num(row["icir"], 3), _pct(row["rmse_residual"], 2),
+          f"{_num(row['ann_turnover'], 1)}×", _num(row["sharpe_008"]), _num(row["sharpe_015"]), _num(row["sharpe_maker"]), _num(row["recent10_sharpe_008"]),
+          _num(row["abs_corr_vs_regime_d"]), f"{str(row['signal_mode']).replace('cs_', '')} {float(row['entry_thresh']):g} / {float(row['exit_thresh']):g}"]
+         for row in data["horizon"]["family"]], left=3,
     )))
+    add("")
+    quoted = [row for row in data["horizon"]["family"] if row["primary"] and "quoted_rank_ic" in row]
+    add("- 任务书引用的 RankIC 序列逐项核对（按引用位数四舍五入）：" + "；".join(
+        f"{row['hold_hours']}H 引用 {_num(row['quoted_rank_ic'], 4)} / 重算 {_num(row['rank_ic'], 4)}{'✓' if row['quoted_consistent'] else '✗'}" for row in quoted
+    ) + "；336H 是本轮新训练的场，没有引用值。")
     add("")
     add("## 四、K_SLOW27 判定（18 个候选同池）")
     add("")
