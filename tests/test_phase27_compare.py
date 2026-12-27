@@ -114,33 +114,40 @@ def test_joint_specs_follow_the_registered_templates():
         cp.joint_specs27(MATRIX, MATRIX24, [cp.Q3_MK], None, slow_best)  # 没有胜出候选却要派生 best_mk
 
 
-def _view(sharpe: float, *, ann: float, drawdown: float, margin: float = 0.37, triggers: int = 3) -> dict[str, Any]:
-    return {"sharpe": sharpe, "ann_return": ann, "max_drawdown": drawdown, "min_margin_ratio": margin, "n_triggers": triggers}
+def _view(sharpe: float, *, ann: float, drawdown: float) -> dict[str, Any]:
+    return {"sharpe": sharpe, "ann_return": ann, "max_drawdown": drawdown}
+
+
+def _account(margin: float = 0.37, triggers: int = 3) -> dict[str, Any]:
+    return {"min_margin_ratio": margin, "deleverage_n_triggers": triggers}
 
 
 def test_q_v3_promotion_judges_five_items_with_undeterminable_maker_and_five_year():
     by_tag = {
-        cp.BASE_TAG: {cp.BASELINE_RECENT: _view(2.3087, ann=0.4268, drawdown=-0.1173), "q_win": _view(2.40, ann=0.45, drawdown=-0.10), "q_low": _view(2.20, ann=0.45, drawdown=-0.10, margin=0.30, triggers=9)},
+        cp.BASE_TAG: {cp.BASELINE_RECENT: _view(2.3087, ann=0.4268, drawdown=-0.1173), "q_win": _view(2.40, ann=0.45, drawdown=-0.10), "q_low": _view(2.20, ann=0.45, drawdown=-0.10)},
         cp.STRESS_TAG: {cp.BASELINE_RECENT: _view(2.0407, ann=0.4, drawdown=-0.1), "q_win": _view(2.06, ann=0.4, drawdown=-0.1), "q_low": _view(2.06, ann=0.4, drawdown=-0.1)},
         cp.MAKER_TAG: {cp.BASELINE_RECENT: _view(2.3750, ann=0.4, drawdown=-0.1), cp.Q3_MK: _view(2.38, ann=0.4, drawdown=-0.1)},
     }
     five = {cp.BASELINE_5Y: {"segments": {cp.BASE_TAG: {"full_5y": {"sharpe": 1.9959}, "early_era": {"sharpe": 1.578}}}},
             cp.Q3_5Y: {"segments": {cp.BASE_TAG: {"full_5y": {"sharpe": 2.00}, "early_era": {"sharpe": 1.53}}}}}
-    out = cp.q_v3_promotion27(by_tag, five, ["q_win", "q_low"], best_q3="q_win", limits=LIMITS, gate_1="passed", sealed=True, maker_run={"q_win": cp.Q3_MK}, five_run={"q_win": cp.Q3_5Y})
+    accounts = {cp.BASELINE_RECENT: _account(), "q_win": _account(), "q_low": _account(margin=0.30, triggers=9)}  # 中位集成组账块（summary["account"]）
+    by_tag[cp.BASE_TAG]["q_win"]["min_margin_ratio"], by_tag[cp.BASE_TAG]["q_win"]["n_triggers"] = 0.10, 99  # 跨组视图里的账块读数与门禁 ⑤ 无关（口径 K27-13）
+    out = cp.q_v3_promotion27(by_tag, five, ["q_win", "q_low"], best_q3="q_win", limits=LIMITS, gate_1="passed", sealed=True, maker_run={"q_win": cp.Q3_MK}, five_run={"q_win": cp.Q3_5Y}, accounts=accounts)
     assert out["thresholds"]["early_era_sharpe_floor"] == pytest.approx(1.578 - 0.05) and out["passed_all"] == [{"run_id": "q_win", "recent_sharpe_008": 2.40}]
     win = out["candidates"]["q_win"]
     assert win["passed"] and win["n_passed"] == 5 and win["checks"]["c"]["touch_maker_sharpe"] == 2.38 and win["checks"]["d"]["early_sharpe"] == 1.53
     low = out["candidates"]["q_low"]
     assert low["failed"] == ["a", "c", "d", "e"] and low["undeterminable"] == ["c", "d"] and low["checks"]["c"]["determinable"] is False
     assert cp.c26.capacity_object(out)["run_id"] == "q_win"
-    failed_gate = cp.q_v3_promotion27(by_tag, five, ["q_win"], best_q3="q_win", limits=LIMITS, gate_1="failed", sealed=True, maker_run={"q_win": cp.Q3_MK}, five_run={"q_win": cp.Q3_5Y})
+    failed_gate = cp.q_v3_promotion27(by_tag, five, ["q_win"], best_q3="q_win", limits=LIMITS, gate_1="failed", sealed=True, maker_run={"q_win": cp.Q3_MK}, five_run={"q_win": cp.Q3_5Y}, accounts=accounts)
     assert failed_gate["candidates"]["q_win"]["failed"] == ["e"] and failed_gate["passed_all"] == []
     five = {cp.BASELINE_5Y: {"segments": {cp.BASE_TAG: {"full_5y": {"sharpe": 1.9959}, "early_era": {"sharpe": 1.578}}}}}
     five[cp.CARRY_IDLE_5Y] = {"segments": {cp.BASE_TAG: {"full_5y": {"sharpe": 2.00}, "early_era": {"sharpe": 1.60}}}}
     by_tag[cp.BASE_TAG][cp.CARRY_IDLE] = _view(2.3636, ann=0.4373, drawdown=-0.118)
     by_tag[cp.STRESS_TAG][cp.CARRY_IDLE] = _view(2.0229, ann=0.4, drawdown=-0.1)
     by_tag[cp.MAKER_TAG][cp.CARRY_IDLE] = _view(2.4132, ann=0.4, drawdown=-0.1)
-    idle = cp.q_v3_promotion27(by_tag, five, [cp.CARRY_IDLE], best_q3=cp.CARRY_IDLE, limits=LIMITS, gate_1="passed", sealed=True, maker_run={}, five_run={cp.CARRY_IDLE: cp.CARRY_IDLE_5Y})
+    accounts[cp.CARRY_IDLE] = _account(margin=0.3775, triggers=4)
+    idle = cp.q_v3_promotion27(by_tag, five, [cp.CARRY_IDLE], best_q3=cp.CARRY_IDLE, limits=LIMITS, gate_1="passed", sealed=True, maker_run={}, five_run={cp.CARRY_IDLE: cp.CARRY_IDLE_5Y}, accounts=accounts)
     item = idle["candidates"][cp.CARRY_IDLE]
     assert item["failed"] == ["b", "c"] and item["undeterminable"] == ["c"] and item["checks"]["d"]["passed"] is True and item["checks"]["d"]["determinable"] is True
     assert item["checks"]["b"]["calmar_gain"] == pytest.approx(0.4373 / 0.118 - 0.4268 / 0.1173) and item["checks"]["d"]["full_5y_sharpe"] == 2.00
@@ -186,8 +193,11 @@ def _fake_data() -> dict[str, Any]:
     for name in cp.TRACK1_CELLS:
         candidates[name]["ann_turnover"] = 60.0
     answers = [{"q": "Q", "a": "A"}]
-    views = {tag: {run_id: {"sharpe": 2.3, "ann_return": 0.43, "total_return": 1.43, "max_drawdown": -0.12, "min_margin_ratio": 0.38, "n_triggers": 4, "pillars": {"cta_pnl": 0.2, "carry_pnl": 0.06, "oi_pnl": 0.2, "ai_pnl": 0.97, "total_pnl": 1.43}}
-                       for run_id in (cp.BASELINE_RECENT, cp.BASELINE_RECENT_MK, cp.BASELINE_5Y, cp.CARRY10_RECENT, cp.CARRY10_5Y, *cp.q27.CARRY_IDLE_RUNS)} for tag in cp.JOINT_TAGS}
+    run_ids = (cp.BASELINE_RECENT, cp.BASELINE_RECENT_MK, cp.BASELINE_5Y, cp.CARRY10_RECENT, cp.CARRY10_5Y, *cp.q27.CARRY_IDLE_RUNS)
+    views = {tag: {run_id: {"sharpe": 2.3, "ann_return": 0.43, "total_return": 1.43, "max_drawdown": -0.12, "pillars": {"cta_pnl": 0.2, "carry_pnl": 0.06, "oi_pnl": 0.2, "ai_pnl": 0.97, "total_pnl": 1.43}}
+                   for run_id in run_ids} for tag in cp.JOINT_TAGS}
+    accounts = {run_id: {"n_cap_decisions": 10, "min_margin_ratio": 0.38, "deleverage_n_triggers": 3} for run_id in run_ids}
+    accounts.update({cp.CARRY_IDLE: {"n_cap_decisions": 21, "min_margin_ratio": 0.3775, "deleverage_n_triggers": 4}, cp.BASELINE_RECENT: {"n_cap_decisions": 8}, cp.CARRY10_RECENT: {"n_cap_decisions": 34}})
     horizon = [{"hold_hours": hours, "run_id": run_id, "features": features, "rank_ic": 0.1, "icir": 1.0, "rmse_residual": 0.04, "ann_turnover": 60.0, "sharpe_008": 1.0, "sharpe_015": 0.9,
                 "sharpe_maker": 1.2, "recent10_sharpe_008": 0.8, "abs_corr_vs_regime_d": 0.5, "signal_mode": "cs_demean", "entry_thresh": 0.002, "exit_thresh": 0.0004,
                 "label": _label, "primary": _primary, "quoted_rank_ic": cp.HORIZON_BOOK.get(hours), "quoted_consistent": hours in cp.HORIZON_BOOK}
@@ -206,7 +216,7 @@ def _fake_data() -> dict[str, Any]:
         "sharpe": 2.3636, "ann_return": 0.4373, "total_return": 1.478, "max_drawdown": -0.118, "min_margin_ratio": 0.3775, "n_triggers": 4,
         "pillars": {"cta_pnl": 0.2099, "carry_pnl": 0.0815, "oi_pnl": 0.2076, "ai_pnl": 0.9782, "total_pnl": 1.478},
     }
-    promotion = cp.q_v3_promotion27(views, five, [cp.CARRY_IDLE], best_q3=cp.CARRY_IDLE, limits=LIMITS, gate_1="unknown", sealed=False, maker_run={}, five_run={cp.CARRY_IDLE: cp.CARRY_IDLE_5Y})
+    promotion = cp.q_v3_promotion27(views, five, [cp.CARRY_IDLE], best_q3=cp.CARRY_IDLE, limits=LIMITS, gate_1="unknown", sealed=False, maker_run={}, five_run={cp.CARRY_IDLE: cp.CARRY_IDLE_5Y}, accounts=accounts)
     boot = {"sharpe": {"point": 0.05, "ci_low": -0.1, "ci_high": 0.2, "excludes_zero": False}, "total_return": {"point": 0.05, "ci_low": -0.1, "ci_high": 0.2, "excludes_zero": False}}
     return {
         "created_at": FIXED.isoformat(), "stage": cp.STAGE, "gate_1": "unknown", "gate_1_note": "n/a", "sealed": True,
@@ -217,7 +227,7 @@ def _fake_data() -> dict[str, Any]:
                                                           "recent10_sharpe_008": 1.4, "ann_turnover": 150.0, "abs_corr_vs_regime_d": 0.6, "seed_range_008": 0.3} for name in cp.SOURCE_RUNS]},
         "horizon": {"family": horizon, "labels": {}}, "mlp_contrast": contrast, "carry_idle": {"trigger": carry_trigger, "landed_trigger": {"checks": {}}},
         "track4": {"plan": [cp.Q3_MK], "best_q3": cp.CARRY_IDLE, "best_dual": None, "passed": {"K_SLOW27": False, "K_CARRY_IDLE": True}, "recent_candidates": [cp.CARRY_IDLE],
-                   "recent_sharpes": {cp.CARRY_IDLE: 2.36}, "labels": cp.Q3_LABELS, "baseline": cp.BASELINE_RECENT, "baseline_mk": cp.BASELINE_RECENT_MK, "accounts": {cp.CARRY_IDLE: {"n_cap_decisions": 21}, cp.BASELINE_RECENT: {"n_cap_decisions": 8}, cp.CARRY10_RECENT: {"n_cap_decisions": 34}},
+                   "recent_sharpes": {cp.CARRY_IDLE: 2.36}, "labels": cp.Q3_LABELS, "baseline": cp.BASELINE_RECENT, "baseline_mk": cp.BASELINE_RECENT_MK, "accounts": accounts,
                    "promotion": promotion, "book_check": {"recent_sharpe_008": {"quoted": 2.309, "recomputed": 2.3087, "consistent": True}}, "bootstrap": {f"{cp.CARRY_IDLE} − {cp.BASELINE_RECENT}": {cp.BASE_TAG: boot, cp.STRESS_TAG: boot}},
                    "five_year": [cp.BASELINE_5Y, cp.CARRY10_5Y, cp.CARRY_IDLE_5Y], "bootstrap_five": {f"{cp.CARRY_IDLE_5Y} − {cp.BASELINE_5Y}": {span: {cp.BASE_TAG: boot} for span in ("full_5y", "early_era", "recent_era")}},
                    "segments": five, "views": views, "taker_identical": None, "contrasts": {}, "contrasts_five": {}},

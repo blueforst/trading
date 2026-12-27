@@ -511,10 +511,10 @@ def check_joint_run27(root: Path, run_id: str, spec: Mapping[str, Any], summary:
         leg_trading = resolved_leg["trading"]
         if slow_best is None:
             raise ValueError(f"{label} 挂了扩展 AI 腿但没有 Slow_best 的登记可核")
-        want_leg = {
+        want_leg = {  # Slow_best 的规则 + 0.50× 预算（口径 K27-11）：格带自己的 D 路径 / Regime 覆写键，训练场 / 融合运行就是它自己的交易规则
             "signal_mode": slow_best["signal_mode"], "entry_thresh": slow_best["tier"]["entry"], "exit_thresh": slow_best["tier"]["exit"],
-            "pred_ema_halflife_days": slow_best["pred_ema_halflife_days"], "resize_fraction": 0.5, "regime_scale_mode": "defensive",
-            "decision_hours": 24, "weight_state_mode": "mtm", **SLOW_BUDGET,
+            "pred_ema_halflife_days": slow_best["pred_ema_halflife_days"], "resize_fraction": 0.5 if str(slow_best.get("path") or "A") == "D" else None,
+            "regime_scale_mode": str(slow_best.get("mode") or "off"), "decision_hours": 24, "weight_state_mode": "mtm", **SLOW_BUDGET,
         }
         wrong = {key: (leg_trading.get(key), value) for key, value in want_leg.items() if leg_trading.get(key) != value}
         if wrong:
@@ -577,14 +577,15 @@ def _has_idle(carry_rules: Mapping[str, Any]) -> bool:
 
 def q_v3_promotion27(
     by_tag: Mapping[str, Mapping[str, Mapping[str, Any]]], five_year: Mapping[str, Mapping[str, Any]], candidates: Sequence[str], *, best_q3: str | None,
-    limits: Mapping[str, Any], gate_1: str, sealed: bool, maker_run: Mapping[str, str], five_run: Mapping[str, str],
+    limits: Mapping[str, Any], gate_1: str, sealed: bool, maker_run: Mapping[str, str], five_run: Mapping[str, str], accounts: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     """``Q_v3`` 的五条晋级门禁（登记第 3.5 节，纯函数；口径 K27-13）。近期指标取基准档 ``0.08%`` 跨组中位数；卡玛 = 年化收益 ÷ |日线最大回撤|；
+    ⑤ 的最低保证金率与降杠杆触发取中位集成组（净夏普居中的那一组）的账块 ``accounts[运行]``（``summary["account"]``，不是跨组中位数）；
     ③ 的触价 Maker 档与 ④ 的 5 年窗只对有对应衍生场的候选判定（``maker_run`` / ``five_run``：候选 → 衍生场），其余记「不可判定」、不记通过。
     ④ 的 5 年全期门槛取登记的绝对值，早期段门槛 = 基线早期段净夏普 − 登记的允许退步。"""
     def margin_block(run_id: str) -> tuple[float | None, float | None]:
-        view = by_tag[BASE_TAG][run_id]
-        return view["min_margin_ratio"], view["n_triggers"]
+        block = accounts[run_id]
+        return block.get("min_margin_ratio"), block.get("deleverage_n_triggers")
 
     baseline_early = five_year[BASELINE_5Y]["segments"][BASE_TAG]["early_era"]["sharpe"]
     early_floor = baseline_early - float(limits["early_era_sharpe_drop_max"])
@@ -756,7 +757,7 @@ def build_p27_report(
     bootstrap_five = {name: {span: c26._contrast_entry(spans[span], weights, settings, JOINT_TAGS, cache, span) for span in ("full_5y", "early_era", "recent_era")} for name, weights in five_contrasts.items()}
 
     horizon = horizon_rows27(root, seals)  # 周期定律总表的各场也各留一份封存核验记录
-    # 封存核验：每一份进入报告的输入都留有核验记录（18 个候选 + 周期定律 6 场 + 联合运行）
+    # 封存核验：每一份进入报告的输入都留有核验记录（18 个候选 + 周期定律总表的各行 + 联合运行）
     expected_inputs = len(slow["order"]) + len(SOURCE_RUNS) + len(HORIZON_FAMILY) + len(all_runs)
     seal = c22.seal_verdict(seals, expected_inputs)
     baseline_view = by_tag[BASE_TAG][BASELINE_RECENT]
@@ -771,7 +772,9 @@ def build_p27_report(
     five_run = {CARRY_IDLE: CARRY_IDLE_5Y}
     if Q3_5Y in specs:
         five_run[best_q3] = Q3_5Y
-    promotion = q_v3_promotion27(by_tag, five_year, recent_candidates, best_q3=best_q3, limits=limits, gate_1=gate_1, sealed=seal["sealed"], maker_run=maker_run, five_run=five_run)
+    promotion = q_v3_promotion27(
+        by_tag, five_year, recent_candidates, best_q3=best_q3, limits=limits, gate_1=gate_1, sealed=seal["sealed"], maker_run=maker_run, five_run=five_run, accounts=accounts,
+    )
     object_ = c26.capacity_object(promotion)
     capacity = c26.capacity_audit(root, str(object_["run_id"]))
     capacity["basis"] = object_["basis"]
@@ -792,7 +795,7 @@ def build_p27_report(
         "window": {"ai": c24.AI_WINDOW, "recent": WINDOWS["recent"]["label"], "five_year": WINDOWS["five_year"]["label"]}, "boot": settings,
         "boot_registered": boot is None,
         "slow": {"trigger": slow["trigger"], "landed_trigger": slow_consistency, "checks": slow["checks"], "order": slow["order"], "out_dir": slow["out_dir"]},
-        "horizon": {"family": horizon, "labels": {run_id: f"{hours}H" for hours, run_id, _ in HORIZON_FAMILY}},
+        "horizon": {"family": horizon, "labels": {run_id: f"{hours}H" for hours, run_id, *_ in HORIZON_FAMILY}},
         "mlp_contrast": mlp_contrast27(root, "p27_h168_mlp_scaled", "p26_h168_mlp_28", settings),
         "carry_idle": {"trigger": carry["trigger"], "landed_trigger": carry_consistency, "out_dir": carry["out_dir"]},
         "track4": {
@@ -911,7 +914,7 @@ def p27_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
                 f"种子组极差 {_num(left['seed_range_008'])} 对 {_num(right['seed_range_008'])}（Δ {_num(contrast['delta_seed_range_008'], signed=True)}）、"
                 f"0.08% 档净夏普 {_num(left['sharpe_008'])} 对 {_num(right['sharpe_008'])}（Δ {float(ci['point']):+.3f}，90% 区间 [{float(ci['ci_low']):+.3f}, {float(ci['ci_high']):+.3f}]，"
                 f"{'不含 0' if ci['excludes_zero'] else '含 0'}）、近 10 折 {_num(left['recent10_sharpe_008'])} 对 {_num(right['recent10_sharpe_008'])}。"
-                f"② LightGBM 训练场的 RankIC：" + " → ".join(f"{hours}H {_num(law[hours]['rank_ic'], 4)}" for hours in sorted(law))
+                f"② 任务书引用序列上的 RankIC（有融合场的周期取融合运行，同周期的 LightGBM 训练场另列在周期定律总表）：" + " → ".join(f"{hours}H {_num(law[hours]['rank_ic'], 4)}" for hours in sorted(law))
                 + f"；336H 相对 168H {'继续攀升' if law[336]['rank_ic'] > law[168]['rank_ic'] else '没有超过 168H'}；残差 RMSE "
                 + " → ".join(f"{hours}H {_pct(law[hours]['rmse_residual'], 2)}" for hours in sorted(law)) + "。"
             ),
@@ -958,15 +961,18 @@ def _slow_table(data: Mapping[str, Any], names: Sequence[str]) -> list[str]:
 
 
 def _joint_table(data: Mapping[str, Any], run_ids: Sequence[str]) -> list[str]:
+    """联合运行总表：绩效取跨集成组中位数；封顶压缩、最低保证金率与降杠杆触发取中位集成组账块（与 K_CARRY_IDLE / 晋级门禁 ⑤ 同一个读数，口径 K27-10 / K27-13）。"""
     views = data["track4"]["views"]
     rows = []
     for run_id in run_ids:
         base, stress, maker = views[BASE_TAG][run_id], views[STRESS_TAG][run_id], views[MAKER_TAG][run_id]
+        account = data["track4"]["accounts"].get(run_id) or {}
         rows.append([
             f"`{run_id}`", data["track4"]["labels"].get(run_id, "基线 / 参照"), _num(base["sharpe"]), _pct(base["ann_return"], 2, signed=True), _pct(base["total_return"], 2, signed=True),
-            _pct(base["max_drawdown"]), _num(stress["sharpe"]), _num(maker["sharpe"]), _int(_cap_of(data, run_id)), _num(base["min_margin_ratio"], 4), _int(base["n_triggers"]),
+            _pct(base["max_drawdown"]), _num(stress["sharpe"]), _num(maker["sharpe"]), _int(_cap_of(data, run_id)), _num(account.get("min_margin_ratio"), 4),
+            _int(account.get("deleverage_n_triggers")),
         ])
-    return _table(("运行", "说明", "0.08% 净夏普", "年化", "累计", "日线最大回撤", "0.15%", "Maker", "封顶压缩", "最低保证金率", "降杠杆触发"), rows, left=2)
+    return _table(("运行", "说明", "0.08% 净夏普", "年化", "累计", "日线最大回撤", "0.15%", "Maker", "封顶压缩", "最低保证金率(中位组)", "降杠杆触发(中位组)"), rows, left=2)
 
 
 def _pillar_table(data: Mapping[str, Any], run_ids: Sequence[str]) -> list[str]:
@@ -1103,7 +1109,7 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     add("")
     add("\n".join(_joint_table(data, [track4["baseline"], CARRY10_RECENT, CARRY_IDLE])))
     add("")
-    add("### 封顶压缩与逐支柱归因（近期窗 0.08% 档，跨组中位数；初始净值单位）")
+    add("### 逐支柱净损益（近期窗 0.08% 档，跨组中位数；初始净值单位；封顶压缩 / 最低保证金率 / 降杠杆触发在上表、取中位集成组账块）")
     add("")
     add("\n".join(_pillar_table(data, [track4["baseline"], CARRY10_RECENT, CARRY_IDLE])))
     add("")
@@ -1151,7 +1157,7 @@ def render_p27_markdown(data: Mapping[str, Any]) -> str:
     add("")
     lines.extend(c26.render_capacity_markdown(data["track4c"], title=False))
     add("")
-    add("## 七、登记对照的配对 Bootstrap（10 天循环区块 × 10,000 次 × 种子 20261215 × 90% 区间）")
+    add(f"## 七、登记对照的配对 Bootstrap（{data['boot']['block_days']} 天循环区块 × {data['boot']['n_boot']:,} 次 × 种子 {data['boot']['seed']} × {data['boot']['confidence']:.0%} 区间）")
     add("")
     add("**近期窗**")
     add("")

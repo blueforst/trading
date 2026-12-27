@@ -52,8 +52,12 @@ def _sha256(path: Path) -> str:
 
 def plan_state(root: Path) -> dict[str, Any]:
     """只读的触发清单：两个门槛的过线与否、近期窗 Classic Q_v3 的落盘与胜出者、每一场条件运行的状态（landed / configured / pending / not_triggered）。"""
-    slow = json.loads((root / ce.P27_OUT_DIR / ce.P27_TRIGGER_FILE).read_text(encoding="utf-8"))
-    carry = json.loads((root / cp.OUT_DIR / cp.CARRY_IDLE_TRIGGER).read_text(encoding="utf-8"))
+    slow_path, carry_path = root / ce.P27_OUT_DIR / ce.P27_TRIGGER_FILE, root / cp.OUT_DIR / cp.CARRY_IDLE_TRIGGER
+    for path, gate in ((slow_path, "K_SLOW27"), (carry_path, "K_CARRY_IDLE")):
+        if not path.is_file():
+            raise SystemExit(f"{gate} 的触发判定还没有落盘（{path.relative_to(root).as_posix()}）：Track 4 只在两份 trigger.json 都写出之后判定")
+    slow = json.loads(slow_path.read_text(encoding="utf-8"))
+    carry = json.loads(carry_path.read_text(encoding="utf-8"))
     passed = {"K_SLOW27": bool(slow["passed"]), "K_CARRY_IDLE": bool(carry["passed"])}
     for run_id in cp.q27.CARRY_IDLE_RUNS:
         if not (root / cp.JOINT_DIR / run_id / "summary.json").is_file():
