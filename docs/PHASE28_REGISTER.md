@@ -365,3 +365,61 @@ Track 3 的 `track3_native_multiscale_mlp.mandatory_gpu_runs`（3 场）/ `manda
 
 **测试**：日常档（`-m "not slow"`，串行）2020 passed, 20 skipped，246.71 秒（提交 `ae9159e` 的工作树；skipped 都是按封存红线不读取的入库产物复现用例）；
 `tests/test_phase28_mh.py` 9 条、`tests/test_phase28_multiscale.py` Track 2 部分 9 条（含冒烟端到端）全部通过。
+
+### 追加 2（2026-12-28 00:20 ~ 01:55；Track 3 的格与触发判定代码、Track 2 四场 LightGBM 的落盘事实、Track 3 GPU 链的启动事实、Track 4 开工前识别的一处登记冲突；写于 `trigger.json` 落盘之前）
+
+**Track 3 的三个零重训格与 `K_AI28` / `K_AI28_AUX` 的触发判定（代码，提交 `91b49aa`）**
+- `src/indep_ai/cells.py` 新增段落：`p28_ms_cells`（矩阵登记的 3 格：来源 = 融合运行的组级预测、规则 = 融合配置的 24H 执行档 + D 路径 `resize_fraction 0.5` +
+  `R0_DEF`，门槛取来源配置）、落盘沿用阶段二十七的 `p27_run_cell` / `p27_write_cell`（新增 `stage` / `track` / 目录 / Markdown 关键字参数，缺省与阶段二十七
+  逐字节相同）、`p28_candidate_order`（19 个候选的登记顺序）、`p28_abs_corr_vs_t3`（口径 K28-13 ⑤：与 `p23_ref_t3_dev` 按共同日期对齐、三个配对取中位；
+  参照缺证 / 共同日期不足 3 天 / 一侧方差为 0 时不可判定）、`p28_ai28_trigger`（阈值逐项取自矩阵 `pass_gates_ai28`；训练场 / 融合场的门槛从其配置解析；
+  `MH_best` / `MS_best` / `MS_aux`）、`p28_ms_write_trigger`（只写一次）；格与触发判定的入口 `scripts/run_phase28_ms_cells.py`
+  （`--list` / `--cells` / `--trigger` / `--no-trigger`；已落盘的格拒绝覆写）。
+- 真实数据干跑（临时根 `E:/E_workspace/_scratch/p28/dry_ms_cells`、以已入库的 `p27_h168_blend_scaled` 顶替预测来源）：Markdown 可由渲染函数逐字节复现、
+  完成标记的三件产物 SHA-256 全部核对通过、`stage = 阶段二十八` / `track = t3` / `regime = R0_DEF`。
+- `tests/test_phase28_multiscale.py` 第七节 11 条：三个格的登记核对、19 候选顺序、伪造汇总上的触发判定（全部过线 / ⑤ 不过者被排除 / 只过辅助门槛者回落
+  `MS_aux` / T3 缺证不算通过 / ① 的替代路线 / 只写一次）、相关按共同日期对齐、伪造预测走完整条落盘链路（slow）。日常档 2040 passed, 20 skipped（132.94 秒，
+  3 个 worker，同时有 4 个 LightGBM 进程在跑）。
+
+**Track 2 · 四场 LightGBM 的落盘事实**
+- 四场于 2026-12-28 00:38 在提交 `c8c76f7` 的工作树上并发启动（4 个进程、各单进程 21 折 × 9 种子），约 01:00 全部落盘（每场 `elapsed` 21.4 ~ 22.1 分钟），
+  入库提交 `9da1a43`。配置快照与配置逐键相同；`n_features` 28 / 42 / 50 / 42；账务恒等式最大误差 1.6e-14。
+- 结果（只描述；`0.08%` 档）：`p28_base_lgbm_p168` 净夏普 1.1271 / 1.5776 / 1.4965（中位 1.4965）、`p28_ms_lgbm_24h` 0.9054 / 1.1278 / 1.3000（1.1278）、
+  `p28_ms_lgbm_24h_pm` 0.8382 / 1.0302 / 0.9848（0.9848）、`p28_ms_lgbm_168h` 1.3539 / 1.4299 / 1.4293（1.4293）；种子组极差 0.451 / 0.395 / 0.192 / 0.076；
+  `0.15%` 档中位 1.2102 / 0.9272 / 0.7685 / 1.1904；近 10 折 1.9423 / 1.2555 / 1.3226 / 2.0483；年化单边换手 73.0× / 58.1× / 51.1× / 77.5×；日线最大回撤中位
+  -13.92% / -16.89% / -19.22% / -13.89%；与 `p23_ref_t3_dev` 的 |ρ| 0.176 / 0.026 / 0.043 / 0.068；与 `REGIME_D` 的 |ρ| 0.705 / 0.547 / 0.558 / 0.477。
+  14 维跨尺度长周期特征包在 LightGBM 上没有带来 0.08% 档的提升（24H：1.1278 对同隔离带 28 维基线 1.4965）；四场的中位都低于 K_AI28 ① 的两条线。
+  `K_AI28` / `K_AI28_AUX` 的机械判定以 `trigger.json` 为准，这里不判。
+- 早停分布（189 次拟合）：最佳提升轮的最小值 1、10% 分位 8 / 4 / 4 / 16、中位 127 / 118 / 123 / 91、最大 949 / 860 / 676 / 877；≤ 10 轮的拟合 22 / 26 / 24 / 18 次
+  （与阶段十三-A 记录的「全体种子早停在 1 ~ 22 轮」同一现象，本轮不改、留研发团队裁定）。
+- 报告抬头的一处排版：通用渲染把阶段标签与「样本外报告」直接拼接（`…mlp_multiscale样本外报告（B2 LightGBM）`）。只影响抬头文字，不改任何数字；阶段标签已随
+  Track 1 的 6 格入库，为保持同一阶段全部汇总的 `stage` 一致，本轮不改。
+
+**Track 3 · GPU 链的启动事实**
+- `E:/E_workspace/_scratch/p28/chain_gpu.py` 经一次性计划任务（触发时间 +10 年、启动后立即注销）于 2026-12-28 01:03:14 在提交 `91b49aa` 的工作树上启动：
+  `p28_ms_mlp_24h` → `p28_ms_blend_24h` → `p28_ms_blend_24h_reg_d` → `p28_ms_mlp_gate` → `p28_ms_blend_gate` → `p28_ms_blend_gate_reg_d` → `p28_ms_mlp_28d_ablation` →
+  `p28_ms_blend_28d_ablation` → `p28_ms_blend_28d_reg_d` → `--trigger` → `scripts/audit_dsr_history.py`；三场训练严格串行、`--workers 3`、`run.fold_cache: true`。
+- K28-12 的止损：本次启动新完成 18 个按折标记时（01:08:54，5.7 分钟）按墙钟线性外推全场 0.99 小时（上限 3.0 小时），放行。另有一道**工程保险**（不是登记常数）：
+  单场墙钟超过 4.0 小时即终止并保留折缓存——只用于兜住滑过线性外推的情况，本轮没有触发。
+- `cost_aware.py` 计入折缓存指纹（阶段二十四 Track 0 的既有口径、研发团队已预批）：`fit_predict_multiscale` 落在该文件里，阶段十六 ~ 二十三成本感知运行的
+  按折标记下次启动时按设计退役；本阶段三场 MLP 是新运行，没有旧标记。
+- `_sigmoid` 的溢出保护（`|z| > 709` 时取渐近值；范围内逐位不变）：`scale_gate` 的交易项代理在极端分数下导数下溢到 `math.exp(-783)` 抛 `OverflowError`，
+  冒烟里查出后加的保护；有单测锁死范围内逐位不变。
+- 登记常数与状态：全部新开关默认关闭；`trading.execution_watch` 在 Track 1 / Track 3 的格汇总里照常登记（只观测）。
+
+**Track 4 开工前的事实与一处登记冲突（写于 `trigger.json` 落盘之前，避免结果驱动）**
+- 联合层 `QuadParams.stage` 新增 `p28_` 前缀分支（K28-16；`p25_` / `p26_` / `p27_` 与开关标签的既有行为不变）。`src/joint/compare_p28.py` 先落 Track 4 的机械判定
+  与条件场配置生成（`q3_plan28` / `best_classic_q3_28` / `plan_state28` / `candidate28` / `ai_section28` / `make_config28`），入口 `scripts/run_phase28_track4.py`
+  （`--plan` / `--make-configs` / `--only`）；横向对比的读入与核对在 Step 5 补齐。`JOINT_MODULES` 登记 `compare_p28.py`，`P28_JOINT_CONFIGS` 生成前为空。
+- 已落盘的 Track 1 六格在 K_AI28 六项上的只读取数（`p23_ref_t3_dev` 经登记册核验，912 个共同日期）：`p28_mh_24_168_7030`（1.7081 / 0.15% 1.5317 / 近 10 折 1.9977 /
+  换手 51.99× / |ρ| 0.066 / 极差 0.079）、`p28_mh_24_168_336`（1.6706 / 1.5159 / 2.1354 / 47.92× / 0.066 / 0.200）、`p28_mh_24_gate168`（1.6542 / 1.4554 / 2.0267 / 54.79× /
+  0.061 / 0.133）六项全部满足；其余三格不满足（`eq` 的 0.08% 1.5840 但回撤 -13.92% 且 0.15% 1.4306 / 近 10 折 1.9279 不过；`gate336` 的 0.15% 1.4444 不过；
+  `z100` 不过）。`MH_best` 只由 Track 1 决定，因此 `MH_best = p28_mh_24_168_7030`（`weighted` 格）已经确定——K28-14 的 `macro_gate` 联合层接线不需要、本轮不实现。
+- `p28_q3_mh_replace` 的真实数据干跑（内存里按 K28-14 拼配置，不落文件）：`load_quad_params` 通过（阶段二十八、Classic 0.0、内部轧差、理想 Maker、10 折）；
+  `tail_subwindow` 折号偏移 11（源 21 折）；`group_predictions` 在源世界上过精确核对后取尾部折，每组 109,239 行、SHA-256 钉住、预测全部有限。
+- **登记与引擎校验的冲突**：矩阵与登记 3.5 / K28-14 把 `p28_q3_ms_aux` 的扩展腿写成 `shared_universe: true`；而阶段二十六 K26-13 的这条腿键要求扩展腿的
+  `window.hold_hours` **不同于主腿**（异周期共用 Top-20 币池），主腿 `24H REGIME_D` 是 24H，Track 2 / 3 的候选里只有 `p28_ms_lgbm_168h` 是 168H——但作为训练场
+  它的换手 77.5× 已高于辅助门槛的 55×、不可能是 `MS_aux`。也就是说：只要 `MS_aux` 存在而 `MS_best` 不存在，这一场在配置解析处就会被联合层拒绝
+  （`_load_xai_entry`：`shared_universe: true 要求该腿的 window.hold_hours 不同于主 AI 腿`），不写任何运行文件。本轮不改 K26-13 的锁定校验、不另立新开关：
+  触发了就按登记生成配置、让引擎自己的校验说话，把拒绝如实记入追加记录与横向对比报告，留研发团队裁定。`tests/test_phase28_compare.py` 把这一拒绝
+  （24H）与唯一可行的形状（168H）都锁成用例。
