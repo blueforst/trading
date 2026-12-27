@@ -56,6 +56,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -162,6 +163,16 @@ COUNT_KEYS: tuple[str, ...] = (
     "n_halvings",  # 全程保证金减半次数
     "margin_guard_hours",  # 盘后处于保证金警戒线以下的小时数
 )
+# ---- 阶段二十七 Track 3：闲置保证金机会型副档（docs/PHASE27_REGISTER.md 第 3.4 节、口径 K27-8；CarryRules 的四个 idle_* 键默认全 None = 关闭）----
+# 开关打开时 counts 另多出下面四个键；关闭时没有这些键（与阶段二十六及以前逐字节相同）
+IDLE_COUNT_KEYS: tuple[str, ...] = (
+    "n_idle_entry_signals",  # 满足机会型区间与基差条件的 (配对, 决策点) 数
+    "n_idle_blocked_leverage",  # 因账户杠杆 / 现货占用闸关闭而被挡的机会型候选 (配对, 决策点) 数
+    "n_idle_blocked_spot",  # 因机会型现货封顶（排队之后含排队的现货总权重 <= idle_max_spot_weight）被挡的候选数
+    "n_idle_opens",  # 成交的机会型配对数
+)
+IDLE_TIER, MAIN_TIER = "idle", "main"
+IDLE_RULE_KEYS: tuple[str, ...] = ("idle_entry_ann_fund", "idle_exit_ann_fund_7d", "idle_max_perp_leverage", "idle_max_spot_weight")
 
 
 # --------------------------------------------------------------------------------------
@@ -184,6 +195,11 @@ class CarryRules:
     pair_spot_weight: float = 0.12
     max_total_spot_weight: float = 0.60
     suspended_perp_pricing: str = LAST_CLOSE  # 阶段七：停牌永续腿的定价口径（见模块文档「阶段七可选口径」）
+    # ---- 阶段二十七 Track 3：闲置保证金机会型副档（四个键默认全 None = 关闭；须同时声明或全为 None；docs/PHASE27_REGISTER.md 口径 K27-8）----
+    idle_entry_ann_fund: float | None = None  # 机会型开仓的 7 日年化资金费下限（主档与机会型之间的区间 [idle, entry)）
+    idle_exit_ann_fund_7d: float | None = None  # 开关打开时全部既有持仓（主档与机会型）的 7 日年化离场线
+    idle_max_perp_leverage: float | None = None  # 放行机会型开仓的账户条件：开盘前已持永续总杠杆 <= 该值
+    idle_max_spot_weight: float | None = None  # 放行与封顶：排队之后含排队的现货总权重不超过该值
 
     def __post_init__(self) -> None:
         if self.eval_hours < 1 or 24 % self.eval_hours != 0:
@@ -198,6 +214,21 @@ class CarryRules:
             raise ValueError("emergency_basis_abs 必须 > 0")
         if self.suspended_perp_pricing not in SUSPENDED_PRICING:
             raise ValueError(f"suspended_perp_pricing 只能是 {SUSPENDED_PRICING} 之一，得到 {self.suspended_perp_pricing!r}")
+        idle = (self.idle_entry_ann_fund, self.idle_exit_ann_fund_7d, self.idle_max_perp_leverage, self.idle_max_spot_weight)
+        if any(value is not None for value in idle):  # 阶段二十七 Track 3：四个键须同时声明，且都是正的有限数
+            if any(value is None for value in idle):
+                raise ValueError("机会型副档的四个键 idle_entry_ann_fund / idle_exit_ann_fund_7d / idle_max_perp_leverage / idle_max_spot_weight 须同时声明或全为 null")
+            if any(not math.isfinite(float(value)) or float(value) <= 0 for value in idle):
+                raise ValueError("机会型副档的四个键都必须 > 0 且有限")
+            if not self.idle_entry_ann_fund < self.entry_ann_fund_7d:
+                raise ValueError("idle_entry_ann_fund 必须小于 entry_ann_fund_7d（机会型区间是 [idle_entry, entry)）")
+            if self.idle_max_spot_weight > self.max_total_spot_weight:
+                raise ValueError("idle_max_spot_weight 不能超过 max_total_spot_weight")
+
+    @property
+    def idle_tier(self) -> bool:
+        """阶段二十七 Track 3 的机会型副档开启（四个 ``idle_*`` 键全部给出）。"""
+        return self.idle_entry_ann_fund is not None
 
 
 @dataclass(frozen=True)
@@ -287,13 +318,19 @@ class SpotCashAccount:
             min(self.engine.rules.entry_basis_min, 0.0),
         )
 
+    def current_perp_leverage(self) -> float:
+        """阶段二十七 Track 3 的账户协议：开盘前本引擎已持永续总名义 ÷ 当前 ``futures_equity``（分母不为正记 ``inf``；只读已持仓）。"""
+        equity = self.futures_equity()
+        return math.inf if equity <= 0.0 else self.engine.perp_gross_notional() / equity
+
     def close_hour(self, t: datetime) -> None:
         """盘后记一行账本（含保证金警戒检查）。"""
         self.rows.append({"timestamp": t, **settle_hour(self.engine, usdt_cash=self.usdt_cash)})
 
 
 def perp_room(
-    futures_equity: float, carry_gross: float, extra_gross: float, leverage: float, cost: CarryCost, worst_basis: float
+    futures_equity: float, carry_gross: float, extra_gross: float, leverage: float, cost: CarryCost, worst_basis: float,
+    spot_collateral_ratio: float = 0.0,
 ) -> float:
     """账户级上限 ``2.2 × Futures_Equity`` 下还能新开的**永续名义**（单支柱账本与统一账户共用）。
 
@@ -305,23 +342,31 @@ def perp_room(
 
     右边的余额除以方括号（``basis`` 取允许的最深贴水，结果偏保守）就是这里返回的额度；``extra_gross`` 是账户里不属于本引擎的
     永续名义（统一账户的 CTA 腿；单支柱为 0）。只按成交前的权益算额度的话，成交后的名义敞口会超出上限。
+    ``spot_collateral_ratio``（阶段二十七 Track 3 的只读情景参考，缺省 ``0.0`` = 原式）是现货市值计入期货保证金权益的比例：
+    非零时买现货只占用 ``(1 − ratio) × N`` 的期货保证金权益。
     """
     divisor = 1.0 + leverage * cost.fee_perp_one_way + leverage * (1.0 + cost.spot_one_way) / (1.0 + worst_basis)
+    if spot_collateral_ratio != 0.0:
+        divisor = 1.0 + leverage * cost.fee_perp_one_way + leverage * (1.0 - spot_collateral_ratio + cost.spot_one_way) / (1.0 + worst_basis)
     return (leverage * futures_equity - carry_gross - extra_gross) / divisor
 
 
 def settle_hour(
-    engine: CarryEngine, *, usdt_cash: float, extra_upnl: float = 0.0, extra_gross: float = 0.0
+    engine: CarryEngine, *, usdt_cash: float, extra_upnl: float = 0.0, extra_gross: float = 0.0, spot_collateral: float = 0.0
 ) -> dict[str, Any]:
     """盘后结算：按资产负债表恒等式拼出本小时账本行里 Carry 与账户层面的各列（不含 ``timestamp``），并执行保证金警戒检查。
 
     ``extra_upnl`` / ``extra_gross`` 是账户里不属于本引擎的永续浮盈与名义额（统一账户的 CTA 腿；单支柱为 0）。
     ``perp_upnl`` 与 ``perp_gross_notional`` 记的是**全账户**的口径，所以 ``Futures_Equity / Perp_Gross_Notional`` 是账户级保证金率。
+    ``spot_collateral``（阶段二十七 Track 3，缺省 ``0.0`` = 原式）是现货市值里计入期货保证金权益的部分（统一保证金账户的质押折算），
+    非零时账本行的 ``futures_equity`` / ``margin_ratio`` 与 30% 警戒线都读折算后的权益。
     """
     params = engine.params
     spot_mv, upnl, gross = engine.spot_market_value(), engine.perp_unrealized(), engine.perp_gross_notional()
     perp_upnl, perp_gross = upnl + extra_upnl, gross + extra_gross
     equity, futures_equity = usdt_cash + spot_mv + perp_upnl, usdt_cash + perp_upnl
+    if spot_collateral != 0.0:
+        futures_equity = usdt_cash + perp_upnl + spot_collateral
     ratio = futures_equity / perp_gross if perp_gross > 0.0 else NAN
     guard = perp_gross > 0.0 and ratio < params.margin_ratio_floor
     if guard:  # 盘后跌破警戒线：下一小时开盘把全部 Carry 配对减半
@@ -380,6 +425,7 @@ class _OpenOrder:
     expire_time: datetime
     adv_rank: int
     ann_fund_7d: float
+    tier: str = MAIN_TIER  # 阶段二十七 Track 3：main（主档）/ idle（机会型副档）；开关关闭时恒为 main
 
 
 @dataclass(frozen=True)
@@ -422,6 +468,8 @@ class CarryEngine:
         self.fill_rows: list[tuple] = []
         self.trade_rows: list[tuple] = []
         self.counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
+        if rules.idle_tier:  # 阶段二十七 Track 3：机会型副档打开时 counts 另多出四个键（关闭时没有，逐字节不变）
+            self.counts.update(dict.fromkeys(IDLE_COUNT_KEYS, 0))
         self.flow = self._zero_flow()
 
     # ---- 持仓的市值与名义 ----
@@ -494,7 +542,7 @@ class CarryEngine:
                 self._queue_exit(j, EXIT_BASIS)
             elif (
                 (t - pos.entry_time) >= timedelta(hours=rules.min_hold_hours)
-                and (ann3 < rules.exit_ann_fund_3d or ann7 < rules.exit_ann_fund_7d)
+                and (ann3 < rules.exit_ann_fund_3d or ann7 < self.exit_line_7d)
             ):
                 self._queue_exit(j, EXIT_SIGNAL)
         if equity <= 0.0:
@@ -531,6 +579,62 @@ class CarryEngine:
                 self.pending_opens.append(
                     _OpenOrder(j, rules.pair_spot_weight, equity, t, t + timedelta(hours=rules.eval_hours), rank, ann7)
                 )
+                spot_room -= notional / equity
+                perp_room -= notional * (1.0 + basis)
+        if rules.idle_tier:  # 阶段二十七 Track 3：机会型副档排在主档之后（开关关闭时这一段不存在）
+            self._decide_idle(t, i, equity, room_positions, spot_room, perp_room, pending)
+
+    @property
+    def exit_line_7d(self) -> float:
+        """常规退出的 7 日年化离场线：机会型副档打开时全部既有持仓（主档与机会型开的）按 ``idle_exit_ann_fund_7d``，否则按 ``exit_ann_fund_7d``。"""
+        return self.rules.exit_ann_fund_7d if self.rules.idle_exit_ann_fund_7d is None else float(self.rules.idle_exit_ann_fund_7d)
+
+    def _decide_idle(
+        self, t: datetime, i: int, equity: float, room_positions: int, spot_room: float, perp_room: float, pending: set[int]
+    ) -> None:
+        """闲置保证金机会型副档（docs/PHASE27_REGISTER.md 口径 K27-8）：只读一次账户开盘前的已持永续总杠杆 ``current_perp_leverage()``，
+        杠杆闸（``<= idle_max_perp_leverage``）与现货占用闸（含排队开仓的现货总权重 ``< idle_max_spot_weight``）都开时才放行
+        ``[idle_entry, entry)`` 区间的候选（排序在主档之后、同按 ``ann_fund_7d`` 降序），仍受持仓数、主档现货配额与账户级保证金上限约束，
+        另加机会型封顶：排队之后（含排队）的现货总权重不超过 ``idle_max_spot_weight``。全因果：只读已持仓与本轮主档已排队的指令。"""
+        rules, bars = self.rules, self.bars
+        assert rules.idle_entry_ann_fund is not None and rules.idle_max_perp_leverage is not None and rules.idle_max_spot_weight is not None
+        if not hasattr(self.account, "current_perp_leverage"):  # 三支柱账户不实现这个协议（单支柱账本与四支柱账户各实现一份）
+            raise ValueError("机会型副档需要账户协议 current_perp_leverage()：只有单支柱账本与四支柱统一账户实现")
+        queued_spot = (self.spot_market_value() + math.fsum(order.weight * order.equity_at_entry for order in self.pending_opens)) / equity
+        gate = self.account.current_perp_leverage() <= float(rules.idle_max_perp_leverage) and queued_spot < float(rules.idle_max_spot_weight)
+        candidates: list[tuple[float, float, int, int]] = []
+        for rank, j in enumerate(self.current_pool, start=1):
+            if j in self.held or j in pending:
+                continue
+            if t < self.blocked_until.get(j, t):  # 当月缺线强平过：不再新开仓
+                continue
+            signal = signal_at(bars, j, i - 1)
+            if signal is None:
+                continue
+            ann7, ann3, basis = signal
+            main = ann7 >= rules.entry_ann_fund_7d and ann3 >= rules.entry_ann_fund_3d
+            if not main and ann7 >= float(rules.idle_entry_ann_fund) and basis >= rules.entry_basis_min:
+                candidates.append((ann7, basis, rank, j))
+        candidates.sort(key=lambda item: (-item[0], item[2]))
+        for ann7, basis, rank, j in candidates:
+            self.counts["n_idle_entry_signals"] += 1
+            if not gate:
+                self.counts["n_idle_blocked_leverage"] += 1
+                continue
+            notional = rules.pair_spot_weight * equity
+            if queued_spot + notional / equity > float(rules.idle_max_spot_weight):
+                self.counts["n_idle_blocked_spot"] += 1
+            elif len(self.pending_opens) >= room_positions:
+                self.counts["n_blocked_positions"] += 1
+            elif notional / equity > spot_room:
+                self.counts["n_blocked_spot_quota"] += 1
+            elif notional * (1.0 + basis) > perp_room:
+                self.counts["n_blocked_margin"] += 1
+            else:
+                self.pending_opens.append(
+                    _OpenOrder(j, rules.pair_spot_weight, equity, t, t + timedelta(hours=rules.eval_hours), rank, ann7, IDLE_TIER)
+                )
+                queued_spot += notional / equity
                 spot_room -= notional / equity
                 perp_room -= notional * (1.0 + basis)
 
@@ -587,6 +691,8 @@ class CarryEngine:
             equity_at_entry=order.equity_at_entry, adv_rank=order.adv_rank, entry_ann_fund_7d=order.ann_fund_7d,
             last_spot=ps, last_perp=pp, fee_spot_open=fee_spot, fee_perp_open=fee_perp,
         )
+        if order.tier == IDLE_TIER:  # 阶段二十七 Track 3：成交的机会型配对（开关关闭时没有这个键、也不会走到这里）
+            self.counts["n_idle_opens"] += 1
         self._fill(t, j, SPOT, OPEN, BUY, qty_spot, ps, notional, fee_spot, None, "open" if at_open_spot else "close")
         self._fill(t, j, PERP, OPEN, SELL, qty_perp, pp, perp_notional, fee_perp, None, "open" if at_open_perp else "close")
         if self._watching():  # 阶段二十四 Track 3：只有永续空头腿进轧差（现货腿不进）
@@ -785,7 +891,7 @@ def min_margin_ratio(ledger: pl.DataFrame) -> float | None:
 
 __all__ = [
     "ACCOUNT_LEDGER_SCHEMA", "AccountParams", "COUNT_KEYS", "CarryCost", "CarryEngine", "CarryResult", "CarryRules", "EXIT_BASIS",
-    "EXIT_OPEN", "EXIT_REASONS", "EXIT_SIGNAL", "EXIT_STALE", "FILL_SCHEMA", "HOUR", "MAKER_RATES", "NAN", "PAIR_TRADE_SCHEMA",
-    "SpotCashAccount", "min_margin_ratio", "pair_pnl_breakdown", "perp_room", "run_carry_backtest", "settle_hour",
-    "SUSPENDED_PRICING",
+    "EXIT_OPEN", "EXIT_REASONS", "EXIT_SIGNAL", "EXIT_STALE", "FILL_SCHEMA", "HOUR", "IDLE_COUNT_KEYS", "IDLE_RULE_KEYS", "IDLE_TIER", "MAKER_RATES",
+    "MAIN_TIER", "NAN", "PAIR_TRADE_SCHEMA", "SpotCashAccount", "min_margin_ratio", "pair_pnl_breakdown", "perp_room",
+    "run_carry_backtest", "settle_hour", "SUSPENDED_PRICING",
 ]

@@ -778,6 +778,8 @@ JOINT_MODULES = {
     "compare_p24.py",  # 阶段二十四：横向对比（只读；口径 K23）
     "compare_p25.py",  # 阶段二十五：横向对比与 Track 3 的三段指标 / K_CARRY（只读；docs/PHASE25_REGISTER.md 第 4 节）
     "compare_p26.py",  # 阶段二十六：横向对比、Track 1 的三段指标 / K_CARRY26、K_SLOW / K_STATARB 与容量审计（只读；docs/PHASE26_REGISTER.md 第 4 节）
+    "quad_p27.py",  # 阶段二十七 Track 3：统一保证金参考键 carry.account.spot_collateral_ratio 与 K_CARRY_IDLE（docs/PHASE27_REGISTER.md 口径 K27-9 / K27-10）
+    "compare_p27.py",  # 阶段二十七：横向对比、周期定律总表、Q_v3 五条晋级门禁与容量审计（只读；docs/PHASE27_REGISTER.md 第 4.2 节 K27-12 / K27-13）
 }
 JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint", "src.stat_arb"}  # 含包内互相导入；阶段二十六起联合层可单向导入纯规则子包 src.stat_arb
 DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行
@@ -788,6 +790,9 @@ P25_JOINT_CONFIGS: tuple[str, ...] = ()  # 阶段二十五 Track 4 的条件联�
 P26_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十六 Track 4 的联合运行（docs/phase26_matrix.yaml track4a_5y_full_stress / track4b_joint_q_v3）：两场 5 年窗必跑 +
     # 触发了的 Q_v3（K_CARRY26 过线 → p26_q3_carry；K_SLOW / K_STATARB 不过线 → 没有 p26_q3_slow / p26_q3_full / p26_q3_statarb）+ 胜出候选的两个衍生场
     "p26_q_base_a3_5y", "p26_q_v2_5y", "p26_q3_carry", "p26_q3_best_mk", "p26_q3_best_5y",
+)
+P27_JOINT_CONFIGS: tuple[str, ...] = (  # 阶段二十七的联合运行（docs/phase27_matrix.yaml track3_idle_carry.mandatory_runs 三场必跑 + track4_dual_horizon_q_v3 触发了的条件场）
+    "p27_q3_carry_idle", "p27_q3_carry_idle_5y", "p27_q3_carry_pm75_ro",
 )
 P12B_JOINT_CONFIGS = (  # 阶段十二-B 登记在 configs/joint/ 下的配置与登记文件（文件名即运行名 / 用途）
     "p12b_quad_q1_vfix", "p12b_quad_q1_guard", "p12b_quad_q2_guard", "p12b_quad_q1_lag1h", "p12b_quad_q2_lag1h",
@@ -922,7 +927,7 @@ def test_n2_configs_are_rn2_plus_the_listed_switches(path: str, zscore: bool):
 
 def test_historical_dates_never_enter_an_engine_or_a_config():
     names = {path.stem for path in JOINT_DIR.glob("*.yaml")}
-    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS, *P14_JOINT_CONFIGS, *P24_JOINT_CONFIGS, *P25_JOINT_CONFIGS, *P26_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 三份 + 十二-B 清单 + 十四-G2 的两份 T3_GUARD + 阶段二十四的六场 + 阶段二十五触发了的 Q_v3 场
+    assert names == {Q0, Q1, Q2, *P12B_JOINT_CONFIGS, *P14_JOINT_CONFIGS, *P24_JOINT_CONFIGS, *P25_JOINT_CONFIGS, *P26_JOINT_CONFIGS, *P27_JOINT_CONFIGS}  # configs/joint 下只有已登记的配置：阶段十二-A 三份 + 十二-B 清单 + 十四-G2 的两份 T3_GUARD + 阶段二十四的六场 + 阶段二十五 / 二十七触发了的 Q_v3 场 + 阶段二十六 / 二十七的其余场
     files = sorted((REPO_ROOT / "src" / "joint").glob("*.py")) + sorted(JOINT_DIR.glob("*.yaml"))
     files += [REPO_ROOT / "src" / "indep_ai" / "backtester.py", REPO_ROOT / "src" / "indep_ai" / "report.py"]
     files += [REPO_ROOT / N2F_CONFIG, REPO_ROOT / N2ZF_CONFIG, *(REPO_ROOT / config for config in P12B_BLIND_AI_CONFIGS)]

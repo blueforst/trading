@@ -49,3 +49,17 @@
 | `p26_q3_best_5y` | 5 年窗 Q_v3：胜出候选 `p26_q3_carry` 换触价回退 Maker 与 5 年窗（= `p26_q_v2_5y` 只换 Carry 段的三个规则键）：0.08% 档跨组中位净夏普 1.935、年化 35.54%、日线最大回撤 -11.99%；0.15% 档 1.673；触价回退 Maker 档 2.071 / 年化 38.21%；中位集成组 `g2` 的最低保证金率 37.96%、保证金警戒触发 11 次；内部轧差 32 个小时（返还 +0.22% 初始净值，占四腿手续费 0.37%）；14.3 分钟 |
 
 启动：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`（5 档成本 × 3 个集成组；近期窗约 7 分钟、5 年窗约 15 分钟，一个联合进程建世界时十几 GB、5 年大窗串行）。只读入口：`scripts/compare_phase26.py`（横向对比 → `reports/joint/phase26_slow_statarb_carry/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`，`--capacity-audit` 在同一次构建里落盘 Track 4C 的容量审计；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。晋级五项门禁（规格书第 5 节）的判定只在横向对比报告里给出，上表只描述单场汇总。
+
+## 本轮验证（阶段二十七 Track 3：闲置保证金机会型 Carry 副档与统一保证金只读参考；三场必跑、串行、各只跑一次）
+
+登记在 `docs/PHASE27_REGISTER.md`（第 3.4 节、口径 K27-8 / K27-9 / K27-15）与 `docs/phase27_matrix.yaml` 的 `track3_idle_carry`。三场配置共同的底与阶段二十四相同——规则三腿 = `configs/portfolio/p23_ref_t3_dev.yaml` 的 `T3_ASVOL` 原锁定配置 + 盘后全永续腿保证金警戒；AI 腿读预测源的组级预测（`predictions_g{1,2,3}.parquet`，SHA-256 钉在配置里）。机会型副档是 Carry 段的四个默认 `null` 的规则键（`idle_entry_ann_fund 0.10 / idle_exit_ann_fund_7d 0.03 / idle_max_perp_leverage 1.00 / idle_max_spot_weight 0.27`）：8H 决策点只在账户开盘前已持永续总杠杆 `<= 1.00x` 且现货总权重（含排队开仓）`< 27%` 时放行 `[0.10, 0.15)` 区间的候选，仍受持仓数 / 主档现货配额 / 账户级保证金上限约束，另加 27% 的机会型现货封顶；开关打开时全部既有持仓的 7 日年化离场线从 5% 变成 3%。`carry.account.spot_collateral_ratio`（默认 `0.0` = Classic 分离钱包）只允许出现在只读参考那一场。
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p27_q3_carry_idle` | 近期窗（913 天）必跑：骨架 `p24_q_regd_10_net.yaml` 只在 Carry 段追加机会型副档四个键，理想 Maker、Classic：0.08% 档跨组中位净夏普 2.364、年化 43.73%、累计 +147.80%、日线最大回撤 -11.80%；0.15% 档 2.023；Maker 档 2.413；中位集成组 `g3` 的最低保证金率 37.75%、保证金警戒触发 4 次、封顶压缩 21 次（基线 8、全量 Carry 10% 34）；机会型候选 4,331 个、成交 25 对；内部轧差 16 个小时（返还 +0.07% 初始净值，占四腿手续费 0.39%）；7.6 分钟 |
+| `p27_q3_carry_idle_5y` | 5 年窗（1,918 天）必跑：骨架 `p26_q_v2_5y.yaml` 只在 Carry 段追加同款四个键，1H 触价回退 Maker、Classic：0.08% 档跨组中位净夏普 1.946、年化 36.09%、累计 +404.93%、日线最大回撤 -12.56%；0.15% 档 1.694；触价回退 Maker 档 2.030；中位集成组 `g3` 的最低保证金率 37.75%、保证金警戒触发 12 次、封顶压缩 76 次（基线 48、全量 Carry 10% 89）；机会型成交 62 对；内部轧差 35 个小时（返还 +0.24% 初始净值，占四腿手续费 0.40%）；16.1 分钟（Maker 档与近期窗同款场不可直接对比，口径 K27-15） |
+| `p27_q3_carry_pm75_ro` | 近期窗**只读情景参考、不进主晋级榜**：骨架 `p26_q3_carry.yaml`（全量 Carry 10%）只加 `carry.account.spot_collateral_ratio: 0.75`——模拟币安统一保证金账户对现货的保守质押折算（`futures_equity = USDT 现金 + 0.75 × 现货市值 + 永续浮盈`）：0.08% 档跨组中位净夏普 2.404、年化 45.56%、累计 +155.78%、日线最大回撤 -11.65%；0.15% 档 2.152；Maker 档 2.536；中位集成组 `g1` 的最低保证金率 51.63%、保证金警戒触发 0 次、封顶压缩 0 次、现货占用上限用到 84.66%；内部轧差 16 个小时（返还 +0.08%，占 0.41%）；7.7 分钟 |
+
+`K_CARRY_IDLE` 不过线（`reports/joint/phase27_slow_scale_and_horizon/carry_idle_trigger.json`，只写一次）：近期窗两条读数都过（净夏普 2.3636 > 2.309、累计 1.4780 ≥ 1.4329），5 年窗净夏普 1.9464 < 1.996 且封顶压缩 76 ≥ 65。
+
+启动（各只跑一次；`--no-stress`；三场串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/compare_phase27.py --carry-idle-trigger`（三场落盘后写一次判定）与 `scripts/compare_phase27.py`（横向对比 → `reports/joint/phase27_slow_scale_and_horizon/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`）。
