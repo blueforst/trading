@@ -272,9 +272,9 @@ def test_trial_pool_statistics_on_a_fabricated_tree(tmp_path: Path) -> None:
 def test_scan_until_keeps_later_phases_out_of_the_pool_without_opening_their_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """各阶段的横向对比只按「本阶段及更早」的试验池算第七项：晚于 until 的运行记进未纳入清单（写明原因），汇总一个字节都不打开。"""
     _build_tree(tmp_path)
-    assert dsr.later_phases("阶段十九") == {"阶段二十", "阶段二十一", "阶段二十二", "阶段二十三", "阶段二十四", "阶段二十五"}
-    assert dsr.later_phases("阶段二十三") == {"阶段二十四", "阶段二十五"} and dsr.later_phases("阶段二十四") == {"阶段二十五"}
-    assert dsr.later_phases("阶段二十五") == set()
+    assert dsr.later_phases("阶段十九") == {"阶段二十", "阶段二十一", "阶段二十二", "阶段二十三", "阶段二十四", "阶段二十五", "阶段二十六"}
+    assert dsr.later_phases("阶段二十三") == {"阶段二十四", "阶段二十五", "阶段二十六"} and dsr.later_phases("阶段二十四") == {"阶段二十五", "阶段二十六"}
+    assert dsr.later_phases("阶段二十五") == {"阶段二十六"} and dsr.later_phases("阶段二十六") == set()
     with pytest.raises(ValueError, match="until"):
         dsr.later_phases("阶段九十九")
     opened = _spy_reads(monkeypatch)

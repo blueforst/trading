@@ -33,3 +33,18 @@ uv run python scripts/run_phase6_tri_pillar.py --config configs/portfolio/p24_t3
 uv run python scripts/audit_phase24_t3_regime.py            # 只读三分位体检（先跑）
 uv run python scripts/audit_phase24_t3_regime.py --trigger p24_t3_reg_cta p24_t3_reg_dir   # 两场跑完后写 trigger.json
 ```
+
+## 本轮验证（阶段二十六 Track 4A：5 年纯开发窗 `T3_ASVOL` 参照；只跑一次）
+
+`p26_t3_5y` 以 `p23_ref_t3_dev.yaml` 为骨架逐字复制，`cta` / `carry` / `oi_rev` / `cost` / `portfolio` 五段的风险与规则逐键相同（`T3_ASVOL` 原锁定配置），只换面板与窗口（登记 `docs/PHASE26_REGISTER.md` 口径 K26-12）：三套面板换成 `outputs/p25_dev_carry_5y_panels`（2020-07-01 ~ 2026-05-31 23:00 UTC，2026-06-01 起封存、一个字节不读），`data.start 2020-07-01`、样本外 2021-03-01 ~ 2026-05-31（1,918 天，与独立 AI 线 21 折开发验证窗同窗）。已入库 `reports/portfolio/p26_t3_5y/`：0.08% 档净夏普 1.025、累计净收益 +98.49%、日线最大回撤 -13.94%；0.15% 档 0.869 / +77.45%；Maker 档 1.098 / +109.25%（各成本档的逐小时账本与逐日净值留在本机 `outputs/p26_t3_5y/`，不入库）。分支柱因果三分位体检由 `scripts/audit_phase26_t3_regime_5y.py` 只读账本写出 `reports/portfolio/phase26_t3_5y/pillar_regime_audit_5y.{md,json}`（拒绝覆盖、缺账本即退出；2026-12-27 实测约 3 秒）：R0_DEF 合成得分低 / 中 / 高三分位的总账户年化夏普 1.370 / 0.972 / 0.900（只读诊断，不构成任何规则改写依据）。
+
+| 配置（`configs/portfolio/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p26_t3_5y` | 阶段二十六 Track 4A 的 5 年纯开发窗 `T3_ASVOL` 参照（1,918 天）：给 `p26_q_base_a3_5y` / `p26_q_v2_5y` 的 5 年大考提供同窗的纯规则对照（横向对比 `scripts/compare_phase26.py` 的 Track 4A 表与崩盘切片），不重跑 |
+
+运行命令（正式只跑一次）：
+
+```bash
+uv run python scripts/run_phase6_tri_pillar.py --config configs/portfolio/p26_t3_5y.yaml --run-id p26_t3_5y
+uv run python scripts/audit_phase26_t3_regime_5y.py
+```

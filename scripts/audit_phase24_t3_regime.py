@@ -75,19 +75,24 @@ def initial_equity(snapshot: Path) -> float:
     return float(cfg["config"]["carry"]["account"]["initial_equity"])
 
 
-def pillar_daily(ledger: pl.DataFrame, equity0: float, *, expect_full: bool = True) -> pl.DataFrame:
+AuditWindow = tuple[date, date, int]  # (体检窗起点, 终点, 天数)
+
+
+def pillar_daily(ledger: pl.DataFrame, equity0: float, *, expect_full: bool = True, window: AuditWindow | None = None) -> pl.DataFrame:
     """逐小时账本 → 各支柱日收益（:func:`src.portfolio.tri_pillar.daily_pillar_returns`，与流水线同一口径），截到体检窗。
 
-    总账户的日收益 = 当日收盘权益 / 前一日收盘权益 − 1（首日的前值取初始净值，与 ``vol_parity_block`` 同一口径）。"""
+    总账户的日收益 = 当日收盘权益 / 前一日收盘权益 − 1（首日的前值取初始净值，与 ``vol_parity_block`` 同一口径）。
+    ``window`` 缺省是阶段二十四的纯开发窗（2023-12-01 ~ 2026-05-31，913 天）；阶段二十六的 5 年体检另给窗口。"""
+    start, end, n_days = window or (WINDOW_START, WINDOW_END, N_WINDOW_DAYS)
     stamps = ledger["timestamp"]
     if stamps.dtype == pl.String:
         stamps = stamps.str.to_datetime(format=TS_FORMAT, time_unit="ms", time_zone="UTC")
     daily = tp.daily_pillar_returns(stamps, ledger["equity"].to_numpy(), ledger, initial_equity=equity0, pillars=PILLARS[1:])
     daily = daily.with_columns(
         ((pl.col("equity") / pl.col("equity").shift(1).fill_null(equity0)) - 1.0).alias("total_ret")
-    ).filter((pl.col("date") >= WINDOW_START) & (pl.col("date") <= WINDOW_END))
-    if expect_full and daily.height != N_WINDOW_DAYS:
-        raise ValueError(f"参照账本的日收益只有 {daily.height} 天，预期 {N_WINDOW_DAYS} 天（{WINDOW_START} ~ {WINDOW_END}）")
+    ).filter((pl.col("date") >= start) & (pl.col("date") <= end))
+    if expect_full and daily.height != n_days:
+        raise ValueError(f"参照账本的日收益只有 {daily.height} 天，预期 {n_days} 天（{start} ~ {end}）")
     return daily
 
 
@@ -144,8 +149,11 @@ def bucket_stats(returns: np.ndarray) -> dict[str, Any]:
     }
 
 
-def build_audit(daily: pl.DataFrame, market: pl.DataFrame, meta: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """体检正文：Markdown 与 JSON（同一份数据的两种读法）。"""
+def build_audit(
+    daily: pl.DataFrame, market: pl.DataFrame, meta: dict[str, Any], *, window: AuditWindow | None = None, reference: str = REFERENCE, title: str = "阶段二十四 Track 2",
+) -> tuple[str, dict[str, Any]]:
+    """体检正文：Markdown 与 JSON（同一份数据的两种读法）。``window`` / ``reference`` / ``title`` 缺省是阶段二十四的取值（入库报告逐字节复现）。"""
+    start, end, _ = window or (WINDOW_START, WINDOW_END, N_WINDOW_DAYS)
     scores = decision_scores(market)
     missing = daily.join(scores.select("date"), on="date", how="anti")
     if missing.height:
@@ -168,9 +176,9 @@ def build_audit(daily: pl.DataFrame, market: pl.DataFrame, meta: dict[str, Any])
                     for pillar in PILLARS},
     })
     neutral_days = int((scores["n_active"].to_numpy() < rg.REGIME_MIN_ACTIVE).sum())
-    return markdown(factors, meta, neutral_days, int(scores.height)), {
+    return markdown(factors, meta, neutral_days, int(scores.height), window=window, reference=reference, title=title), {
         "formula_version": FORMULA_VERSION,
-        "window": {"start": WINDOW_START.isoformat(), "end": WINDOW_END.isoformat(), "n_days": int(daily.height)},
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "n_days": int(daily.height)},
         "meta": meta, "n_decision_days": int(scores.height),
         "n_neutral_days": neutral_days,  # 合成得分取中性 0.5（参与指标 < 2）的决策日数
         "bucket_rule": "low [0, 1/3) / mid [1/3, 2/3) / high [2/3, 1]；na = 无因果分位（窗口不足 90 个观测或当日缺值）或合成得分取中性 0.5",
@@ -179,12 +187,16 @@ def build_audit(daily: pl.DataFrame, market: pl.DataFrame, meta: dict[str, Any])
     }
 
 
-def markdown(factors: list[dict[str, Any]], meta: dict[str, Any], neutral_days: int, n_days: int) -> str:
+def markdown(
+    factors: list[dict[str, Any]], meta: dict[str, Any], neutral_days: int, n_days: int, *, window: AuditWindow | None = None,
+    reference: str = REFERENCE, title: str = "阶段二十四 Track 2",
+) -> str:
+    start, end, span = window or (WINDOW_START, WINDOW_END, N_WINDOW_DAYS)
     header = [
-        f"# 阶段二十四 Track 2 · 纯规则三支柱的外部因果体制体检（{WINDOW_START} ~ {WINDOW_END}，{N_WINDOW_DAYS} 天）",
+        f"# {title} · 纯规则三支柱的外部因果体制体检（{start} ~ {end}，{span} 天）",
         "",
         f"- 公式版本：{FORMULA_VERSION}",
-        f"- 输入：参照 `{REFERENCE}` 的逐小时账本（{meta['ledger_rows']:,} 行，初始净值 {meta['initial_equity']:g}，"
+        f"- 输入：参照 `{reference}` 的逐小时账本（{meta['ledger_rows']:,} 行，初始净值 {meta['initial_equity']:g}，"
         f"日收益按阶段五口径重算：当日损益 / 前一日收盘总权益）+ 市场级面板（{meta['market_rows']:,} 行，"
         f"SHA-256 `{str(meta.get('market_sha256', ''))[:16]}…`）；决策日取样小时 00:00 UTC",
         f"- 覆盖：{n_days} 个决策日全部对上账本日（缺失即报错，不静默丢天）；合成得分取中性 0.5 的决策日 {neutral_days} 天",
@@ -203,7 +215,7 @@ def markdown(factors: list[dict[str, Any]], meta: dict[str, Any], neutral_days: 
                     cr.fmt(stats["mean_bps"], 1), cr.fmt(stats["total_return"], 2, pct=True),
                 ))
         sections.append(cr.Section(
-            f"{factor['label']} × 支柱日收益（决策日 {WINDOW_START} ~ {WINDOW_END}）",
+            f"{factor['label']} × 支柱日收益（决策日 {start} ~ {end}）",
             ("分位桶", "支柱", "天数", "年化夏普", "日均 bps", "累计收益"), tuple(rows),
             note="年化夏普 = 日均值 / 日样本标准差 × √365；日均 bps = 日均值 × 1e4；累计收益按桶内日收益复利。天数不足 2 或样本标准差为 0 时夏普记 -。",
         ))

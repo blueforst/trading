@@ -32,3 +32,20 @@
 ## 阶段二十五 · 多支柱联合统一账户 `Q_v3`（零运行）
 
 登记在 `docs/PHASE25_REGISTER.md` 与 `docs/phase25_matrix.yaml`。联合层新增默认关闭的 `extra_ai_legs: []`——每条扩展腿登记名称、`reuse_preds`（组级预测的来源运行）、`group_preds_mode`、风险预算与九段 AI 配置，与 CTA / Carry / OI_Rev / AI 腿共用同一份现金与保证金池以及 `margin_guard_mode: all_perp_deleverage`、`carry.account.internal_netting`、`cost.maker_fill_model: bar_touch_fallback`；全关时与阶段二十四的 `QuadAccount` 逐位零回归（`tests/test_phase25_joint_v3.py`）。三个独立门槛 `K_MID` / `K_SHORT` / `K_CARRY` 都不过线，按规格书「全部新支柱独立证伪、不拼凑 Q_v3」，五场条件联合运行 `p25_q3_carry_v2` / `p25_q3_midcap` / `p25_q3_short` / `p25_q3_full` / `p25_q3_full_mk` 一场都没有跑，本目录没有落任何 `p25_q3_*` 配置。只读入口：`scripts/compare_phase25.py`（`--carry-report` 写 Track 3 的三段指标与 K_CARRY；横向对比 → `reports/joint/phase25_orthogonal_pillars/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。
+
+## 本轮验证（阶段二十六 Track 4：5 年 `Q_v2` 大考、`Q_v3` 条件运行与容量审计；各只跑一次）
+
+登记在 `docs/PHASE26_REGISTER.md` 与 `docs/phase26_matrix.yaml` 的 `track4a_5y_full_stress` / `track4b_joint_q_v3`。五份配置共同的底与阶段二十四相同——规则三腿 = `configs/portfolio/p23_ref_t3_dev.yaml` 的 `T3_ASVOL` 原锁定配置 + 盘后全永续腿保证金警戒；AI 腿读预测源的组级预测（`predictions_g{1,2,3}.parquet`，SHA-256 钉在各配置的 `ai.reuse_preds_sha256`，走口径 K17 / K18 的尾部子窗闸）——只换窗口与 Carry 段：
+
+- 两场 5 年窗必跑（Track 4A）：规则三腿读 `outputs/p25_dev_carry_5y_panels`（2020-07-01 ~ 2026-05-31 23:00 UTC），样本外 2021-03-01 ~ 2026-05-31（1,918 天，与独立 AI 线 21 折开发验证窗同窗）；AI 段登记的是预测源面板 `outputs/p13a_dev_panels/panel` 的尾部子窗（21 折 = 源 21 折，折号偏移 0）。两场是阶段二十四近期窗两场的 5 年同构，其余常数逐键相同；同窗的纯规则对照是 `configs/portfolio/p26_t3_5y.yaml`。
+- 三场近期窗 `Q_v3`（Track 4B，样本外 2023-12-01 ~ 2026-05-31，913 天；条件触发，未触发的不补跑）：`K_CARRY26` 过线 → `p26_q3_carry`；`K_SLOW` / `K_STATARB` 不过线 → 没有 `p26_q3_slow` / `p26_q3_full` / `p26_q3_statarb`，`extra_ai_legs` 与阶段二十六的腿键 `shared_universe` 在本阶段没有任何正式运行使用（只由单测覆盖）；存在近期窗 `Q_v3` 场 → 胜出候选（0.08% 档跨组中位净夏普最高）另跑 `p26_q3_best_mk` 与 `p26_q3_best_5y`。5 年窗上轧差恒等式的断言上限按窗口小时数与期末权益放大（近期窗不变；口径 K26-17，登记追加 5）。
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p26_q_base_a3_5y` | 5 年窗（1,918 天）：阶段二十四 `p24_q_base_a3` 的 5 年同构——AI 源 `p13a_base`、规则 `a3_legacy`、预算 0.60×、轧差关、理想 Maker：0.08% 档跨组中位净夏普 1.398、年化 21.49%、日线最大回撤 -15.15%；0.15% 档 1.138；Maker 档 1.546 / 年化 24.32%；中位集成组 `g1` 的最低保证金率 37.41%、保证金警戒触发 8 次；14.7 分钟 |
+| `p26_q_v2_5y` | 5 年窗：阶段二十四 `p24_q_regd_10_net` 的 5 年同构——AI 源 `p23_blend_base_v2_r1`、规则 `p23_db03_d_r0def`（D 路径 0.5 + `R0_DEF` + 缩放后死区 / 订单复核）、预算 1.00×、内部轧差、1H 触价回退 Maker：0.08% 档跨组中位净夏普 1.996、年化 36.62%、日线最大回撤 -12.64%；0.15% 档 1.726；触价回退 Maker 档 2.100 / 年化 39.00%；中位集成组 `g2` 的最低保证金率 37.80%、保证金警戒触发 9 次；内部轧差 31 个小时（返还 +0.21% 初始净值，占四腿手续费 0.35%）；14.7 分钟 |
+| `p26_q3_carry` | 近期窗（913 天）Q_v3：`K_CARRY26` 过线触发——骨架 `p24_q_regd_10_net`，只把 Carry 段的三个规则键换成 `Track1_best`（`p26_carry_t15_econ10`：入场 0.15 / 0.15 → 0.10 / 0.10、离场 0.05 → 0.03），理想 Maker：0.08% 档跨组中位净夏普 2.289、年化 41.52%、日线最大回撤 -11.47%；0.15% 档 2.050；Maker 档 2.429 / 年化 44.67%；中位集成组 `g1` 的最低保证金率 38.04%、保证金警戒触发 4 次；内部轧差 18 个小时（返还 +0.08% 初始净值，占四腿手续费 0.46%）；6.8 分钟 |
+| `p26_q3_best_mk` | 近期窗 Q_v3：胜出候选 `p26_q3_carry` 只换 `cost.maker_fill_model: bar_touch_fallback`（Taker 四档与胜出候选逐位相同，只在 Maker 档生效）：0.08% 档跨组中位净夏普 2.289、年化 41.52%、日线最大回撤 -11.47%；0.15% 档 2.050；触价回退 Maker 档 2.386 / 年化 43.62%；中位集成组 `g1` 的最低保证金率 38.04%、保证金警戒触发 4 次；内部轧差 18 个小时（返还 +0.08% 初始净值，占四腿手续费 0.46%）；6.4 分钟 |
+| `p26_q3_best_5y` | 5 年窗 Q_v3：胜出候选 `p26_q3_carry` 换触价回退 Maker 与 5 年窗（= `p26_q_v2_5y` 只换 Carry 段的三个规则键）：0.08% 档跨组中位净夏普 1.935、年化 35.54%、日线最大回撤 -11.99%；0.15% 档 1.673；触价回退 Maker 档 2.071 / 年化 38.21%；中位集成组 `g2` 的最低保证金率 37.96%、保证金警戒触发 11 次；内部轧差 32 个小时（返还 +0.22% 初始净值，占四腿手续费 0.37%）；14.3 分钟 |
+
+启动：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`（5 档成本 × 3 个集成组；近期窗约 7 分钟、5 年窗约 15 分钟，一个联合进程建世界时十几 GB、5 年大窗串行）。只读入口：`scripts/compare_phase26.py`（横向对比 → `reports/joint/phase26_slow_statarb_carry/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`，`--capacity-audit` 在同一次构建里落盘 Track 4C 的容量审计；`--record-tests <记录> -- <pytest 参数>` 在当前检出上跑官方 Gate 1 范围并写测试记录；`--root`）。晋级五项门禁（规格书第 5 节）的判定只在横向对比报告里给出，上表只描述单场汇总。

@@ -1,0 +1,209 @@
+phase: 26
+version: "2.0-12h"
+title: "Phase 26 (12h Campaign) · Clean Carry 10%, Full 72H/168H Slow AI Heterogeneous Matrix, PCA/OU StatArb, 5Y Q_v2 Stress & Q_v3 / Capacity Audit"
+base_branch: main
+prerequisite_merge:
+  branch: feat/p25-orthogonal-pillars-qv3
+  commit: "6ab5e5f"
+  status: approved_by_research_team
+work_branch: feat/p26-slow-statarb-carry
+
+seal_policy:
+  dev_window_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  blind_test_unseal: false
+  rule: "Zero bytes read from >= 2026-06-01 across all tracks."
+
+locked_paths:
+  - src/data/
+  - src/judge/
+  - src/paper/
+  - src/indep_ai/dataset.py
+  - src/indep_ai/models_mlp.py
+  - configs/base.yaml
+  - configs/spot.yaml
+  - configs/metrics.yaml
+  - tests/test_anti_leakage.py
+
+runtime_budget:
+  allocated_hours: 12.0
+  planned_wall_hours: 9.0
+  gpu_runs_mandatory: 2
+  max_concurrent_joint_procs: 2
+  checkpoint_push_after_every_track: true
+
+track1_clean_carry_5y:
+  panel_dir: outputs/p25_dev_carry_5y_panels
+  reference_run: p25_carry_base_5y
+  eval_windows:
+    full_5y: ["2021-03-01", "2026-05-31"]
+    early_era: ["2021-03-01", "2023-11-30"]
+    recent_era: ["2023-12-01", "2026-05-31"]
+  mandatory_runs:
+    - id: p26_carry_t15_econ10
+      top_n: 15
+      min_perp_adv_usd: 50000000
+      min_spot_adv_usd: 20000000
+      entry_ann_fund_7d: 0.10
+      entry_ann_fund_3d: 0.10
+      exit_ann_fund_7d: 0.03
+      max_positions: 5
+      pair_spot_weight: 0.09
+      max_total_spot_weight: 0.45
+    - id: p26_carry_t20_econ10
+      top_n: 20
+      min_perp_adv_usd: 30000000
+      min_spot_adv_usd: 15000000
+      entry_ann_fund_7d: 0.10
+      entry_ann_fund_3d: 0.10
+      exit_ann_fund_7d: 0.03
+      max_positions: 6
+      pair_spot_weight: 0.08
+      max_total_spot_weight: 0.48
+  pass_gate_k_carry26:
+    beat_base_early_cum_ret: true
+    beat_base_recent_cum_ret: true
+    min_full_5y_cum_ret_gain_pct: 2.5
+    beat_base_015_stress: true
+    max_5y_drawdown: 0.01
+    min_5y_sharpe: 4.5
+    max_stale_exits: 0
+    max_emergency_basis_exits: 0
+    min_margin_ratio: 0.27
+    max_halvings_5y: 25
+
+track2_slow_horizon_ai:
+  window: "2021-03-01 ~ 2026-05-31 (21 folds, strict_v2)"
+  universe: "Top-20 (standard)"
+  gpu_timeout_guard_hours_per_run: 2.5
+  mandatory_runs:
+    - {id: p26_h72_lgbm_28, hold_hours: 72, purge_hours: 72, label_clip: 0.40, model: lgbm, batch2_feature_groups: null}
+    - {id: p26_h72_lgbm_pm, hold_hours: 72, purge_hours: 72, label_clip: 0.40, model: lgbm, batch2_feature_groups: [pack_p, pack_m]}
+    - {id: p26_h72_mlp_28, hold_hours: 72, purge_hours: 72, label_clip: 0.40, model: mlp_multitask, cost_aware_single_phase: utc00, workers: 3, fold_cache: true}
+    - {id: p26_h72_blend_28, type: zero_retrain_blend, sources: [p26_h72_lgbm_28, p26_h72_mlp_28]}
+    - {id: p26_h168_lgbm_28, hold_hours: 168, purge_hours: 168, label_clip: 0.50, model: lgbm, batch2_feature_groups: null}
+    - {id: p26_h168_lgbm_pm, hold_hours: 168, purge_hours: 168, label_clip: 0.50, model: lgbm, batch2_feature_groups: [pack_p, pack_m]}
+    - {id: p26_h168_mlp_28, hold_hours: 168, purge_hours: 168, label_clip: 0.50, model: mlp_multitask, cost_aware_single_phase: utc00, workers: 3, fold_cache: true}
+    - {id: p26_h168_blend_28, type: zero_retrain_blend, sources: [p26_h168_lgbm_28, p26_h168_mlp_28]}
+  mandatory_cells:
+    - {id: p26_h72_blend_reg_d, source: p26_h72_blend_28, stride: 1, path: D, resize_fraction: 0.5, regime: defensive}
+    - {id: p26_h72_blend_s3_reg, source: p26_h72_blend_28, stride: 3, path: A, regime: defensive}
+    - {id: p26_h72_lgbm_pm_reg_d, source: p26_h72_lgbm_pm, stride: 1, path: D, resize_fraction: 0.5, regime: defensive}
+    - {id: p26_h168_blend_reg_d, source: p26_h168_blend_28, stride: 1, path: D, resize_fraction: 0.5, regime: defensive}
+    - {id: p26_h168_blend_s7_reg, source: p26_h168_blend_28, stride: 7, path: A, regime: defensive}
+    - {id: p26_h168_lgbm_pm_reg_d, source: p26_h168_lgbm_pm, stride: 1, path: D, resize_fraction: 0.5, regime: defensive}
+  pass_gate_k_slow:
+    min_sharpe_008: 1.15
+    min_sharpe_015: 1.00
+    min_recent10_sharpe_008: 0.85
+    max_ann_turnover: 45.0
+    max_abs_corr_vs_regime_d: 0.65
+    max_seed_range_for_q3: 0.30
+
+track3_pca_statarb:
+  package: src/stat_arb/
+  window: "2021-03-01 ~ 2026-05-31 (1,918 days)"
+  panel_dir: outputs/p13a_dev_panels/panel
+  universe: "Top-20 (standard)"
+  signal_params:
+    pca_window_hours: 168
+    min_valid_bars: 152
+    min_active_symbols: 6
+    ret_clip_1h: 0.25
+    zero_intercept_ols: true
+    ou_halflife_hours_range: [6.0, 72.0]
+    s_score_clip: 5.0
+    cs_demean: true
+  trading_params:
+    entry_z: 1.50
+    exit_z: 0.50
+    max_hold_hours: 168
+    funding_filter_24h_cap: 0.0008
+    target_vol_ann: 0.15
+    n_eff: 6.0
+    max_single_weight: 0.15
+    net_exposure_cap: 0.10
+    max_gross_leverage: 1.00
+    rebalance_deadband: 0.03
+    stale_hours: 24
+  mandatory_runs:
+    - {id: p26_statarb_pca1_24h, signal: pca_z, n_components: 1, decision_hours: 24}
+    - {id: p26_statarb_pca3_24h, signal: pca_z, n_components: 3, decision_hours: 24}
+    - {id: p26_statarb_pca3_8h, signal: pca_z, n_components: 3, decision_hours: 8}
+    - {id: p26_statarb_ou_pca3_24h, signal: pca_ou, n_components: 3, decision_hours: 24}
+    - {id: p26_statarb_vol_mr_24h, signal: vol_mr, n_components: null, decision_hours: 24}
+  mandatory_cells:
+    - {id: p26_statarb_best_reg, source: statarb_best_run, regime: defensive}
+  pass_gate_k_statarb:
+    min_sharpe_008_5y: 0.85
+    min_sharpe_008_recent: 0.70
+    max_drawdown_5y: 0.18
+    min_sharpe_015_5y: 0.55
+    max_ann_turnover: 80.0
+    max_abs_corr_vs_regime_d: 0.30
+    max_abs_corr_vs_t3: 0.30
+
+track4a_5y_full_stress:
+  window: "2021-03-01 ~ 2026-05-31 (1,918 days; split early 21-03~23-11 & recent 23-12~26-05 + 519/LUNA/FTX)"
+  panel_dir: outputs/p25_dev_carry_5y_panels
+  mandatory_runs:
+    - id: p26_t3_5y
+      type: tri_pillar
+      audit_report: reports/portfolio/phase26_t3_5y/pillar_regime_audit_5y.md
+    - id: p26_q_base_a3_5y
+      type: quad_joint
+      ai_source: p13a_base
+      ai_budget: "0.60x"
+      internal_netting: false
+      maker_fill_model: ideal
+    - id: p26_q_v2_5y
+      type: quad_joint
+      ai_source: p23_blend_base_v2_r1
+      ai_rules: p23_db03_d_r0def
+      ai_budget: "1.00x"
+      internal_netting: true
+      maker_fill_model: bar_touch_fallback
+
+track4b_joint_q_v3:
+  recent_window: "2023-12-01 ~ 2026-05-31 (913 days pure dev)"
+  full_5y_window: "2021-03-01 ~ 2026-05-31 (1,918 days pure dev)"
+  baseline_recent_reuse: p24_q_regd_10_net
+  baseline_5y: p26_q_v2_5y
+  conditional_runs:
+    - {id: p26_q3_carry, window: recent, trigger: pass_gate_k_carry26, carry: track1_best}
+    - {id: p26_q3_slow, window: recent, trigger: pass_gate_k_slow, extra_ai_legs: [{name: slow_ai, source: track2_best, budget: "0.50x"}]}
+    - {id: p26_q3_statarb, window: recent, trigger: pass_gate_k_statarb, statarb_leg: {source: track3_best, budget: "0.50x"}}
+    - {id: p26_q3_full, window: recent, trigger: "count_passed(k_carry26, k_slow, k_statarb) >= 2", combine_all_passed: true}
+    - {id: p26_q3_best_mk, window: recent, trigger: "any_q3_run_exists", source: best_q3_run, maker_fill_model: bar_touch_fallback}
+    - {id: p26_q3_best_5y, window: full_5y, trigger: "any_q3_run_exists", source: best_q3_run, maker_fill_model: bar_touch_fallback}
+
+track4c_capacity_audit:
+  mandatory: true
+  target: "best_q3_if_promoted_else_p24_q_regd_10_net"
+  capital_tiers_usd: [1000, 10000, 100000, 500000, 1000000]
+  sqrt_impact_coef: 0.50
+  max_acceptable_sharpe_decay: 0.15
+  report: reports/joint/phase26_slow_statarb_carry/capacity_audit.md
+
+promotion_gates_q_v3_dev_only:
+  baseline_recent: p24_q_regd_10_net
+  baseline_5y: p26_q_v2_5y
+  criteria:
+    recent_sharpe_008_strictly_above: 2.309
+    recent_ann_return_min: 0.4268
+    recent_mdd_better_than_or_calmar_jump:
+      mdd_target: 0.1173
+      alt_calmar_gain_min: 0.30
+      alt_mdd_cap: 0.12
+    recent_sharpe_015_min: 2.05
+    recent_touch_maker_sharpe_min: 2.38
+    full_5y_sharpe_ge_v2: true
+    early_era_sharpe_drop_max: 0.05
+    min_margin_ratio_floor: 0.35
+    max_deleverage_triggers_recent: 6
+    gate1_v4_clean_pass: true
+  bootstrap:
+    block_days: 10
+    resamples: 10000
+    seed: 20261215
+    ci_level: 0.90

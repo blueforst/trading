@@ -500,7 +500,7 @@ def phase24_sections(summary: dict[str, Any], units: list[str], single: bool) ->
                 ),
                 note="同一撮合小时、同一合约上两条永续腿方向相反的 1H open 常规单才配对（止损 / 缺线强平 / 盘后降杠杆与 Carry 现货腿不进配对池）；"
                 "返还直接计入 USDT_Cash，各腿的持仓与自己的费用科目不动。全期恒等式 equity_end − E0 = CTA + Carry + OI_Rev + AI + Σ 返还 的误差取各重复单元的最大值"
-                f"（上限 {qp.NETTING_TOL:g}）。",
+                + _netting_bound_note(summary),
             )
         )
     model = summary.get("maker_fill_model")
@@ -658,6 +658,19 @@ def _prediction_source_line(provenance: dict[str, Any] | None) -> str:
     return (
         f"复用 `{provenance['dir']}`（run_id `{provenance['run_id']}`）的样本外预测，本场没有重新训练；复用前已核对 "
         f"{' / '.join(provenance['config_sections'])} 六段配置逐键一致，每个种子 {provenance['n_predictions_per_seed']:,} 行预测完整"
+    )
+
+
+def _netting_bound_note(summary: dict[str, Any]) -> str:
+    """轧差恒等式误差的上限说明：近期窗（21,912 小时、期末权益不超过 2.8 倍初始净值）上就是注册常数 ``NETTING_TOL``，文字与阶段二十四逐字节相同；
+    窗口更长或期末权益更高时上限按两者放大（阶段二十六口径 K26-17），这里给出本场各重复单元里最大的那个上限。"""
+    hours = int(summary["window"]["n_hours"])
+    top = max(qp.netting_identity_tol(hours, 1.0 + float(level["metrics"]["total_return"])) for block in summary["groups"].values() for level in block["levels"].values())
+    if top == qp.NETTING_TOL:
+        return f"（上限 {qp.NETTING_TOL:g}）。"
+    return (
+        f"（上限 {qp.NETTING_TOL:g} × max(1, 小时数 / {qp.NETTING_TOL_HOURS:,}) × max(1, 期末权益 / {qp.NETTING_TOL_EQUITY:g})，本场各重复单元的最大上限 {top:.3g}；"
+        "阶段二十六口径 K26-17）。"
     )
 
 
