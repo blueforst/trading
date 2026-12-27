@@ -8,21 +8,35 @@
    训练 / 融合运行读其配置；六段取自来源配置、窗口换成模板的尾部子窗、预算键缩放并核对来源是 1.00×、三份组级文件 SHA-256 钉进配置；
 4. **配置生成**（伪造树 + 仓内模板）：三个主替换 / 辅助场与两个衍生场的逐键形状、Classic 显式 0.0、拒绝覆写与未触发；用仓内真实源配置生成的
    ``p28_q3_mh_replace`` / ``p28_q3_ms_replace`` 过联合层配置解析；``p28_q3_ms_aux`` 的 ``shared_universe: true`` 在 24H 的 MS_aux 上被 K26-13 拒绝、
-   168H 的 MS_aux 才能解析（登记与引擎校验的冲突，留研发团队裁定）。
+   168H 的 MS_aux 才能解析（登记与引擎校验的冲突，留研发团队裁定）；
+5. **横向对比的纯函数**：落盘 ``trigger.json`` 对重算判定的逐项一致性、机械判词、留档的 K26-13 拒绝把 ``p28_q3_ms_aux`` 记成 refused；
+6. **登记核对**（合成汇总）：``check_ai_input28`` 对登记形状的 LightGBM 训练场通过、对篡改（特征维数 / 隔离带 / 缺账务恒等式 / 阶段 / 面板来源）拒绝，
+   ``regime_d28`` 的参照核对；
+7. **落盘复现（只在全量档运行）**：已落盘的联合运行过登记核对、篡改即拒绝；入库对比报告由入库运行逐字节复现（直接写标准装饰器
+   ``@pytest.mark.historical``，申请 ``production_rule_sources`` 夹具）。
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
+import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import yaml
+from landed_paths import needs_rule_sources
+from test_phase5_carry import assert_tables_well_formed
 
 from src.config import REPO_ROOT
 from src.indep_ai import cells as ce
+from src.indep_ai import compare_p22 as c22
+from src.indep_ai.report import jsonable
+from src.joint import compare_p24 as c24
+from src.joint import compare_p25 as c25
 from src.joint import compare_p28 as cp
 from src.joint import quad_pillar as qp
 from src.joint import quad_pipeline as qd
@@ -39,7 +53,11 @@ RULE_KEYS = ("resize_fraction", "regime_scale_mode", "regime_defillama_lag", "en
 # ======================================================================================
 def test_compare_p28_registers_the_module_entry_and_configs() -> None:
     assert "compare_p28.py" in JOINT_MODULES
+    from scripts import compare_phase28 as entry
+
     assert (REPO_ROOT / "scripts" / "run_phase28_track4.py").is_file()
+    assert entry.CRITICAL_GLOBS[-1] == "tests/test_phase28_*.py" and entry.CRITICAL_GLOBS[:-1] == entry.previous.CRITICAL_GLOBS
+    assert entry.RECORD_TOOL == "scripts/compare_phase28.py --record-tests" and entry.previous.RECORD_TOOL == "scripts/compare_phase27.py --record-tests"
     assert sorted(path.stem for path in JOINT_CONFIGS.glob("p28_*.yaml")) == sorted(P28_JOINT_CONFIGS)
     assert cp.MH_REPLACE == "p28_q3_mh_replace" and cp.MS_REPLACE == "p28_q3_ms_replace" and cp.MS_AUX == "p28_q3_ms_aux"
     assert (cp.Q3_MK, cp.Q3_5Y) == ("p28_q3_best_mk", "p28_q3_best_5y") and cp.CLASSIC_RECENT == (cp.MH_REPLACE, cp.MS_REPLACE, cp.MS_AUX)
@@ -170,7 +188,9 @@ def test_ai_section28_takes_the_six_sections_from_the_source_and_the_tail_window
     assert section["data"]["start"] == template["data"]["start"] == "2022-11-01"
     assert {k: section["folds"][k] for k in ("fit_start", "oos_start", "n_folds")} == {"fit_start": "2022-11-01", "oos_start": "2023-12-01", "n_folds": 10}
     assert {k: v for k, v in section["folds"].items() if k not in ("fit_start", "oos_start", "n_folds")} == {k: v for k, v in source["folds"].items() if k not in ("fit_start", "oos_start", "n_folds")}
-    assert section["trading"] == tree["rules"]  # 1.00×：规则 = 格汇总登记的 rules（含 D 0.5× / R0_DEF / execution_watch）
+    source_trading = {k: v for k, v in source["trading"].items() if k != "execution_watch"}
+    assert section["trading"] == {**source_trading, "resize_fraction": 0.5, "regime_scale_mode": "defensive"}  # 1.00×：来源配置的 trading（K19 不写 execution_watch）+ 格的两个覆写键；滞后 1 天是缺省、不另写
+    assert section["trading"] == template["trading"]  # 与阶段二十四 ~ 二十七落盘的联合 AI 段逐键相同
     half = cp.ai_section28(root, cp.candidate28(root, {"candidate": CELL, "kind": "cell", "track": "t1"}), budget=cp.AUX_BUDGET)["trading"]
     assert {k: half[k] for k in cp.MAIN_BUDGET} == cp.AUX_BUDGET and half["resize_fraction"] == 0.5 and half["entry_thresh"] == tree["rules"]["entry_thresh"]
     scaled = copy.deepcopy(tree["rules"])
@@ -280,3 +300,180 @@ def test_ms_aux_with_a_24h_ms_aux_is_refused_by_k26_13_and_accepted_with_a_168h_
         else:
             with pytest.raises(ValueError, match="shared_universe: true 要求该腿的 window.hold_hours"):
                 qd.load_quad_params(cfg, run_id=cp.MS_AUX)
+
+
+# ======================================================================================
+# 五、横向对比的纯函数：触发判定一致性、机械判词、留档的拒绝
+# ======================================================================================
+def _entry(point: float, low: float, high: float) -> dict[str, Any]:
+    block = {"point": point, "ci_low": low, "ci_high": high, "excludes_zero": not (low <= 0.0 <= high)}
+    return {cp.BASE_TAG: {"sharpe": block, "total_return": dict(block)}, cp.MAKER_TAG: {"sharpe": dict(block)}}
+
+
+def test_trigger_consistency28_compares_every_registered_reading() -> None:
+    item = {"checks": {"a": True}, "passed": True, "aux_checks": None, "aux_passed": False, "median_sharpe_008": 1.5, "abs_corr_vs_t3": 0.1, "abs_corr_vs_regime_d": 0.5}
+    recomputed = {"thresholds": {"x": 1.0}, "n_passed": 1, "n_candidates": 2, "MH_best": {"candidate": "a"}, "MS_best": None, "MS_aux": None,
+                  "candidates": {"a": dict(item), "b": {**item, "passed": False, "checks": {"a": False}}}, "t3_reference": {"status": "ok", "n_days": 912}}
+    landed = json.loads(json.dumps(recomputed))
+    assert cp.trigger_consistency28(landed, recomputed) == {"consistent": True, "checks": {"thresholds": True, "n_passed": True, "MH_best": True, "MS_best": True, "MS_aux": True, "candidates": True, "t3_reference": True, "readings": True}, "diff": []}
+    drifted = json.loads(json.dumps(recomputed))
+    drifted["candidates"]["a"]["median_sharpe_008"] = 1.6
+    drifted["candidates"]["b"]["checks"] = {"a": True}
+    drifted["MH_best"]["candidate"] = "b"
+    result = cp.trigger_consistency28(drifted, recomputed)
+    assert not result["consistent"] and result["checks"]["MH_best"] is False and result["checks"]["readings"] is False
+    assert result["diff"] == ["a.median_sharpe_008", "b 的判据"]
+    assert cp.trigger_consistency28(None, recomputed)["consistent"] is False and cp.trigger_consistency28({}, recomputed)["checks"]["n_passed"] is False
+
+
+def test_verdict_words_follow_the_interval() -> None:
+    assert cp._verdict(_entry(0.3, 0.1, 0.5)) == "稳定改善" and cp._verdict(_entry(-0.3, -0.5, -0.1)) == "稳定退步" and cp._verdict(_entry(0.3, -0.1, 0.5)) == "证据不足"
+    maker_only = {cp.MAKER_TAG: {"sharpe": {"point": -0.1, "ci_low": -0.2, "ci_high": -0.01, "excludes_zero": True}}}
+    assert cp._verdict(maker_only) == "稳定退步"  # 只算过 Maker 档的对照看 Maker 档
+    assert cp._verdict({cp.BASE_TAG: {"sharpe": {"point": None, "ci_low": None, "ci_high": None, "excludes_zero": False}}}) == "不可判定"
+
+
+def test_plan_state_marks_a_documented_k26_13_refusal(tree: dict[str, Any]) -> None:
+    root = tree["root"]
+    state = _state(tree, mh=CELL, aux="p28_ms_lgbm_24h")  # 24H 的 MS_aux：辅助场触发了，但联合层 K26-13 会拒绝
+    state = cp.plan_state28(root)
+    assert cp.MS_AUX in state["plan"] and state["status"][cp.MS_AUX] == "pending" and state["refused"] is None
+    _write(root / cp.OUT_DIR / cp.REFUSAL_FILE, json.dumps({"run": cp.MS_AUX, "error": "shared_universe: true 要求该腿的 window.hold_hours（24）不同于主 AI 腿（24）"}))
+    state = cp.plan_state28(root)
+    assert state["status"][cp.MS_AUX] == "refused" and state["refused"]["run"] == cp.MS_AUX and cp.refusal28(root) is not None
+
+
+# ======================================================================================
+# 六、登记核对（合成汇总）
+# ======================================================================================
+def _level(returns: np.ndarray) -> dict[str, Any]:
+    return {"metrics": c22.recomputed_metrics([float(value) for value in returns]), "daily_dates": list(c22.DEV_CALENDAR), "daily_returns": [float(value) for value in returns],
+            "identity_error": 1e-14, "turnover": {"monthly_one_way_turnover": 4.0}, "turnover_annual": 48.0}
+
+
+def _fake_run(seed: int) -> dict[str, Any]:
+    rng = np.random.default_rng(seed)
+    return {
+        "run_id": "p28_ms_lgbm_24h", "stage": ce.P28_MH_STAGE, "smoke": False, "elapsed_sec": 1.0, "model": {"kind": "lgbm", "label": "B2 LightGBM", "n_features": 42},
+        "data": {"source": c25.PANEL_TEXT}, "cost": {"order": list(c24.LEVEL_TAGS), "base_tag": cp.BASE_TAG},
+        "window": {"oos_start": "2021-03-01T00:00:00+00:00", "oos_end": "2026-05-31T23:00:00+00:00", "panel_end": "2026-05-31T23:00:00+00:00", "n_folds": 21, "n_days": 1918},
+        "runs": {group: {"levels": {tag: _level(rng.normal(0.0005, 0.01, c22.DEV_DAYS) * (0.5 if tag == "maker" else float(tag.strip("%")) / 0.08)) for tag in c24.LEVEL_TAGS}} for group in ("g1", "g2", "g3")},
+    }
+
+
+def test_check_ai_input28_accepts_a_registered_shape_and_refuses_tampering(tree: dict[str, Any]) -> None:
+    root, matrix = tree["root"], ce.p28_mh_load_matrix(REPO_ROOT)
+    folder = root / "reports" / "indep_ai" / "p28_ms_lgbm_24h"
+    summary = _fake_run(3)
+    _write(folder / "summary.json", json.dumps(summary))
+    _write(folder / "config_snapshot.yaml", yaml.safe_dump({"config": yaml.safe_load((AI_CONFIGS / "p28_ms_lgbm_24h.yaml").read_text(encoding="utf-8")), "resolved": {}}, allow_unicode=True, sort_keys=False))
+    seals: list[dict[str, Any]] = []
+    block = cp.check_ai_input28(root, "p28_ms_lgbm_24h", "run", "reports/indep_ai", matrix, seals)
+    assert block["n_verified"] == 15 and block["identity"] == 1e-14 and block["n_features"] == 42 and block["tier"] == {"entry": 0.002, "exit": 0.0004, "deadband": 0.03} and block["workers"] == 1
+    assert len(seals) == 1 and seals[0]["n_series"] == 15 and seals[0]["max_end"] == "2026-05-31"
+    view = cp.ai_view28(summary, cp.BASE_TAG, root, None)
+    assert view["groups"] == ["g1", "g2", "g3"] and view["ann_turnover"] == 48.0 and view["abs_corr_vs_t3"] is None and 0.0 < view["seed_range"]
+    tampered = json.loads(json.dumps(summary))
+    tampered["model"]["n_features"] = 28
+    _write(folder / "summary.json", json.dumps(tampered))
+    with pytest.raises(ValueError, match="特征维数"):
+        cp.check_ai_input28(root, "p28_ms_lgbm_24h", "run", "reports/indep_ai", matrix, [])
+    tampered = json.loads(json.dumps(summary))
+    tampered["runs"]["g1"]["levels"]["0.1500%"].pop("identity_error")
+    _write(folder / "summary.json", json.dumps(tampered))
+    with pytest.raises(ValueError, match="没有登记账务恒等式误差"):
+        cp.check_ai_input28(root, "p28_ms_lgbm_24h", "run", "reports/indep_ai", matrix, [])
+    tampered = json.loads(json.dumps(summary))
+    tampered["stage"] = "阶段二十七"
+    _write(folder / "summary.json", json.dumps(tampered))
+    with pytest.raises(ValueError, match="阶段标注"):
+        cp.check_ai_input28(root, "p28_ms_lgbm_24h", "run", "reports/indep_ai", matrix, [])
+    _write(folder / "summary.json", json.dumps(summary))
+    snapshot = yaml.safe_load((folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    snapshot["config"]["folds"]["purge_hours"] = 24
+    _write(folder / "config_snapshot.yaml", yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False))
+    with pytest.raises(ValueError, match="配置快照与登记不符"):
+        cp.check_ai_input28(root, "p28_ms_lgbm_24h", "run", "reports/indep_ai", matrix, [])
+    _write(folder / "config_snapshot.yaml", yaml.safe_dump({"config": yaml.safe_load((AI_CONFIGS / "p28_ms_lgbm_24h.yaml").read_text(encoding="utf-8")), "resolved": {}}, allow_unicode=True, sort_keys=False))
+    reference = {"groups": {group: {"levels": {tag: _level(np.random.default_rng(7 + index).normal(0.0005, 0.01, c22.DEV_DAYS)) for tag in c24.LEVEL_TAGS}} for index, group in enumerate(("g1", "g2", "g3"))},
+                 "cost": {"levels": list(c24.LEVEL_TAGS)}, "window": {"end": "2026-05-31T23:00:00+00:00"}}
+    _write(root / ce.P23_RUNS_DIR / cp.REGIME_D_RUN / "summary.json", json.dumps(reference))
+    seals = []
+    block = cp.regime_d28(root, seals)
+    assert block["run"] == cp.REGIME_D_RUN == "p23_blend_best_regime_d" and block["identity"] == 1e-14 and len(seals) == 1
+    assert set(block["daily"][cp.BASE_TAG]) == {"groups", "daily"} and set(block["views"]) == set(cp.JOINT_TAGS)
+    with pytest.raises(FileNotFoundError, match="缺少参照"):
+        cp.regime_d28(tmp_root_without_reference(root), [])
+
+
+def tmp_root_without_reference(root: Path) -> Path:
+    other = root.parent / "no_reference"
+    shutil.copytree(root, other, dirs_exist_ok=True)
+    (other / ce.P23_RUNS_DIR / cp.REGIME_D_RUN / "summary.json").unlink()
+    return other
+
+
+# ======================================================================================
+# 七、落盘复现（只在全量档运行）
+# ======================================================================================
+def _skip_unless_landed(relative: str) -> Any:
+    return pytest.mark.skipif(not (REPO_ROOT / relative).exists(), reason=f"本机没有入库的 {relative}")
+
+
+@pytest.mark.historical
+@_skip_unless_landed(f"outputs/{CELL}/summary.json")
+@_skip_unless_landed(f"{cp.JOINT_DIR}/{cp.MH_REPLACE}/summary.json")
+@pytest.mark.slow
+@needs_rule_sources()
+def test_every_landed_phase28_joint_run_passes_the_registration_check(production_rule_sources: Any) -> None:
+    state = cp.plan_state28(REPO_ROOT)
+    specs = cp.joint_specs28(REPO_ROOT, state)
+    assert set(specs) == set(state["landed"])
+    seals: list[dict[str, Any]] = []
+    for run_id in state["landed"]:
+        summary = json.loads((REPO_ROOT / cp.JOINT_DIR / run_id / "summary.json").read_text(encoding="utf-8"))
+        block = cp.check_joint_run28(REPO_ROOT, run_id, specs[run_id], summary, seals)
+        assert block["n_verified"] == 15 and block["identity"] <= c24.IDENTITY_TOL and block["spot_collateral_ratio"] == 0.0 and block["netting"] and block["window"] in ("recent", "five_year")
+        assert block["budget"] == "1.00x" and block["regime"] == specs[run_id]["regime"] and block["resize"] == specs[run_id]["resize"]
+    assert len(seals) == len(state["landed"]) and {item["n_series"] for item in seals} == {15}
+
+
+@pytest.mark.historical
+@_skip_unless_landed(f"outputs/{CELL}/summary.json")
+@_skip_unless_landed(f"{cp.JOINT_DIR}/{cp.MH_REPLACE}/summary.json")
+@pytest.mark.slow
+@needs_rule_sources()
+def test_landed_phase28_joint_run_check_refuses_a_tampered_run(tmp_path: Path, production_rule_sources: Any) -> None:
+    state = cp.plan_state28(REPO_ROOT)
+    run_id = cp.MH_REPLACE
+    spec = cp.joint_specs28(REPO_ROOT, state)[run_id]
+    folder = Path("reports/joint") / run_id
+    shutil.copytree(REPO_ROOT / folder, tmp_path / folder)
+    summary_path = tmp_path / folder / "summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert cp.check_joint_run28(tmp_path, run_id, spec, summary, [])["ai_source"] == CELL
+    summary["ai"]["trading"]["entry_thresh"] = 0.0053
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="AI 执行档"):
+        cp.check_joint_run28(tmp_path, run_id, spec, summary, [])
+    shutil.copy(REPO_ROOT / folder / "summary.json", summary_path)
+    snapshot = yaml.safe_load((tmp_path / folder / "config_snapshot.yaml").read_text(encoding="utf-8"))
+    snapshot["config"]["ai"]["trading"]["resize_fraction"] = 1.0
+    (tmp_path / folder / "config_snapshot.yaml").write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="不逐键相同"):
+        cp.check_joint_run28(tmp_path, run_id, spec, json.loads(summary_path.read_text(encoding="utf-8")), [])
+
+
+@pytest.mark.historical
+@_skip_unless_landed(f"{cp.OUT_DIR}/comparison.json")
+@pytest.mark.slow
+@needs_rule_sources()
+def test_landed_p28_report_is_reproduced_from_the_landed_runs(production_rule_sources: Any) -> None:
+    landed = json.loads((REPO_ROOT / cp.OUT_DIR / "comparison.json").read_text(encoding="utf-8"))
+    assert landed["gate_1"] in ("passed", "failed"), "入库报告必须带 Gate 1 结论（unknown 的报告不能入库）"
+    built = cp.build_p28_report(  # 带上入库报告的生成时间：Markdown 的「生成」一行也必须逐字节复现
+        REPO_ROOT, created_at=datetime.fromisoformat(landed["created_at"]), gate_1=landed["gate_1"], gate_1_note=landed["gate_1_note"]
+    )
+    assert json.loads(json.dumps(jsonable(built["data"]), ensure_ascii=False)) == landed
+    assert built["markdown"] == (REPO_ROOT / cp.OUT_DIR / "comparison.md").read_text(encoding="utf-8")
+    assert_tables_well_formed(built["markdown"])
