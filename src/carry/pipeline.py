@@ -251,6 +251,11 @@ def config_line(params: CarryParams) -> str:
     )
     if rules.suspended_perp_pricing != cb.LAST_CLOSE:
         line += " · 停牌腿基差锚定定价"
+    if rules.idle_tier:  # 阶段二十七 Track 3：闲置保证金机会型副档打开时才写（关闭时逐字节不变）
+        line += (
+            f" · 闲置保证金机会型副档 ≥{rules.idle_entry_ann_fund:.0%}（已持永续杠杆 ≤{rules.idle_max_perp_leverage:.2f}× 且现货占用 < "
+            f"{rules.idle_max_spot_weight:.0%} 时放行，现货封顶 {rules.idle_max_spot_weight:.0%}，7 日离场线 {rules.idle_exit_ann_fund_7d:.0%}）"
+        )
     return line
 
 
@@ -261,6 +266,9 @@ def resolved_params(params: CarryParams) -> dict[str, Any]:
         del resolved["rules"]["suspended_perp_pricing"]
     if not resolved["audit_by_year"]:
         del resolved["audit_by_year"]
+    if not params.rules.idle_tier:  # 阶段二十七 Track 3：四个机会型键缺省 None 时不写（阶段二十六及以前的快照逐字节不变）
+        for key in cb.IDLE_RULE_KEYS:
+            del resolved["rules"][key]
     return resolved
 
 

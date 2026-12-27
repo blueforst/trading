@@ -69,6 +69,7 @@ from ..portfolio import audit_p11 as a11
 from ..portfolio import tri_pillar as tp
 from ..portfolio import tri_pipeline as tq
 from . import quad_p24 as q24
+from . import quad_p27 as q27
 from . import quad_pillar as qp
 from . import report as qr
 
@@ -81,6 +82,7 @@ STAGE_P14 = "阶段十四-G2 统一账户纯规则同风控对照"  # run_id 形
 STAGE_P24 = "阶段二十四 联合统一账户 Q_v2（纯开发窗；AI 腿规则对接 / 组级预测尾部子窗闸 / 跨支柱内部轧差 / 触价 Maker 撮合模型）"
 STAGE_P25 = "阶段二十五 正交新支柱扩张与多支柱联合统一账户 Q_v3"  # run_id 形如 p25_* 的运行（前缀优先于开关标签）
 STAGE_P26 = ai.STAGE_P26  # run_id 形如 p26_* 的运行记阶段二十六（docs/PHASE26_REGISTER.md 口径 K26-16：前缀优先于开关标签）
+STAGE_P27 = ai.STAGE_P27  # run_id 形如 p27_* 的运行记阶段二十七（docs/PHASE27_REGISTER.md 口径 K27-14：前缀优先于开关标签）
 GROUP_MODE_SMOKE = "in_process_smoke"  # 冒烟模式没有可核对的本地预测源：组级模式在冒烟里退回进程内训练（闸门由单测直接核对）
 EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
     "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
@@ -135,6 +137,8 @@ class QuadParams:
     reuse_preds_sha256: dict[str, str] | None = None  # ai.reuse_preds_sha256：{组代号: 期望的 SHA-256}；None = 只登记不核对
     internal_netting: bool = False  # carry.account.internal_netting：跨支柱内部轧差（规格书第 5.1 节 B）
     maker_fill_model: str = qp.MAKER_IDEAL  # cost.maker_fill_model：maker 档的撮合模型（ideal / bar_touch_fallback）
+    # 阶段二十七 Track 3（默认关闭）：统一保证金现货质押折算比例，只读情景参考专用（0.0 = Classic 分离钱包）
+    spot_collateral_ratio: float = 0.0
     # 阶段二十五（全部默认关闭）：扩展 AI 腿（顶层键 extra_ai_legs 缺省 / 空列表 = 阶段二十四逐位相同）
     extra_ai: tuple[tuple[str, ai.AiParams], ...] = ()  # (名字, 该腿解析后的 AI 配置)
     extra_sources: tuple[Path, ...] = ()  # 每条扩展腿的预测源目录（各恰好一个）
@@ -160,6 +164,8 @@ class QuadParams:
         """汇总里的阶段名：``p25_*`` 的运行记阶段二十五（前缀优先于开关标签）；开了阶段二十四 Track 3 任一开关（组级预测尾部子窗闸 /
         跨支柱轧差 / 触价撮合模型）的运行记阶段二十四（看开关不看运行名——老配置换任何运行名重跑，阶段标注都不变）；``p12b_*`` 的运行记
         阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if str(self.run_id).startswith("p27_"):
+            return STAGE_P27
         if str(self.run_id).startswith("p26_"):
             return STAGE_P26
         if str(self.run_id).startswith("p25_"):
@@ -279,12 +285,14 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
 
     阶段十二-B 的两个开关缺省关闭：``carry.account`` 里的三个保证金键由 :func:`_pop_margin_guard` 取出后剩下的段才交给 Carry 的
     解析器；``ai.execution_delay_hours`` 缺省 0。阶段二十五的 ``extra_ai_legs``（顶层键，缺省 / 空列表 = 阶段二十四逐位相同）
-    每个条目由 :func:`_load_xai_entry` 解析校验。
+    每个条目由 :func:`_load_xai_entry` 解析校验。阶段二十七的 ``carry.account.spot_collateral_ratio``（缺省 ``0.0``）由
+    :func:`src.joint.quad_p27.pop_phase27_keys` 取出后剩下的段才交给 Carry 的解析器。
     """
     top = _check_keys(cfg, (*TRI_KEYS, "ai", "panel_variant", "extra_ai_legs"), "配置顶层")
     section = _check_keys(top.get("ai"), (*AI_SECTION_KEYS, *sorted(AI_CONFIG_KEYS)), "ai 段")
     stripped, guard = _pop_margin_guard(cfg)
     stripped, netting, maker_model = q24.pop_phase24_keys(stripped)  # 阶段二十四 Track 3：两个新键缺省关闭
+    stripped, spot_ratio = q27.pop_phase27_keys(stripped)  # 阶段二十七 Track 3：统一保证金参考键缺省关闭
     group_preds = section.get("group_preds_mode", False)
     if not isinstance(group_preds, bool):
         raise ValueError(f"ai.group_preds_mode 只能是 true / false，得到 {group_preds!r}")
@@ -321,7 +329,10 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
             raise ValueError("ai.enabled 为 false 时不应给出 ai.reuse_preds（不挂 AI 腿就不需要预测源）")
         if delay:
             raise ValueError("ai.enabled 为 false 时不应给出 ai.execution_delay_hours（不挂 AI 腿就没有可以延迟的指令）")
-        return QuadParams(tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section), guard=guard, internal_netting=netting, maker_fill_model=maker_model)
+        return QuadParams(
+            tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section), guard=guard, internal_netting=netting, maker_fill_model=maker_model,
+            spot_collateral_ratio=spot_ratio,
+        )
     ai_cfg = {key: value for key, value in section.items() if key not in AI_SECTION_KEYS}
     if not sources:
         raise ValueError("ai.enabled 为 true 时必须给出 ai.reuse_preds（本地预测源目录，逗号分隔的列表）")
@@ -371,7 +382,8 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
     return QuadParams(
         tri=tri, ai=params, reuse_preds=sources, cfg_ai=dict(section), guard=guard, execution_delay_hours=delay, panel_variant=variant,
         group_preds=group_preds, reuse_preds_sha256={rep: digest.lower() for rep, digest in (pinned or {}).items()},
-        internal_netting=netting, maker_fill_model=maker_model, extra_ai=tuple(extra), extra_sources=tuple(extra_sources),
+        internal_netting=netting, maker_fill_model=maker_model, spot_collateral_ratio=spot_ratio,
+        extra_ai=tuple(extra), extra_sources=tuple(extra_sources),
         extra_cfg=tuple(extra_cfg), extra_budget=tuple(extra_budget), extra_sha256=tuple(extra_sha),
     )
 
@@ -390,8 +402,17 @@ def config_line(params: QuadParams) -> str:
             f"；盘后保证金警戒升级为四条永续腿等比降杠杆（盘后 Perp_Gross / Futures_Equity > {params.guard.trigger_leverage:g}× 或保证金率 < "
             f"{params.tri.carry.account.margin_ratio_floor:.0%} 时触发，减到 {params.guard.target_leverage:g}×，紧急 Taker 费率）"
         )
+    carry_rules = params.tri.carry.rules
+    carry_extra = ""  # 阶段二十七 Track 3：两个默认关闭的 Carry 开关只在打开时写
+    if carry_rules.idle_tier:
+        carry_extra += (
+            f"；Carry 闲置保证金机会型副档（≥{carry_rules.idle_entry_ann_fund:.0%}，已持永续杠杆 ≤{carry_rules.idle_max_perp_leverage:.2f}× 且现货占用 < "
+            f"{carry_rules.idle_max_spot_weight:.0%} 时放行，7 日离场线 {carry_rules.idle_exit_ann_fund_7d:.0%}）"
+        )
+    if params.spot_collateral_ratio != 0.0:
+        carry_extra += f"；统一保证金现货质押折算 {params.spot_collateral_ratio:.0%}（只读情景参考）"
     if params.ai is None:
-        return line + "；AI 腿未挂载（ai.enabled: false）"
+        return line + carry_extra + "；AI 腿未挂载（ai.enabled: false）"
     rules = params.ai.rules
     out = (
         line + f"；AI 腿（A3，{len(params.ai.ensemble_groups or ())} 组不重叠的原始预测等权集成）：{rules.decision_hours}H 决策、"
@@ -407,6 +428,8 @@ def config_line(params: QuadParams) -> str:
             else ""
         )
         + ("；缩放后死区 / 订单复核（保守）开启" if (rules.deadband_post_scale and rules.order_risk_review) else "")
+        + (f"；因果预测平滑 {rules.pred_ema_halflife_days:g} 天" if rules.pred_ema_halflife_days is not None else "")  # 阶段二十七 Track 1
+        + carry_extra
     )
     if params.extra_ai:  # 阶段二十五：扩展 AI 腿（声明顺序；预算标签 + 预测源 + 各自的 Regime 开关）
         out += "；扩展 AI 腿：" + "、".join(
@@ -680,17 +703,19 @@ def quad_level(
     inputs: dict[str, Any], tri: tq.TriParams, carry_cost: cb.CarryCost, *, ai_leg: qp.AiLeg | None, cta_cost: float,
     cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None, tag: str = "stress",
     guard: qp.MarginGuard | None = None, netting: bool = False, fill_model: qp.BarTouchFillModel | None = None,
-    extra_ai_legs: Sequence[tuple[str, qp.AiLeg]] = (),
+    extra_ai_legs: Sequence[tuple[str, qp.AiLeg]] = (), spot_collateral_ratio: float = 0.0,
 ) -> tq.TriLevel:
     """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。
 
     ``guard`` 是阶段十二-B 的盘后保证金警戒（缺省 ``None`` = 原规则）；``netting`` / ``fill_model`` 是阶段二十四 Track 3 的跨支柱内部轧差与
     maker 档的触价撮合模型（缺省关闭）——轧差打开时另断言「四支柱 + 轧差」恒等式的绝对误差不超过 ``NETTING_TOL``（口径 K22；窗口长于近期窗或
     期末权益超过 3 倍时按 :func:`quad_pillar.netting_identity_tol` 放大，口径 K26-17）。
-    ``extra_ai_legs`` 是阶段二十五的扩展 AI 腿（缺省空 = 阶段二十四逐位相同）。"""
+    ``extra_ai_legs`` 是阶段二十五的扩展 AI 腿（缺省空 = 阶段二十四逐位相同）；``spot_collateral_ratio`` 是阶段二十七 Track 3 的统一保证金
+    现货质押折算比例（缺省 ``0.0`` = Classic，逐位不变）。"""
     result = qp.run_quad(
         inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
         oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg, guard=guard, netting=netting, fill_model=fill_model, extra_ai_legs=extra_ai_legs,
+        spot_collateral_ratio=spot_collateral_ratio,
     )
     initial = tri.carry.account.initial_equity
     check = qp.quad_account_check(result.ledger, initial_equity=initial)
@@ -711,7 +736,8 @@ def replay_tiers(
     各自的 Regime 序列随腿生效）。四档按永续单边费率为键（与 :func:`src.portfolio.tri_pipeline.run_tri_levels` 相同）。``only_base``
     只跑基准档（阶段十二-B 的延迟成交对照）；本场配置的保证金警戒与 AI 腿成交延迟在每一遍里都生效；阶段二十四 Track 3 的跨支柱轧差
     （``carry.account.internal_netting``）在每一遍里都生效，触价撮合模型（``cost.maker_fill_model: bar_touch_fallback``）只在 Maker
-    专项档那一遍挂上（口径 K21：四个 Taker 档逐位不变）。``xai`` 是阶段二十五的扩展腿输入（缺省空 = 阶段二十四逐位相同）。"""
+    专项档那一遍挂上（口径 K21：四个 Taker 档逐位不变）。``xai`` 是阶段二十五的扩展腿输入（缺省空 = 阶段二十四逐位相同）；
+    阶段二十七的 ``carry.account.spot_collateral_ratio`` 在每一遍里都生效（缺省 0 = Classic）。"""
     tri, cost = params.tri, params.tri.carry.cost
     regime = None if ai_in is None else ai_in.regime  # 阶段二十四 Track 3 (A)：AI 腿的 Regime 序列（关闭时 None）
     netting = params.internal_netting  # 阶段二十四 Track 3 (B)
@@ -731,12 +757,14 @@ def replay_tiers(
         return {cost.fee_perp_one_way: quad_level(
             inputs, tri, cost.at(cost.fee_perp_one_way), ai_leg=main, cta_cost=cost.fee_perp_one_way,
             oi_cost=cost.fee_perp_one_way, guard=params.guard, netting=netting, extra_ai_legs=extras,
+            spot_collateral_ratio=params.spot_collateral_ratio,
         )}, None
     levels = {}
     for level in cost.all_levels:
         main, extras = legs(tier_tag(level), level)
         levels[level] = quad_level(
-            inputs, tri, cost.at(level), ai_leg=main, cta_cost=level, oi_cost=level, guard=params.guard, netting=netting, extra_ai_legs=extras
+            inputs, tri, cost.at(level), ai_leg=main, cta_cost=level, oi_cost=level, guard=params.guard, netting=netting, extra_ai_legs=extras,
+            spot_collateral_ratio=params.spot_collateral_ratio,
         )
     maker_cost, maker_cta = cost.maker_cost, tri.cta_maker_cost
     if maker_cost is None or maker_cta is None:
@@ -745,7 +773,7 @@ def replay_tiers(
     maker = quad_level(
         inputs, tri, maker_cost, ai_leg=main, cta_cost=maker_cta.fee_one_way,
         cta_fee_taker=maker_cta.fee_taker_one_way, oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
-        guard=params.guard, netting=netting, fill_model=fill_model, extra_ai_legs=extras,
+        guard=params.guard, netting=netting, fill_model=fill_model, extra_ai_legs=extras, spot_collateral_ratio=params.spot_collateral_ratio,
     )
     return levels, maker
 
@@ -1124,6 +1152,11 @@ def build_summary(
             )
             for tag in tags
         }
+    if params.spot_collateral_ratio != 0.0:  # 阶段二十七 Track 3：统一保证金参考的登记（Classic 时没有这个键）
+        summary["spot_collateral_ratio"] = {
+            "ratio": params.spot_collateral_ratio, "read_only_reference": True,
+            "rule": "futures_equity = USDT 现金 + ratio × 现货市值 + 全部永续腿浮盈；保证金率、30% 警戒线与 2.2× / 2.5× 杠杆线都读折算后的权益",
+        }
     if params.maker_fill_model != qp.MAKER_IDEAL:  # 阶段二十四 Track 3 (C)：maker 档的触价撮合披露（ideal 时没有这个键）
         summary["maker_fill_model"] = {
             "model": params.maker_fill_model,
@@ -1270,6 +1303,8 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
         resolved["internal_netting"] = True
     if params.maker_fill_model != qp.MAKER_IDEAL:
         resolved["maker_fill_model"] = params.maker_fill_model
+    if params.spot_collateral_ratio != 0.0:  # 阶段二十七 Track 3：Classic（0.0）时不写，快照与阶段二十六逐字节相同
+        resolved["spot_collateral_ratio"] = params.spot_collateral_ratio
     document = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验，ai 段经 AI 线解析；"
                 "冒烟运行时 resolved 是缩短后的合成日历）",
@@ -1499,7 +1534,8 @@ def run_phase12a_quad(
         con.print(f"全部产物已写入 {out_dir}（不入库）")
         if report_dir is not None:
             con.print(f"运行汇总已写入 {report_dir}（随代码入库）")
-        p25 = str(params.run_id).startswith("p25_")  # 阶段二十五：新运行的汇总里路径记仓库相对的 POSIX 文本（老运行名一律原样）
+        # 阶段二十五 / 二十七：新运行的汇总里路径记仓库相对的 POSIX 文本（口径 K27-14；其余运行名一律原样）
+        p25 = str(params.run_id).startswith(("p25_", "p27_"))
         summary["output_dir"] = repo_path_text(out_dir) if p25 else str(out_dir)
         if report_dir is not None:
             summary["report_dir"] = repo_path_text(report_dir) if p25 else str(report_dir)
@@ -1515,7 +1551,7 @@ def run_phase12a_quad(
 
 __all__ = [
     "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GUARD_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE",
-    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
+    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
     "AiInputs", "Markets", "QuadParams", "XaiUnit", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
     "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
     "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",

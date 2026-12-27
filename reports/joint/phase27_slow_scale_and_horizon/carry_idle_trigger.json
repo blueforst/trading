@@ -1,0 +1,38 @@
+{
+ "gate": "pass_gate_k_carry_idle",
+ "passed": false,
+ "checks": {
+  "recent_sharpe_strictly_above": true,
+  "recent_return_or_mdd": true,
+  "five_year_sharpe_min": false,
+  "five_year_cap_decisions_below": false
+ },
+ "thresholds": {
+  "recent_sharpe_008_strictly_above": 2.309,
+  "recent_cum_ret_min": 1.4329,
+  "recent_mdd_better_than": -0.1173,
+  "full_5y_sharpe_008_min": 1.996,
+  "full_5y_max_cap_decisions": 65.0
+ },
+ "recent": {
+  "run_id": "p27_q3_carry_idle",
+  "tag": "0.0800%",
+  "sharpe": 2.363562612451909,
+  "total_return": 1.4780385367725213,
+  "max_drawdown": -0.11798995877649532,
+  "ann_return": 0.43733132235566163,
+  "via_return": true,
+  "via_drawdown": false
+ },
+ "five_year": {
+  "run_id": "p27_q3_carry_idle_5y",
+  "tag": "0.0800%",
+  "sharpe": 1.9463789019815447,
+  "total_return": 4.049257166075107,
+  "max_drawdown": -0.12562441861793017,
+  "ann_return": 0.36089894693027946,
+  "median_unit": "g3",
+  "n_cap_decisions": 76
+ },
+ "rule": "① 近期窗 0.08% 档跨组中位净夏普 > 阈值 且（累计收益 ≥ 阈值 或 最大回撤浅于阈值 且 净夏普不低于阈值）；② 5 年窗 0.08% 档跨组中位净夏普 ≥ 阈值 且 中位集成组封顶压缩次数 < 阈值；两条都满足才过线"
+}

@@ -348,6 +348,7 @@ class AiLeg:
         self.cap_scaled_now = 0.0
         self.n_cap_hours = 0  # AI 腿的新开 / 加仓被 2.2× 上限缩减的决策点数
         self.cap_scaled_total = 0.0  # 被缩减掉的新开 / 加仓名义合计（初始净值单位）
+        self.pred_ema = bt._PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（关闭时 None）
         if account is None:
             self.bind_account(StandaloneAccount(rules.initial_equity))
 
@@ -434,6 +435,8 @@ class AiLeg:
             self.current = [self.index_of[s] for s in self.pools[self.stamps[self.pointer]] if s in self.index_of]
             self.current_set = set(self.current)
             self.pointer += 1
+            if self.pred_ema is not None:  # 阶段二十七 Track 1：退池合约的预测平滑状态删除（与独立 AI 线的 run_backtest 同一步；关闭时这一行不存在）
+                self.pred_ema.retire(self.current_set)
         self.flow = [0.0, 0.0, 0.0]
         self.funding_flow = 0.0
         self.cap_touched_now = False
@@ -476,6 +479,8 @@ class AiLeg:
             targets, self.counts, self.dense, self.filter_rows, self.filter_fallback, flat,
             # 阶段二十四 Track 3 (A)：决策时点的 Regime 系数 m_t（关闭时 None = 原分支）
             regime=None if self.regime_scale is None else float(self.regime_scale.multipliers[hour]),
+            # 阶段二十七 Track 1：因果预测平滑的状态（关闭时 None = 这一段不存在）
+            ema=self.pred_ema,
         )
         self.max_target = max(self.max_target, gross)
         self.counts["n_decisions"] += 1
@@ -683,10 +688,13 @@ class QuadAccount(tp.TriPillarAccount):
         self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, ai: AiLeg | None = None, *, n_hours: int | None = None,
         guard: MarginGuard | None = None, netting: bool = False, fill_model: BarTouchFillModel | None = None, regime_overlay: Any = None,
         extra_ai_legs: Sequence[tuple[str, AiLeg]] = (),
+        spot_collateral_ratio: float = 0.0,
     ) -> None:
         # 阶段二十四 Track 3：regime_overlay 是阶段二十四 Track 2 的纯规则外部体制叠加（缺省 None = 关闭，原样转给三支柱账户）
         super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours, regime_overlay=regime_overlay)
         self.ai = ai
+        # 阶段二十七 Track 3：统一保证金账户的现货质押折算比例（缺省 0.0 = Classic 分离钱包；为 0 时下面每一个相关方法都走原式，逐位不变）
+        self.spot_collateral_ratio = check_spot_collateral_ratio(spot_collateral_ratio)
         # 阶段二十五：扩展 AI 腿（缺省空 = 阶段二十四逐位相同）。全部 AI 腿与规则腿共用同一份现金与保证金池、同一个 2.2× 上限、
         # 同一个盘后保证金警戒、同一份轧差与 Maker 模型；钩子顺序 = 主腿之后按声明顺序。
         self.extra_ai: tuple[tuple[str, AiLeg], ...] = tuple(extra_ai_legs)
@@ -865,8 +873,26 @@ class QuadAccount(tp.TriPillarAccount):
         return super().equity() if self.ai is None else super().equity() + self.ai_unrealized()
 
     def futures_equity(self) -> float:
-        """期货保证金权益 = USDT 现金 + 全部永续腿的浮盈。"""
-        return super().futures_equity() if self.ai is None else super().futures_equity() + self.ai_unrealized()
+        """期货保证金权益 = USDT 现金 + 全部永续腿的浮盈（Classic，缺省）；统一保证金的只读参考另加 ``spot_collateral_ratio × 现货市值``。"""
+        base = super().futures_equity() if self.ai is None else super().futures_equity() + self.ai_unrealized()
+        if self.spot_collateral_ratio == 0.0:
+            return base
+        return base + self.spot_collateral_ratio * self.carry.spot_market_value()
+
+    def current_perp_leverage(self) -> float:
+        """阶段二十七 Track 3 的账户协议（Carry 机会型副档的放行闸）：开盘前全账户**已持**永续总名义（Carry 空头 + CTA + OI_Rev + 全部 AI 腿）
+        ÷ 当前 ``futures_equity()``；分母不为正记 ``inf``。只读已持仓，不含任何仍在排队的指令。"""
+        equity = self.futures_equity()
+        return math.inf if equity <= 0.0 else (self.carry.perp_gross_notional() + self._extra_gross()) / equity
+
+    def new_perp_room(self) -> float:
+        """账户级上限下 Carry 还能新开的永续名义（Classic 时与三支柱账户逐位相同；统一保证金参考下买现货只占用 ``(1 − ratio) × 名义``）。"""
+        if self.spot_collateral_ratio == 0.0:
+            return super().new_perp_room()
+        return cb.perp_room(
+            self.futures_equity(), self.carry.perp_gross_notional(), self._extra_gross(), self.params.max_futures_leverage,
+            self.carry.cost, min(self.carry.rules.entry_basis_min, 0.0), self.spot_collateral_ratio,
+        )
 
     # ---- 规则腿的账户级额度（扣掉 AI 腿；公式其余部分与三支柱账户逐项相同）----
     def cta_leverage_cap(self) -> float:
@@ -935,8 +961,11 @@ class QuadAccount(tp.TriPillarAccount):
             others += math.fsum(other.reserved_gross() for other in self.ai_legs() if other is not leg)  # 否则两条腿各自独立拿额度会顶破 2.2×
         # （外来 leg 只出现在单测的假腿里：plan.fixed_gross 已含它的持仓，维持阶段十二-A 的公式不变。）
         cost = self.carry.cost
+        spot_use = 1.0 + cost.spot_one_way + cost.fee_perp_one_way  # 买现货对期货保证金权益的占用（Classic：现货市值不计入）
+        if self.spot_collateral_ratio != 0.0:  # 阶段二十七 Track 3：统一保证金参考下只占用 (1 − ratio) × 名义
+            spot_use = 1.0 - self.spot_collateral_ratio + cost.spot_one_way + cost.fee_perp_one_way
         reserved = (  # 排队中的规则腿开仓成交后对期货保证金权益的压缩
-            carry_pending * (1.0 + cost.spot_one_way + cost.fee_perp_one_way)
+            carry_pending * spot_use
             + cta_pending * (self.cta.fee if self.cta is not None else 0.0)
             + oi_pending * (self.oi.fee if self.oi is not None else 0.0)
         )
@@ -990,8 +1019,9 @@ class QuadAccount(tp.TriPillarAccount):
 
     def on_hour_end(self, t: datetime, i: int) -> None:
         """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → 主 AI 与各扩展腿盯市与缺线保护 → 记一行账本（含保证金警戒检查；
-        ``all_perp_deleverage`` 模式下另按杠杆条件检查并登记下一小时开盘的降杠杆）。"""
-        if self.ai is None and self.guard is None and not self.netting:
+        ``all_perp_deleverage`` 模式下另按杠杆条件检查并登记下一小时开盘的降杠杆）。统一保证金参考（``spot_collateral_ratio`` 非零）打开时
+        账本行的 ``futures_equity`` / ``margin_ratio`` 读折算后的权益（阶段二十七 Track 3）。"""
+        if self.ai is None and self.guard is None and not self.netting and self.spot_collateral_ratio == 0.0:
             return super().on_hour_end(t, i)
         self.carry.on_hour_end(t, i)
         if self.oi is not None:
@@ -1002,7 +1032,10 @@ class QuadAccount(tp.TriPillarAccount):
                 leg.on_hour_end(t, i)
         row: dict[str, Any] = {
             "timestamp": t,
-            **cb.settle_hour(self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross()),
+            **cb.settle_hour(
+                self.carry, usdt_cash=self.usdt_cash, extra_upnl=self._extra_upnl(), extra_gross=self._extra_gross(),
+                spot_collateral=self.spot_collateral_ratio * self.carry.spot_market_value() if self.spot_collateral_ratio != 0.0 else 0.0,
+            ),
             **self._cta_columns(),
             **self._oi_columns(),
             **({} if self.ai is None else self._ai_columns()),
@@ -1275,6 +1308,7 @@ def run_quad(
     fill_model: BarTouchFillModel | None = None,
     regime_overlay: Any = None,
     extra_ai_legs: Sequence[tuple[str, AiLeg]] = (),
+    spot_collateral_ratio: float = 0.0,
 ) -> QuadResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放四条腿（``s_vol_source`` 固定为 ``account``）。
 
@@ -1285,6 +1319,7 @@ def run_quad(
     ``regime_overlay``（Track 2 的纯规则外部体制叠加，小时轴必须与回放窗口一致）。
     ``extra_ai_legs`` 是阶段二十五的扩展 AI 腿（缺省空 = 阶段二十四逐位相同；每条是 ``(名字, AiLeg)``，须先有主腿，稠密面板与
     初始净值须与规则三腿一致，挂了它们时账本才追加 ``xai_*`` 各列）。
+    ``spot_collateral_ratio`` 是阶段二十七 Track 3 的统一保证金现货质押折算比例（缺省 ``0.0`` = Classic 分离钱包，代码路径与数值逐位不变）。
     """
     bars = carry_inputs.bars
     if regime_overlay is not None and (regime_overlay.scale.n_hours != bars.n_hours or regime_overlay.scale.start != bars.start):
@@ -1328,7 +1363,7 @@ def run_quad(
         )
     account = QuadAccount(
         carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours, guard=guard, netting=netting, fill_model=fill_model,
-        regime_overlay=regime_overlay, extra_ai_legs=extra_ai_legs,
+        regime_overlay=regime_overlay, extra_ai_legs=extra_ai_legs, spot_collateral_ratio=spot_collateral_ratio,
     )
     carry.account = account
     if oi_engine is not None:
@@ -1567,6 +1602,16 @@ def netting_totals(ledger: pl.DataFrame, total_pnl: float) -> dict[str, Any]:
     }
 
 
+SPOT_COLLATERAL_MAX = 0.90  # 阶段二十七 Track 3：统一保证金现货质押折算比例的上限（登记口径 K27-9）
+
+
+def check_spot_collateral_ratio(value: Any) -> float:
+    """校验 ``carry.account.spot_collateral_ratio``：有限实数、``0.0 ≤ ratio ≤ 0.90``；``0.0`` = Classic 分离钱包（缺省，逐位不变）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or not 0.0 <= float(value) <= SPOT_COLLATERAL_MAX:
+        raise ValueError(f"carry.account.spot_collateral_ratio 必须是 [0, {SPOT_COLLATERAL_MAX}] 内的数（0 = Classic 分离钱包），得到 {value!r}")
+    return float(value)
+
+
 def netting_identity_tol(n_hours: int, end_equity: float) -> float:
     """轧差恒等式断言的上限（阶段二十六口径 K26-17）：注册常数 :data:`NETTING_TOL` 是阶段二十四在近期窗（21,912 小时、期末权益不超过 2.8 倍
     初始净值）上标定的绝对误差上限；账务恒等式的浮点残差随累计小时数与权益量级放大（各列累计和的舍入误差 ~ 累计项数 × ulp(权益)：近期窗各场实测
@@ -1711,5 +1756,5 @@ __all__ = [
     "QUAD_PILLARS", "XAI_FLOW_KEYS", "XAI_NAME", "XAI_RESERVED", "AiLeg", "CapPlan", "MarginGuard", "QuadAccount", "QuadResult",
     "StandaloneAccount", "ai_legs_attribution", "check_xai_name", "correlation_matrix", "daily_returns", "pillar_correlation", "pillar_risks",
     "pillar_series", "quad_account_check", "quad_attribution", "run_quad", "xai_ledger_columns", "xai_series", "yearly_table",
-    "NETTING_TOL_EQUITY", "NETTING_TOL_HOURS", "netting_identity_tol",
+    "NETTING_TOL_EQUITY", "NETTING_TOL_HOURS", "SPOT_COLLATERAL_MAX", "check_spot_collateral_ratio", "netting_identity_tol",
 ]
