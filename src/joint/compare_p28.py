@@ -765,7 +765,7 @@ def build_p28_report(
     refs26 = c26.joint_specs26(c26.load_matrix(root), matrix24, landed26, c26.Q3_RECENT[0] if c26.Q3_RECENT[0] in landed26 else None, slow_source=None)
     references = [BASELINE_5Y]
     all_runs = [*matrix24_spec, *references, *specs]
-    summaries = {run_id: _load_json(root, f"{JOINT_DIR}/{run_id}/summary.json") for run_id in all_runs}
+    summaries = {run_id: _load_json(root / JOINT_DIR / run_id / "summary.json") for run_id in all_runs}
     joint_checks: dict[str, Any] = {run_id: c24.check_joint_run(root, run_id, matrix24_spec[run_id], summaries[run_id], seals) for run_id in matrix24_spec}
     joint_checks.update({run_id: c26.check_joint_run26(root, run_id, refs26[run_id], summaries[run_id], seals) for run_id in references})
     joint_checks.update({run_id: check_joint_run28(root, run_id, specs[run_id], summaries[run_id], seals) for run_id in specs})
@@ -902,6 +902,14 @@ def build_p28_report(
     return {"markdown": render_p28_markdown(data), "data": ec.jsonable(data)}
 
 
+def _tick(value: Any) -> str:
+    return "无" if value is None else f"`{value}`"
+
+
+def _list(names: Sequence[str]) -> str:
+    return "、".join(f"`{name}`" for name in names)
+
+
 def _verdict(entry: Mapping[str, Any], tag: str = BASE_TAG) -> str:
     """一个对照的机械判词（基准档净夏普差）：区间不含 0 看方向，含 0 记证据不足；只算过 Maker 档的对照（触价核验）看 Maker 档。"""
     block = entry[tag if tag in entry else MAKER_TAG]["sharpe"]
@@ -935,32 +943,37 @@ def p28_decisions(data: Mapping[str, Any]) -> dict[str, Any]:
                  "best_q3": track4["best_q3"], "plan": track4["plan"], "landed": track4["landed"], "refused": track4["refused"],
                  "recent": {name: _verdict(track4["bootstrap"][name]) for name in track4["bootstrap"]},
                  "five_year": {name: {span: _verdict(entry) for span, entry in spans.items()} for name, spans in track4["bootstrap_five"].items()}},
-        "capacity": {"run_id": capacity["run_id"], "capital_usd": capacity.get("capital_usd"), "basis": capacity["basis"], "passed_all": capacity["passed_all"]},
+        "capacity": {"run_id": capacity["run_id"], "capital_usd": (capacity.get("capacity_cap") or {}).get("capital_usd"), "basis": capacity["basis"], "passed_all": capacity["passed_all"]},
         "gate7": {"n_passed": data["gate7"]["n_passed"], "n_codes": len(data["gate7"]["by_code"]), "n_all_groups_passed": data["gate7"]["n_all_groups_passed"]},
     }
 
 
 def p28_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
-    """首页四问（全部用报告的 data 插值）。"""
+    """首页四问（全部用报告的 data 插值；每条 ``a`` 自带加粗的问题）。"""
     ai, track4, decisions = data["ai"], data["track4"], data["decisions"]
     boot, views = ai["bootstrap"], ai["views"][BASE_TAG]
     reg_d = data["regime_d"]["views"][BASE_TAG]
     ab = decisions["ablation"]
+    span_names = {"full_5y": "全期", "early_era": "早期段", "recent_era": "近期段"}
 
     def cell(name: str, tag: str = BASE_TAG) -> str:
         return c26._ci26(boot[name][tag]["sharpe"])
 
+    def tick(value: Any) -> str:
+        return "无" if value is None else f"`{value}`"
+
     best_mh = ab["best_mh"]
     mh_text = "—"
     if best_mh:
-        mh_text = f"`{best_mh}` 0.08% 档跨组中位 {views[best_mh]['sharpe']:.4f}（种子组极差 {views[best_mh]['seed_range']:.3f}、换手 {views[best_mh]['ann_turnover']:.1f}×、近 10 折 {views[best_mh]['recent10_sharpe']:.1f}）"
+        mh_text = f"`{best_mh}` 0.08% 档跨组中位 {views[best_mh]['sharpe']:.4f}（种子组极差 {views[best_mh]['seed_range']:.3f}、换手 {views[best_mh]['ann_turnover']:.1f}×、近 10 折 {views[best_mh]['recent10_sharpe']:.3f}）"
     passed_mh = [name for name, item in ai["trigger"]["candidates"].items() if item["track"] == "t1" and item["passed"]]
-    joint_mh = track4["bootstrap"].get(f"{MH_REPLACE} − {BASELINE_RECENT}（Q_v3 − Q_v2）")
-    joint_text = f"联合账户里 `{MH_REPLACE}` 对 `{BASELINE_RECENT}` 的近期 0.08% 档差 {c26._ci26(joint_mh[BASE_TAG]['sharpe'])}（{decisions['q_v3']['recent'].get(f'{MH_REPLACE} − {BASELINE_RECENT}（Q_v3 − Q_v2）', '—')}）" if joint_mh else "联合账户的 MH 替换场没有触发"
+    joint_name = f"{MH_REPLACE} − {BASELINE_RECENT}（Q_v3 − Q_v2）"
+    joint_mh = track4["bootstrap"].get(joint_name)
+    joint_text = f"联合账户里 `{MH_REPLACE}` 对 `{BASELINE_RECENT}` 的近期 0.08% 档差 {c26._ci26(joint_mh[BASE_TAG]['sharpe'])}（{decisions['q_v3']['recent'].get(joint_name, '—')}）" if joint_mh else "联合账户的 MH 替换场没有触发"
     q1 = (
         f"**Q1 · 零重训信号层大小周期能否打赢 REGIME_D（{reg_d['sharpe']:.4f}）？** 6 格里 0.08% 档跨组中位最高的是 {mh_text}；K_AI28 六项全过的 Track 1 候选 {len(passed_mh)} 个"
-        f"（{'、'.join(f'`{name}`' for name in passed_mh) or '无'}），MH_best = {(ai['trigger']['MH_best'] or {}).get('candidate') or '无'}。配对 Bootstrap（基准档净夏普差 [90% 区间]）："
-        + "；".join(f"{name.split(' − ')[0]} {cell(name)}" for name in ai["contrasts"] if name.endswith("− REGIME_D") and not name.startswith("p28_ms_"))
+        f"（{'、'.join(f'`{name}`' for name in passed_mh) or '无'}），MH_best = {tick((ai['trigger']['MH_best'] or {}).get('candidate'))}。配对 Bootstrap（基准档净夏普差 [90% 区间]）："
+        + "；".join(f"`{name.split(' − ')[0]}` {cell(name)}" for name in ai["group_contrasts"]["mh_vs_regime_d"])
         + f"。{joint_text}。只描述，不构成提名。"
     )
     feat = ab["feature_increment"]
@@ -979,22 +992,26 @@ def p28_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
         f"{views['p28_ms_mlp_gate']['sharpe']:.4f}、`p28_ms_mlp_28d_ablation` {views['p28_ms_mlp_28d_ablation']['sharpe']:.4f}（0.08% 档跨组中位）；门控 − 纯表征 {cell('p28_ms_mlp_gate − p28_ms_mlp_24h')}"
         f"（{ab['gating_vs_representation']}）；样本外门控权重（每折测试段均值的分布）：{gate_text}；融合 + D/R0_DEF 格 `p28_ms_blend_gate_reg_d` {views['p28_ms_blend_gate_reg_d']['sharpe']:.4f}，"
         f"对 REGIME_D {cell('p28_ms_blend_gate_reg_d − REGIME_D')}（{ab['native_vs_incumbent']}），对 MH_best `{mh_best}` {native_vs_mh}（{ab['native_vs_mh_best']}）；"
-        f"K_AI28 六项全过的 Track 2 / 3 候选 {sum(1 for item in ai['trigger']['candidates'].values() if item['track'] != 't1' and item['passed'])} 个，MS_best = {(ai['trigger']['MS_best'] or {}).get('candidate') or '无'}、MS_aux = {(ai['trigger']['MS_aux'] or {}).get('candidate') or '无'}。"
+        f"K_AI28 六项全过的 Track 2 / 3 候选 {sum(1 for item in ai['trigger']['candidates'].values() if item['track'] != 't1' and item['passed'])} 个，MS_best = {tick((ai['trigger']['MS_best'] or {}).get('candidate'))}、MS_aux = {tick((ai['trigger']['MS_aux'] or {}).get('candidate'))}。"
     )
     qv = decisions["q_v3"]
     promo_text = "、".join(f"`{run_id}` {item['n_passed']} / 5" for run_id, item in qv["candidates"].items()) or "（近期窗没有候选）"
-    five_text = "；".join(f"{name}：{span} {c26._ci26(entry[BASE_TAG]['sharpe'])}" for name, spans in track4["bootstrap_five"].items() for span, entry in spans.items()) or "5 年窗场没有触发"
-    refused_text = f"；`{MS_AUX}` 触发了但被联合层 K26-13 既有校验拒绝（{track4['refused'].get('error', '')[:160]}），未运行、留研发团队裁定" if track4["refused"] else ""
+    five_text = "；".join(
+        f"5 年窗 `{name.split(' − ')[0]}` 对 `{name.split(' − ')[1]}`：" + "、".join(f"{span_names[span]} {c26._ci26(entry[BASE_TAG]['sharpe'])}（{qv['five_year'][name][span]}）" for span, entry in spans.items())
+        for name, spans in track4["bootstrap_five"].items()
+    ) or "5 年窗场没有触发"
+    refused_text = f"；`{MS_AUX}` 触发了但被联合层 K26-13 既有校验拒绝（{str((track4['refused'] or {}).get('error', ''))[:160]}），未运行、留研发团队裁定" if track4["refused"] else ""
     cap = decisions["capacity"]
     passed_all_text = "、".join(f"`{item['run_id']}`" for item in qv["passed_all"]) or "没有"
+    cap_text = f"容量上限 {float(cap['capital_usd']):,.0f} U" if cap["capital_usd"] is not None else "在登记的资金档内未触顶"
     q4 = (
         f"**Q4 · 双窗 Q_v3 联合大考与容量审计** 近期窗 Classic Q_v3 候选 {('、'.join(f'`{run_id}`' for run_id in track4['recent_candidates'])) or '无'}，胜出 `{track4['best_q3'] or '无'}`；"
         f"对 Q_v2 基线 `{BASELINE_RECENT}`（{track4['views'][BASE_TAG][BASELINE_RECENT]['sharpe']:.4f}）的基准档差 "
-        + ("；".join(f"{name.split(' − ')[0]} {c26._ci26(entry[BASE_TAG]['sharpe'])}（{qv['recent'][name]}）" for name, entry in track4["bootstrap"].items() if "仅 Maker" not in name) or "—")
-        + f"。五条晋级门禁：{promo_text}，全过 {passed_all_text}；5 年窗 {five_text}{refused_text}；"
-        f"容量审计对象 `{cap['run_id']}`：" + (f"容量上限 {float(cap['capital_usd']):,.0f} U" if cap["capital_usd"] is not None else "在登记的资金档内未触顶") + "。只描述，不触发盲测解封。"
+        + ("；".join(f"`{name.split(' − ')[0]}` {c26._ci26(entry[BASE_TAG]['sharpe'])}（{qv['recent'][name]}）" for name, entry in track4["bootstrap"].items() if "仅 Maker" not in name) or "—")
+        + f"。五条晋级门禁：{promo_text}，全过 {passed_all_text}；{five_text}{refused_text}；"
+        f"容量审计对象 `{cap['run_id']}`（{cap['basis']}）：{cap_text}。只描述，不触发盲测解封。"
     )
-    return [{"q": "Q1 ~ Q4", "a": text} for text in (q1, q2, q3, q4)]
+    return [{"q": f"Q{index}", "a": text} for index, text in enumerate((q1, q2, q3, q4), start=1)]
 
 
 def render_p28_markdown(data: Mapping[str, Any]) -> str:
@@ -1005,8 +1022,8 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
     reg_d = data["regime_d"]["views"][BASE_TAG]
     consistent = "一致" if checks["trigger_consistent"] else "**不一致**"
     sealed_text = "零越界" if data["sealed"] else "**未通过**"
-    book_gaps = [(key, item) for key, item in track4["book_check"].items() if not item["same"]]
-    book_text = "全部一致" if not book_gaps else "有出入（如实披露，门槛仍按登记值判定）：" + "；".join(f"{key} 引用 {item['book']} 对重算 {item['got']}" for key, item in book_gaps)
+    book_gaps = [(key, item) for key, item in track4["book_check"].items() if not item["consistent"]]
+    book_text = "全部一致" if not book_gaps else "有出入（如实披露，门槛仍按登记值判定）：" + "；".join(f"{key} 引用 {item['quoted']} 对重算 {item['recomputed']}" for key, item in book_gaps)
     lines = [
         "# 阶段二十八 横向对比 · 零重训信号层大小周期融合、14 维跨尺度长周期特征与适度扩容原生多尺度网络 mlp_multiscale · 双窗 Q_v3 联合大考与容量审计", "",
         f"- 生成时间：{data['created_at']}；Gate 1 测试记录：**{data['gate_1']}**" + (f"（{data['gate_1_note']}）" if data["gate_1_note"] else ""),
@@ -1018,7 +1035,7 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
         "## 首页四问", "",
     ]
     for item in data["answers"]:
-        lines += [f"**{item['q']}**", "", item["a"], ""]
+        lines += [item["a"], ""]
 
     # 判决一览
     k = decisions["K_AI28"]
@@ -1026,11 +1043,11 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
     passed_all = "、".join(f"`{item['run_id']}`" for item in decisions["q_v3"]["passed_all"]) or "没有"
     lines += [
         "## 判决一览（只描述）", "",
-        f"- K_AI28：19 个候选里六项全过 {k['n_passed']} 个（{passed_k}）；MH_best = {(k['MH_best'] or {}).get('candidate') or '无'}、"
-        f"MS_best = {(k['MS_best'] or {}).get('candidate') or '无'}、MS_aux = {(k['MS_aux'] or {}).get('candidate') or '无'}；⑤ 的参照 p23_ref_t3_dev {ai['t3_reference']['status'] or '—'}"
+        f"- K_AI28：19 个候选里六项全过 {k['n_passed']} 个（{passed_k}）；MH_best = {_tick((k['MH_best'] or {}).get('candidate'))}、"
+        f"MS_best = {_tick((k['MS_best'] or {}).get('candidate'))}、MS_aux = {_tick((k['MS_aux'] or {}).get('candidate'))}；⑤ 的参照 `p23_ref_t3_dev` {ai['t3_reference']['status'] or '—'}"
         f"（{ai['t3_reference']['n_days'] if ai['t3_reference']['n_days'] is not None else '—'} 天）；落盘判定与重算{consistent}。",
         f"- Q_v3 五条门禁全过：{passed_all}"
-        + (f"；触发清单 {track4['plan']}，已落盘 {track4['landed']}" if track4["plan"] else "；没有触发任何条件场") + "。",
+        + (f"；触发清单 {_list(track4['plan'])}，已落盘 {_list(track4['landed'])}" if track4["plan"] else "；没有触发任何条件场") + "。",
         f"- 容量审计对象 `{decisions['capacity']['run_id']}`：" + (f"容量上限 {float(decisions['capacity']['capital_usd']):,.0f} U" if decisions["capacity"]["capital_usd"] is not None else "在登记的资金档内未触顶") + f"——{decisions['capacity']['basis']}",
         f"- 第七项观察（DSR）：试验池 {data['gate7']['pool']['n_runs'] if 'n_runs' in data['gate7']['pool'] else '—'} 场、N_eff {float(data['gate7']['pool'].get('n_eff', float('nan'))):.4f}；中位集成组 DSR(N_eff) ≥ {data['gate7']['threshold']} 的候选 {data['gate7']['n_passed']} / {len(data['gate7']['by_code'])}。",
         "",
@@ -1076,6 +1093,7 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
                     ("运行", "周期", "中位", "min", "max", "逐列标准差的中位"),
                     [(run, f"{hours}H", f"{item['median']:.3f}", f"{item['min']:.3f}", f"{item['max']:.3f}", f"{ai['multiscale'][run]['gate_std_median'][hours]:.3f}") for run, columns in weights.items() for hours, item in columns.items()],
                 )
+                lines += ["", "`head_24h` 的权重是固定的 [1, 0, 0]（交易预测 = 24H 头）；`scale_gate` 的权重由门控网络在每个决策时点按截面给出（逐列标准差 = 同一决策时点截面上的权重离散度）。", ""]
         else:
             lines += c26._ci_table({name: ai["bootstrap"][name] for name in ai["group_contrasts"][key]}, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe")
             if key == "native_vs_incumbent":
@@ -1087,7 +1105,7 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
     t4 = track4
     lines += [
         "## Track 4 · 双窗 Q_v3 联合大考（Classic）", "",
-        f"- 触发清单 {t4['plan'] or '无'}；已落盘 {t4['landed'] or '无'}；胜出 `{t4['best_q3'] or '无'}`"
+        f"- 触发清单 {_list(t4['plan']) or '无'}；已落盘 {_list(t4['landed']) or '无'}；胜出 `{t4['best_q3'] or '无'}`"
         + (f"；`{MS_AUX}` 触发了但被联合层 K26-13 既有校验拒绝（{str((t4['refused'] or {}).get('error', ''))[:200]}），未运行" if t4["refused"] else "") + "。",
         "",
     ]
@@ -1098,15 +1116,16 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
                  f"{v[STRESS_TAG][run_id]['sharpe']:.4f}", f"{v[MAKER_TAG][run_id]['sharpe']:.4f}", "—" if v[BASE_TAG][run_id]['min_margin_ratio'] is None else f"{v[BASE_TAG][run_id]['min_margin_ratio']:.2%}",
                  "—" if v[BASE_TAG][run_id]['n_triggers'] is None else f"{int(v[BASE_TAG][run_id]['n_triggers'])}", f"{v[BASE_TAG][run_id]['ai_leg']['turnover']:.1f}×" if v[BASE_TAG][run_id]['ai_leg']['turnover'] is not None else "—")
                 for run_id in recent_runs]
-        lines += [*_table(("运行", "说明", "净夏普 0.08%", "年化收益", "日线最大回撤", "净夏普 0.15%", "净夏普 Maker", "最低保证金率", "降杠杆触发", "AI 腿月换手"), rows), ""]
-        lines += ["配对 Bootstrap（近期窗；净夏普差 [90% 区间]）：", "", *c26._ci_table(t4["bootstrap"], (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
+        lines += [*_table(("运行", "说明", "净夏普 0.08%", "年化收益", "日线最大回撤", "净夏普 0.15%", "净夏普 Maker", "最低保证金率", "降杠杆触发", "AI 腿年化单边换手"), rows), ""]
+        taker_boot = {name: entry for name, entry in t4["bootstrap"].items() if BASE_TAG in entry}  # 只算过 Maker 档的触价核验另列在下面的要点里
+        lines += ["配对 Bootstrap（近期窗；净夏普差 [90% 区间]）：", "", *c26._ci_table(taker_boot, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
         if t4["taker_identical"] is not None:
             lines += [f"- `{Q3_MK}` 的四个 Taker 档与胜出候选逐位相同（触价模型只在 Maker 档生效）；Maker 档差 {c26._ci26(t4['bootstrap'][f'{Q3_MK} − {BASELINE_RECENT_MK}（仅 Maker 档）'][MAKER_TAG]['sharpe']) if f'{Q3_MK} − {BASELINE_RECENT_MK}（仅 Maker 档）' in t4['bootstrap'] else '—'}。", ""]
     promo = t4["promotion"]
     rows = []
     for run_id, item in promo["candidates"].items():
-        rows.append((run_id, *(("✓" if item["checks"][key]["passed"] else ("—" if not item["checks"][key].get("determinable", True) else "?")) for key in ("a", "b", "c", "d", "e")), f"{item['n_passed']} / 5", _yes(item["passed"])))
-    lines += ["### Q_v3 五条晋级门禁（纯开发窗、Classic；门槛取自矩阵）", "", *_table(("候选", "①", "②", "③", "④", "⑤", "通过", "五条全过"), rows, left=1), ""]
+        rows.append((run_id, *(("✓" if item["checks"][key]["passed"] else ("—" if not item["checks"][key].get("determinable", True) else "✗")) for key in ("a", "b", "c", "d", "e")), f"{item['n_passed']} / 5", _yes(item["passed"])))
+    lines += ["### Q_v3 五条晋级门禁（纯开发窗、Classic；门槛取自矩阵）", "", *_table(("候选", "①", "②", "③", "④", "⑤", "通过", "五条全过"), rows, left=1), "", "✓ 通过、✗ 未过、— 不可判定（没有对应的派生场）。", ""]
     lines += [f"- {key}：{text}" for key, text in c27.PROMOTION_ITEMS] + [""]
     for run_id, item in promo["candidates"].items():
         c_ = item["checks"]
@@ -1121,10 +1140,10 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
         rows = [(run_id, *(f"{seg[run_id]['segments'][BASE_TAG][span]['sharpe']:.4f}" for span in ("early_era", "recent_era", "full_5y")),
                  _pct(seg[run_id]['segments'][BASE_TAG]['full_5y']['total_return']), _pct(seg[run_id]['segments'][BASE_TAG]['full_5y']['max_drawdown']),
                  *(f"{seg[run_id]['slices'][name]['sharpe']:.3f}" for name, *_ in c9.P13_CRASHES)) for run_id in t4["five_year"]]
-        lines += [*_table(("运行", "早期段", "近期段", "5 年全期", "5 年累计", "5 年最大回撤", *(name for name, *_ in c9.P13_CRASHES)), rows), ""]
+        lines += [*_table(("运行", "早期段", "近期段", "5 年全期", "5 年累计", "5 年最大回撤", *(f"{name} 净夏普" for name, *_ in c9.P13_CRASHES)), rows), ""]
         lines += ["配对 Bootstrap（5 年窗三段；净夏普差 [90% 区间]）：", "", *c26._ci_table({name: entry["full_5y"] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
-        for span in ("early_era", "recent_era"):
-            lines += [f"{span}：", "", *c26._ci_table({name: entry[span] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG,), "sharpe"), ""]
+        for span, label in (("early_era", "早期段"), ("recent_era", "近期段")):
+            lines += [f"{label}：", "", *c26._ci_table({name: entry[span] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG,), "sharpe"), ""]
     else:
         lines += ["5 年窗场没有触发。", ""]
     lines += ["### 四支柱归因（中位集成组、基准档）", ""]
@@ -1135,7 +1154,8 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
     gate7 = data["gate7"]
     lines += [
         "### 第七项观察 · 最新 DSR 试验池", "",
-        f"- 试验池（只计 {gate7['pool_until']} 及更早入库的运行）：{', '.join(f'{key} = {value}' for key, value in gate7['pool'].items())}。",
+        f"- 试验池（只计 {gate7['pool_until']} 及更早入库的运行）：{gate7['pool']['n_runs']} 场、`n_raw` {gate7['pool']['n_raw']}、`N_eff` {float(gate7['pool']['n_eff']):.4f}、"
+        f"`sr_var_daily` {float(gate7['pool']['sr_var_daily']):.4e}、期望最大夏普（年化）按 `n_raw` {float(gate7['pool']['expected_max_sr']['n_raw']['annual']):.4f} / 按 `n_eff` {float(gate7['pool']['expected_max_sr']['n_eff']['annual']):.4f}、{int(gate7['pool']['n_days']):,} 天。",
         f"- 中位集成组 DSR(N_eff) ≥ {gate7['threshold']}：{gate7['n_passed']} / {len(gate7['by_code'])}；三个集成组全过 {gate7['n_all_groups_passed']}。只观察，不作一票否决。",
         "",
         "## 核对", "",
