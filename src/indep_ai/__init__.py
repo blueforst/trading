@@ -64,6 +64,8 @@ docs/PHASE10_AI_R15_SPEC.md）。
 * :mod:`src.indep_ai.batch2_features`：阶段二十三的 Batch 2 开发特征面板只读加载（硬断言 ``max(timestamp) < DEV_SEALED_FROM``）、特征组
   拼接（``window.batch2_feature_groups``，默认关闭；列追加在样本表的 28 维之后，``dataset.py`` 零改动）与 Track 0 的因果 Regime 缩放序列
   （同一 UTC 小时历史上的严格因果滚动经验百分位）；另含 Pack P 机械 Pre-Check 用的只读统计（Spearman / Newey-West / 逐日截面秩相关）。
+* :mod:`src.indep_ai.batch3_features`：阶段二十九 Track 4A 的 Batch 3 开发宏面板只读加载（硬断言 ``max(timestamp) < DEV_SEALED_FROM``）、
+  ``b3_core`` 4 列特征组拼接与 ``R1_B3`` 因果 Regime 缩放序列（8 指标与 R0_DEF 同一算式）；面板由联合层数据适配器导出，本模块不导入下层任何模块。
 * :mod:`src.indep_ai.execution`：阶段二十二 P0-B 的千 U 账户离散数量成交引擎（``trading.min_notional`` / ``qty_step`` / ``margin_rate`` 任一给出时接管
   回测器的「开盘成交」这一步：拆腿、步长取整、最小名义与 reduceOnly 豁免 / 不豁免敏感性格、保证金、成交之后复核；默认关闭 = 连续数量账本逐位不变）。
 * :mod:`src.indep_ai.divergence`：阶段二十二 P0-A 的只读诊断（预测分歧怎样变成收益分歧：四条对象三个集成组的复算、分叉段与首次不同的环节、回测器只读钩子上的同一时点 2 × 2、逐折剔除与分叉实例）；零重训、不改任何交易。
@@ -84,7 +86,7 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ``head_24h`` / ``scale_gate`` 两种融合；``torch`` 只在构网与预测的函数里惰性导入）。
 """
 
-__all__ = ["backtester", "batch2_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
+__all__ = ["backtester", "batch2_features", "batch3_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
            "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution",
            "exposure_audit", "grid_5m", "models_cs_attn", "models_mlp", "models_multiscale", "models_tcn", "models_tcn_dual", "models_tree", "multi_horizon", "multiscale_features",
            "order_review", "pipeline",

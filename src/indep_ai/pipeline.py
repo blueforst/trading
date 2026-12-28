@@ -90,6 +90,7 @@ from ..data.synthetic import make_synthetic_panel
 from ..judge import metrics as mt
 from . import backtester as bt
 from . import batch2_features as b2f
+from . import batch3_features as b3f
 from . import blend as bld
 from . import multi_horizon as mh
 from . import multiscale_features as msf
@@ -199,11 +200,13 @@ STAGE_P25 = "阶段二十五 正交新支柱扩张（中市值 / 短周期 / Car
 STAGE_P26 = "阶段二十六 慢周期 72H / 168H 异构 AI、干净版 Carry 10%、PCA / OU 统计套利与 5 年 Q_v2 / Q_v3 大考"  # run.name 以 p26_ 开头的运行：运行名前缀优先于开关标签（研发团队裁决，口径 K26-16；只改报告抬头的标注）
 STAGE_P27 = "阶段二十七 168H / 72H 量纲修复、量纲对齐 168H MLP 与 336H 周期探顶、闲置保证金机会型 Carry 10%、双周期 AI Q_v3 双窗大考与容量审计"  # run.name 以 p27_ 开头的运行：运行名前缀优先于开关标签（docs/PHASE27_REGISTER.md 口径 K27-14；只改报告抬头的标注）
 STAGE_P28 = "阶段二十八 零重训信号层大小周期融合、14 维跨尺度长周期特征与适度扩容（~55k）原生多尺度神经网络 mlp_multiscale"  # run.name 以 p28_ 开头的运行：运行名前缀优先（docs/PHASE28_REGISTER.md 口径 K28-16；只改报告抬头的标注）
+STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行"  # run.name 以 p29_ 开头的运行：运行名前缀优先（docs/PHASE29_REGISTER.md 口径 K29-22；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
+PHASE29_DATA_KEYS: tuple[str, ...] = ("batch3_panel_dir",)  # 阶段二十九 Track 4A 新增的 data 键（缺省 outputs/p29_dev_batch3_panel；b3_core 与 R1_B3 都关闭时 None）
 BLEND_MODE = bld.BLEND_MODE  # 阶段二十三 Track 2：--blend-preds 的性质（两个源运行的组级预测做截面 Z-score 50 / 50 融合，不训练）
-BLEND_IGNORED_PREFIXES: tuple[str, ...] = ("model.", "batch2", "multiscale")  # 融合的两个源在这些键上允许不同（模型、Batch 2 特征组、跨尺度长周期特征——正是「异构」）
+BLEND_IGNORED_PREFIXES: tuple[str, ...] = ("model.", "batch2", "batch3", "multiscale")  # 融合的两个源在这些键上允许不同（模型、Batch 2 / 3 特征组、跨尺度长周期特征——正是「异构」）
 PHASE10_WINDOW_KEYS: tuple[str, ...] = ("label_mode",)  # 阶段十新增的 window 键（默认值 = 阶段九原口径）
 PHASE13_WINDOW_KEYS: tuple[str, ...] = ("extended_features", "cs_rank_pool")  # 阶段十三-A 新增的 window 键（默认值 = 关闭）
 PHASE13_UNIVERSE_KEYS: tuple[str, ...] = ("train_top_n", "train_min_adv_usd")  # 阶段十三-A 新增的 universe 键（默认值 = 不解耦）
@@ -309,6 +312,7 @@ class AiParams:
     batch2_groups: tuple[str, ...] | None = None  # 阶段二十三 Track 1：window.batch2_feature_groups 解析后的特征组（None = 关闭）
     batch2_panel_dir: Path | None = None  # 阶段二十三：Batch 2 开发特征面板目录（特征组关闭时 None；Regime 缩放打开时缺省同上）
     multiscale_features: bool = False  # 阶段二十八 Track 2：window.multiscale_features 解析后的开关（False = 关闭 = 阶段二十七及以前的原路径）
+    batch3_panel_dir: Path | None = None  # 阶段二十九 Track 4A：Batch 3 开发宏面板目录（b3_core 特征组与 R1_B3 都关闭时 None；打开时缺省 outputs/p29_dev_batch3_panel）
 
     @property
     def parallel_selection(self) -> bool:
@@ -477,7 +481,7 @@ class AiParams:
             switches.append(f"部分调仓（比例 {rules.resize_fraction:g}；{bt.RESIZE_FRACTION_RULE}）")
         if rules.phase23:  # 阶段二十三 Track 0 的因果 Regime 缩放（默认关闭：关闭时这一行不存在）
             switches.append(
-                f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{bt.REGIME_RULE}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
+                f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{b2f.regime_rule(rules.regime_scale_mode)}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
             )
         if rules.pred_ema_halflife_days is not None:  # 阶段二十七 Track 1 因果预测平滑（默认关闭：关闭时这一行不存在）
             switches.append(f"因果预测平滑（半衰期 {rules.pred_ema_halflife_days:g} 天；{bt.PRED_EMA_RULE}）")
@@ -506,7 +510,8 @@ class AiParams:
             switches.append(f"+{len(self.n_extended)} 维扩展特征{detail}")
         if self.batch2_groups is not None:  # 阶段二十三 Track 1（默认关闭：关闭时这一行不存在）
             picked = " / ".join(f"{b2f.GROUP_LABELS[group]} {len(b2f.GROUPS[group])}" for group in self.batch2_groups)
-            switches.append(f"+{len(self.batch2_names)} 维 Batch 2 正交特征（{picked}）")
+            source = "Batch 2 / 3" if b2f.PACK_B3 in self.batch2_groups else "Batch 2"  # 阶段二十九 Track 4A：组里带 b3_core 时连 Batch 3 一起点名
+            switches.append(f"+{len(self.batch2_names)} 维 {source} 正交特征（{picked}）")
         if self.multiscale_features:  # 阶段二十八 Track 2（默认关闭：关闭时这一行不存在）
             switches.append(f"+{msf.FEATURE_COUNT} 维跨尺度长周期特征（14d / 30d / 60d 趋势、截面相对强弱、相对 BTC、高低点位置、波动率结构比、资金费拥挤度；只读 [t − 1440h, t − 1h]）")
         if self.folds.rolling_fit_months is not None:  # 阶段十三-A2
@@ -839,7 +844,9 @@ def _cs_loss(value: Any) -> csl.CsLossParams | None:
 def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     """把一份 AI 实验配置解析成 :class:`AiParams`（未约定的键直接报错）。"""
     run = _section(cfg, "run", set(RUN_KEYS))
-    data = _section(cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS, *PHASE15_DATA_KEYS, *PHASE23_DATA_KEYS})
+    data = _section(
+        cfg, "data", {"panel_dir", "start", "end", "btc_symbol", "sealed_from", *PHASE13_DATA_KEYS, *PHASE15_DATA_KEYS, *PHASE23_DATA_KEYS, *PHASE29_DATA_KEYS}
+    )
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
     window = dict(_section(cfg, "window", {*WindowParams.__dataclass_fields__, PHASE23_WINDOW_KEY, PHASE28_WINDOW_KEY}))  # 阶段二十三 / 二十八的键单独解析（口径 K9 / K28-7）
@@ -961,6 +968,14 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         batch2_dir = b2f.default_panel_dir()  # 缺省面板目录 outputs/p23_dev_batch2_panel
     if batch2_groups is not None and kind == TCN:  # 纯序列模型不读表格特征：追加列对它没有意义
         raise ValueError(f"window.batch2_feature_groups 只配读表格特征的模型（岭回归 / 树模型 / MLP / 双分支 TCN），得到 model.kind = {kind!r}")
+    batch3_dir = resolve_path(data["batch3_panel_dir"]) if data.get("batch3_panel_dir") is not None else None
+    needs_batch3 = (batch2_groups is not None and b2f.PACK_B3 in batch2_groups) or rules.regime_scale_mode == b2f.REGIME_B3  # 阶段二十九 Track 4A
+    if not needs_batch3 and batch3_dir is not None:
+        raise ValueError(
+            f"data.batch3_panel_dir 只在 window.batch2_feature_groups 含 {b2f.PACK_B3!r} 或 trading.regime_scale_mode: {b2f.REGIME_B3!r} 时有意义（阶段二十九 Track 4A）"
+        )
+    if needs_batch3 and batch3_dir is None:
+        batch3_dir = b3f.default_panel_dir()  # 缺省宏面板目录 outputs/p29_dev_batch3_panel
     if multiscale and kind == TCN:
         raise ValueError(f"window.{PHASE28_WINDOW_KEY} 只配读表格特征的模型（岭回归 / 树模型 / MLP / 双分支 TCN），得到 model.kind = {kind!r}")
     return AiParams(
@@ -997,6 +1012,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
         grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule, short_slope_fixed=short_slope_fixed, cs_loss=cs_loss,
         trade_phases=trade_phases, batch2_groups=batch2_groups, batch2_panel_dir=batch2_dir, multiscale_features=multiscale,
+        batch3_panel_dir=batch3_dir,
     )
 
 
@@ -1107,7 +1123,7 @@ def build_world(
         panel, source = make_synthetic_panel(**SMOKE_PANEL), "synthetic"
     else:
         panel = read_panel(params.panel_dir, start=params.data_start, end=params.data_end, columns=columns)
-        source = repo_path_text(params.panel_dir) if params.run_name.startswith(("p25_", "p26_", "p27_", "p28_")) else str(params.panel_dir)  # 阶段二十五 / 二十六：新汇总统一记仓库相对路径（Step 0）；更早的运行照旧
+        source = repo_path_text(params.panel_dir) if params.run_name.startswith(("p25_", "p26_", "p27_", "p28_", "p29_")) else str(params.panel_dir)  # 阶段二十五 / 二十六：新汇总统一记仓库相对路径（Step 0）；更早的运行照旧
         if seal is not None:
             assert_sealed(panel, seal, f"面板 {source}")
     dense = build_dense(panel, params.data_start, params.data_end)
@@ -1189,8 +1205,15 @@ def with_batch2(table: SampleTable, dense: DensePanel, params: AiParams, *, smok
         per_symbol = b2f.load_per_symbol(folder, per_names, sealed_from=seal, keys=keys) if per_names else _empty_per_symbol()
         market = b2f.load_market(folder, sealed_from=seal) if market_names else _empty_market()
         registry = {"source": repo_path_text(folder), "identity": b2f.panel_identity(folder)}
-    extra = b2f.attach(table.symbol_idx, table.hour_idx, dense, per_symbol, market, names)
+    b2_names = [name for name in names if name not in b3f.B3_CORE]  # Batch 3 的列不在这两份面板里（组里没有它时就是全部列名，调用逐位不变）
+    extra = b2f.attach(table.symbol_idx, table.hour_idx, dense, per_symbol, market, b2_names)
     extra[np.isnan(table.tab).all(axis=1)] = np.nan
+    if b2f.PACK_B3 in params.batch2_groups:  # 阶段二十九 Track 4A（口径 K29-16）：b3_core 4 列按决策时点 t 取宏面板 timestamp = t 的行，列序 = batch2_names
+        macro, registry["batch3"] = _load_macro_panel(dense, params, smoke=smoke)
+        more = b3f.attach(table, dense, macro)
+        more[np.isnan(table.tab).all(axis=1)] = np.nan
+        columns = {**{name: extra[:, k] for k, name in enumerate(b2_names)}, **dict(zip(b3f.B3_CORE, more.T, strict=True))}
+        extra = np.stack([columns[name] for name in names], axis=1)
     return dataclasses.replace(table, tab=np.concatenate([table.tab, extra], axis=1)), registry
 
 
@@ -1215,10 +1238,26 @@ def load_regime(dense: DensePanel, params: AiParams, *, smoke: bool) -> tuple[An
         market = b2f.load_market(folder, sealed_from=params.sealed_from or DEV_SEALED_FROM)
         registry = {"source": repo_path_text(folder), "identity": {b2f.MARKET_FILE: b2f.file_identity(folder / b2f.MARKET_FILE)}}
     rules = params.rules
+    if rules.regime_scale_mode == b2f.REGIME_B3:  # 阶段二十九 Track 4A（口径 K29-16）：R1_B3 = R0_DEF 的 4 个指标 + Batch 3 宏面板的 4 个，同一套算式
+        macro, batch3 = _load_macro_panel(dense, params, smoke=smoke)
+        registry = {**registry, "batch3": batch3}
+        return (
+            b3f.regime_scale_b3(market, macro, start=dense.start, n_hours=dense.n_hours, defillama_lag=rules.regime_defillama_lag),
+            registry,
+        )
     return (
         b2f.regime_scale(market, rules.regime_scale_mode, start=dense.start, n_hours=dense.n_hours, defillama_lag=rules.regime_defillama_lag),
         registry,
     )
+
+
+def _load_macro_panel(dense: DensePanel, params: AiParams, *, smoke: bool) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """阶段二十九 Track 4A：Batch 3 开发宏面板（``macro_1h.parquet``）与它的登记 ``{"source", "identity"}``；冒烟用合成面板、身份记 ``None``。
+    正式运行只读 ``data.batch3_panel_dir``（缺省 ``outputs/p29_dev_batch3_panel``），读入硬断言封存。"""
+    if smoke:
+        return b3f.synthetic_macro(dense), {"source": "synthetic", "identity": None}
+    folder = params.batch3_panel_dir if params.batch3_panel_dir is not None else b3f.default_panel_dir()
+    return b3f.load_macro(folder, sealed_from=params.sealed_from or DEV_SEALED_FROM), {"source": repo_path_text(folder), "identity": b3f.panel_identity(folder)}
 
 
 def window_info(params: AiParams, world: World) -> dict[str, Any]:
@@ -1609,6 +1648,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         ("train_schedule.py",) if params.model_kind in mlp.MLP_KINDS or params.model_kind == csa.CS_ATTN or schedule is not None else ()
     ) + (  # 阶段二十三：Batch 2 特征列的拼接出自 batch2_features.py，特征组声明时它的源码同样计入指纹（Regime 序列只在回放里读，不进这里）
         ("batch2_features.py",) if params.batch2_groups is not None else ()
+    ) + (  # 阶段二十九：b3_core 列的拼接出自 batch3_features.py，组里声明了它时源码同样计入指纹
+        ("batch3_features.py",) if params.batch2_groups is not None and b2f.PACK_B3 in params.batch2_groups else ()
     ) + (  # 阶段二十八：跨尺度特征的拼接出自 multiscale_features.py，开关打开时它的源码同样计入指纹
         ("multiscale_features.py",) if params.multiscale_features else ()
     ):  # 阶段十八 P1：MLP 的训练路径（models_mlp.py）引用 train_schedule.py 的常数，它的源码同样计入指纹
@@ -1630,6 +1671,13 @@ def _batch2_declared(params: AiParams, world: World | None, *, smoke: bool = Fal
         out["batch2_panel"] = None
     else:
         out["batch2_panel"] = b2f.panel_identity(_batch2_folder(params))
+    if b2f.PACK_B3 in params.batch2_groups:  # 阶段二十九 Track 4A：组里带 b3_core 时另并入 Batch 3 宏面板的身份（没有它时没有这个键，指纹逐位不变）
+        if world is not None and world.batch2 is not None and world.batch2.get("batch3") is not None:
+            out["batch3_panel"] = world.batch2["batch3"]["identity"]
+        elif smoke:
+            out["batch3_panel"] = None
+        else:
+            out["batch3_panel"] = b3f.panel_identity(params.batch3_panel_dir or b3f.default_panel_dir())
     return out
 
 
@@ -2635,7 +2683,7 @@ def build_summary(
     if rules.phase23:  # 阶段二十三 Track 0：因果 Regime 缩放的登记（开关关闭时没有这个键）
         summary["regime"] = {
             "mode": rules.regime_scale_mode, "code": bt.REGIME_CODE[rules.regime_scale_mode], "defillama_lag": rules.regime_defillama_lag,
-            "rule": bt.REGIME_RULE, "panel": world.regime_panel,
+            "rule": b2f.regime_rule(rules.regime_scale_mode), "panel": world.regime_panel,
         }
     if params.window.label_mode != LABEL_ABSOLUTE:
         summary["stage"] = STAGE_P10
@@ -2921,6 +2969,8 @@ def snapshot(cfg: dict[str, Any], params: AiParams) -> str:
         data["grid_5m_dir"] = params.grid_5m_dir
     if params.batch2_groups is not None:  # 阶段二十三 Track 1 的新键同理
         data["batch2_panel_dir"] = params.batch2_panel_dir
+    if params.batch3_panel_dir is not None:  # 阶段二十九 Track 4A 的新键同理
+        data["batch3_panel_dir"] = params.batch3_panel_dir
     diagnostics: dict[str, Any] = {"shock_top_quantile": params.shock_top_quantile}
     if params.feature_importance:
         diagnostics["feature_importance"] = True
@@ -3799,6 +3849,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P27
     if params.run_name.startswith("p28_"):  # 阶段二十八：运行名前缀优先于开关标签（口径 K28-16；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P28
+    if params.run_name.startswith("p29_"):  # 阶段二十九：运行名前缀优先于开关标签（口径 K29-22；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P29
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -3823,10 +3875,11 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 __all__ = [
     "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "CS_ATTN", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
-    "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE25_UNIVERSE_KEYS", "PHASE_RUN_ID", "PREDICTION_COLUMNS", "REPORT_FILES",
+    "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE25_UNIVERSE_KEYS", "PHASE29_DATA_KEYS", "PHASE_RUN_ID",
+    "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28",
+    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",

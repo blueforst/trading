@@ -1,0 +1,968 @@
+{
+  "generated_at": "2026-12-28T04:56:11+00:00",
+  "stage": "阶段二十九 Track 1：Batch 3 开发宏面板（docs/PHASE29_REGISTER.md 口径 K29-7 / K29-8）",
+  "data_ext": "E:/E_workspace/trading/data_ext",
+  "dev_panel_dir": "E:/E_workspace/trading/outputs/p13a_dev_panels",
+  "out_dir": "E:/E_workspace/trading/outputs/p29_dev_batch3_panel",
+  "file": "macro_1h.parquet",
+  "window": {
+    "start": "2020-01-01T00:00:00+00:00",
+    "end": "2026-05-31T23:00:00+00:00",
+    "sealed_from": "2026-06-01T00:00:00+00:00"
+  },
+  "publication_check": [
+    {
+      "source": "fred",
+      "dataset": "fred_macro_1d",
+      "exit_code": 0,
+      "basis": "journal",
+      "ingest_status": "已完整下载并验证",
+      "degraded": false
+    },
+    {
+      "source": "cm",
+      "dataset": "binance_cm_quarterly_1h",
+      "exit_code": 0,
+      "basis": "journal",
+      "ingest_status": "已完整下载并验证",
+      "degraded": false
+    },
+    {
+      "source": "funding",
+      "dataset": "deribit_perp_funding_1h",
+      "exit_code": 0,
+      "basis": "journal",
+      "ingest_status": "已完整下载并验证",
+      "degraded": false
+    },
+    {
+      "source": "defillama",
+      "dataset": "defillama_onchain_1d",
+      "exit_code": 0,
+      "basis": "journal",
+      "ingest_status": "已完整下载并验证",
+      "degraded": false
+    }
+  ],
+  "degraded": [],
+  "batch2_market": {
+    "file": "E:/E_workspace/trading/outputs/p23_dev_batch2_panel/market_1h.parquet",
+    "columns": [
+      "stable_mcap_chg_30d",
+      "btc_iv_rv_spread",
+      "btc_dvol_chg_24h",
+      "cb_btc_vol_share_24h",
+      "dvol_avail",
+      "stable_mcap_chg_30d_lag2d",
+      "cb_btc_prem_z_168h",
+      "eth_btc_dvol_spread"
+    ],
+    "a_class_recheck_identical": true,
+    "identity": {
+      "size": 1053165,
+      "sha256": "e95e8a63321625b663be47917c2a8ad58c07e5a97ad3d15c5b9b445a758e140c"
+    }
+  },
+  "binance_funding_rows": 112462,
+  "columns": [
+    "timestamp",
+    "stable_mcap_chg_30d",
+    "btc_iv_rv_spread",
+    "btc_dvol_chg_24h",
+    "cb_btc_vol_share_24h",
+    "dvol_avail",
+    "stable_mcap_chg_30d_lag2d",
+    "cb_btc_prem_z_168h",
+    "eth_btc_dvol_spread",
+    "vix_level",
+    "vix_chg_20d",
+    "dxy_chg_30d",
+    "hy_oas_level",
+    "hy_oas_chg_30d",
+    "us10y_chg_30d",
+    "us_curve_10y_2y",
+    "nasdaq_ret_30d",
+    "vix_level_lag3",
+    "vix_chg_20d_lag3",
+    "dxy_chg_30d_lag3",
+    "hy_oas_level_lag3",
+    "hy_oas_chg_30d_lag3",
+    "us10y_chg_30d_lag3",
+    "us_curve_10y_2y_lag3",
+    "nasdaq_ret_30d_lag3",
+    "btc_q_front_basis_ann",
+    "btc_q_next_basis_ann",
+    "btc_term_slope",
+    "eth_q_front_basis_ann",
+    "eth_btc_basis_spread",
+    "deribit_binance_btc_fund_spread_24h",
+    "deribit_binance_btc_fund_spread_7d",
+    "deribit_binance_eth_fund_spread_7d",
+    "defi_tvl_chg_30d",
+    "sol_eth_tvl_ratio_chg_30d",
+    "dex_vol_chg_30d",
+    "defi_tvl_chg_30d_lag2",
+    "sol_eth_tvl_ratio_chg_30d_lag2",
+    "dex_vol_chg_30d_lag2",
+    "btc_front_dte",
+    "eth_front_dte",
+    "btc_n_valid_contracts",
+    "deribit_btc_interest_24h",
+    "deribit_eth_interest_24h",
+    "binance_btc_fund_24h",
+    "defi_tvl_level",
+    "dex_vol_level",
+    "fred_vix_avail_ms",
+    "fred_avail",
+    "cm_avail",
+    "funding_avail",
+    "defillama_avail"
+  ],
+  "coverage": {
+    "stable_mcap_chg_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "btc_iv_rv_spread": {
+      "n_finite": 45479,
+      "share_finite": 0.8087743633518282,
+      "n_null": 0,
+      "n_nan": 10753,
+      "first_finite": "2021-03-24T01:00:00+00:00"
+    },
+    "btc_dvol_chg_24h": {
+      "n_finite": 45455,
+      "share_finite": 0.8083475601081235,
+      "n_null": 0,
+      "n_nan": 10777,
+      "first_finite": "2021-03-25T01:00:00+00:00"
+    },
+    "cb_btc_vol_share_24h": {
+      "n_finite": 51848,
+      "share_finite": 0.9220372741499502,
+      "n_null": 0,
+      "n_nan": 4384,
+      "first_finite": "2020-07-01T16:00:00+00:00"
+    },
+    "dvol_avail": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "stable_mcap_chg_30d_lag2d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "cb_btc_prem_z_168h": {
+      "n_finite": 51752,
+      "share_finite": 0.9203300611751316,
+      "n_null": 0,
+      "n_nan": 4480,
+      "first_finite": "2020-07-05T16:00:00+00:00"
+    },
+    "eth_btc_dvol_spread": {
+      "n_finite": 45479,
+      "share_finite": 0.8087743633518282,
+      "n_null": 0,
+      "n_nan": 10753,
+      "first_finite": "2021-03-24T01:00:00+00:00"
+    },
+    "vix_level": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "vix_chg_20d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "dxy_chg_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "hy_oas_level": {
+      "n_finite": 21264,
+      "share_finite": 0.3781476739223218,
+      "n_null": 0,
+      "n_nan": 34968,
+      "first_finite": "2023-12-28T00:00:00+00:00"
+    },
+    "hy_oas_chg_30d": {
+      "n_finite": 20256,
+      "share_finite": 0.36022193768672645,
+      "n_null": 0,
+      "n_nan": 35976,
+      "first_finite": "2024-02-08T00:00:00+00:00"
+    },
+    "us10y_chg_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "us_curve_10y_2y": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "nasdaq_ret_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "vix_level_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "vix_chg_20d_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "dxy_chg_30d_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "hy_oas_level_lag3": {
+      "n_finite": 21240,
+      "share_finite": 0.37772087067861715,
+      "n_null": 0,
+      "n_nan": 34992,
+      "first_finite": "2023-12-29T00:00:00+00:00"
+    },
+    "hy_oas_chg_30d_lag3": {
+      "n_finite": 20232,
+      "share_finite": 0.35979513444302175,
+      "n_null": 0,
+      "n_nan": 36000,
+      "first_finite": "2024-02-09T00:00:00+00:00"
+    },
+    "us10y_chg_30d_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "us_curve_10y_2y_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "nasdaq_ret_30d_lag3": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "btc_q_front_basis_ann": {
+      "n_finite": 50279,
+      "share_finite": 0.8941350120927586,
+      "n_null": 0,
+      "n_nan": 5953,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "btc_q_next_basis_ann": {
+      "n_finite": 41013,
+      "share_finite": 0.7293533930857875,
+      "n_null": 0,
+      "n_nan": 15219,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "btc_term_slope": {
+      "n_finite": 41013,
+      "share_finite": 0.7293533930857875,
+      "n_null": 0,
+      "n_nan": 15219,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "eth_q_front_basis_ann": {
+      "n_finite": 50279,
+      "share_finite": 0.8941350120927586,
+      "n_null": 0,
+      "n_nan": 5953,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "eth_btc_basis_spread": {
+      "n_finite": 50279,
+      "share_finite": 0.8941350120927586,
+      "n_null": 0,
+      "n_nan": 5953,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "deribit_binance_btc_fund_spread_24h": {
+      "n_finite": 56203,
+      "share_finite": 0.9994842794138569,
+      "n_null": 0,
+      "n_nan": 29,
+      "first_finite": "2020-01-01T23:00:00+00:00"
+    },
+    "deribit_binance_btc_fund_spread_7d": {
+      "n_finite": 56079,
+      "share_finite": 0.9972791293213829,
+      "n_null": 0,
+      "n_nan": 153,
+      "first_finite": "2020-01-07T09:00:00+00:00"
+    },
+    "deribit_binance_eth_fund_spread_7d": {
+      "n_finite": 56079,
+      "share_finite": 0.9972791293213829,
+      "n_null": 0,
+      "n_nan": 153,
+      "first_finite": "2020-01-07T09:00:00+00:00"
+    },
+    "defi_tvl_chg_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "sol_eth_tvl_ratio_chg_30d": {
+      "n_finite": 44904,
+      "share_finite": 0.7985488689714042,
+      "n_null": 0,
+      "n_nan": 11328,
+      "first_finite": "2021-04-17T00:00:00+00:00"
+    },
+    "dex_vol_chg_30d": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "defi_tvl_chg_30d_lag2": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "sol_eth_tvl_ratio_chg_30d_lag2": {
+      "n_finite": 44880,
+      "share_finite": 0.7981220657276995,
+      "n_null": 0,
+      "n_nan": 11352,
+      "first_finite": "2021-04-18T00:00:00+00:00"
+    },
+    "dex_vol_chg_30d_lag2": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "btc_front_dte": {
+      "n_finite": 50279,
+      "share_finite": 0.8941350120927586,
+      "n_null": 0,
+      "n_nan": 5953,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "eth_front_dte": {
+      "n_finite": 50279,
+      "share_finite": 0.8941350120927586,
+      "n_null": 0,
+      "n_nan": 5953,
+      "first_finite": "2020-09-01T01:00:00+00:00"
+    },
+    "btc_n_valid_contracts": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "deribit_btc_interest_24h": {
+      "n_finite": 56203,
+      "share_finite": 0.9994842794138569,
+      "n_null": 0,
+      "n_nan": 29,
+      "first_finite": "2020-01-01T23:00:00+00:00"
+    },
+    "deribit_eth_interest_24h": {
+      "n_finite": 56203,
+      "share_finite": 0.9994842794138569,
+      "n_null": 0,
+      "n_nan": 29,
+      "first_finite": "2020-01-01T23:00:00+00:00"
+    },
+    "binance_btc_fund_24h": {
+      "n_finite": 56223,
+      "share_finite": 0.9998399487836107,
+      "n_null": 0,
+      "n_nan": 9,
+      "first_finite": "2020-01-01T09:00:00+00:00"
+    },
+    "defi_tvl_level": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "dex_vol_level": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "fred_vix_avail_ms": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "fred_avail": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "cm_avail": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "funding_avail": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    },
+    "defillama_avail": {
+      "n_finite": 56232,
+      "share_finite": 1.0,
+      "n_null": 0,
+      "n_nan": 0,
+      "first_finite": "2020-01-01T00:00:00+00:00"
+    }
+  },
+  "batch3_meta": {
+    "n_hours": 56232,
+    "start": "2020-01-01T00:00:00+00:00",
+    "end": "2026-05-31T23:00:00+00:00",
+    "sources": {
+      "fred": {
+        "available": true,
+        "avail_flag": "fred_avail"
+      },
+      "cm": {
+        "available": true,
+        "avail_flag": "cm_avail"
+      },
+      "funding": {
+        "available": true,
+        "avail_flag": "funding_avail"
+      },
+      "defillama": {
+        "available": true,
+        "avail_flag": "defillama_avail"
+      }
+    },
+    "columns": {
+      "vix_level": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "vix_chg_20d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "dxy_chg_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "hy_oas_level": {
+        "n_finite": 21264,
+        "share_finite": 0.3781476739223218,
+        "first_finite": "2023-12-28T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "hy_oas_chg_30d": {
+        "n_finite": 20256,
+        "share_finite": 0.36022193768672645,
+        "first_finite": "2024-02-08T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "us10y_chg_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "us_curve_10y_2y": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "nasdaq_ret_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "vix_level_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "vix_chg_20d_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "dxy_chg_30d_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "hy_oas_level_lag3": {
+        "n_finite": 21240,
+        "share_finite": 0.37772087067861715,
+        "first_finite": "2023-12-29T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "hy_oas_chg_30d_lag3": {
+        "n_finite": 20232,
+        "share_finite": 0.35979513444302175,
+        "first_finite": "2024-02-09T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "us10y_chg_30d_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "us_curve_10y_2y_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "nasdaq_ret_30d_lag3": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "btc_q_front_basis_ann": {
+        "n_finite": 50279,
+        "share_finite": 0.8941350120927586,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "btc_q_next_basis_ann": {
+        "n_finite": 41013,
+        "share_finite": 0.7293533930857875,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "btc_term_slope": {
+        "n_finite": 41013,
+        "share_finite": 0.7293533930857875,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "eth_q_front_basis_ann": {
+        "n_finite": 50279,
+        "share_finite": 0.8941350120927586,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "eth_btc_basis_spread": {
+        "n_finite": 50279,
+        "share_finite": 0.8941350120927586,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "deribit_binance_btc_fund_spread_24h": {
+        "n_finite": 56203,
+        "share_finite": 0.9994842794138569,
+        "first_finite": "2020-01-01T23:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "deribit_binance_btc_fund_spread_7d": {
+        "n_finite": 56079,
+        "share_finite": 0.9972791293213829,
+        "first_finite": "2020-01-07T09:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "deribit_binance_eth_fund_spread_7d": {
+        "n_finite": 56079,
+        "share_finite": 0.9972791293213829,
+        "first_finite": "2020-01-07T09:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "defi_tvl_chg_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "sol_eth_tvl_ratio_chg_30d": {
+        "n_finite": 44904,
+        "share_finite": 0.7985488689714042,
+        "first_finite": "2021-04-17T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "dex_vol_chg_30d": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "defi_tvl_chg_30d_lag2": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "sol_eth_tvl_ratio_chg_30d_lag2": {
+        "n_finite": 44880,
+        "share_finite": 0.7981220657276995,
+        "first_finite": "2021-04-18T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "dex_vol_chg_30d_lag2": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "btc_front_dte": {
+        "n_finite": 50279,
+        "share_finite": 0.8941350120927586,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "eth_front_dte": {
+        "n_finite": 50279,
+        "share_finite": 0.8941350120927586,
+        "first_finite": "2020-09-01T01:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "btc_n_valid_contracts": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "deribit_btc_interest_24h": {
+        "n_finite": 56203,
+        "share_finite": 0.9994842794138569,
+        "first_finite": "2020-01-01T23:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "deribit_eth_interest_24h": {
+        "n_finite": 56203,
+        "share_finite": 0.9994842794138569,
+        "first_finite": "2020-01-01T23:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "binance_btc_fund_24h": {
+        "n_finite": 56223,
+        "share_finite": 0.9998399487836107,
+        "first_finite": "2020-01-01T09:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "defi_tvl_level": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "dex_vol_level": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "fred_vix_avail_ms": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "fred_avail": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "cm_avail": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "funding_avail": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      },
+      "defillama_avail": {
+        "n_finite": 56232,
+        "share_finite": 1.0,
+        "first_finite": "2020-01-01T00:00:00+00:00",
+        "last_finite": "2026-05-31T23:00:00+00:00"
+      }
+    }
+  },
+  "causal": {
+    "columns": {
+      "vix_level": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "vix_chg_20d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "dxy_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "hy_oas_level": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 21264
+      },
+      "hy_oas_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 20256
+      },
+      "us10y_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "us_curve_10y_2y": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "nasdaq_ret_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "vix_level_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "vix_chg_20d_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "dxy_chg_30d_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "hy_oas_level_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 21240
+      },
+      "hy_oas_chg_30d_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 20232
+      },
+      "us10y_chg_30d_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "us_curve_10y_2y_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "nasdaq_ret_30d_lag3": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "fred_vix_avail_ms": {
+        "max_available_minus_t_ms": null,
+        "n_hours": 0
+      },
+      "btc_q_front_basis_ann": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 50279
+      },
+      "btc_q_next_basis_ann": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 41013
+      },
+      "btc_term_slope": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 41013
+      },
+      "eth_q_front_basis_ann": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 50279
+      },
+      "eth_btc_basis_spread": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 50279
+      },
+      "btc_front_dte": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 50279
+      },
+      "eth_front_dte": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 50279
+      },
+      "btc_n_valid_contracts": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "deribit_binance_btc_fund_spread_24h": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56203
+      },
+      "deribit_binance_btc_fund_spread_7d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56079
+      },
+      "deribit_binance_eth_fund_spread_7d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56079
+      },
+      "deribit_btc_interest_24h": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56203
+      },
+      "deribit_eth_interest_24h": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56203
+      },
+      "binance_btc_fund_24h": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56223
+      },
+      "defi_tvl_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "sol_eth_tvl_ratio_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 44904
+      },
+      "dex_vol_chg_30d": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "defi_tvl_chg_30d_lag2": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "sol_eth_tvl_ratio_chg_30d_lag2": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 44880
+      },
+      "dex_vol_chg_30d_lag2": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "defi_tvl_level": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      },
+      "dex_vol_level": {
+        "max_available_minus_t_ms": 0,
+        "n_hours": 56232
+      }
+    },
+    "boundary_samples": {
+      "vix_level": {
+        "n_checked": 200,
+        "passed": true,
+        "series": "VIXCLS"
+      },
+      "hy_oas_level": {
+        "n_checked": 200,
+        "passed": true,
+        "series": "BAMLH0A0HYM2"
+      },
+      "defi_tvl_level": {
+        "n_checked": 200,
+        "passed": true,
+        "series": "total_tvl"
+      },
+      "dex_vol_level": {
+        "n_checked": 200,
+        "passed": true,
+        "series": "dex_vol"
+      }
+    },
+    "asof_recheck": {
+      "vix_level": {
+        "max_abs_diff": 0.0,
+        "identical": true
+      },
+      "hy_oas_level": {
+        "max_abs_diff": 0.0,
+        "identical": true
+      },
+      "defi_tvl_level": {
+        "max_abs_diff": 0.0,
+        "identical": true
+      },
+      "dex_vol_level": {
+        "max_abs_diff": 0.0,
+        "identical": true
+      }
+    }
+  },
+  "identity": {
+    "size": 5613459,
+    "sha256": "003cde07f218006be74c79617940c971a273687447faa4df3a62546773a1602c"
+  },
+  "elapsed_sec": 3.744844600005308
+}

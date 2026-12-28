@@ -1,0 +1,67 @@
+note: 本场没有独立 YAML 配置：常数全部来自参数矩阵 docs/phase29_matrix.yaml 的 track2_macro_timing_pillar（resolved
+  为解析后的全部参数）
+config:
+  run:
+    ids:
+    - p29_macro_liq_ls
+    - p29_macro_liq_lo
+    - p29_macro_deriv_curve
+    - p29_macro_hybrid_trend
+  data:
+    panel_dir: outputs/p13a_dev_panels/panel
+    market: outputs/p29_dev_batch3_panel/macro_1h.parquet
+    data_start: '2020-01-01'
+    start: '2021-03-01'
+    end: '2026-05-31 23:00:00'
+  sealed_from: '2026-06-01T00:00:00+00:00'
+resolved:
+  strategy:
+    mode: deriv_long_short
+    indicators:
+    - col: btc_iv_rv_spread
+      sign: 1.0
+    - col: btc_q_front_basis_ann
+      sign: 1.0
+      transform: moderate_contango_cap90
+    - col: eth_btc_dvol_spread
+      sign: -1.0
+    - col: deribit_binance_btc_fund_spread_7d
+      sign: 1.0
+    thresholds:
+      long_enter: 0.6
+      long_exit: 0.45
+      short_enter: 0.35
+      short_exit: 0.55
+    trend_lookbacks_days:
+    - 30
+    - 90
+    trailing_stop_atr_mult: 3.0
+    atr_days: 20
+  rules:
+    decision_hours: 24
+    vol_lookback_hours: 480
+    target_vol_ann: 0.12
+    max_single_weight: 0.6
+    max_gross_leverage: 1.0
+    rebalance_deadband: 0.05
+    stale_hours: 24
+    initial_equity: 1.0
+    maker_fill_model: bar_touch_fallback
+  cost:
+    fee_one_way: 0.0008
+    stress_levels:
+    - 0.0005
+    - 0.0008
+    - 0.001
+    - 0.0015
+    base_tag: 0.0800%
+    maker:
+      one_way: 0.0003
+      taker_one_way: 0.0008
+  window:
+    start: '2021-03-01T00:00:00+00:00'
+    end: '2026-05-31T23:00:00+00:00'
+    panel_start: '2020-01-01T00:00:00+00:00'
+    panel_end: '2026-05-31T23:00:00+00:00'
+    sealed_from: '2026-06-01T00:00:00+00:00'
+  stage: 阶段二十九 Track 2：纯规则宏观 / 衍生品择时支柱 D（纯开发窗 2021-03 ~ 2026-05）

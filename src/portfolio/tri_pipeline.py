@@ -65,7 +65,10 @@ SHARPE_FLOOR = 1.5  # 验收门槛（docs/PHASE6_TRI_PILLAR_SPEC.md 第 5 节）
 MAX_DRAWDOWN_FLOOR = -0.20
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
 TOP_KEYS: tuple[str, ...] = ("run", "data", "cost", "cta", "carry", "oi_rev", "portfolio")  # portfolio 段是阶段七新增的（可省略）
-PORTFOLIO_KEYS: tuple[str, ...] = ("s_vol_source", "regime_scale_mode", "regime_targets", "regime_market_panel")  # 后三个是阶段二十四 Track 2（可省略）
+PORTFOLIO_KEYS: tuple[str, ...] = (
+    "s_vol_source", "regime_scale_mode", "regime_targets", "regime_market_panel",  # 后三个是阶段二十四 Track 2（可省略）
+    *rg.BARBELL_SWITCHES, "batch3_market_panel",  # 阶段二十九 Track 3 的三个默认关闭开关 + Batch 3 宏面板路径（可省略）
+)
 REGIME_MODES: tuple[str, ...] = (rg.REGIME_OFF, rg.REGIME_DEFENSIVE)  # Track 2 只登记 off / defensive（R0_DEF）
 REGIME_TARGETS: tuple[str, ...] = ("cta", "oi_rev")  # 配置里的目标支柱名（账户支柱名是 cta / oi，见 REGIME_TARGET_PILLARS）
 REGIME_TARGET_PILLARS: dict[str, str] = {"cta": "cta", "oi_rev": "oi"}
@@ -105,6 +108,19 @@ class TriParams:
     regime_scale_mode: str = rg.REGIME_OFF  # 外部体制叠加：off = 关闭（缺省）；defensive = R0_DEF
     regime_targets: tuple[str, ...] = ()  # 配置里的目标支柱（cta / oi_rev）子集；非空只在模式打开时允许
     regime_market_panel: Path = Path(rg.MARKET_PANEL)  # 市场级面板路径（只在叠加打开时读取；load_tri_params 解析成绝对路径）
+    # 阶段二十九 Track 3（默认关闭；只追加在末位）：
+    cta_inverse_r_scale: bool = False  # CTA 新开仓 × clip(1.50 − R_t, 0.50, 1.00)
+    oi_dvol_gate_min_pct: float | None = None  # OI_Rev 新开仓的 btc_dvol_chg_24h 因果分位门控阈值（None = 关闭）
+    tradfi_guard: bool = False  # CTA + OI_Rev 新开仓 × clip(0.50 + S_tradfi, 0.50, 1.00)
+    batch3_market_panel: Path = Path(rg.BATCH3_PANEL)  # Batch 3 宏面板路径（只在 tradfi_guard 打开时读取）
+
+    def barbell_components(self) -> tuple[str, ...]:
+        """打开的阶段二十九 Track 3 开关（按 :data:`src.portfolio.regime.BARBELL_SWITCHES` 的固定顺序）。"""
+        return tuple(
+            switch
+            for switch, on in ((rg.CTA_INVERSE_R, self.cta_inverse_r_scale), (rg.OI_DVOL_GATE, self.oi_dvol_gate_min_pct is not None), (rg.TRADFI_GUARD, self.tradfi_guard))
+            if on
+        )
 
     @property
     def n_months(self) -> int:
@@ -158,6 +174,16 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
     if regime_mode != rg.REGIME_OFF and not regime_targets:
         raise ValueError("portfolio.regime_scale_mode 打开时必须给出至少一个 regime_targets 目标支柱")
     regime_panel = resolve_path(portfolio.get("regime_market_panel") or rg.MARKET_PANEL)
+    # 阶段二十九 Track 3：三个默认关闭的零参数开关（口径 K29-14）
+    cta_inverse_r_scale = portfolio.get("cta_inverse_r_scale", False)
+    tradfi_guard = portfolio.get("tradfi_guard", False)
+    if not isinstance(cta_inverse_r_scale, bool) or not isinstance(tradfi_guard, bool):
+        raise ValueError("portfolio.cta_inverse_r_scale / tradfi_guard 必须是 true / false（缺省 false）")
+    dvol_gate_raw = portfolio.get("oi_dvol_gate_min_pct")
+    if dvol_gate_raw is not None and (isinstance(dvol_gate_raw, bool) or not isinstance(dvol_gate_raw, (int, float)) or not 0.0 < float(dvol_gate_raw) < 1.0):
+        raise ValueError(f"portfolio.oi_dvol_gate_min_pct 必须是 (0, 1) 内的阈值或 null（关闭），得到 {dvol_gate_raw!r}")
+    dvol_gate = None if dvol_gate_raw is None else float(dvol_gate_raw)
+    batch3_panel = resolve_path(portfolio.get("batch3_market_panel") or rg.BATCH3_PANEL)
     # 阶段八：CTA / OI 腿启用了现货开关时才把 data.spot_panel_dir 交给该腿（没启用时两腿的解析结果与阶段六 / 七相同）
     cta_spot = bool(
         (cta_section.get("universe") or {}).get("require_spot_match") or (cta_section.get("rules") or {}).get("require_spot_delta_confirm")
@@ -225,6 +251,10 @@ def load_tri_params(cfg: dict[str, Any], *, run_id: str | None = None) -> TriPar
         regime_scale_mode=regime_mode,
         regime_targets=regime_targets,
         regime_market_panel=regime_panel,
+        cta_inverse_r_scale=cta_inverse_r_scale,
+        oi_dvol_gate_min_pct=dvol_gate,
+        tradfi_guard=tradfi_guard,
+        batch3_market_panel=batch3_panel,
     )
 
 
@@ -267,12 +297,13 @@ def config_line(params: TriParams) -> str:
         f"{'、'.join(REGIME_TARGET_LABELS[target] for target in params.regime_targets)} 的新开仓目标权重 × m_t；{rg.REGIME_RULE}）"
         if params.regime_scale_mode != rg.REGIME_OFF else ""
     )
+    barbell = "".join(f"；{rg.BARBELL_RULE[switch]}" + (f"（阈值 {params.oi_dvol_gate_min_pct:g}）" if switch == rg.OI_DVOL_GATE else "") for switch in params.barbell_components())
     return (
         f"统一账户：{cta_line}（Top {params.cta.universe.top_n}，上市满 {params.cta.universe.min_list_bars // 24} 天，"
         f"总杠杆上限 {params.cta.sizing.max_gross_leverage:g}×{cta_note}）+ 期现套利（Top {params.carry.universe.top_n}，"
         f"最多 {rules.max_positions} 对 × {rules.pair_spot_weight:.0%}，现货上限 {rules.max_total_spot_weight:.0%}{pricing}）+ {oi_line}；"
         f"账户级永续名义上限 {params.carry.account.max_futures_leverage:g}×，保证金率 < {params.carry.account.margin_ratio_floor:.0%} 减半 Carry"
-        f"{parity}{regime}"
+        f"{parity}{regime}{barbell}"
     )
 
 
@@ -344,16 +375,50 @@ def build_regime_overlay(params: TriParams, bars: Any, *, smoke: bool = False) -
 
     正式运行只读 :func:`src.portfolio.regime.load_market_panel`（读入前硬断言封存）；冒烟用合成市场级面板。
     乘数序列的起点与小时数取自回放窗口的 1H K 线数组（与三条腿的窗口完全一致）。"""
-    if params.regime_scale_mode == rg.REGIME_OFF:
+    components = params.barbell_components()
+    if params.regime_scale_mode == rg.REGIME_OFF and not components:
         return None, {}
     if smoke:
-        market, registry = rg.synthetic_market(bars.start, bars.n_hours, seed=params.seed), {"source": "synthetic", "sha256": None, "size": None}
+        market = rg.synthetic_market(bars.start, bars.n_hours, seed=params.seed) if (params.regime_scale_mode != rg.REGIME_OFF or components) else None
+        batch3 = rg.synthetic_batch3_market(bars.start, bars.n_hours, seed=params.seed) if rg.TRADFI_GUARD in components else None
+        registry: dict[str, Any] = {"source": "synthetic", "sha256": None, "size": None}
+        batch3_registry: dict[str, Any] = {"source": "synthetic", "sha256": None, "size": None}
     else:
-        market = rg.load_market_panel(params.regime_market_panel)
-        registry = {"source": repo_path_text(params.regime_market_panel), **rg.file_identity(params.regime_market_panel)}
-    scale = rg.regime_scale(market, params.regime_scale_mode, start=bars.start, n_hours=bars.n_hours)
-    targets = tuple(REGIME_TARGET_PILLARS[target] for target in params.regime_targets)
-    return rg.RegimeOverlay(scale=scale, targets=targets), registry
+        market = None
+        registry = {}
+        batch3_registry = {}
+        if params.regime_scale_mode != rg.REGIME_OFF or any(switch != rg.TRADFI_GUARD for switch in components):
+            market = rg.load_market_panel(params.regime_market_panel)
+            registry = {"source": repo_path_text(params.regime_market_panel), **rg.file_identity(params.regime_market_panel)}
+        batch3 = None
+        if rg.TRADFI_GUARD in components:
+            batch3 = rg.load_batch3_panel(params.batch3_market_panel)
+            batch3_registry = {"source": repo_path_text(params.batch3_market_panel), **rg.file_identity(params.batch3_market_panel)}
+    scale: rg.RegimeScale | None = None
+    if params.regime_scale_mode != rg.REGIME_OFF:
+        assert market is not None
+        scale = rg.regime_scale(market, params.regime_scale_mode, start=bars.start, n_hours=bars.n_hours)
+    targets = {REGIME_TARGET_PILLARS[target] for target in params.regime_targets}
+    series: dict[str, list[np.ndarray]] = {}
+    if scale is not None:  # 阶段二十四 Track 2：同一条乘数序列命中每个目标支柱
+        for pillar in sorted(targets):
+            series.setdefault(pillar, []).append(scale.multipliers)
+    scales: dict[str, rg.RegimeScale] = {}
+    for switch in components:  # 阶段二十九 Track 3：每个开关一条序列，命中登记的目标支柱
+        table = batch3 if switch == rg.TRADFI_GUARD else market
+        assert table is not None
+        scales[switch] = rg.barbell_scale(table, switch, start=bars.start, n_hours=bars.n_hours, gate_min_pct=params.oi_dvol_gate_min_pct)
+        for pillar in rg.BARBELL_TARGETS[switch]:
+            targets.add(pillar)
+            series.setdefault(pillar, []).append(scales[switch].multipliers)
+    pillar_multipliers = {pillar: np.prod(np.vstack(stack), axis=0) for pillar, stack in series.items()} if components else None
+    representative = scale if scale is not None else next(iter(scales.values()))  # 轴核对 / 既有统计用：阶段二十四的序列优先，否则第一个开关的序列
+    overlay = rg.RegimeOverlay(
+        scale=representative, targets=tuple(sorted(targets)), pillar_multipliers=pillar_multipliers, components=components, component_scales=scales or None
+    )
+    if components:
+        registry = {**registry, "batch3_panel": batch3_registry if rg.TRADFI_GUARD in components else None, "components": {switch: rg.BARBELL_RULE[switch] for switch in components}}
+    return overlay, registry
 
 
 def regime_summary_block(
@@ -377,14 +442,31 @@ def regime_summary_block(
         "cta": getattr(base.result.cta_result, "regime_scaled_entries", None),
         "oi": getattr(base.result.oi_result, "regime_scaled_entries", None) if base.result.oi_result is not None else None,
     }
-    return {
+    block: dict[str, Any] = {
         "mode": params.regime_scale_mode,
-        "code": rg.REGIME_CODE[params.regime_scale_mode],
-        "targets": list(params.regime_targets),
-        "market_panel": registry,
+        "code": rg.REGIME_CODE.get(params.regime_scale_mode),
+        "targets": sorted(overlay.targets) if overlay.components else list(params.regime_targets),
+        "market_panel": {key: value for key, value in registry.items() if key not in ("batch3_panel", "components")},
         "window": rg.decision_stats(overlay.scale, mask),
         "n_scaled_entries": scaled,
     }
+    if overlay.components:  # 阶段二十九 Track 3：逐开关的登记（决策小时上的系数统计、被拦下的新开仓候选数、命中的支柱）
+        scales = overlay.component_scales or {}
+        block["barbell"] = {
+            switch: {
+                "rule": rg.BARBELL_RULE[switch],
+                "pillars": list(rg.BARBELL_TARGETS[switch]),
+                **({"threshold": params.oi_dvol_gate_min_pct} if switch == rg.OI_DVOL_GATE else {}),
+                "window": rg.decision_stats(scales[switch], mask),
+            }
+            for switch in overlay.components
+        }
+        block["barbell"]["n_blocked_zero"] = {
+            "cta": getattr(base.result.cta_result, "regime_blocked_entries", None),
+            "oi": getattr(base.result.oi_result, "regime_blocked_entries", None) if base.result.oi_result is not None else None,
+        }
+        block["batch3_panel"] = registry.get("batch3_panel")
+    return block
 
 
 def build_summary(
@@ -557,6 +639,14 @@ def _write_summary_files(folder: Path, params: TriParams, summary: dict[str, Any
             "regime_scale_mode": params.regime_scale_mode,
             "regime_targets": list(params.regime_targets),
             "regime_market_panel": repo_path_text(params.regime_market_panel),
+        }
+    if params.barbell_components():  # 阶段二十九 Track 3 的开关写进快照；全关时不写（键集与此前相同）
+        resolved["portfolio"] = {
+            **resolved.get("portfolio", {}),
+            "cta_inverse_r_scale": params.cta_inverse_r_scale,
+            "oi_dvol_gate_min_pct": params.oi_dvol_gate_min_pct,
+            "tradfi_guard": params.tradfi_guard,
+            "batch3_market_panel": repo_path_text(params.batch3_market_panel) if params.tradfi_guard else None,
         }
     snapshot = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验）",
@@ -744,10 +834,13 @@ def run_phase6_tri_pillar(
     con.print(f"[4/6] 统一账户逐小时联合回放 × {tiers} 档费率（{params.carry.oos_start:%Y-%m-%d} ~ {params.carry.oos_end:%Y-%m-%d}）...")
     overlay, regime_registry = build_regime_overlay(params, carry_inputs.bars, smoke=smoke)  # 阶段二十四 Track 2（关闭时 None）
     if overlay is not None:
-        con.print(
-            f"      外部体制叠加 {rg.REGIME_CODE[params.regime_scale_mode]}：目标 {'、'.join(params.regime_targets)}"
-            f"（市场面板 {params.regime_market_panel.name}）"
-        )
+        if params.regime_scale_mode != rg.REGIME_OFF:
+            con.print(
+                f"      外部体制叠加 {rg.REGIME_CODE[params.regime_scale_mode]}：目标 {'、'.join(params.regime_targets)}"
+                f"（市场面板 {params.regime_market_panel.name}）"
+            )
+        for switch in overlay.components:  # 阶段二十九 Track 3
+            con.print(f"      体制开关 {switch}：{rg.BARBELL_RULE[switch]}（目标 {'、'.join(rg.BARBELL_TARGETS[switch])}）")
     levels, maker = run_tri_levels(cta_inputs, params, carry_inputs, oi_inputs, regime_overlay=overlay)
     con.print("[5/6] 汇总完成")
     listing = cp.listing_table(perp) if params.audit_concentration else None

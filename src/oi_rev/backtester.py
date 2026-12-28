@@ -443,6 +443,7 @@ class OiResult:
     max_mtm_gross_leverage: float  # 逐小时盯市名义杠杆的最大值（不随行情再平衡，会漂移）
     n_expired_opens: int
     regime_scaled_entries: int | None = None  # 阶段二十四 Track 2：被外部体制乘数缩放过的新开仓指令数（叠加对本腿关闭时为 None）
+    regime_blocked_entries: int | None = None  # 阶段二十九 Track 3：被门控类乘数（= 0）拦下的新开仓候选数（叠加对本腿关闭时为 None）
 
     @property
     def dates(self) -> pl.Series:
@@ -516,6 +517,8 @@ class OiEngine:
         self.regime_entries = 0  # 被体制乘数缩放过的新开仓指令数（只读计数）
         overlay = getattr(account, "regime_overlay", None) if account is not None else None
         self.regime_overlay_on = overlay is not None and "oi" in overlay.targets
+        if self.regime_overlay_on:  # 阶段二十九 Track 3：门控类乘数为 0 而被拦下的新开仓候选数（叠加对本腿关闭时不出现这个键）
+            self.counts["n_blocked_regime_zero"] = 0
         # 阶段八的两个开关（默认关闭：下面这些状态全程不被读写，账本与阶段六 / 七逐字节相同）
         self.spot_on = rules.require_spot_absorb
         if self.spot_on:
@@ -579,7 +582,7 @@ class OiEngine:
         overlay = getattr(self.account, "regime_overlay", None)
         if overlay is None or "oi" not in overlay.targets:
             return None
-        return float(overlay.scale.multipliers[i])
+        return overlay.multiplier_for("oi", i)  # 阶段二十九 Track 3 起可能逐支柱合成（阶段二十四的叠加仍是 scale.multipliers）
 
     # ---- 成交 ----
     # ---- 阶段二十四 Track 3：成交探针（只有挂了要看成交的账户——联合层的跨支柱轧差 / 触价撮合模型——时才被调用；否则零改动）----
@@ -799,6 +802,9 @@ class OiEngine:
                 continue
             target = min(sizing.risk_per_trade / (rules.stop_k_atr * atr_pct), cap_single) * self.scale_now
             if regime_m is not None:  # 阶段二十四 Track 2：新开仓目标权重 × 外部体制乘数（只动新开仓，不碰止盈 / 止损 / 时间止损）
+                if not regime_m > 0.0:  # 阶段二十九 Track 3：门控类乘数为 0 → 这个候选不新开仓
+                    counts["n_blocked_regime_zero"] = counts.get("n_blocked_regime_zero", 0) + 1
+                    continue
                 target *= regime_m
                 self.regime_entries += 1
             avail = cap - gross - allocated
@@ -924,6 +930,7 @@ class OiEngine:
             vol_history=pl.DataFrame(self.vol_rows, schema=VOL_HISTORY_SCHEMA, orient="row"), counts=dict(self.counts),
             max_alloc_gross_leverage=self.max_alloc_gross, max_mtm_gross_leverage=float(finite.max()) if finite.size else float("nan"),
             n_expired_opens=self.n_expired, regime_scaled_entries=self.regime_entries if self.regime_overlay_on else None,
+            regime_blocked_entries=self.counts.get("n_blocked_regime_zero", 0) if self.regime_overlay_on else None,
         )
 
 

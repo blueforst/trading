@@ -1,0 +1,330 @@
+{
+ "stage": "阶段二十九 Track 2：纯规则宏观 / 衍生品择时支柱 D（纯开发窗 2021-03 ~ 2026-05）",
+ "gate": {
+  "min_sharpe_008_5y": 0.9,
+  "min_sharpe_008_recent": 0.8,
+  "max_drawdown_5y": 0.18,
+  "min_sharpe_015_5y": 0.75,
+  "max_ann_turnover": 30.0,
+  "max_abs_corr_vs_regime_d": 0.35,
+  "max_abs_corr_vs_t3_5y": 0.35
+ },
+ "base_tag": "0.0800%",
+ "stress_tag": "0.1500%",
+ "runs": {
+  "p29_macro_liq_ls": {
+   "run_id": "p29_macro_liq_ls",
+   "checks": {
+    "1_sharpe_008_5y": {
+     "value": 0.6198028130281672,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "2_sharpe_008_recent": {
+     "value": 1.1598800007631356,
+     "op": ">=",
+     "threshold": 0.8,
+     "passed": true
+    },
+    "3a_max_drawdown_5y": {
+     "value": 0.1350302425461466,
+     "op": "<=",
+     "threshold": 0.18,
+     "passed": true
+    },
+    "3b_sharpe_015_5y": {
+     "value": 0.6043966133432908,
+     "op": ">=",
+     "threshold": 0.75,
+     "passed": false
+    },
+    "4_ann_turnover": {
+     "value": 4.57146825452946,
+     "op": "<=",
+     "threshold": 30.0,
+     "passed": true
+    },
+    "5a_abs_corr_regime_d": {
+     "value": 0.08139169647194001,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    },
+    "5b_abs_corr_t3_5y": {
+     "value": 0.19344112693398835,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    }
+   },
+   "conditions": {
+    "1": false,
+    "2": true,
+    "3": false,
+    "4": true,
+    "5": true
+   },
+   "n_passed": 3,
+   "passed": false,
+   "sharpe_008_5y": 0.6198028130281672,
+   "correlations": {
+    "regime_d": {
+     "by_group": {
+      "g1": -0.05110117832509641,
+      "g2": -0.08523566384857387,
+      "g3": -0.08139169647194001
+     },
+     "median": -0.08139169647194001,
+     "n_days": {
+      "g1": 1918,
+      "g2": 1918,
+      "g3": 1918
+     }
+    },
+    "t3_5y": 0.19344112693398835,
+    "t3_5y_n_days": 1918
+   }
+  },
+  "p29_macro_liq_lo": {
+   "run_id": "p29_macro_liq_lo",
+   "checks": {
+    "1_sharpe_008_5y": {
+     "value": 0.5265015653042485,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "2_sharpe_008_recent": {
+     "value": 1.0485574872551422,
+     "op": ">=",
+     "threshold": 0.8,
+     "passed": true
+    },
+    "3a_max_drawdown_5y": {
+     "value": 0.15341175421897701,
+     "op": "<=",
+     "threshold": 0.18,
+     "passed": true
+    },
+    "3b_sharpe_015_5y": {
+     "value": 0.4967572887976416,
+     "op": ">=",
+     "threshold": 0.75,
+     "passed": false
+    },
+    "4_ann_turnover": {
+     "value": 3.7979960056105018,
+     "op": "<=",
+     "threshold": 30.0,
+     "passed": true
+    },
+    "5a_abs_corr_regime_d": {
+     "value": 0.018012004827499036,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    },
+    "5b_abs_corr_t3_5y": {
+     "value": 0.19389563459368256,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    }
+   },
+   "conditions": {
+    "1": false,
+    "2": true,
+    "3": false,
+    "4": true,
+    "5": true
+   },
+   "n_passed": 3,
+   "passed": false,
+   "sharpe_008_5y": 0.5265015653042485,
+   "correlations": {
+    "regime_d": {
+     "by_group": {
+      "g1": 0.0018186974642846498,
+      "g2": -0.020247155468763368,
+      "g3": -0.018012004827499036
+     },
+     "median": -0.018012004827499036,
+     "n_days": {
+      "g1": 1918,
+      "g2": 1918,
+      "g3": 1918
+     }
+    },
+    "t3_5y": 0.19389563459368256,
+    "t3_5y_n_days": 1918
+   }
+  },
+  "p29_macro_deriv_curve": {
+   "run_id": "p29_macro_deriv_curve",
+   "checks": {
+    "1_sharpe_008_5y": {
+     "value": 0.1867131857008952,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "2_sharpe_008_recent": {
+     "value": 0.3313819279616412,
+     "op": ">=",
+     "threshold": 0.8,
+     "passed": false
+    },
+    "3a_max_drawdown_5y": {
+     "value": 0.20473098416541324,
+     "op": "<=",
+     "threshold": 0.18,
+     "passed": false
+    },
+    "3b_sharpe_015_5y": {
+     "value": 0.15898033576720405,
+     "op": ">=",
+     "threshold": 0.75,
+     "passed": false
+    },
+    "4_ann_turnover": {
+     "value": 4.695184322680214,
+     "op": "<=",
+     "threshold": 30.0,
+     "passed": true
+    },
+    "5a_abs_corr_regime_d": {
+     "value": 0.029767388156912357,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    },
+    "5b_abs_corr_t3_5y": {
+     "value": 0.17846788203543407,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    }
+   },
+   "conditions": {
+    "1": false,
+    "2": false,
+    "3": false,
+    "4": true,
+    "5": true
+   },
+   "n_passed": 2,
+   "passed": false,
+   "sharpe_008_5y": 0.1867131857008952,
+   "correlations": {
+    "regime_d": {
+     "by_group": {
+      "g1": -0.035842978409335875,
+      "g2": -0.029767388156912357,
+      "g3": -0.01622346540850484
+     },
+     "median": -0.029767388156912357,
+     "n_days": {
+      "g1": 1918,
+      "g2": 1918,
+      "g3": 1918
+     }
+    },
+    "t3_5y": 0.17846788203543407,
+    "t3_5y_n_days": 1918
+   }
+  },
+  "p29_macro_hybrid_trend": {
+   "run_id": "p29_macro_hybrid_trend",
+   "checks": {
+    "1_sharpe_008_5y": {
+     "value": 0.3730361653847281,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "2_sharpe_008_recent": {
+     "value": 0.7287659463859107,
+     "op": ">=",
+     "threshold": 0.8,
+     "passed": false
+    },
+    "3a_max_drawdown_5y": {
+     "value": 0.15101787042164627,
+     "op": "<=",
+     "threshold": 0.18,
+     "passed": true
+    },
+    "3b_sharpe_015_5y": {
+     "value": 0.32569561047800744,
+     "op": ">=",
+     "threshold": 0.75,
+     "passed": false
+    },
+    "4_ann_turnover": {
+     "value": 7.274218257464724,
+     "op": "<=",
+     "threshold": 30.0,
+     "passed": true
+    },
+    "5a_abs_corr_regime_d": {
+     "value": 0.09604372254473481,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    },
+    "5b_abs_corr_t3_5y": {
+     "value": 0.2874660710607731,
+     "op": "<=",
+     "threshold": 0.35,
+     "passed": true
+    }
+   },
+   "conditions": {
+    "1": false,
+    "2": false,
+    "3": false,
+    "4": true,
+    "5": true
+   },
+   "n_passed": 2,
+   "passed": false,
+   "sharpe_008_5y": 0.3730361653847281,
+   "correlations": {
+    "regime_d": {
+     "by_group": {
+      "g1": -0.07262665212130359,
+      "g2": -0.1184234221761967,
+      "g3": -0.09604372254473481
+     },
+     "median": -0.09604372254473481,
+     "n_days": {
+      "g1": 1918,
+      "g2": 1918,
+      "g3": 1918
+     }
+    },
+    "t3_5y": 0.2874660710607731,
+    "t3_5y_n_days": 1918
+   }
+  }
+ },
+ "passed_any": false,
+ "macro_best": null,
+ "references": {
+  "regime_d": {
+   "path": "reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json",
+   "sha256": "3dc8573af6a91c51ba3bec48a747e80c29efcc6206977f49a66693093903ee5e"
+  },
+  "t3_5y": {
+   "path": "outputs/p26_t3_5y/daily_nav.csv",
+   "sha256": "37d9a7504d94986afdecff8b0e125720b8bdfcaae472f0411c4c47d5eb5bded5",
+   "column": "portfolio_0.0008",
+   "sharpe_recomputed": 1.0253056565892547,
+   "sharpe_registered": 1.0253056565892547,
+   "summary_path": "reports/portfolio/p26_t3_5y/summary.json",
+   "summary_sha256": "e4b48673bc82c1016b95db6d711f621da417ca1e5d46463adb5ee1e48500349e"
+  }
+ },
+ "rule": "K_MACRO29 五条全满足才过线；多者过线取 5 年 0.08% 净夏普最高者为 Macro_best；参照缺失按不通过处理"
+}

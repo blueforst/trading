@@ -87,3 +87,20 @@
 启动（各只跑一次；`--no-stress`；串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/run_phase28_track4.py --plan`（触发清单与每一场的落盘状态）；`scripts/compare_phase28.py`（横向对比 → `reports/joint/phase28_multiscale_native/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--capacity-audit` 写 `capacity_audit.{md,json}`）。
 
 五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase28_multiscale_native/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase28.py --gate-1 passed --test-record outputs/_gate1/p28.json --capacity-audit`）。只描述，不触发盲测解封。
+
+## 阶段二十九 Track 4B：双窗 `Q_v3` 条件运行（`Barbell_best` 的规则腿开关；条件触发、串行、各只跑一次）
+
+登记在 `docs/PHASE29_REGISTER.md`（第 3.5 节 / 第 5 节、口径 K29-20 ~ K29-22）与 `docs/phase29_matrix.yaml` 的 `track4b_joint_conditional_runs`。条件触发只看三份 `trigger.json` 的机械结果：
+`K_MACRO29` 0 / 4（`Macro_best` 无）、`K_BARBELL29` 2 / 4（`Barbell_best` = `p29_t3_barbell_both`：`cta_inverse_r_scale: true` + `oi_dvol_gate_min_pct: 0.33`）、`K_AI29` 0 / 3（`AI29_best` 无）
+→ 只触发规则腿换用 `Barbell_best` 开关组合的一场，加由它派生的触价 Maker 核验与 5 年窗；`p29_q3_macro` / `p29_q3_r1b3` / `p29_q3_full`（过线 1 < 2）不触发、不补跑、不落配置。
+三份配置都由 `scripts/run_phase29_track4.py --make-configs` 按 trigger.json 机械生成，全部 Classic（`spot_collateral_ratio: 0.0`）、内部轧差、盘后全永续腿保证金警戒；AI 腿原样沿用 `REGIME_D`。
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p29_q3_barbell` | 近期窗（913 天，2023-12-01 ~ 2026-05-31）条件运行（`Barbell_best` 存在 → 触发）：= `p24_q_regd_10_net.yaml` 只加 `portfolio` 的三个杠铃开关（CTA 新开仓 × `clip(1.50 − R_t, 0.50, 1.00)`、OI_Rev 新开仓按 `btc_dvol_chg_24h` 的 365 日因果分位 ≥ 0.33 门控、TradFi 防御关）；0.08% 档跨组中位净夏普 2.443、年化 43.37%、日线最大回撤 -11.57%、0.15% 档 2.235 |
+| `p29_q3_best_mk` | 近期窗条件运行：胜出候选 `p29_q3_barbell` 只换 `cost.maker_fill_model: bar_touch_fallback`（1H 触价回退 Maker，只在 Maker 档生效；Taker 四档与胜出候选逐位相同），由 `--make-configs` 按 trigger.json 机械生成；触价 Maker 2.517（理想 Maker 2.581） |
+| `p29_q3_best_5y` | 5 年窗（1,918 天，2021-03-01 ~ 2026-05-31）条件运行：胜出候选 `p29_q3_barbell` 的同一份 AI 段与规则（杠铃开关照搬），`data` / `panel_variant` / `folds` 换成 `p26_q_v2_5y.yaml` 的 5 年窗，1H 触价回退 Maker；0.08% 档跨组中位净夏普 2.091（早期段 1.587 / 近期段 2.603）、累计 +444.95%、日线最大回撤 -12.67% |
+
+启动（各只跑一次；`--no-stress`；串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/run_phase29_track4.py --plan`（触发清单与每一场的落盘状态）；`scripts/compare_phase29.py`（横向对比 → `reports/joint/phase29_cross_market_orthogonal/comparison.{md,json}`，第七项观察门槛、五条晋级门禁与容量审计都在这里判定）。
+
+五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase29_cross_market_orthogonal/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase29.py --gate-1 passed --test-record outputs/_gate1/p29.json --capacity-audit`）。只描述，不触发盲测解封。

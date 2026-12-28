@@ -254,3 +254,12 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
   源目录带组级预测文件（`predictions_g1.parquet` …）时自动走组级复用。
 - 冻结冠军 `Q1_GUARD` 的模拟盘配置在 `configs/paper/paper_q1_guard.yaml`，策略常数来自 `configs/joint/p12b_quad_q1_guard.yaml`（两个都在 `configs/joint/`）。
 - 其他分支的配置索引见 `configs/<分支>/` 与 `README.md`、`AGENTS.md` 第 2 节。
+
+
+## 阶段二十九 Track 4A：Batch 3 跨市场核心特征 `b3_core` 与 `R1_B3` 跨市场 Regime 缩放（各只跑一次）
+
+登记在 `docs/PHASE29_REGISTER.md` 第 3.5 节与 `docs/phase29_matrix.yaml` 的 `track4_ai_and_joint_q_v3`。起点是 Batch 3 审计里对 28 维同源特征保持低相关的四个跨市场列。本轮两件事：一场 40 维 LightGBM（28 维 + Pack P 3 + Pack M 5 + `b3_core` 4：`vix_level` / `dxy_chg_30d` / `btc_term_slope` / `defi_tvl_chg_30d`，按样本决策时点 `t` 取 Batch 3 宏面板 `outputs/p29_dev_batch3_panel/macro_1h.parquet` 里 `timestamp = t` 的行，`src/indep_ai/batch3_features.py` 只读、读入硬断言封存）与两个零重训格（`trading.regime_scale_mode: r1_b3_defensive` = R0_DEF 的 4 个指标 + 上述 4 个共 8 个带符号指标的因果分位均值、同一防御式 `clip(0.50 + R_b3, 0.50, 1.00)`；预测来源 = `p23_blend_base_v2_r1` 与 `p28_mh_24_168_7030`，规则 = 来源入库时的 trading 段 + D 路径 0.5×）。两个开关缺省都关闭（`window.batch2_feature_groups` 追加组名 `b3_core`、`trading.regime_scale_mode` 新取值 `r1_b3_defensive`），关闭时阶段九 ~ 二十八已入库结果逐字节复现。两个格不带配置文件（格清单在矩阵里，由 `scripts/run_phase29_b3.py` 落盘到 `reports/indep_ai/phase29_b3/runs/<格>/`，三候选齐备后写出 `trigger.json`（`K_AI29`，只写一次））。结论见 `reports/indep_ai/phase29_b3/trigger.md` 与登记追加 4：**`K_AI29` 六项全过 0 / 3、`AI29_best` = 无**——`p29_ai_r1b3_24h` 1.546（对 `REGIME_D` 1.644，差 -0.098 [-0.171, +0.075]）、`p29_ai_r1b3_mh7030` 1.670（对 `p28_mh_24_168_7030` 1.708，差 -0.038 [-0.138, +0.045]）、训练场见下（差 -0.549 [-0.798, -0.128]，稳定退步）；两个格对 `REGIME_D` 的 |ρ| 0.993 / 0.883。
+
+| 配置 | 说明 |
+| :--- | :--- |
+| `p29_lgbm_b3_24h` | Track 4A 的 40 维 LightGBM（骨架 `p23_lgbm_pm.yaml`，只改 `run.name` 与 `window.batch2_feature_groups: [pack_p, pack_m, b3_core]`）。启动 `uv run python scripts/run_phase9_indep_ai.py --config configs/indep_ai/p29_lgbm_b3_24h.yaml`（189 次拟合只跑一次；2026-12-28 实测墙钟约 6.7 分钟，纯 CPU）。RankIC 0.0905（`p23_lgbm_pm` 0.0917）；0.08% 档净夏普 1.025、0.15% 档 0.814、近 10 折 1.739、种子组极差 0.429、年化单边换手 51.6×、对 `REGIME_D` 的 |ρ| 0.673、对 `p23_ref_t3_dev` 的 |ρ| 0.117；三个集成组 1.450 / 1.021 / 1.025 |

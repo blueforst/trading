@@ -69,6 +69,8 @@ from ..data.panel_builder import PANEL_SCHEMA, read_panel
 from ..data_ext import batch2 as b2  # 阶段二十三：Batch 2 的发布核验、常量与已审计的特征函数（本模块仍是全仓库唯一允许导入 src.data_ext 的模块）
 from ..data_ext import batch2_audit as b2a
 from ..data_ext import batch2_reference as b2r
+from ..data_ext import batch3 as b3  # 阶段二十九：Batch 3 的发布核验、读回与常量（本模块仍是全仓库唯一允许导入 src.data_ext 的模块）
+from ..data_ext import batch3_features as b3f
 from ..data_ext.build import schema_of
 from ..data_ext.parsers import METRIC_COLUMNS
 from ..data_ext.reader import HOUR_MS, WINDOW_LAST_MINUTE, DataExtReader
@@ -1568,6 +1570,166 @@ def build_p23_dev_batch2_panel(
         },
         "elapsed_sec": time.perf_counter() - started,
     })
+
+
+P29_PANEL_DIR = "outputs/p29_dev_batch3_panel"
+P29_PANEL_FILE, P29_EXPORT_AUDIT = "macro_1h.parquet", "export_audit.json"
+P29_BATCH2_MARKET = "outputs/p23_dev_batch2_panel/market_1h.parquet"
+P29_EXTRA_BATCH2: tuple[str, ...] = ("cb_btc_prem_z_168h", "eth_btc_dvol_spread")  # 阶段二十三面板没有导出、规格书 M_t / D_t 需要的 Batch 2 市场级两列
+P29_BATCH2_COLUMNS: tuple[str, ...] = (*P23_MARKET_COLUMNS[1:], *P29_EXTRA_BATCH2)
+P29_LEVEL_COLUMNS: tuple[tuple[str, str, str], ...] = (  # (面板列, 源, 原始表的时间列)：用 polars join_asof 独立重算的 as-of 水平列
+    ("vix_level", "fred", "obs_date"), ("hy_oas_level", "fred", "obs_date"), ("defi_tvl_level", "defillama", "snap_date"), ("dex_vol_level", "defillama", "snap_date"),
+)
+P29_SCHEMA: dict[str, pl.DataType] = {"timestamp": pl.Datetime("ms", "UTC"), **{name: pl.Float64 for name in (*P29_BATCH2_COLUMNS, *b3f.BATCH3_COLUMNS)}}
+
+
+class CausalBreach(RuntimeError):
+    """面板里某一列在某个时点 ``t`` 用到了 ``available_time > t`` 的记录：不得落盘（登记的停止条件）。"""
+
+
+def build_p29_dev_batch3_panel(
+    data_ext: Path | str, out_dir: Path | str, *, dev_panel_dir: Path | str = "outputs/p13a_dev_panels", batch2_market: Path | str = P29_BATCH2_MARKET,
+    start: datetime = b3f.PANEL_START, end: datetime | None = None,
+) -> dict[str, Any]:
+    """阶段二十九 Track 1：导出 Batch 3 开发宏面板 ``macro_1h.parquet``（合并 Batch 2 市场级列 + Batch 3 全部新列），返回审计字典（口径 K29-7 / K29-8）。
+
+    * 时间轴 ``[start, end]``（缺省 ``2020-01-01 00:00 ~ 2026-05-31 23:00 UTC``，与 Batch 2 市场级面板同一轴），每列在时点 ``t`` 只用
+      ``available_time ≤ t`` 的记录（:mod:`src.data_ext.batch3_features`）；
+    * Batch 3 四个源逐个做发布完整性核验（:func:`src.data_ext.batch3.check_publication`）：正式目录是验证过的完整版本才读；采集汇总里标为
+      「免费渠道不可获得」的源跳过核验、对应列记 NaN、可得标志记 ``0.0``（弹性降级）；其余情形报错退出、什么都不写；
+    * Batch 2 市场级列：阶段二十三面板的 6 列原样并入（只读），另按同一套 Batch 2 函数重算 ``cb_btc_prem_z_168h``（规格书 ``M_t`` 需要），
+      并把重算的 A 类 4 列与阶段二十三面板逐值核对（最大绝对差必须是 0）；
+    * 因果证明：每个派生列在该小时用到的最晚 ``available_time`` 减 ``t`` 的最大值必须 ≤ 0，四个 as-of 水平列另用 ``join_asof`` 独立重算
+      （最大绝对差 0）并做边界抽样（记录的 ``available_time`` 前一小时不得用到它、当小时必须用到它）；
+    * 两处落盘前后都断言 ``max(timestamp) < DEV_SEALED_FROM``，读回的行数与列与落盘前一致；``dev_panel_dir`` 只读。
+    """
+    start, end = _utc(start), dev_sealed_end(end)
+    if end < start:
+        raise ValueError("读取右端不能早于起点")
+    root, panels, out = Path(data_ext), Path(dev_panel_dir), Path(out_dir)
+    _guard_p23_out(out, root, panels.resolve())
+    started = time.perf_counter()
+    batch3 = b3.batch3_root(root)
+    # ---- 1. Batch 3 四源：发布完整性核验 → 读回（弹性降级）----
+    summary_path = b3.summary_path(batch3)
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    frames: dict[str, Any] = {}
+    publication: list[dict[str, Any]] = []
+    for source in b3.SOURCES:
+        dataset = b3.DATASET_OF[source]
+        entry = (summary.get("sources") or {}).get(source)
+        check = b3.check_publication(batch3, dataset)
+        if check.exit_code == 0:
+            frames[source] = b3.load_batch3(batch3, dataset)
+            publication.append({"source": source, "dataset": dataset, "exit_code": 0, "basis": check.basis, "ingest_status": (entry or {}).get("status"), "degraded": False})
+        elif entry is not None and entry.get("unavailable"):
+            frames[source] = None
+            publication.append({"source": source, "dataset": dataset, "exit_code": check.exit_code, "basis": check.basis, "ingest_status": entry.get("status"), "degraded": True, "detail": check.detail})
+        else:
+            raise RuntimeError(
+                f"Batch 3 源 {source} 的发布核验未通过（{check.detail or '不是验证过的完整版本'}；采集状态 {(entry or {}).get('status')}），不能导出开发宏面板："
+                "先跑 scripts/data_ext/ingest_batch3.py --sources " + source
+            )
+    degraded = [item["source"] for item in publication if item["degraded"]]
+    # ---- 2. 开发面板里 BTC / ETH 的行（结算费率与收盘；只读）----
+    if not (panels / "panel").is_dir():
+        raise FileNotFoundError(f"开发面板目录 {panels.as_posix()} 下没有 panel/（先跑 scripts/build_p13a_dev_panels.py）")
+    perps = pl.scan_parquet(f"{(panels / 'panel').resolve().as_posix()}/*/*/data.parquet").filter(pl.col("symbol").is_in(list(b3f.PERPS))).select("symbol", "timestamp", "close", "funding_rate").collect()
+    assert_dev_sealed(perps, "开发面板 BTC / ETH 行")
+    perps = perps.filter((pl.col("timestamp") >= start) & (pl.col("timestamp") <= end)).sort(["symbol", "timestamp"])
+    if perps.select(pl.struct(["symbol", "timestamp"]).n_unique()).item() != perps.height:
+        raise RuntimeError("开发面板里 BTC / ETH 同一小时出现多行")
+    # ---- 3. Batch 2 市场级列：阶段二十三面板原样并入 + cb_btc_prem_z_168h 重算 ----
+    market_path = Path(batch2_market)
+    if not market_path.is_file():
+        raise FileNotFoundError(f"Batch 2 市场级面板：找不到 {market_path.as_posix()}（先跑 scripts/build_p23_dev_panels.py --target batch2）")
+    latest = pl.scan_parquet(market_path).select(pl.col("timestamp").max()).collect().item()
+    if latest is not None and latest.astimezone(UTC) >= DEV_SEALED_FROM:
+        raise ValueError(f"Batch 2 市场级面板读到了封存起点之后的数据：max(timestamp) = {latest.isoformat()}")
+    market2 = pl.read_parquet(market_path).select(*P23_MARKET_COLUMNS).sort("timestamp")
+    if not np.array_equal(market2["timestamp"].dt.epoch("ms").to_numpy().astype(np.int64), b3f.hour_axis(start, end)[0]):
+        raise RuntimeError(f"Batch 2 市场级面板的时间轴与 Batch 3 面板轴 [{start}, {end}] 不一致")
+    btc = pl.scan_parquet(f"{(panels / 'panel').resolve().as_posix()}/*/*/data.parquet").filter(pl.col("symbol") == P23_BTC).select(*b2a.PANEL_COLUMNS).collect()
+    market_dense = b2r.build_dense(btc, b2.DEV_START, b2.DEV_END)
+    grids = b2a.market_grids(b2.batch2_root(root), root, market_dense.n_hours)
+    axis = np.arange(market_dense.n_hours, dtype=np.int64)
+    with np.errstate(all="ignore"):
+        market = b2a.market_features(grids, market_dense, axis)
+    col = {name: k for k, name in enumerate(b2a.MARKET_FEATURES)}
+    for name in P23_A_CLASS:  # 重算的 A 类 4 列与阶段二十三面板逐值相同（两份面板同源的证明）
+        again = market[:, col[name]]
+        if not (np.array_equal(np.isnan(again), market2[name].is_nan().to_numpy()) and np.array_equal(np.nan_to_num(again, nan=0.0), np.nan_to_num(market2[name].to_numpy(), nan=0.0))):
+            raise RuntimeError(f"Batch 2 市场级列 {name} 的重算与阶段二十三面板不一致：不能并入 Batch 3 面板")
+    # ---- 4. Batch 3 派生列 + 因果证明 ----
+    inputs = b3f.Batch3Inputs(
+        fred=frames["fred"], cm=frames["cm"], funding=frames["funding"],
+        llama=None if frames["defillama"] is None else {name: frames["defillama"].filter(pl.col("name") == name) for name in b3.LLAMA_ENDPOINTS},
+        binance_funding=perps.select("symbol", "timestamp", "funding_rate"),
+    )
+    frame3, proof, meta = b3f.build_columns(inputs, start, end)
+    t_ms = b3f.hour_axis(start, end)[0]
+    causal: dict[str, Any] = {"columns": {}, "boundary_samples": {}, "asof_recheck": {}}
+    for name, used in proof.items():
+        gap = used - t_ms
+        gap = gap[np.isfinite(gap)]
+        worst = int(gap.max()) if gap.size else None
+        causal["columns"][name] = {"max_available_minus_t_ms": worst, "n_hours": int(gap.size)}
+        if worst is not None and worst > 0:
+            raise CausalBreach(f"面板列 {name} 在某个时点用到了 available_time 晚于 t 的记录（最晚晚 {worst} 毫秒）：不得落盘")
+    sample_n = 200
+    for name, source, _time_col in P29_LEVEL_COLUMNS:
+        frame_in = frames[source]
+        if frame_in is None:
+            continue
+        if source == "fred":
+            series = "BAMLH0A0HYM2" if name == "hy_oas_level" else "VIXCLS"
+            raw = frame_in.filter(pl.col("series") == series).select(pl.col("available_time").alias("available_time"), pl.col("value")).sort("available_time")
+        else:
+            series = "dex_vol" if name == "dex_vol_level" else "total_tvl"
+            raw = frame_in.filter(pl.col("name") == series).select(pl.col("available_time").alias("available_time"), pl.col("value")).sort("available_time")
+        avail = raw["available_time"].dt.epoch("ms").to_numpy().astype(np.int64)
+        inside = avail[(avail >= t_ms[0] + 3_600_000) & (avail <= t_ms[-1])]
+        picked = inside[np.linspace(0, inside.size - 1, min(sample_n, inside.size)).astype(int)] if inside.size else inside
+        used = proof[name]
+        hour = (picked - int(t_ms[0])) // 3_600_000
+        before, at = used[hour - 1], used[hour]
+        ok = bool(((before < picked) | ~np.isfinite(before)).all() and (at == picked).all())
+        causal["boundary_samples"][name] = {"n_checked": int(picked.size), "passed": ok, "series": series}
+        if not ok:
+            raise CausalBreach(f"面板列 {name} 的边界抽样不通过：某条记录在它的 available_time 之前被用到、或当小时没有被用到")
+        # 独立重算：polars join_asof（与 batch3_features 的 searchsorted 不是同一段代码）
+        left = pl.DataFrame({"timestamp": frame3["timestamp"]})
+        again = left.join_asof(raw.rename({"value": "again"}), left_on="timestamp", right_on="available_time", strategy="backward").sort("timestamp")["again"].to_numpy()
+        mine = frame3[name].to_numpy()
+        same = bool(np.array_equal(np.isnan(again), np.isnan(mine)) and np.array_equal(np.nan_to_num(again, nan=0.0), np.nan_to_num(mine, nan=0.0)))
+        causal["asof_recheck"][name] = {"max_abs_diff": float(np.nanmax(np.abs(again - mine))) if np.isfinite(again - mine).any() else 0.0, "identical": same}
+        if not same:
+            raise CausalBreach(f"面板列 {name} 与 join_asof 独立重算不一致")
+    assert_dev_sealed(frame3, "Batch 3 开发宏面板（派生列）")
+    # ---- 5. 合并、落盘、读回 ----
+    panel = pl.concat(  # 列序：timestamp → Batch 2 市场级列 → Batch 3 全部列（P29_SCHEMA 的键序）
+        [market2.drop("timestamp"), frame3.drop("timestamp"), pl.DataFrame({name: market[:, col[name]] for name in P29_EXTRA_BATCH2})], how="horizontal",
+    ).insert_column(0, frame3["timestamp"]).select(*P29_SCHEMA.keys()).with_columns([pl.col(name).cast(dtype) for name, dtype in P29_SCHEMA.items()])
+    assert_dev_sealed(panel, "Batch 3 开发宏面板")
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / P29_PANEL_FILE
+    panel.write_parquet(path, compression="zstd", statistics=True)
+    n_rows = panel.height
+    _check_written(path, n_rows, pl.Schema(P29_SCHEMA), "Batch 3 开发宏面板")
+    audit = _jsonable({
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "stage": "阶段二十九 Track 1：Batch 3 开发宏面板（docs/PHASE29_REGISTER.md 口径 K29-7 / K29-8）",
+        "data_ext": root.as_posix(), "dev_panel_dir": panels.as_posix(), "out_dir": out.as_posix(), "file": P29_PANEL_FILE,
+        "window": {"start": start.isoformat(), "end": end.isoformat(), "sealed_from": DEV_SEALED_FROM.isoformat()},
+        "publication_check": publication, "degraded": degraded,
+        "batch2_market": {"file": market_path.as_posix(), "columns": list(P29_BATCH2_COLUMNS), "a_class_recheck_identical": True, "identity": _file_identity(market_path)},
+        "binance_funding_rows": perps.height,
+        "columns": list(P29_SCHEMA), "coverage": _coverage(panel, tuple(P29_SCHEMA.keys())[1:]),
+        "batch3_meta": meta, "causal": causal,
+        "identity": _file_identity(path), "elapsed_sec": time.perf_counter() - started,
+    })
+    (out / P29_EXPORT_AUDIT).write_text(json.dumps(audit, ensure_ascii=False, indent=1) + chr(10), encoding="utf-8", newline="\n")
+    return audit
 
 
 def _coverage(frame: pl.DataFrame, columns: Sequence[str]) -> dict[str, Any]:

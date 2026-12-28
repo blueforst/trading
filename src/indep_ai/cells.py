@@ -33,7 +33,9 @@ import numpy as np
 import polars as pl
 import yaml
 
+from ..config import repo_path_text
 from . import backtester as bt
+from . import batch3_features as b3f
 from . import capital_blend as cb
 from . import divergence as dg
 from . import execution as ex
@@ -2780,12 +2782,15 @@ class P27Worlds(P25Worlds):
 def p27_run_cell(
     root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P27Worlds, *, log: Callable[[str], None] = print,
     stage: str = P27_STAGE, track: str | None = None,  # 阶段二十八 Track 3 的格沿用同一重放（只换阶段标签与轨道号）；缺省与阶段二十七逐字节相同
+    params: ai.AiParams | None = None, rules: bt.TradingRules | None = None,  # 阶段二十九 Track 4A：来源运行没有 configs/indep_ai/<名>.yaml 时由调用方显式给出（缺省 None = 阶段二十七的原样解析）
 ) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
     """按登记重放一个 Phase 27 格（每格只跑一次）：全部 5 档 + 日频相位。返回 (入库汇总, 逐单明细)。"""
     started = time.perf_counter()
-    params = p27_params(root, cell)
+    if params is None:
+        params = p27_params(root, cell)
     world = worlds.world(params)
-    rules = p27_rules(root, cell)
+    if rules is None:
+        rules = p27_rules(root, cell)
     members, source = worlds.groups(cell, params, world)
     primary = P27_PRIMARY
     levels, phases = params.cost.levels, bt.PHASE_HOURS
@@ -3757,4 +3762,351 @@ def p28_ms_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
     if path.exists():
         raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
     _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    return path
+
+
+# ======================================================================================
+# 阶段二十九 Track 4A：R1_B3 跨市场 Regime 缩放的两个零重训格与 K_AI29 触发判定
+# （docs/PHASE29_REGISTER.md 第 3.5 节、口径 K29-16 ~ K29-19）
+# ======================================================================================
+P29_MATRIX_PATH = "docs/phase29_matrix.yaml"
+P29_STAGE = ai.STAGE_P29
+P29_AI_SECTION = "track4_ai_and_joint_q_v3"  # 矩阵里的段名
+P29_OUT_DIR = "reports/indep_ai/phase29_b3"
+P29_RUNS_DIR = f"{P29_OUT_DIR}/runs"
+P29_DETAIL_DIR = f"{LOCAL_ROOT}/p29_b3_cells"
+P29_TRIGGER_FILE = "trigger.json"
+P29_GATE = "pass_gate_k_ai29"
+P29_PRIMARY = "0.0800%"
+P29_RECENT_START = P27_RECENT_START  # 近 10 折（2023-12 ~ 2026-05）
+P29_T3_RULE_RUN = P28_T3_RULE_RUN  # ⑥ 的参照：纯开发窗的 T3_ASVOL（逐日序列由调用方经登记册核验后读入；本模块不读联合层）
+P29_TRACK = "4a"
+P29_RULES_CONFIG = "configs/indep_ai/p23_blend_base_v2_r1.yaml"  # 两个预测来源入库时的 trading 段都出自它（24H 执行档 db03 + 统一 P0 执行基线；阶段二十八 Track 1 同一来源）
+P29_TRAIN_RUN = "p29_lgbm_b3_24h"  # 训练场（配置 configs/indep_ai/p29_lgbm_b3_24h.yaml，汇总落 reports/indep_ai/）
+P29_TRAIN_FOLDER = "reports/indep_ai"
+P29_OVERRIDDEN_RULE_KEYS = ("regime_scale_mode", "regime_defillama_lag", "resize_fraction", "execution_watch")  # 覆写键：与来源入库快照逐键核对时跳过
+P29_COUNTERPART = {  # K29-19 ①：候选 → 各自的对照（同预测 / 同骨架的 R0_DEF 版本或 36 维场）
+    "p29_ai_r1b3_24h": "p23_blend_best_regime_d", "p29_ai_r1b3_mh7030": "p28_mh_24_168_7030", "p29_lgbm_b3_24h": "p23_lgbm_pm",
+}
+P29_COUNTERPART_FOLDER = {"p23_blend_best_regime_d": P23_RUNS_DIR, "p28_mh_24_168_7030": P28_MH_RUNS_DIR, "p23_lgbm_pm": "reports/indep_ai"}
+P29_AI29_RULE = (
+    "K_AI29：候选 = 两个零重训格 + 一场训练（3 个）。① 0.08% 档跨集成组中位净夏普 > 1.644 且严格高于各自的对照（p29_ai_r1b3_24h 对 REGIME_D、"
+    "p29_ai_r1b3_mh7030 对 p28_mh_24_168_7030、p29_lgbm_b3_24h 对 p23_lgbm_pm）；② 0.15% 档中位 ≥ 1.47；③ 近 10 折（2023-12-01 ~ 2026-05-31 的日收益净夏普，"
+    "跨组中位）≥ 2.00；④ 年化单边换手（按初始权益归一化、跨组中位）≤ 60×；⑤ 种子组极差（三组 0.08% 档 max − min）≤ 0.25；⑥ 与 p23_ref_t3_dev 的 |ρ| ≤ 0.15"
+    "（T3 缺证时不可判定、不算通过）。AI29_best = 过线者里 0.08% 中位最高者（同分取登记顺序靠前）。"
+)
+
+
+def p29_load_matrix(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / P29_MATRIX_PATH).read_text(encoding="utf-8"))
+
+
+def p29_cells(root: Path, matrix: Mapping[str, Any]) -> list[Cell27]:
+    """Track 4A 登记的两个零重训格（矩阵 ``track4_ai_and_joint_q_v3.track4a_ai_runs`` 里 ``type: zero_retrain_cell`` 的两项，登记顺序即落盘顺序）：
+    沿用 ``Cell27`` 的覆写口径（口径 K29-17）——来源 = 预测来源运行的组级预测、规则 = 来源入库时的 trading 段 + D 路径 ``resize_fraction`` +
+    ``trading.regime_scale_mode: r1_b3_defensive``；门槛取规则来源的值（矩阵不另列）。"""
+    out: list[Cell27] = []
+    for item in matrix[P29_AI_SECTION]["track4a_ai_runs"]:
+        if str(item["type"]) != "zero_retrain_cell":
+            continue
+        source = str(item["source"])
+        if source.startswith(_P27_LOCAL_PREFIX):  # 矩阵里写成仓内相对路径（outputs/<运行名>），格定义里统一用运行名
+            source = source[len(_P27_LOCAL_PREFIX):]
+        if str(item["regime_mode"]) != b2f.REGIME_B3:
+            raise ValueError(f"{item['id']}：阶段二十九 Track 4A 只登记 {b2f.REGIME_B3!r}，得到 {item['regime_mode']!r}")
+        cell = Cell27(
+            id=str(item["id"]), prediction_run=source, hold_hours=24, path="D" if item.get("resize_fraction") is not None else "A",
+            resize_fraction=None if item.get("resize_fraction") is None else float(item["resize_fraction"]),
+            mode=b2f.REGIME_B3, defillama_lag=int(item.get("defillama_lag", 1)), entry_thresh=0.0, exit_thresh=0.0,
+        )
+        rules = p29_rules(root, cell)
+        out.append(dataclasses.replace(cell, entry_thresh=rules.entry_thresh, exit_thresh=rules.exit_thresh))
+    ids = [cell.id for cell in out]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Phase 29 Track 4A 登记的格 ID 有重复")
+    return out
+
+
+def p29_find_cell(root: Path, matrix: Mapping[str, Any], cell_id: str) -> Cell27:
+    for cell in p29_cells(root, matrix):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 29 Track 4A 登记的格清单里")
+
+
+def p29_params(root: Path, cell: Cell27) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数（规则来源配置；只换运行 ID）。"""
+    cfg = yaml.safe_load((root / P29_RULES_CONFIG).read_text(encoding="utf-8"))
+    return ai.load_params(cfg, run_id=cell.id)
+
+
+def p29_check_rules_source(root: Path, cell: Cell27, rules: bt.TradingRules) -> dict[str, Any]:
+    """口径 K29-17「规则 = 预测来源入库时的 trading 段」的证据：来源目录里入库的 ``config_snapshot.yaml`` 的 ``resolved.trading`` 逐键等于这一格的
+    规则（覆写键 regime_scale_mode / regime_defillama_lag / resize_fraction / execution_watch 除外；非 ``TradingRules`` 字段的键不比）。对不上即拒绝。"""
+    path = root / LOCAL_ROOT / cell.prediction_run / "config_snapshot.yaml"
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id}：预测来源 {cell.prediction_run} 没有入库的配置快照（{path.as_posix()}）")
+    landed = dict((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("resolved", {}).get("trading", {}) or {})
+    fields = {f.name for f in dataclasses.fields(bt.TradingRules)}
+    checked, skipped = {}, []
+    for key, value in landed.items():
+        if key in P29_OVERRIDDEN_RULE_KEYS:
+            continue
+        if key not in fields:
+            skipped.append(key)
+            continue
+        mine = getattr(rules, key)
+        if mine != value:
+            raise ValueError(
+                f"{cell.id}：规则来源 {P29_RULES_CONFIG} 解析出的 trading.{key} = {mine!r} 与预测来源入库快照的 {value!r} 不一致——来源的规则段不是这份配置"
+            )
+        checked[key] = mine
+    return {"source": path.relative_to(root).as_posix(), "n_checked": len(checked), "overridden": list(P29_OVERRIDDEN_RULE_KEYS), "not_rule_fields": skipped}
+
+
+def p29_rules(root: Path, cell: Cell27) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：来源入库时的 trading 段（规则来源配置，经 :func:`p29_check_rules_source` 与来源快照逐键核对）+ D 路径
+    ``resize_fraction`` + ``R1_B3``（口径 K29-17）；统一 P0 执行基线必须已经全部打开。"""
+    rules = p29_params(root, cell).rules
+    if rules.phase_budget is not None or rules.decision_hours != 24:
+        raise ValueError(f"{cell.id}：阶段二十九 Track 4A 只登记每日 UTC 00 决策的 A / D 两条路径")
+    rules = dataclasses.replace(
+        rules, resize_fraction=cell.resize_fraction, regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag), execution_watch=True,
+    )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    p29_check_rules_source(root, cell, rules)
+    return rules
+
+
+class P29Worlds(P25Worlds):
+    """阶段二十九 Track 4A 两个格共用的缓存（样本世界、组级预测、Regime 序列）。Regime 序列按模式分流：``r1_b3_defensive`` = Batch 2 市场级面板
+    （R0_DEF 的 4 个指标）+ Batch 3 宏面板（另 4 个），经 :func:`batch3_features.regime_scale_b3`；其他模式同阶段二十五。冒烟用合成面板。"""
+
+    def __init__(self, root: Path, *, smoke: bool = False, out_root: Path | None = None) -> None:
+        super().__init__(root, smoke=smoke, out_root=out_root)
+        self.regime_panels: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def regime(self, cell: Cell27, world: ai.World) -> Any:
+        if cell.mode != b2f.REGIME_B3:
+            return super().regime(cell, world)
+        key = (cell.mode, int(cell.defillama_lag))
+        if key not in self.regimes:
+            folder, macro_folder = b2f.default_panel_dir(), b3f.default_panel_dir()
+            if self.smoke:
+                market, macro = b2f.synthetic_batch2(world.dense)[1], b3f.synthetic_macro(world.dense)
+                self.regime_panels[key] = {
+                    "source": "synthetic", "identity": None, "batch3": {"source": "synthetic", "identity": None},
+                }
+            else:
+                market, macro = b2f.load_market(folder), b3f.load_macro(macro_folder)
+                self.regime_panels[key] = {
+                    "source": repo_path_text(folder), "identity": {b2f.MARKET_FILE: b2f.file_identity(folder / b2f.MARKET_FILE)},
+                    "batch3": {"source": repo_path_text(macro_folder), "identity": b3f.panel_identity(macro_folder)},
+                }
+            self.regimes[key] = b3f.regime_scale_b3(market, macro, start=world.dense.start, n_hours=world.dense.n_hours, defillama_lag=key[1])
+        return self.regimes[key]
+
+
+def p29_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P29Worlds, *, log: Callable[[str], None] = print,
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 29 Track 4A 格（每格只跑一次；全部 5 档 + 日频相位）：与阶段二十七 / 二十八同一重放，阶段标签换成阶段二十九，另登记
+    R1_B3 的规则原文、两份面板的身份、指标清单与 K_AI29 ① 的对照名。返回 (入库汇总, 逐单明细)。"""
+    summary, details = p27_run_cell(
+        root, matrix, cell, worlds, log=log, stage=P29_STAGE, track=P29_TRACK, params=p29_params(root, cell), rules=p29_rules(root, cell),
+    )
+    key = (cell.mode, int(cell.defillama_lag))
+    summary["rules_source"] = P29_RULES_CONFIG
+    summary["regime"].update({
+        "rule": b2f.regime_rule(cell.mode), "indicators": [list(pair) for pair in b2f.REGIME_B3_INDICATORS], "panels": worlds.regime_panels[key],
+    })
+    summary["compare_against"] = P29_COUNTERPART[cell.id]
+    summary["rules_source_check"] = p29_check_rules_source(root, cell, p29_params(root, cell).rules)  # 覆写键之外的规则与来源入库快照逐键相同
+    return summary, details
+
+
+def p29_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / P29_RULES_CONFIG).read_text(encoding="utf-8"))
+    cell = p29_find_cell(root, p29_load_matrix(root), str(summary["cell"]))
+    resolved = yaml.safe_load(ai.snapshot(cfg, p29_params(root, cell)))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "kind", "path", "mode", "defillama_lag", "stride", "prediction_run", "hold_hours", "signal_mode", "pred_ema_halflife_days", "capital", "min_notional", "primary_tag")}
+    head["path_switch"] = summary["path_switch"]
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p29_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """格汇总的 Markdown（只描述）：主计分档各集成组的净夏普 / 年化收益 / 最大回撤 / 年化单边换手，另列 0.15% 压力档与相位下限。"""
+    primary = str(summary["primary_tag"])
+    regime = summary.get("regime") or {}
+    lines = [
+        f"# {summary['cell']} — 阶段二十九 Track 4A 零重训格（预测 `{summary['prediction_run']}` + D 路径 resize_fraction {summary['path_switch']['resize_fraction']:g}"
+        f" + Regime {summary['mode']}）", "",
+        f"- 来源运行的组级预测：`{summary['prediction_run']}`（{summary['hold_hours']}H 标签）；规则来源：`{summary['rules_source']}`（与来源入库快照的 trading 段逐键核对 "
+        f"{summary['rules_source_check']['n_checked']} 项）",
+        f"- 窗口：{summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；主计分档 {primary}",
+        f"- 执行档：开仓 {summary['tier']['entry']:.4f} / 平仓 {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:.2f}；DefiLlama 滞后 T−{summary['defillama_lag']}；"
+        f"调仓日历 decision_stride_days = {summary['path_switch']['decision_stride_days']}（相位 {summary['path_switch']['decision_day_phase']} 时）",
+        f"- Regime：`{regime.get('code')}`（{regime.get('rule')}）；序列在回放窗口上的均值 {regime.get('mean', float('nan')):.4f}、最小 {regime.get('min', float('nan')):.4f}；"
+        f"K_AI29 ① 的对照：`{summary['compare_against']}`",
+        "",
+        f"| 集成组 | 净夏普（{primary}） | 年化收益 | 日线最大回撤 | 年化单边换手 | 净夏普（0.15%） | 相位下限 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["groups"].items():
+        level, stress = block["levels"][primary], block["levels"].get("0.1500%")
+        phase_low = min((float(item["metrics"]["sharpe"]) for item in block["phases"].values()), default=None)
+        lines.append(
+            f"| {group} | {level['metrics']['sharpe']:.4f} | {level['metrics']['ann_return']:.2%} | {level['metrics']['max_drawdown']:.2%} | "
+            f"{level.get('turnover_annual', float('nan')):.1f}× | {'—' if stress is None else format(stress['metrics']['sharpe'], '.4f')} | "
+            f"{'—' if phase_low is None else format(phase_low, '.4f')} |"
+        )
+    if summary.get("execution_watch"):
+        lines += ["", "- 成交之后的全账户事后敞口观测（`execution_watch`）只观测、不补成交；逐组统计见 `summary.json`。"]
+    lines += ["", "- 每格只跑一次、零重训、零调参；本文件只描述，判定见 `reports/indep_ai/phase29_b3/trigger.json` 与横向对比报告。", ""]
+    return "\n".join(lines)
+
+
+def p29_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 29 Track 4A 格落盘（与阶段二十二 ~ 二十八同一状态机）；已落盘的格拒绝覆写。"""
+    return p27_write_cell(root, summary, details, snapshot, runs_dir=P29_RUNS_DIR, detail_dir=P29_DETAIL_DIR, markdown=p29_cell_markdown)
+
+
+def p29_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell27, worlds: P29Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 29 Track 4A 格并落盘（已落盘的格拒绝覆盖）。"""
+    log(
+        f"[{cell.id}] 预测 {cell.prediction_run}；{cell.signal_mode} {cell.entry_thresh:g} / {cell.exit_thresh:g}；"
+        f"D 路径 resize_fraction {cell.resize_fraction:g} + Regime {cell.mode}（K_AI29 ① 对照 {P29_COUNTERPART[cell.id]}）"
+    )
+    summary, details = p29_run_cell(root, matrix, cell, worlds, log=log)
+    return p29_write_cell(worlds.out_root, summary, details, p29_cell_snapshot(root, summary))
+
+
+def p29_summary_path(root: Path, cell: Cell27) -> Path:
+    return root / P29_RUNS_DIR / cell.id / "summary.json"
+
+
+def p29_load_summary(root: Path, cell: Cell27) -> dict[str, Any]:
+    path = p29_summary_path(root, cell)
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p29_candidate_order(matrix: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """K_AI29 的 3 个候选（登记顺序）：两个零重训格 + 一场训练；每项 ``(名称, 类别, 汇总所在目录)``。"""
+    section = matrix[P29_AI_SECTION]["track4a_ai_runs"]
+    return (
+        [(str(item["id"]), "cell", P29_RUNS_DIR) for item in section if str(item["type"]) == "zero_retrain_cell"]
+        + [(str(item["id"]), "run", P29_TRAIN_FOLDER) for item in section if str(item["type"]) == "lgbm_train"]
+    )
+
+
+def p29_load_counterpart(root: Path, name: str) -> dict[str, Any]:
+    return p28_load_candidate(root, name, "counterpart", P29_COUNTERPART_FOLDER[name])
+
+
+def p29_ai29_trigger(
+    root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str], list[float]] | None, t3_evidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """K_AI29：3 个候选全部落盘之后的机械判定（只读；阈值逐项取自矩阵的 ``pass_gate_k_ai29``；口径 K29-19）。
+
+    ``t3_daily`` 是纯开发窗 ``p23_ref_t3_dev`` 的 ``(日期, 日收益)``（由调用方经登记册核验后读入；来源核验不通过时给 ``None`` 并把证据放进
+    ``t3_evidence``——⑥ 不可判定、不算通过）。① 的对照按 :data:`P29_COUNTERPART` 读已入库汇总的 0.08% 档中位净夏普，候选必须严格高于它；
+    ``AI29_best`` = 过线者里 0.08% 中位最高者（同分取登记顺序靠前）。"""
+    gate = matrix[P29_AI_SECTION][P29_GATE]
+    candidates: dict[str, dict[str, Any]] = {}
+    for index, (name, kind, folder) in enumerate(p29_candidate_order(matrix)):
+        summary = p28_load_candidate(root, name, kind, folder)
+        tag = P29_PRIMARY
+        corr_t3, overlap = p28_abs_corr_vs_t3(summary, tag, t3_daily)
+        counterpart = P29_COUNTERPART[name]
+        counterpart_sharpe = p25_median_sharpe(p29_load_counterpart(root, counterpart), tag)
+        values = {
+            "median_sharpe_008": p25_median_sharpe(summary, tag),
+            "median_mdd_008": p25_median_mdd(summary, tag),
+            "median_sharpe_015": p25_median_sharpe(summary, "0.1500%"),
+            "recent10_sharpe_008": p25_recent_sharpe(summary, tag, start=P29_RECENT_START),
+            "ann_turnover": p25_turnover(summary, tag),
+            "seed_range_008": p25_seed_range(summary, tag),
+            "abs_corr_vs_t3": corr_t3, "abs_corr_vs_regime_d": p25_abs_corr_vs_regime_d(root, summary, tag),
+            "counterpart": counterpart, "counterpart_median_sharpe_008": counterpart_sharpe,
+        }
+        checks = {
+            "sharpe_008": values["median_sharpe_008"] > float(gate["min_sharpe_008"]),
+            "beats_counterpart": values["median_sharpe_008"] > counterpart_sharpe,
+            "sharpe_015": values["median_sharpe_015"] >= float(gate["min_sharpe_015"]),
+            "recent10_sharpe_008": values["recent10_sharpe_008"] >= float(gate["min_recent10_sharpe_008"]),
+            "ann_turnover": values["ann_turnover"] <= float(gate["max_ann_turnover"]),
+            "seed_range": values["seed_range_008"] <= float(gate["max_seed_range"]),
+            "abs_corr_vs_t3": corr_t3 is not None and corr_t3 <= float(gate["max_abs_corr_vs_t3"]),
+        }
+        if not gate["beat_r0_def_counterpart"]:  # 登记为 true；为 false 时对照项不参与判定（只描述）
+            checks["beats_counterpart"] = True
+        rules = summary.get("rules") or _p28_candidate_rules(root, summary, name)
+        candidates[name] = {
+            "kind": kind, "order": index, "source": str(summary.get("prediction_run") or summary.get("reused_predictions_from") or name),
+            "path": str(summary.get("path") or "A"), "mode": str(summary.get("mode") or (summary.get("regime") or {}).get("mode") or "off"),
+            "signal_mode": str(summary.get("signal_mode") or (summary.get("switches") or {}).get("signal_mode") or rules.get("signal_mode") or "cs_demean"),
+            "tier": summary.get("tier") or {"entry": rules.get("entry_thresh"), "exit": rules.get("exit_thresh"), "deadband": rules.get("rebalance_deadband")},
+            **values, "t3_overlap_days": overlap, "checks": checks, "passed": all(checks.values()),
+        }
+
+    def describe(name: str | None) -> dict[str, Any] | None:
+        if name is None:
+            return None
+        keys = ("kind", "source", "path", "mode", "signal_mode", "tier", "median_sharpe_008", "median_sharpe_015", "recent10_sharpe_008", "ann_turnover",
+                "seed_range_008", "abs_corr_vs_t3", "counterpart", "counterpart_median_sharpe_008")
+        return {"candidate": name, **{key: candidates[name][key] for key in keys}}
+
+    pool = [name for name, item in candidates.items() if item["passed"]]
+    best = max(pool, key=lambda name: candidates[name]["median_sharpe_008"]) if pool else None  # 同分取登记顺序靠前的（max 取第一个）
+    return {
+        "stage": P29_STAGE, "gate": "K_AI29", "primary_tag": P29_PRIMARY, "thresholds": gate, "rule": P29_AI29_RULE,
+        "candidates": candidates, "AI29_best": describe(best),
+        "n_passed": len(pool), "n_candidates": len(candidates),
+        "t3_reference": {"run": P29_T3_RULE_RUN, "status": None if t3_evidence is None else t3_evidence.get("status"),
+                         "reason": None if t3_evidence is None else t3_evidence.get("reason"), "n_days": None if t3_daily is None else len(t3_daily[0])},
+        "conventions": {"recent_start": P29_RECENT_START, "corr_tag": "两侧同取 0.08% 基准档", "seed_range": "三个集成组 0.08% 档净夏普 max − min",
+                        "counterpart": "对照的 0.08% 档跨组中位净夏普（已入库汇总现读）；格的三个集成组账本同法"},
+    }
+
+
+def p29_trigger_markdown(trigger: Mapping[str, Any]) -> str:
+    """触发判定的 Markdown（只描述）。"""
+    lines = [
+        "# 阶段二十九 Track 4A · `K_AI29` 触发判定", "",
+        f"- 过线：{trigger['n_passed']} / {trigger['n_candidates']}；`AI29_best` = {(trigger['AI29_best'] or {}).get('candidate') or '无'}",
+        f"- 判定规则：{trigger['rule']}", "",
+        "| 候选 | 类别 | 0.08% 中位 | 对照 | 对照 0.08% | ① 夏普 > 1.644 | ① 严格高于对照 | ② 0.15% 中位 ≥ 1.47 | ③ 近 10 折 ≥ 2.00 | ④ 换手 ≤ 60× | ⑤ 极差 ≤ 0.25 | ⑥ \\|ρ(T3)\\| ≤ 0.15 | 通过 |",
+        "| :--- | :--- | ---: | :--- | ---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    def mark(ok: bool) -> str:
+        return "✓" if ok else "✗"
+
+    for name, item in trigger["candidates"].items():
+        corr = "缺证" if item["abs_corr_vs_t3"] is None else f"{item['abs_corr_vs_t3']:.3f}"
+        lines.append(
+            f"| `{name}` | {item['kind']} | {item['median_sharpe_008']:.4f} | `{item['counterpart']}` | {item['counterpart_median_sharpe_008']:.4f} | "
+            f"{mark(item['checks']['sharpe_008'])} | {mark(item['checks']['beats_counterpart'])} | {item['median_sharpe_015']:.4f} {mark(item['checks']['sharpe_015'])} | "
+            f"{item['recent10_sharpe_008']:.4f} {mark(item['checks']['recent10_sharpe_008'])} | {item['ann_turnover']:.1f}× {mark(item['checks']['ann_turnover'])} | "
+            f"{item['seed_range_008']:.4f} {mark(item['checks']['seed_range'])} | {corr} {mark(item['checks']['abs_corr_vs_t3'])} | {'过线' if item['passed'] else '不过线'} |"
+        )
+    ref = trigger["t3_reference"]
+    lines += [
+        "", f"- ⑥ 的参照 `{ref['run']}`：{'可判定' if ref['status'] is None else ref['status']}（{ref['reason'] or '登记册核验通过'}；{ref['n_days'] or 0} 天）",
+        "- 只读、机械判定；过线只触发 Track 4B 的条件运行 `p29_q3_r1b3`，不构成提名或晋级。", "",
+    ]
+    return "\n".join(lines)
+
+
+def p29_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
+    """触发判定落盘（只写一次；已存在即拒绝覆写）。"""
+    path = root / P29_OUT_DIR / P29_TRIGGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
+    _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(path.with_suffix(".md"), p29_trigger_markdown(trigger))
     return path

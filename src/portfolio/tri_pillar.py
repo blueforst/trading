@@ -142,7 +142,7 @@ class TriPillarAccount:
         overlay = self.regime_overlay
         if overlay is None or pillar not in overlay.targets:
             return None
-        return float(overlay.scale.multipliers[i])
+        return overlay.multiplier_for(pillar, i)  # 阶段二十九 Track 3 起可能逐支柱合成（阶段二十四的叠加仍是 scale.multipliers）
 
     def bind_runner(self, runner: Any) -> None:
         self.cta = runner
