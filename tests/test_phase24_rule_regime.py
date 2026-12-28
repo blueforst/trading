@@ -123,10 +123,10 @@ def test_regime_matches_the_locked_formula_bit_for_bit() -> None:
     assert [(name, sign) for name, sign in rg.REGIME_INDICATORS] == [
         ("stable_mcap_chg_30d", 1.0), ("btc_iv_rv_spread", 1.0), ("btc_dvol_chg_24h", 1.0), ("cb_btc_vol_share_24h", -1.0),
     ]
-    assert rg.REGIME_FORMULA == {"defensive": (0.50, 1.00, 0.50, 1.00)}
+    assert rg.REGIME_FORMULA["defensive"] == (0.50, 1.00, 0.50, 1.00)  # 阶段二十九 Track 3 在同一张表上追加了三个开关的公式（tests/test_phase29_barbell.py 锁定）
     with pytest.raises(ValueError, match="off 时不生成序列"):
         rg.regime_scale(mkt, "off", start=start, n_hours=n_hours)
-    with pytest.raises(ValueError, match="regime_scale_mode 只能是"):
+    with pytest.raises(ValueError, match="只登记了"):
         rg.regime_multiplier(score, "symmetric")  # Track 2 只登记 defensive（对称公式不在组合层）
     with pytest.raises(ValueError, match="T−1"):
         rg.regime_score(mkt, defillama_lag=2)
@@ -200,9 +200,11 @@ def test_defaults_are_off_on_the_landed_reference_config(ref_cfg: dict) -> None:
     assert (params.regime_scale_mode, params.regime_targets) == ("off", ())
     assert params.regime_market_panel == Path(rg.MARKET_PANEL) or params.regime_market_panel.name == "market_1h.parquet"
     assert "外部体制叠加" not in tp.config_line(params)
-    names = list(tp.TriParams.__dataclass_fields__)  # 新字段只追加在末位，不打乱既有字段顺序
-    assert names[-3:] == ["regime_scale_mode", "regime_targets", "regime_market_panel"]
-    assert names.index("s_vol_source") == len(names) - 4
+    names = list(tp.TriParams.__dataclass_fields__)  # 新字段只追加在末位，不打乱既有字段顺序（阶段二十九 Track 3 的四个字段排在阶段二十四的三个之后）
+    assert names[-7:-4] == ["regime_scale_mode", "regime_targets", "regime_market_panel"]
+    assert names[-4:] == ["cta_inverse_r_scale", "oi_dvol_gate_min_pct", "tradfi_guard", "batch3_market_panel"]
+    assert names.index("s_vol_source") == len(names) - 8
+    assert (params.cta_inverse_r_scale, params.oi_dvol_gate_min_pct, params.tradfi_guard) == (False, None, False) and params.barbell_components() == ()
 
 
 def test_off_summary_and_snapshot_are_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref_cfg: dict) -> None:

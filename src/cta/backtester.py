@@ -498,6 +498,7 @@ class EngineResult:
     fills: pl.DataFrame | None = None  # 连续模式（阶段五）的逐笔成交明细；离散模式为 None
     short_gate: dict[str, Any] | None = None  # 阶段七大盘门控的决策点计数（``short_btc_regime_gate`` 开启时才有，否则为 None）
     regime_scaled_entries: int | None = None  # 阶段二十四 Track 2：被外部体制乘数缩放过的新开仓指令数（叠加对本腿关闭时为 None）
+    regime_blocked_entries: int | None = None  # 阶段二十九 Track 3：被门控类乘数（= 0）拦下的新开仓候选数（叠加对本腿关闭时为 None）
 
     @property
     def dates(self) -> pl.Series:
@@ -619,6 +620,8 @@ class _Runner:
         self.regime_entries = 0  # 被体制乘数缩放过的新开仓指令数（只读计数）
         overlay = getattr(account, "regime_overlay", None) if account is not None else None
         self.regime_on = overlay is not None and "cta" in overlay.targets
+        if self.regime_on:  # 阶段二十九 Track 3：门控类乘数为 0 而被拦下的新开仓候选数（叠加对本腿关闭时不出现这个键）
+            self.counts["n_blocked_regime_zero"] = 0
 
     # ---- 现金、权益与名义 ----
     def _post(self, amount: float) -> None:
@@ -766,7 +769,7 @@ class _Runner:
         overlay = getattr(self.account, "regime_overlay", None) if self.account is not None else None
         if overlay is None or "cta" not in overlay.targets:
             return None
-        return float(overlay.scale.multipliers[i])
+        return overlay.multiplier_for("cta", i)  # 阶段二十九 Track 3 起可能逐支柱合成（阶段二十四的叠加仍是 scale.multipliers）
 
     def _size_entries(self, t: datetime, i: int) -> None:
         """(b) 空仓且在当月币池内的合约：新闭合柱上的开仓信号，按 ADV 降序分配剩余杠杆。
@@ -854,6 +857,9 @@ class _Runner:
                 target *= mult
             target *= scale
             if regime_m is not None:  # 阶段二十四 Track 2：新开仓目标权重 × 外部体制乘数（只动新开仓，不碰已有持仓）
+                if not regime_m > 0.0:  # 阶段二十九 Track 3：门控类乘数为 0 → 这一批不新开仓（与阶段七的零乘数同一处理）
+                    counts["n_blocked_regime_zero"] = counts.get("n_blocked_regime_zero", 0) + 1
+                    continue
                 target *= regime_m
                 self.regime_entries += 1
             avail = cap - gross - allocated
@@ -1026,6 +1032,7 @@ class _Runner:
             short_gate={"ema_bars": self.rules.short_btc_ema_bars, **self.gate, "n_blocked": self.counts["n_blocked_btc_regime"]}
             if self.btc_gate is not None else None,
             regime_scaled_entries=self.regime_entries if self.regime_on else None,
+            regime_blocked_entries=self.counts.get("n_blocked_regime_zero", 0) if self.regime_on else None,
         )
 
 

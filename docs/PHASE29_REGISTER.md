@@ -414,3 +414,50 @@ pass_gate_k_ai29,track4b_joint_conditional_runs,track4c_capacity_audit}` 与 `pr
   状态机 24 个边界、定仓 / 杠杆上限 / 死区 / σ 缺失、趋势 / 波动 / ATR 手算、资金费 / 费用 / 恒等式 / Maker 触价、追踪止损、缺线强平、信号表前缀不变性、
   负向指标 = 1 − 分位、封存拒收、`run_one` 11 条账本恒等式、`K_MACRO29` 机械判定与缺证按不通过、参照读入闸门、CLI 冒烟），9.1 秒。
 - **结论**：`K_MACRO29` 不过线 → Track 4B 的 `p29_q3_macro` 与 `macro_leg` 不接入、不跑。
+
+### 追加 3（2026-12-28 13:40 ~ 14:45；Track 3 的工程口径与落盘事实；口径写于正式回测启动之前，结果写于落盘之后）
+- **工程口径（请研发团队确认）**
+  - **K29-30 按支柱逐项相乘**：三个开关与 Phase 24 的 `regime_overlay` 共用同一张乘数表（`src/portfolio/regime.py` 的 `RegimeOverlay(pillar_multipliers=…,
+    component_scales=…)`，`multiplier_for(pillar, i)` = 该支柱全部组件乘数的乘积；CTA 与 OI_Rev 引擎的 `_regime_factor` 探针改读它）。三个开关全关时
+    Phase 24 的 `regime_overlay` 路径逐字节不变（`tests/test_phase29_barbell.py` 在合成面板上对照 Phase 24 的构造与逐支柱乘数）。
+  - **K29-31 门控为 0 只拦新开仓**：`oi_dvol_gate_min_pct` 未放行时 OI_Rev 引擎的乘数为 0，只拦新开仓（计入 `regime_blocked_entries`，汇总里记
+    `regime_overlay.barbell.n_blocked_zero`），平仓 / 止损 / 退池不受限；`cta_inverse_r_scale` 与 `tradfi_guard` 的乘数下限是 0.50，不会为 0。
+  - **K29-32 得分与分位的口径**：`oi_dvol_gate_min_pct` 比较 `btc_dvol_chg_24h` **原值**的 365 日因果经验分位（不带符号，与 R0_DEF 的百分位同一算式
+    `[d − 365, d − 1]`、`n ≥ 90`）；分位缺失（历史不足）中性放行。`tradfi_guard` 的 `S_tradfi = mean(pct(−VIX), pct(−HY_OAS), pct(−DXY_30d))`，HY_OAS 在
+    Batch 3 面板里自 2024-06 起才有记录（之前 `n_active = 2`，有效指标 < 2 才取中性 0.50，所以此前是两个指标的均值）；`cta_inverse_r_scale` 的 `R_t` 与
+    `R0_DEF` 同一合成得分（4 个 Batch 2 市场级指标），只是公式换成 `clip(1.50 − R_t, 0.50, 1.00)`。
+  - **K29-33 `K_BARBELL29` ④ 的卡玛**：卡玛 = 年化收益 ÷ |日线最大回撤|，两者都由 `src.judge.metrics.performance_metrics(returns, 365)` 在该段的日收益
+    上计算（与 `compare_p26` 的 `t3_daily` / `rule_view` 同一口径）；基线 `p26_t3_5y` 的登记值（0.723 / 1.344 / 0.869 / 0.1394 / 卡玛 1.000）由它的
+    `daily_nav.csv` 现读重算，对不上（偏差 > 1e-3）即报错、不出判定；四条全满足才过线，平手按不过线；多者过线取 5 年 `0.08%` 档净夏普最高者。
+  - **K29-34 入库目录与首次启动的事故**：四份配置的 `run.reports_dir` 是 `reports/portfolio/phase29_barbell/runs`，触发文件在上一级。首次启动
+    （14:01）四场回测各自只跑一次并落盘，但触发步骤按 `<reports-dir>/<运行>/` 找快照（退出码 2）；修正脚本（`RUNS_SUBDIR`）后用 `--trigger-only`
+    补算判定（14:23），**没有重跑任何回测**；新增回归用例锁住 `runs/` 子目录的路径解析（平铺布局必须退出码 2）。
+- **零回归（全关）**：三个开关全关时重放 `p26_t3_5y`，11 个明细 CSV 与入库版本逐字节相同，汇总只差 `run_id / created_at / elapsed_sec`，配置快照只差
+  `reports_dir / run_id`。
+- **落盘**：`reports/portfolio/phase29_barbell/runs/<运行>/{config_snapshot.yaml,summary.json,summary.md}` 与 `trigger.{json,md}`；明细
+  `outputs/<运行>/`（不入库）。每场约 305 ~ 319 秒；账务恒等式与归因误差 ≤ 1e-13；四场保证金减半都是 10 次、最低保证金率 0.285 / 0.297 / 0.285 / 0.297
+  （基线 0.297），缺线强平 0。
+- **开关事实**：`cta_inverse_r_scale` 在 11,508 个回放小时上的乘数均值 0.926、p10 / p50 / p90 = 0.768 / 0.992 / 1.00、贴上限 48.4%，CTA 新开仓被缩放 1,152 笔
+  （`both` 场同）；`oi_dvol_gate_min_pct = 0.33`：分位 ≥ 0.33 的小时占 71.1%，OI_Rev 新开仓放行 285 笔、拦下 57 笔（`both` 场 285 / 57）；`tradfi_guard`：
+  `S_tradfi` 的 `n_active` 均值 2.415，乘数均值 0.928、p10 / p50 = 0.730 / 1.00，CTA 1,151 笔、OI_Rev 321 笔被缩放（没有为 0 的小时），Batch 3 面板身份
+  `macro_1h.parquet` SHA-256 `003cde07…1602c`、561,345 字节。
+- **结果（`K_BARBELL29` 过线：2 / 4；`Barbell_best` = `p29_t3_barbell_both`）**。三元组 = 5 年 `0.08%` 档夏普 / 累计 / 日线最大回撤：
+
+  | 运行 | 早期 | 近期 | 5 年 | 回撤 / 卡玛 | 0.15% 档 | Maker | 通过 |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `p26_t3_5y`（基线） | 0.723 / +27.27% | 1.344 / +55.96% | 1.025 / +98.49% | -13.94% / 1.000 | 0.869 | 1.098 | — |
+  | `p29_t3_barbell_cta` | 0.707 / +25.89% | 1.408 / +57.98% | 1.048 / +98.87% | -14.16% / 0.987 | 0.894 | 1.121 | 1 / 4（差 ① 早期、③ 5 年、④） |
+  | `p29_t3_barbell_oi` | 0.833 / +32.37% | 1.466 / +61.66% | 1.140 / +113.99% | -12.65% / 1.232 | 0.984 | 1.211 | **4 / 4** |
+  | `p29_t3_barbell_both` | 0.832 / +31.52% | 1.542 / +64.19% | 1.176 / +115.95% | -12.61% / 1.251 | 1.024 | 1.248 | **4 / 4** |
+  | `p29_t3_tradfi_guard` | 0.752 / +27.18% | 1.360 / +55.78% | 1.053 / +98.12% | -13.55% / 1.025 | 0.888 | 1.126 | 3 / 4（差 ③ 5 年） |
+
+  - 支柱累计净损益（基准档，初始净值单位）：基线 CTA 54.27 / Carry 28.10 / OI_Rev 12.77；`cta` 52.21 / 27.97 / 15.34；`oi` 55.27 / 28.72 / 26.38；
+    `both` 53.91 / 28.65 / 29.75；`tradfi` 50.53 / 28.06 / 16.16。改善主要来自 OI_Rev 腿——DVOL 门控把 304 笔 OI_Rev 交易拦成 282 笔，OI_Rev 净损益
+    +12.77 → +26.38（新开仓拦下 57 笔，已平仓 304 → 282 笔）；再叠加 CTA 倒数定仓后 OI_Rev +29.75、CTA 53.91 对 `oi` 场的 55.27（-1.36）；`cta` 单独一场
+    早期段 0.707 < 基线 0.723、回撤 -14.16% 深于基线，所以不过线。
+  - `tradfi_guard` 早期 0.752 / 近期 1.360 都过，5 年 1.053 ≥ 1.10 未过、卡玛 +0.025 < 0.15；它的 TradFi 乘数在 2024-06 之前只是 VIX 与 DXY 两个指标。
+- **测试**：`tests/test_phase29_barbell.py` 16 个用例（矩阵与配置锁定、三个公式手算与未来扰动不变、逐支柱相乘与 Phase 24 路径、引擎拦单 / 缩放计数、
+  全关时汇总与快照无新键、汇总块、Batch 3 封存拒收、AST 隔离、`K_BARBELL29` 机械判定与基线核对、NAV 读取、触发步骤路径解析、CLI 冒烟），约 53 秒
+  （含冒烟）；`tests/test_phase24_rule_regime.py` / `tests/test_phase6_tri_pillar.py` 同步锁定新公式与第 13 个组合层模块。
+- **结论**：`K_BARBELL29` 过线 → Track 4B 的条件运行 `p29_q3_barbell`（`barbell: barbell_best`）触发；是否把三个开关设为代码默认留研发团队裁定
+  （代码默认仍全部关闭）。

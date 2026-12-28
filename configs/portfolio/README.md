@@ -48,3 +48,26 @@ uv run python scripts/audit_phase24_t3_regime.py --trigger p24_t3_reg_cta p24_t3
 uv run python scripts/run_phase6_tri_pillar.py --config configs/portfolio/p26_t3_5y.yaml --run-id p26_t3_5y
 uv run python scripts/audit_phase26_t3_regime_5y.py
 ```
+
+## 阶段二十九 Track 3：跨体制组合层杠铃 + TradFi 压力防御（纯开发窗 5 年；只跑一次）
+
+四份配置都以 `p26_t3_5y.yaml` 为骨架，只改运行名、入库目录与本场的开关（三个开关代码默认全部关闭；登记 `docs/PHASE29_REGISTER.md` 第 3.4 节与口径 K29-14 / K29-15，
+矩阵 `docs/phase29_matrix.yaml` 的 `track3_cross_regime_barbell`）：
+
+| 配置（`configs/portfolio/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p29_t3_barbell_cta` | `portfolio.cta_inverse_r_scale: true`——CTA 腿新开仓目标权重 × `clip(1.50 − R_t, 0.50, 1.00)`（`R_t` = R0_DEF 的合成得分） |
+| `p29_t3_barbell_oi` | `portfolio.oi_dvol_gate_min_pct: 0.33`——OI_Rev 新开仓只在 `btc_dvol_chg_24h` 的 365 日因果分位 ≥ 0.33 时放行（分位缺失中性放行） |
+| `p29_t3_barbell_both` | 上两项同时打开（`Barbell_best`） |
+| `p29_t3_tradfi_guard` | `portfolio.tradfi_guard: true`（另给 `batch3_market_panel: outputs/p29_dev_batch3_panel/macro_1h.parquet`）——CTA 与 OI_Rev 新开仓 × `clip(0.50 + S_tradfi, 0.50, 1.00)`，`S_tradfi = mean(pct(−VIX), pct(−HY_OAS), pct(−DXY_30d))` |
+
+运行命令（正式只跑一次；四场各约 5 分钟，触发步骤读各场与基线的逐日净值）：
+
+```bash
+uv run python scripts/run_phase29_barbell.py                # 四场 → reports/portfolio/phase29_barbell/runs/<运行>/ → trigger.{json,md}
+uv run python scripts/run_phase29_barbell.py --trigger-only  # 只重算 K_BARBELL29（不重跑回测）
+uv run python scripts/run_phase29_barbell.py --smoke         # 合成行情冒烟（只写 outputs/_p29_barbell_smoke/，不判定）
+```
+
+结论见 `reports/portfolio/phase29_barbell/trigger.md` 与登记追加 3：**`K_BARBELL29` 过线 2 / 4**——`p29_t3_barbell_both`（5 年 0.08% 档净夏普 1.176、早期 0.832、近期 1.542、
+0.15% 档 1.024、回撤 -12.61%）与 `p29_t3_barbell_oi`（1.140 / 0.833 / 1.466 / 0.984 / -12.65%）四条全过；`p29_t3_barbell_cta` 1 / 4、`p29_t3_tradfi_guard` 3 / 4。
