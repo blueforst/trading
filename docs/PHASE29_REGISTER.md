@@ -1,0 +1,318 @@
+# Phase 29 事前登记：Batch 3 跨市场正交数据、纯规则宏观 / 衍生品择时支柱 `src/macro_timing/`、跨体制组合杠铃与双窗 `Q_v3`
+
+> 登记时间：2026-12-28（开工前，先于任何业务代码、采集、训练与回放）｜基线提交：`c5d833a`
+> （`main`，Phase 28 `feat/p28-multiscale-native` @ `325dce8` 的 `--no-ff` 合并提交；合并前 `main`、`origin/main` 与合并基都是 `c09cd39`，
+> 合并提交的树与 `325dce8` 逐字节相同）｜分支：`feat/p29-cross-market-orthogonal`。
+> 设计依据：研发团队随任务下达的《Phase 29 任务规格书》（v1.0 · 15 小时旗舰版，原件入库为 `docs/PHASE29_TASK_SPEC.md`）、事前登记的实验矩阵
+> `phase29_matrix.yaml`（原件入库为 `docs/phase29_matrix.yaml`，版本 `1.0-15h`）与执行指令 `PHASE29_README_GLM_PROMPT.md`（原件入库为
+> `docs/PHASE29_README_GLM_PROMPT.md`；三份内容逐字不改）。
+> 本文件把研发团队的裁决、锁定公式、实验矩阵、条件触发规则、过线判据与验收口径逐项抄录进仓库，并单列工程侧为落地而取的口径；
+> 开工后只在文末「追加记录」里补记，不改写上面的登记项。
+> 登记之前工程侧只做过只读核对（任务书引用数字对入库汇总的核对、两个预测源与三套面板的存在性与主键核对、Batch 2 采集 / 发布机制与
+> Regime 接线点的阅读、本机状态检查），没有下载任何一个 Batch 3 字节、没有训练、没有回放、没有计算过任何一个新格的绩效。
+
+## 0. 研发团队的正式裁决与 Step 0 的执行事实
+
+### 0.1 Step 0 的执行事实（2026-12-28）
+
+- **合并**：按任务书「前置合并」把 `feat/p28-multiscale-native`（`325dce8`，研发团队终审验收全票通过）以 `--no-ff` 合入 `main`，
+  合并提交 `c5d833a`（合并后断言 `HEAD^{tree}` 与 `325dce8^{tree}` 相同），推送 `origin/main`（`origin/main = c5d833a`）；合并提交的树与
+  Phase 28 收工时在游离检出 `48870f1` 的树上跑过全量档的代码只差收口文档（`325dce8` 只改 `AGENTS.md` / `PROGRESS.md` / 登记追加 3），
+  所以不另跑合并后的全量档。随后从 `c5d833a` 切出 `feat/p29-cross-market-orthogonal`。
+- **工作副本**：本轮直接在主检出 `E:\E_workspace\trading` 上工作，不另建 worktree（理由同阶段二十五 ~ 二十八登记）。开工时 `ListSessions` 里
+  只有本会话在活动（Phase 28 的会话 idle、其余同仓会话均 idle），没有在跑的 python 进程，计划任务列表里没有本仓库相关的残留任务，
+  显卡上只有桌面进程（约 1.7 GB）。本轮零 GPU 训练。每次长任务（测试档、正式实验）前后记录 `HEAD` 与工作树状态作校验。
+- **登记之前的只读核对**（任务书第 0 节与矩阵引用的数字对入库文件逐项核对；0.08% 档均为跨集成组中位数）：
+  - `p28_mh_24_168_7030`（`reports/indep_ai/phase28_mh/runs/p28_mh_24_168_7030/summary.json`，多周期预测源）：`0.08%` 档净夏普
+    `g1 / g2 / g3 = 1.6806 / 1.7081 / 1.7594`，中位 `1.7081`、种子组极差 `0.079`；`0.15%` 档 `1.5317`；Maker `1.8351`；年化单边换手 `52.0×`。
+    任务书引用 `1.708 / 1.532 / 1.835 / 0.079 / 52.0×` 逐项一致。
+  - `REGIME_D`（`reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json`）：`0.08%` 档 `1.4835 / 1.6655 / 1.6438`，
+    中位 `1.6438`、极差 `0.182`；`0.15%` 档 `1.4624`；换手 `55.7×`。任务书引用 `1.644` 一致。
+  - `p23_blend_base_v2_r1`（24H 预测源）：`0.08%` 档中位 `1.5524`、`0.15%` 档 `1.2957`、换手 `64.4×`。`p23_lgbm_pm`：`0.08%` 档
+    `1.7588 / 1.5741 / 1.3093`，中位 `1.5741`、极差 `0.449`、换手 `64.3×`；配置 `entry 0.0020 / exit 0.0004`、`batch2_feature_groups: [pack_p, pack_m]`。
+    任务书引用 `1.574` 一致。
+  - 两个预测源的组级预测 `outputs/<运行名>/predictions_g{1,2,3}.parquet` 都在：每组 `229,724` 行，列
+    `timestamp / symbol / fold / y_true / y_hat / sigma_day`。
+  - `p24_q_regd_10_net`（`Q_v2` 近期 913 天）：`0.08%` 档净夏普中位 `2.31`（`2.24 / 2.48`）、净年化 `42.68%`、日线最大回撤 `-11.73%`、
+    `0.15%` 档 `2.04`；`p24_q_regd_10_net_mk` 的触价回退 Maker 档 `2.38`（任务书 `2.375`）。`p26_q_v2_5y`（5 年）：`0.08%` 档 `2.00`、
+    净年化 `36.62%`、净收益 `+415.33%`、日线最大回撤 `-12.64%`。早期段 / 近期段 `1.578 / 2.414`、容量上限 `673,551 U` 与阶段二十七 / 二十八
+    登记第 0.1 节的核对相同（本轮未改写）。
+  - `p26_t3_5y`（`reports/portfolio/p26_t3_5y/`）：`0.08%` 档夏普 `1.03`、总收益 `+98.49%`、最大回撤 `-13.94%`；`0.15%` 档 `0.87`。早期段 /
+    近期段 `0.723 / 1.344` 与阶段二十六登记的核对相同。
+  - 三套面板都在：`outputs/p13a_dev_panels/{panel,aux_panel}`、`outputs/p25_dev_carry_5y_panels/{panel,spot_panel,metrics_panel}`、
+    `outputs/p23_dev_batch2_panel/market_1h.parquet`（`56,232` 行 = `2020-01-01 00:00 ~ 2026-05-31 23:00 UTC`，7 列）。
+  - 本机：16 逻辑核、66 GB 内存、RTX 3060 6 GB；空闲。
+
+### 0.2 研发团队对 Phase 28 的验收与裁定（执行指令开头一段，照录）
+
+研发团队已完成对 Phase 28（`feat/p28-multiscale-native` @ `325dce8`）的终审验收，结果 **全票通过**（10.6 小时一气呵成、一次性游离 HEAD Gate 1 v4
+干净通过），并对你 `PHASE28_REGISTER.md` 全部待确认事项作出正式书面裁定：
+
+1. 批准将 `feat/p28-multiscale-native`（`325dce8`）合入 `main`；
+2. 全部认可 `K28-1 ~ K28-17` 及追加 1–3 口径（含多周期主键对齐不核对跨度各异的 `y_true`、`head_24h` 门控权重 `[1, 0, 0]` 定义）；
+3. 认可 `dsr.scan_dev_runs` 延续只扫 `reports/indep_ai/` 一级目录的既有口径，不回改历史试验池。
+
+## 1. 背景与基线事实
+
+- **独立 AI 线冠军**：`p28_mh_24_168_7030`（70% 24H + 30% 168H 信号层零重训融合）`1.708 / 0.15% 1.532 / Maker 1.835 / 极差 0.079 / 换手 52.0×`；
+  14 维长周期 OHLCV 特征与 `55k` 参数扩容在阶段二十八被证实增加方差 / 稀释 28 维核心信噪比。
+- **联合账户冠军**：`Q_v2`（`p24_q_regd_10_net` 近期 `2.309 / -11.73%`；`p26_q_v2_5y` 5 年 `1.996 / +415.33% / -12.64%`；容量 `673,551 U`）。
+- **外部跨市场维度的空白**：Phase 22-A（Batch 2）只引入了 Deribit DVOL + Coinbase + DefiLlama 稳定币三个外部维度；全球 TradFi 流动性
+  （VIX / 美债利率 / 美元 / 高收益信用利差 / 纳指）、Binance 币本位季度交割合约期限结构、Deribit 对 Binance 的跨所资金费剪刀差、链上全网
+  DeFi TVL 与 DEX 现货活动都还没有接入。
+- **组合内的空白**：`Q_v2` 的 AI 与 Carry 几乎零 BTC Beta，唯一方向腿是 4H CTA；阶段二十四与二十六的分支柱体检显示低 `R_t` 期 CTA 强、
+  高 `R_t` 期 AI + Carry 强（近期窗三分位夏普 `3.819 / 1.380 / 0.298`，5 年窗 `1.370 / 0.972 / 0.900`），尚未在纯规则组合层做零搜参验证。
+- **代码接线点**（只读阅读，逐条在实现时再核）：
+  - Batch 2 的采集 / 发布机制 `src/data_ext/batch2.py`（断点续传、带证据的发布日志、覆盖缩减与丢键拒发布、读回闸门、显式恢复 / 清理）
+    按数据集名硬编码，Batch 3 的数据集不能直接套用——落地方式见 K29-2。
+  - 市场级面板导出 `src/joint/data_ext_adapter.py::build_p23_dev_batch2_panel`（先做发布完整性核验、落盘前后封存断言、读回核对）。
+  - R0_DEF 的独立实现 `src/portfolio/regime.py` 与 `src/indep_ai/batch2_features.py`（365 日因果经验百分位、`n < 90` 不参与、`< 2` 取中性）。
+  - 统一账户的 Regime 叠加 `src/portfolio/tri_pillar.py` / `tri_pipeline.py`（`regime_overlay`：引擎只把新开仓目标权重乘 `m_t`）。
+  - 零重训格运行器 `src/indep_ai/cells.py`（`Cell27` / `Cell28` 的 D + Regime 覆写口径）与 `window.batch2_feature_groups` 的解析（`pipeline.load_params`）。
+  - 联合层 `src/joint/quad_pillar.py` / `quad_p24.py` / `quad_p27.py`（腿、预算键、`extra_ai_legs`、阶段标签）。
+
+## 2. 红线与铁律
+
+- **盲测集绝对封存**：`2026-06-01 00:00 UTC` 起的全部数据（封存盲测集 `2026-06-01 ~ 2026-11-30` 与实盘前瞻封存区 `2026-12-01+`）一个字节不读、
+  一个字节不落盘；Batch 3 四个外部接口响应里 `≥ 2026-06-01` 的记录在内存里丢弃、经 `assert_before_seal` 之后才落盘；全部面板物理止于
+  `2026-05-31 23:00 UTC`；`blind_test_unseal: false`。
+- **锁定区零改动**：`src/data/`、`src/judge/`、`src/paper/`、`src/indep_ai/dataset.py`、`src/indep_ai/models_mlp.py`、
+  `configs/{base,spot,metrics}.yaml`、`tests/test_anti_leakage.py`。
+- **AST 字面量红线**：`src/macro_timing/`、`src/indep_ai/`、`src/portfolio/`、`src/carry/`、`src/stat_arb/` 的任何文件（含 docstring 与注释）不出现
+  `src.joint` / `src.data_ext` 字面量；全仓库仍然只有 `src/joint/data_ext_adapter.py` 允许导入 `src.data_ext`；下层令牌锁（`outputs/` 等）照旧。
+- **默认关闭、零回归**：全部新开关（`cta_inverse_r_scale` / `oi_dvol_gate_min_pct` / `tradfi_guard`、`trading.regime_scale_mode: r1_b3_defensive`、
+  `window.batch2_feature_groups` 的 `b3_core`、联合层 `macro_leg`）代码缺省关闭 / `None` / `false`，全关时 Phase 9 ~ 28 的已入库结果逐位零回归。
+- **零调参、各只跑一次**：每场正式实验（采集、回测、格、训练、联合运行、审计）只跑一次；看到任何结果之后不改阈值、不换种子、不追加未登记的
+  实验。条件触发的运行未达触发条件**严禁补跑**，达触发条件**必须跑齐**。
+- **绝不重复已证伪路线**：不堆 OHLCV 特征、不扩 MLP、不碰统计套利 / 中市值 / 4H–8H / `CS_BASIS` / ETF 流。
+- **资源红线**：联合运行一律串行（至多 1 个联合进程）；同一数据源并发 ≤ `configs/data_ext.yaml` 的 `workers`（≤ 4）；每完一轨立即提交并推送
+  `origin/feat/p29-cross-market-orthogonal`。
+- **Classic 主晋级公平**：全部 `Q_v3` 竞争与晋级门禁 `spot_collateral_ratio: 0.0`。
+- **不能只靠删除失败用例、更改容差或改写历史报告完成验收**；skipped 不计入 passed。
+
+## 3. 事前锁定的公式与常数（逐项抄录研发团队裁决）
+
+### 3.1 封存、窗口与通用常数（`phase29_matrix.yaml` 的 `seal_policy` / `runtime_budget`）
+
+| 项 | 取值 |
+| :--- | :--- |
+| 开发池右端 | `2026-05-31 23:00:00`；`sealed_from = 2026-06-01 00:00:00`；全部轨道零读取 |
+| 纯规则 5 年窗 | `2021-03-01 ~ 2026-05-31`（1,918 天）；早期段 `2021-03-01 ~ 2023-11-30`、近期段 `2023-12-01 ~ 2026-05-31` |
+| AI 线窗口 | 21 折开发验证窗 `2021-03-01 ~ 2026-05-31`，`strict_v2`，9 种子 3 组（与阶段二十三 `p23_lgbm_pm` 同一套） |
+| 联合账户窗口 | 近期 `2023-12-01 ~ 2026-05-31`（913 天）；完整 5 年 `2021-03-01 ~ 2026-05-31`（1,918 天） |
+| 成本档 | 纯规则与联合账户：基准单边 `0.0008`；压力档 `[0.0005, 0.0008, 0.0010, 0.0015]`；另报 1H 触价回退 Maker 档。AI 线：`0.08%` 基准、`0.15%` 压力、Maker |
+| 工期 | 15 小时预算、规划墙钟约 10.6 小时（纯 CPU + 限速网络采集）；必跑 GPU 训练 0 场；联合进程至多 1 个并发；下载并发 ≤ 4；每轨收口即推送 |
+| 配对 Bootstrap | 10 天循环区块 × 10,000 次 × 种子 `20261215` × 90% 区间 |
+
+### 3.2 Track 1 · Batch 3 四大免费跨市场数据源（规格书第 1 节）
+
+| 源 | 端点 | 窗口 | 因果滞后 | 派生列 |
+| :--- | :--- | :--- | :--- | :--- |
+| 源 1 `fred_macro_1d` | `fredgraph.csv?id=` 六条序列 `VIXCLS / DGS10 / DGS2 / DTWEXBGS / BAMLH0A0HYM2 / NASDAQCOM` | `2019-01-01 ~ 2026-05-31` | 正式 `T−2` 自然日（`available_time = obs_date + 2d 00:00 UTC`），另留 `T−3` 对照列 | `vix_level`、`vix_chg_20d`、`dxy_chg_30d`、`hy_oas_level`、`hy_oas_chg_30d`、`us10y_chg_30d`、`us_curve_10y_2y`（`DGS10 − DGS2`）、`nasdaq_ret_30d` |
+| 源 2 `binance_cm_quarterly_1h` | S3 `data/futures/cm/monthly/klines/` 的 `^(BTCUSD\|ETHUSD)_\d{6}$` 月度归档（`.CHECKSUM` 核对） | `2020-09 ~ 2026-05-31 23:00` | `available_time = open_time + 1h`（已闭合 K 线） | `btc_q_front_basis_ann`、`btc_q_next_basis_ann`、`btc_term_slope`（`next − front`）、`eth_q_front_basis_ann`、`eth_btc_basis_spread`；`DTE = (expiry_utc − close_time) / 24h ∈ [14.0, 180.0]`，`basis_ann = (F / S − 1) × 365 / DTE`，截断 `±1.50` |
+| 源 3 `deribit_perp_funding_1h` | Deribit `public/get_funding_rate_history`，`BTC-PERPETUAL / ETH-PERPETUAL` | `2020-01-01 ~ 2026-05-31 23:00` | `available_time = timestamp` | `deribit_binance_btc_fund_spread_24h`、`deribit_binance_btc_fund_spread_7d`、`deribit_binance_eth_fund_spread_7d`（Deribit `interest_1h` 之和 − Binance 同期已结算资金费之和） |
+| 源 4 `defillama_onchain_1d` | `api.llama.fi`：`/v2/historicalChainTvl`、`/v2/historicalChainTvl/Ethereum`、`/v2/historicalChainTvl/Solana`、`/overview/dexs?excludeTotalDataChart=false&excludeTotalDataChartBreakdown=true` | `2020-01-01 ~ 2026-05-31` | 正式 `T−1`（`available_time = snap_date + 1d 00:00 UTC`），另留 `T−2` 对照列 | `defi_tvl_chg_30d`、`sol_eth_tvl_ratio_chg_30d`、`dex_vol_chg_30d`（7 日均量相对 30 日前 7 日均量的对数变化） |
+
+限速：FRED `2 req/s`、Deribit `4 req/s`、DefiLlama `2 req/s`；季合约归档沿用 `configs/data_ext.yaml` 的 Binance 设置。
+导出面板 `outputs/p29_dev_batch3_panel/macro_1h.parquet`（合并 Batch 2 市场级列 + Batch 3 全部新列，时间轴 `2020-01-01 00:00 ~ 2026-05-31 23:00 UTC`，
+硬断言 `max(timestamp) < DEV_SEALED_FROM`）；审计报告 `reports/data_ext/batch3_audit.{md,json}`。
+
+### 3.3 Track 2 · 纯规则正交支柱 D `src/macro_timing/`（规格书第 2 节）
+
+- 标的 `BTC/USDT:USDT`、`ETH/USDT:USDT` 永续；每日 `00:00 UTC` 决策（另报 6 个 UTC 相位与 FRED `T−2` 对 `T−3` 滞后敏感性）；20 日（480h）已实现
+  波动率倒数定仓、BTC / ETH 各占一半风险预算、目标组合年化波动 `12%`、单币权重上限 `±0.60`、总杠杆上限 `1.00×`、同向防抖死区 `0.05`、缺线 24h
+  强平、真实资金费结算、5 档成本 + 1H 触价回退 Maker、逐小时账务恒等式误差 ≤ `1e-12`。
+- 全部外部指标采用与 `R0_DEF` 完全一致的零自由参数 **365 日因果滚动经验百分位**（窗口 `[t − 365d, t − 1d]`，最少 `90` 个观测，有效指标 `< 2`
+  取中性 `0.50`）。
+- 四场（矩阵 `track2_macro_timing_pillar.mandatory_runs`）：
+
+| 运行 | 合成得分与规则 |
+| :--- | :--- |
+| `p29_macro_liq_ls` | `M_t` = 等权平均 6 个带符号因果分位：`stable_mcap_chg_30d (+)`、`defi_tvl_chg_30d (+)`、`cb_btc_prem_z_168h (+)`、`dxy_chg_30d (−)`、`vix_chg_20d (−)`、`nasdaq_ret_30d (+)`；`≥ 0.60` 持多 BTC+ETH，`≤ 0.35` 持空，持多跌破 `0.45` 平仓，持空升破 `0.55` 平仓 |
+| `p29_macro_liq_lo` | 同 `M_t`，Long-Only / Cash：`≥ 0.55` 持多，`≤ 0.45` 平至空仓 |
+| `p29_macro_deriv_curve` | `D_t` = 等权平均 4 项因果分位：`btc_iv_rv_spread (+)`、`btc_q_front_basis_ann` 的温和变换 `min(pct, 1.0 − 5.0 × max(0, pct − 0.90))`、`eth_btc_dvol_spread (−)`、`deribit_binance_btc_fund_spread_7d (+)`；状态机同 `liq_ls` |
+| `p29_macro_hybrid_trend` | `T_{t,s} = ½ tanh(r_30d / (σ_30d + 1e−8)) + ½ tanh(r_90d / (σ_90d + 1e−8))`；`T ≥ 0.20` 且 `M_t ≥ 0.45` 开多，`T ≤ −0.20` 且 `M_t ≤ 0.55` 开空；动量翻零（多 `< 0.0` / 空 `> 0.0`）或 `3.0 × ATR_20d` 日线追踪止损即平仓 |
+
+- **`K_MACRO29`（五条全满足；多者过线取 5 年 `0.08%` 净夏普最高者为 `Macro_best`）**：① 5 年 `0.08%` 净夏普 `≥ 0.90`；② 近期段 `≥ 0.80`；
+  ③ 5 年日线最大回撤 `≤ 18.0%` 且 `0.15%` 档 `≥ 0.75`；④ 年化单边换手 `≤ 30.0×`；⑤ 与 `REGIME_D`（21 折全窗）和 `p26_t3_5y`（5 年全窗）日收益
+  相关性双双 `|ρ| ≤ 0.35`。
+
+### 3.4 Track 3 · 跨双时代组合杠铃 + TradFi 压力防御（规格书第 3 节）
+
+| 运行 | 默认全关的零参数开关 |
+| :--- | :--- |
+| `p29_t3_barbell_cta` | `cta_inverse_r_scale`：`m_cta = clip(1.50 − R_t, 0.50, 1.00)` 乘在 CTA 仓位缩放上，上限仍为 `1.00×` |
+| `p29_t3_barbell_oi` | `oi_dvol_gate_min_pct = 0.33`：`btc_dvol_chg_24h` 的 365 日因果分位 `≥ 0.33` 才允许 OI_Rev 开新仓（缺失时中性放行；平仓 / 止损不受限） |
+| `p29_t3_barbell_both` | 同时启用上述两项 |
+| `p29_t3_tradfi_guard` | `S_tradfi = mean(pct(−VIX), pct(−HY_OAS), pct(−DXY_30d))`，`clip(0.50 + S_tradfi, 0.50, 1.00)` 对 CTA + OI_Rev 做防御缩放 |
+
+- **`K_BARBELL29`（相对 5 年基线 `p26_t3_5y`；必须早晚双时代同涨；多者过线取 5 年 `0.08%` 净夏普最高者为 `Barbell_best`）**：
+  ① 早期段 `0.08%` 净夏普严格 `> 0.723`；② 近期段严格 `> 1.344`；③ 5 年 `≥ 1.10` 且 `0.15%` 档 `> 0.869`；④ 5 年日线最大回撤浅于 `-13.94%`
+  （或卡玛提升 `≥ +0.15` 且回撤 `≤ 14.0%`）。
+
+### 3.5 Track 4 · Batch 3 升级 AI 线、双窗 `Q_v3` 与容量审计（规格书第 4 节）
+
+- **Track 4A**：`R1_B3` = `R0_DEF` 的 4 指标 + `vix_level (−)`、`dxy_chg_30d (−)`、`btc_term_slope (+)`、`defi_tvl_chg_30d (+)` 共 8 指标的 365 日因果分位
+  均值 `R_b3`，防御式 `clip(0.50 + R_b3, 0.50, 1.00)`；两个零重训格 `p29_ai_r1b3_24h`（`outputs/p23_blend_base_v2_r1` + D `0.5×` + `R1_B3`，对照
+  `REGIME_D 1.644`）、`p29_ai_r1b3_mh7030`（`outputs/p28_mh_24_168_7030` + D `0.5×` + `R1_B3`，对照 `1.708`）；一场 CPU 训练 `p29_lgbm_b3_24h`
+  （`28d + pack_p(3) + pack_m(5) + b3_core(4) = 40d`，`hold 24 / purge 24`，`entry 0.0020 / exit 0.0004`，对照 `p23_lgbm_pm 1.574`）。
+- **`K_AI29`**：① 21 折 `0.08%` 净夏普 `> 1.644` 且严格高于其对应的 `R0_DEF` 版本（`r1b3_24h > 1.644` 或 `r1b3_mh7030 > 1.708`）；② `0.15% ≥ 1.47`；
+  ③ 近 10 折 `≥ 2.00`；④ 换手 `≤ 60×`；⑤ 种子组极差 `≤ 0.25`；⑥ 与 `T3` 的 `|ρ| ≤ 0.15`。过线最优者记 `AI29_best`。
+- **Track 4B（Classic，`spot_collateral_ratio: 0.0`）**：`p29_q3_macro`（`K_MACRO29` 过线：第 5 支柱 `macro_leg = Macro_best`，预算 `0.50×`）、
+  `p29_q3_barbell`（`K_BARBELL29` 过线：规则腿换用 `Barbell_best`）、`p29_q3_r1b3`（`K_AI29` 过线：AI 腿换用 `AI29_best`，`1.00×`）、
+  `p29_q3_full`（≥ 2 项过线：合体）、`p29_q3_best_mk`（任一近期 `Q_v3` 存在：胜出者的 1H 触价回退 Maker 核验）、`p29_q3_best_5y`
+  （胜出者的完整 5 年窗 + `bar_touch_fallback`）。`macro_leg` 只在 `K_MACRO29` 过线时才接入 `src/joint/quad_pillar.py`（默认关闭；共享同一现金池、
+  `2.2×` 保证金上限、`all_perp_deleverage`、跨支柱内部轧差与 1H 触价回退 Maker，预算缩放 `0.50×` = 目标年化波动 `6%`、杠杆上限 `0.50×`）。
+- **`Q_v3` 五条晋级门禁（纯开发窗、Classic 口径）**：① 近期 913 天 `0.08%` 跨组中位净夏普 `> 2.309` 且年化 `≥ 42.68%`；② 近期日线最大回撤浅于
+  `-11.73%`（或卡玛提升 `≥ +0.30` 且回撤 `≤ 12.0%`）；③ 近期 `0.15%` 档 `≥ 2.041` 且触价 Maker 档 `≥ 2.375`；④ 5 年 `0.08%` 净夏普 `≥ 1.996` 且早期段
+  不退步超过 `0.05`（`≥ 1.528`）；⑤ 最低保证金率 `≥ 35%`、近期降杠杆触发 `≤ 6` 次、游离 HEAD Gate 1 v4 干净通过且封存零越界。
+- **Track 4C 容量审计**：对晋级 `Q_v3`（五条全过；否则回落 `p24_q_regd_10_net`）做 `1k / 10k / 100k / 500k / 1M USDT` 平方根冲击
+  （`0.50 × σ_1h × sqrt(p)`）审计，可接受净夏普衰减上限 `0.15` → `reports/joint/phase29_cross_market_orthogonal/capacity_audit.{md,json}`。
+
+## 4. 实验矩阵与工程口径
+
+### 4.1 矩阵
+
+Track 1 的 `track1_batch3_external_data.sources`、Track 2 的 `track2_macro_timing_pillar.{trading_params,mandatory_runs,pass_gate_k_macro29}`、
+Track 3 的 `track3_cross_regime_barbell.{mandatory_runs,pass_gate_k_barbell29}`、Track 4 的 `track4_ai_and_joint_q_v3.{r1_b3_indicators,track4a_ai_runs,
+pass_gate_k_ai29,track4b_joint_conditional_runs,track4c_capacity_audit}` 与 `promotion_gates_q_v3_dev_only` 逐项见第 3.2 ~ 3.5 节的表。触发判定的
+机械结果分别写 `reports/macro_timing/phase29_macro/trigger.json`、`reports/portfolio/phase29_barbell/trigger.json`、
+`reports/indep_ai/phase29_b3/trigger.json`。
+
+### 4.2 工程口径（工程侧为落地而取，任务包没有写明或写法有出入；请研发团队确认）
+
+- **K29-1 工作副本**：主检出直接工作（第 0.1 节）。
+- **K29-2 Batch 3 采集与发布层的落地方式**：新模块 `src/data_ext/batch3.py` **复用** `batch2.py` 里与数据集无关的叶子——采集单元 / 结果、断点续传
+  下载（状态不是 `ok` / `missing` 才请求、原始快照原子写、失败记 `failed` 不中断其余单元、`SealBreach` 整组结束时抛出）、分页切分、封存断言、
+  退避重试的 HTTP 客户端、SQLite 状态库、原子写、发布锁、发布日志读写、内容证据的规范键与摘要、暂存目录的改名 / 删除；**数据集相关的发布层**
+  （独立暂存目录整体重建 → 先登记逐文件内容证据再两次改名 → 提交后按证据自动删除旧版；覆盖缩减 / 丢上一版已有的键即拒发布；读回只过只读闸门、
+  不完整就拒绝；显式的恢复与清理）按「每个数据集一份落地规格（唯一键、Schema、时间列、分区规则、状态库键 ↔ 采集单元、原始页解析器）」表驱动地
+  移植进 `batch3.py`，口径与 Batch 2 第三轮独立验收后的版本相同；**`batch2.py` 零改动**（它的发布层按数据集名硬编码，直接套用要改它的登记表）。
+  落盘根 `data_ext/batch3/`：自己的 `_state.sqlite`、`_manifest/`、`raw/`、四个数据集目录及各自的发布日志与暂存区，不入库。CLI
+  `scripts/data_ext/ingest_batch3.py`（`--sources all|fred|cm|deribit|defillama`、`--proxy`、`--smoke-test`、`--check-raw`、`--check-publication`、
+  `--recover-publication`、`--cleanup-publication`）。发布被拒 → 退出码 1、上一版原样保留。
+- **K29-3 源 1 FRED**：请求带 `cosd=2019-01-01&coed=2026-05-31`；CSV 两列 `DATE,<SERIES>`；FRED 的缺值记号 `.` 记 NaN；响应里 `observation_date ≥
+  2026-06-01` 的行在内存里丢弃后才落盘（任务书铁律 1）；`available_time = obs_date + 2 个自然日 00:00 UTC`（正式）与 `available_time_lag3 =
+  obs_date + 3 个自然日`（敏感性对照）；每条序列一个采集单元（键 `<SERIES>/all`，状态 `ok` 后续跑不再请求）。周末 / 节假日不插值：使用侧按
+  `available_time ≤ t` 取最近一条已发布观测（as-of）。派生列：`vix_chg_20d = VIX_t / VIX_{t−20 观测} − 1`（按观测序号回看 20 个观测；不足记 NaN）、
+  `dxy_chg_30d` / `hy_oas_chg_30d` / `us10y_chg_30d` 同法（30 个观测）、`nasdaq_ret_30d` 同法、`us_curve_10y_2y = DGS10 − DGS2`（同一观测日）。
+  回看按「观测序号」而不是自然日（FRED 的日频序列只在交易日有观测，按自然日回看会跨过整段节假日）。
+- **K29-4 源 2 Binance CM 季度合约**：S3 列举与下载复用 `src/data_ext/vision.py` 的列举端点与 CDN（与 Batch 2 源 1 同一通道），季度合约
+  `^(BTCUSD|ETHUSD)_\d{6}$` 的全部自然月归档；基准 `S_t` 取任务书两个可选基准里的第一个——同路径的永续 `BTCUSD_PERP` / `ETHUSD_PERP` 归档
+  （同一数据源、同样与桶里的 `.CHECKSUM` 核对 sha256）；到期时刻 = 合约代码里的交割日 `08:00 UTC`（Binance COIN-M 季度合约的交割时刻）；
+  每个 (合约, 自然月) 一个单元（404 记 `missing`）。每个小时只用 `DTE ∈ [14.0, 180.0]` 的有效合约，按到期日升序取最近合约为 `front`、次近为
+  `next`；`basis_ann = clip((F_close / S_close − 1) × 365 / DTE, −1.50, +1.50)`（同小时的永续收盘作 `S_close`）；`btc_term_slope = next − front`、
+  `eth_btc_basis_spread = eth_front − btc_front`。审计另报永续收盘对开发面板 `BTC/USDT:USDT` 收盘的比值中位数（只描述）。
+- **K29-5 源 3 Deribit 资金费**：`public/get_funding_rate_history`，每页 720 小时（闭区间，与 Batch 2 的 `hourly_pages` 同一切页函数）、两端都含；
+  响应字段名以接口实测为准、写进追加记录（任务书称 `interest_1h`）；`available_time = timestamp`。Binance 侧取开发面板里 `BTC/USDT:USDT` /
+  `ETH/USDT:USDT` 的 8 小时结算资金费率，`[t − 24h, t)` / `[t − 168h, t)` 内已结算费率之和；剪刀差 = Deribit 之和 − Binance 之和。
+- **K29-6 源 4 DefiLlama**：四个端点各一个采集单元（键 `<名>/all`）；响应里 `date ≥ 2026-06-01` 的行在内存里丢弃后才落盘；
+  `available_time = snap_date + 1 个自然日 00:00 UTC`（正式）与 `+ 2 个自然日`（敏感性对照列）。`dex_vol_chg_30d = log(mean(最近 7 日) /
+  mean(30 日前的 7 日))`；`sol_eth_tvl_ratio_chg_30d = (SOL / ETH)_{t} / (SOL / ETH)_{t−30d} − 1`；`defi_tvl_chg_30d = TVL_t / TVL_{t−30d} − 1`
+  （不足 30 日记 NaN）。
+- **K29-7 弹性降级**：四源独立拉取并记录状态。某源全部单元重试耗尽 / `403` / `429` → 采集状态「免费渠道不可获得」并在汇总里标 `UNAVAILABLE`；
+  面板导出对「免费渠道不可获得」的源跳过发布核验（没有正式目录不是「不完整」）并把它对应的全部列记 NaN、`<列名>_avail = 0`，其余已落盘源照常做
+  发布完整性核验；所有合成得分按 `n_active ≥ 2` 取因果均值。单源里个别单元 `missing` / `failed` 如实记「已部分下载」，不阻塞其余源与后续轨道。
+  四个源全部不可获得时面板导出报错退出，Track 2 / 3 的 `tradfi_guard` / Track 4A 如实记「无法执行、未跑」，不补算。
+- **K29-8 面板导出与审计**：`src/joint/data_ext_adapter.py::build_p29_dev_batch3_panel(data_ext, out_dir)`：时间轴 `2020-01-01 00:00 ~
+  2026-05-31 23:00 UTC`（56,232 小时，与 Batch 2 市场级面板同一轴）；每一列在时点 `t` 的值只用 `available_time ≤ t` 的记录（小时频源取
+  `[t − 1h, t)` 已闭合 K 线；日频源按滞后后的可用日 as-of）；合并 Batch 2 市场级面板的 7 列（`outputs/p23_dev_batch2_panel/market_1h.parquet`，
+  只读）；落盘前后断言 `max(timestamp) < DEV_SEALED_FROM`，读回的行数与列与落盘前一致；`out_dir` 不得是数据目录或受保护的面板目录。审计
+  `scripts/data_ext/audit_batch3.py`（`--gate-1` / `--repo-root`，封存或因果断言失败即退出码 2、不写报告）→ `reports/data_ext/batch3_audit.{md,json}`：
+  逐源覆盖率与质量、全时点 `max(available_time − t) ≤ 0` 因果证明、对 28 维同源特征与 Batch 2 候选的 Spearman 正交矩阵（调用
+  `batch2_reference` 的逐位复刻定义）、对 BTC 7d / 30d 收益与既有四条策略基准档日收益的只读三分位体检。
+- **K29-9 `src/macro_timing/` 的结构**：`__init__.py` / `signals.py` / `backtester.py` / `pipeline.py` / `report.py`；只依赖标准库、`numpy`、`polars`、
+  `src.config`、`src.judge`。365 日因果经验百分位与 `R0_DEF` 同一算式（`[t − 365d, t − 1d]`、`p = (#小于 + 0.5 × #等于) / n`、`n < 90` 该指标不参与、
+  有效指标 `< 2` 取中性 `0.50`），在 `signals.py` 独立复刻，单测对照 `src/portfolio/regime.py` 的同名函数最大绝对差 0。
+- **K29-10 决策时点的取数**：每日 `phase:00 UTC`（正式 `00:00`，另报 `04 / 08 / 12 / 16 / 20`）；市场级指标取 Batch 3 面板里 `timestamp = t` 的那一行
+  （该行只含 `available_time ≤ t` 的信息）；BTC / ETH 永续 1H K 线与资金费取 `outputs/p13a_dev_panels/panel`（只读，读入硬断言封存）；决策后的
+  成交在 `t` 的开盘价（与 5 年纯规则腿同一口径）。
+- **K29-11 账户与定仓**：初始权益 `1.0`（与 `p26_t3_5y` 同）；`σ_s` = 决策时点前 480 小时 1H 对数收益的年化波动（样本标准差 × `√8760`，不足 480
+  个有效收益记 NaN → 该币不开新仓、已有持仓按原权重持有）；每个币的风险预算 = 目标组合年化波动 `12%` 的一半，`|w_s| = min(0.60, 0.06 / σ_s)`，
+  方向由状态机给；两腿名义之和超过 `1.00` 时等比缩到 `1.00`；同向调仓死区 `0.05`（新旧目标同号且差的绝对值 `< 0.05` → 不调仓，持仓顺延）；
+  缺线 24 小时强平；资金费按面板的真实费率逐结算期收支；逐小时盯市，账务恒等式误差 ≤ `1e-12`；5 档成本单边 `[0.05, 0.08, 0.10, 0.15]%` +
+  1H 触价回退 Maker（常规 `0.03%`、紧急 `0.08%`，与 5 年纯规则腿同一 Maker 档）。年化单边换手 = 成交名义合计 / 初始权益 / 年数。窗口
+  `2021-03-01 ~ 2026-05-31`，窗口之前的 480 小时只用于预热。
+- **K29-12 四场的状态机与门控**：逐字按规格书 2.2；`p29_macro_liq_lo` 与 `p29_macro_hybrid_trend` 的 `M_t` 与 `p29_macro_liq_ls` 同一组 6 指标；
+  `σ_30d / σ_90d` = 对应窗口内日对数收益的样本标准差（`r_30d / r_90d` 是同一窗口的累计对数收益）；`ATR_20d` = 最近 20 个完整自然日的真实波幅
+  （`max(high − low, |high − 前收|, |low − 前收|)` 之和的均值，按日聚合）；追踪止损在每个整点用最近一根已闭合小时 K 线的收盘对持仓期间的最高 /
+  最低收盘判定（比只在日度决策时检查更保守），触发即在下一小时开盘平仓。
+- **K29-13 Track 2 的落盘与触发**：每场 `reports/macro_timing/phase29_macro/runs/<运行>/{config_snapshot.yaml,summary.json,summary.md}`；汇总含
+  5 档 + Maker、6 相位、FRED `T−2`（正式）/ `T−3` 两套滞后、早期 / 近期 / 全期、换手、与 `REGIME_D`（按集成组代号配对的 21 折全窗日收益 Pearson，
+  三个配对取中位数）和 `p26_t3_5y` 的相关性；`trigger.json` 机械判定 `K_MACRO29` 五条，多者过线取 5 年 `0.08%` 净夏普最高者为 `Macro_best`。
+- **K29-14 Track 3 的三个开关**全部默认关闭，接线点与阶段二十四的 `regime_overlay` 相同：统一账户层算出逐小时乘数交给引擎，引擎只把**新开仓的目标
+  权重**乘上去（平仓 / 止损 / 已有持仓不受限）；全关时 `p26_t3_5y` 的汇总逐字节复现（单测 + 一次零回归重放）。`cta_inverse_r_scale` 的 `R_t` =
+  `R0_DEF` 的合成得分（Batch 2 市场级面板、DefiLlama `T−1`）；`oi_dvol_gate_min_pct` 读同一面板的 `btc_dvol_chg_24h` 365 日因果分位，缺失
+  （DVOL 自 `2021-03-24` 起、或历史不足 90 日）时中性放行；`tradfi_guard` 读 Batch 3 面板的 `vix_level / hy_oas_level / dxy_chg_30d`（`n < 90`
+  不参与、有效 `< 2` 取 `0.50`）。面板路径由配置给定：前两个复用 `portfolio.regime_market_panel`，`tradfi_guard` 另读
+  `portfolio.batch3_market_panel`。
+- **K29-15 Track 3 的四场** = `configs/portfolio/p26_t3_5y.yaml` 只改运行名与对应开关，面板 `outputs/p25_dev_carry_5y_panels`、窗
+  `2021-03-01 ~ 2026-05-31`；落盘 `reports/portfolio/phase29_barbell/runs/<运行>/`；早期段 / 近期段按 3.1 节切；`trigger.json` 机械判定
+  `K_BARBELL29`（卡玛 = 年化 ÷ 最大回撤的绝对值）。
+- **K29-16 Track 4A 的 `R1_B3` 与 `b3_core`**：新模块 `src/indep_ai/batch3_features.py`（只读 Batch 3 面板，读入硬断言封存）；
+  `trading.regime_scale_mode: r1_b3_defensive`（新取值，缺省仍是关闭）= 8 指标因果分位均值 `R_b3`、`clip(0.50 + R_b3, 0.50, 1.00)`，插入点与
+  `defensive` 相同（`map_targets` 内与 `vol_scale` 同一步）；`window.batch2_feature_groups` 追加组名 `b3_core`（4 列 = `vix_level / dxy_chg_30d /
+  btc_term_slope / defi_tvl_chg_30d`，按样本决策时点 `t` 取面板 `timestamp = t` 的行，追加在既有表格特征之后、走 `TableScaler`）。
+- **K29-17 Track 4A 的两个零重训格**沿用阶段二十七 / 二十八的 D + Regime 覆写口径（`Cell29`）：规则 = 预测来源入库时的 `trading` 段 +
+  `trading.resize_fraction: 0.5` + `trading.regime_scale_mode: r1_b3_defensive`；5 档成本 × 6 相位全量重放；落盘 `reports/indep_ai/phase29_b3/runs/<格>/`，
+  逐单明细 `outputs/p29_b3_cells/<格>/`（不入库）。
+- **K29-18 `p29_lgbm_b3_24h` 的配置** = `configs/indep_ai/p23_lgbm_pm.yaml` 只改 `run.name` 与 `batch2_feature_groups: [pack_p, pack_m, b3_core]`
+  （40 维）；`entry 0.0020 / exit 0.0004`、`hold 24 / purge 24`、9 种子 3 组、`run.fold_cache: true` 都已是 `p23_lgbm_pm` 的值（核对过）；纯 CPU，
+  `scripts/run_phase9_indep_ai.py --config configs/indep_ai/p29_lgbm_b3_24h.yaml`，落盘 `reports/indep_ai/p29_lgbm_b3_24h/`。
+- **K29-19 `K_AI29` 的取数**：候选 = 两个格 + 一场训练（3 个）。① 跨集成组中位 `0.08%` 净夏普 `> 1.644` 且严格高于各自的对照（`p29_ai_r1b3_24h`
+  对 `REGIME_D` 的 `1.6438`、`p29_ai_r1b3_mh7030` 对 `p28_mh_24_168_7030` 的 `1.7081`、`p29_lgbm_b3_24h` 对 `p23_lgbm_pm` 的 `1.5741`——训练场没有
+  Regime 版本，它的对照是同一骨架的 36 维场）；② `0.15%` 档中位 `≥ 1.47`；③ 近 10 折（`2023-12-01 ~ 2026-05-31` 的日收益净夏普，跨组中位）
+  `≥ 2.00`；④ 年化单边换手（按初始权益归一化、跨组中位）`≤ 60×`；⑤ 种子组极差（三组 `0.08%` 档 `max − min`；格的三个集成组账本同法）
+  `≤ 0.25`；⑥ 与 `p23_ref_t3_dev` 的 `|ρ| ≤ 0.15`（与阶段二十三第五项同一函数；T3 缺证时不可判定、不算通过）。`AI29_best` = 过线者里 `0.08%`
+  中位最高者（同分取登记顺序靠前）。
+- **K29-20 Track 4B 的机械触发**：`K_MACRO29` 过线 → 实现默认关闭的 `macro_leg` 并跑 `p29_q3_macro`；`K_BARBELL29` 过线 → `p29_q3_barbell`
+  （`Q_v2` 的规则腿换用 `Barbell_best` 的开关组合）；`K_AI29` 过线 → `p29_q3_r1b3`（AI 腿换用 `AI29_best`：格 → 组级预测 + 格的覆写键；训练场 →
+  `outputs/<运行名>/predictions_g*.parquet`）；过线 ≥ 2 项 → `p29_q3_full`；存在任一近期窗 `Q_v3` → `p29_q3_best_mk` 与 `p29_q3_best_5y`
+  （`best_p29_q3_recent` = 全部已跑的近期窗场（不含 `_mk` / `_5y` 衍生场）里 `0.08%` 档跨组中位净夏普最高的一场）。未触发的不补跑。全部 Classic
+  `spot_collateral_ratio: 0.0`、`internal_netting: true`、`all_perp_deleverage`，严格串行。
+- **K29-21 晋级门禁与容量审计的取数**：与阶段二十八 K28-15 逐项相同（中位集成组账块的降杠杆触发与最低保证金率；卡玛 = 年化 ÷ 日线最大回撤的
+  绝对值；④ 只对跑过 5 年窗的候选判定；容量审计取 `0.08%` 档净夏普居中的集成组、全部成交腿计入、平方根冲击 `0.50 × σ_1h × sqrt(p)`）；
+  审计对象 = 五条全过的 `Q_v3`，否则回落 `p24_q_regd_10_net`。
+- **K29-22 `stage` 标签与路径**：运行名以 `p29_` 开头的汇总一律标阶段二十九；`dsr.PHASES` 追加 `("p29_", "阶段二十九")`；`dsr.scan_dev_runs` 的扫描口径
+  不变（只扫 `reports/indep_ai/` 一级目录：两个格在 `phase29_b3/runs/` 子目录、不进试验池，横向对比报告如实注明）；Phase 29 产出的汇总 / 判定 JSON
+  里的仓内路径写成相对仓根的 POSIX 路径。
+- **K29-23 横向对比模块**：`src/joint/compare_p29.py` + `scripts/compare_phase29.py`（任务书指定联合层）；`JOINT_MODULES` / `JOINT_ALLOWED`
+  （含 `src.macro_timing`）/ `P29_JOINT_CONFIGS` 同步。
+
+## 5. 触发规则、预登记晋级门禁与停止条件
+
+- 条件触发只看三份 `trigger.json` 的机械判定：`Macro_best` 存在 → `p29_q3_macro`；`Barbell_best` 存在 → `p29_q3_barbell`；`AI29_best` 存在 →
+  `p29_q3_r1b3`；过线 ≥ 2 项 → `p29_q3_full`；存在任一近期窗 `Q_v3` → `p29_q3_best_mk` 与 `p29_q3_best_5y`。未触发的不补跑，触发了的必须跑齐。
+- 停止条件：外网源不可达按 K29-7 降级、不阻塞；联合运行全程串行；单场 CPU 训练 / 回测没有额外止损（预算见 3.1）。
+- 晋级判定只按第 3.5 节的五条门禁在横向对比报告里给出，单场汇总只描述；不触发盲测解封。
+
+## 6. 交付清单与报告位置
+
+| 产物 | 位置 |
+| :--- | :--- |
+| Batch 3 采集（不入库） | `data_ext/batch3/`（原始快照、状态库、四个数据集、清单与采集汇总） |
+| Batch 3 开发面板（不入库） | `outputs/p29_dev_batch3_panel/macro_1h.parquet` |
+| Batch 3 因果审计 | `reports/data_ext/batch3_audit.{md,json}` |
+| Track 2 四场回测与触发判定 | `reports/macro_timing/phase29_macro/{runs/<运行>/,trigger.json}` |
+| Track 3 四场对照与触发判定 | `reports/portfolio/phase29_barbell/{runs/<运行>/,trigger.json}` |
+| Track 4A 两个格、一场训练与触发判定 | `reports/indep_ai/phase29_b3/{runs/<格>/,trigger.json}`、`reports/indep_ai/p29_lgbm_b3_24h/` |
+| Track 4B 条件运行（只含触发的场） | `reports/joint/p29_q3_{macro,barbell,r1b3,full,best_mk,best_5y}/` |
+| Track 4C | `reports/joint/phase29_cross_market_orthogonal/capacity_audit.{md,json}` |
+| 横向对比 | `reports/joint/phase29_cross_market_orthogonal/comparison.{md,json}`（`scripts/compare_phase29.py`） |
+| DSR 历史体检 | `reports/indep_ai/dsr_audit/summary.{md,json}`（重生成） |
+| Gate 1 记录 | `outputs/_gate1/p29.json`（格式 v4，游离 HEAD 干净检出，0 fail / 0 error / 0 skip） |
+
+## 7. 测试与 Gate 1
+
+- 新增用例：`tests/test_phase29_batch3.py`（封存线 `SealBreach` 拒收、各源因果滞后 `max(available_time − t) ≤ 0`、季度合约 `DTE` 筛选与年化基差
+  解析验算、单源不可用优雅降级、带证据的发布 / 拒发布 / 读回闸门、AST 隔离）、`tests/test_phase29_macro_timing.py`（零未来泄漏 `0.0`、365 日因果分位
+  对照、温和基差上限变换、追踪止损与账务恒等式 ≤ `1e-12`、AST 隔离）、`tests/test_phase29_barbell.py`（全关逐字节零回归、零未来泄漏 `0.0`、高 / 低分位
+  行为断言）、`tests/test_phase29_b3_ai.py`（`R1_B3` 的零泄漏与全关零回归、`b3_core` 的对齐与零泄漏、`Cell29` 的覆写键、触发判定）、
+  `tests/test_phase29_compare.py`（横向对比：伪造入库树上的每条判定分支 + 入库复现用例，直接写 `@pytest.mark.historical` 并申请
+  `production_rule_sources` 夹具）。
+- 同步的登记册：`dsr.PHASES`（及其尾部断言）、`JOINT_MODULES` / `JOINT_ALLOWED` / `P29_JOINT_CONFIGS`、`COST_AWARE_PREFIXES` 与 `p29_` 的显式清单、
+  `INDEP_MODULES`（新增 `batch3_features.py` / `compare` 所在层按 K29-23）、配置索引 `configs/*/README.md`。
+- 收口顺序：先提交全部 `src/`、`tests/`、`configs/`（含配置索引）→ 游离 HEAD 干净检出上一次性跑 Gate 1 v4（`outputs/_gate1/p29.json`）→
+  用该记录生成正式横向对比与容量审计 → 入库复现用例 → 全量档 → 补记本登记、`AGENTS.md`、`PROGRESS.md` 并推送。
+
+## 追加记录

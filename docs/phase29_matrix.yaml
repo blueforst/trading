@@ -1,0 +1,217 @@
+phase: 29
+version: "1.0-15h"
+title: "Phase 29 (15h Flagship) · Batch 3 Cross-Market Orthogonal Data, Pure-Rule Macro/Derivatives Pillar (src/macro_timing/), Cross-Regime Portfolio Barbell & Dual-Window Q_v3"
+base_branch: main
+prerequisite_merge:
+  branch: feat/p28-multiscale-native
+  commit: "325dce8"
+  status: approved_by_research_team
+work_branch: feat/p29-cross-market-orthogonal
+
+seal_policy:
+  dev_window_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  blind_test_unseal: false
+  rule: "Zero bytes read or persisted from >= 2026-06-01 across all external downloads, panels, and backtests."
+
+locked_paths:
+  - src/data/
+  - src/judge/
+  - src/paper/
+  - src/indep_ai/dataset.py
+  - src/indep_ai/models_mlp.py
+  - configs/base.yaml
+  - configs/spot.yaml
+  - configs/metrics.yaml
+  - tests/test_anti_leakage.py
+
+runtime_budget:
+  allocated_hours: 15.0
+  planned_wall_hours: 10.6
+  gpu_runs_mandatory: 0
+  max_concurrent_joint_procs: 1
+  download_workers_cap: 4
+  checkpoint_push_after_every_track: true
+
+track1_batch3_external_data:
+  raw_root: data_ext/batch3
+  export_panel: outputs/p29_dev_batch3_panel/macro_1h.parquet
+  audit_report: reports/data_ext/batch3_audit.md
+  graceful_degradation: true
+  sources:
+    fred_macro_1d:
+      endpoint: "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
+      series: [VIXCLS, DGS10, DGS2, DTWEXBGS, BAMLH0A0HYM2, NASDAQCOM]
+      start: "2019-01-01"
+      end: "2026-05-31"
+      causal_lag_days: 2
+      sensitivity_lag_days: 3
+      rate_per_sec: 2.0
+    binance_cm_quarterly_1h:
+      market: cm
+      prefix: "data/futures/cm/monthly/klines/"
+      symbol_regex: "^(BTCUSD|ETHUSD)_\\d{6}$"
+      start: "2020-09-01"
+      end: "2026-05-31 23:00:00"
+      dte_range_days: [14.0, 180.0]
+      basis_ann_clip: 1.50
+      causal_lag: "1h_closed_bar"
+    deribit_perp_funding_1h:
+      endpoint: "https://www.deribit.com/api/v2/public/get_funding_rate_history"
+      instruments: [BTC-PERPETUAL, ETH-PERPETUAL]
+      start: "2020-01-01 00:00:00"
+      end: "2026-05-31 23:00:00"
+      page_hours: 720
+      rate_per_sec: 4.0
+      causal_lag: "exact_timestamp"
+    defillama_onchain_1d:
+      endpoints:
+        total_tvl: "https://api.llama.fi/v2/historicalChainTvl"
+        eth_tvl: "https://api.llama.fi/v2/historicalChainTvl/Ethereum"
+        sol_tvl: "https://api.llama.fi/v2/historicalChainTvl/Solana"
+        dex_vol: "https://api.llama.fi/overview/dexs?excludeTotalDataChart=false&excludeTotalDataChartBreakdown=true"
+      start: "2020-01-01"
+      end: "2026-05-31"
+      causal_lag_days: 1
+      sensitivity_lag_days: 2
+      rate_per_sec: 2.0
+
+track2_macro_timing_pillar:
+  package: src/macro_timing/
+  symbols: ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+  window: "2021-03-01 ~ 2026-05-31 (1,918 days)"
+  percentile_lookback_days: 365
+  percentile_min_days: 90
+  percentile_min_active: 2
+  trading_params:
+    decision_hours: 24
+    vol_lookback_hours: 480
+    target_vol_ann: 0.12
+    max_single_weight: 0.60
+    max_gross_leverage: 1.00
+    rebalance_deadband: 0.05
+    stale_hours: 24
+    maker_fill_model: bar_touch_fallback
+  mandatory_runs:
+    - id: p29_macro_liq_ls
+      mode: liq_long_short
+      indicators:
+        - {col: stable_mcap_chg_30d, sign: 1.0}
+        - {col: defi_tvl_chg_30d, sign: 1.0}
+        - {col: cb_btc_prem_z_168h, sign: 1.0}
+        - {col: dxy_chg_30d, sign: -1.0}
+        - {col: vix_chg_20d, sign: -1.0}
+        - {col: nasdaq_ret_30d, sign: 1.0}
+      thresholds: {long_enter: 0.60, long_exit: 0.45, short_enter: 0.35, short_exit: 0.55}
+    - id: p29_macro_liq_lo
+      mode: liq_long_only
+      thresholds: {long_enter: 0.55, long_exit: 0.45}
+    - id: p29_macro_deriv_curve
+      mode: deriv_long_short
+      indicators:
+        - {col: btc_iv_rv_spread, sign: 1.0}
+        - {col: btc_q_front_basis_ann, transform: moderate_contango_cap90}
+        - {col: eth_btc_dvol_spread, sign: -1.0}
+        - {col: deribit_binance_btc_fund_spread_7d, sign: 1.0}
+      thresholds: {long_enter: 0.60, long_exit: 0.45, short_enter: 0.35, short_exit: 0.55}
+    - id: p29_macro_hybrid_trend
+      mode: hybrid_macro_trend
+      trend_lookbacks_days: [30, 90]
+      entry_trend_score: 0.20
+      exit_trend_score: 0.00
+      macro_long_min: 0.45
+      macro_short_max: 0.55
+      trailing_stop_atr_mult: 3.0
+      atr_days: 20
+  pass_gate_k_macro29:
+    min_sharpe_008_5y: 0.90
+    min_sharpe_008_recent: 0.80
+    max_drawdown_5y: 0.18
+    min_sharpe_015_5y: 0.75
+    max_ann_turnover: 30.0
+    max_abs_corr_vs_regime_d: 0.35
+    max_abs_corr_vs_t3_5y: 0.35
+
+track3_cross_regime_barbell:
+  window: "2021-03-01 ~ 2026-05-31 (1,918 days; split early 21-03~23-11 & recent 23-12~26-05)"
+  panel_dir: outputs/p25_dev_carry_5y_panels
+  baseline_reuse: p26_t3_5y
+  mandatory_runs:
+    - {id: p29_t3_barbell_cta, cta_inverse_r_scale: true, oi_dvol_gate_min_pct: null, tradfi_guard: false}
+    - {id: p29_t3_barbell_oi, cta_inverse_r_scale: false, oi_dvol_gate_min_pct: 0.33, tradfi_guard: false}
+    - {id: p29_t3_barbell_both, cta_inverse_r_scale: true, oi_dvol_gate_min_pct: 0.33, tradfi_guard: false}
+    - {id: p29_t3_tradfi_guard, cta_inverse_r_scale: false, oi_dvol_gate_min_pct: null, tradfi_guard: true}
+  pass_gate_k_barbell29:
+    beat_base_early_sharpe_008: 0.723
+    beat_base_recent_sharpe_008: 1.344
+    min_full_5y_sharpe_008: 1.10
+    beat_base_015_5y: 0.869
+    mdd_better_than_or_calmar_gain: {mdd_target: 0.1394, alt_calmar_gain_min: 0.15, alt_mdd_cap: 0.14}
+
+track4_ai_and_joint_q_v3:
+  r1_b3_indicators:
+    - {col: stable_mcap_chg_30d, sign: 1.0}
+    - {col: btc_iv_rv_spread, sign: 1.0}
+    - {col: btc_dvol_chg_24h, sign: 1.0}
+    - {col: cb_btc_vol_share_24h, sign: -1.0}
+    - {col: vix_level, sign: -1.0}
+    - {col: dxy_chg_30d, sign: -1.0}
+    - {col: btc_term_slope, sign: 1.0}
+    - {col: defi_tvl_chg_30d, sign: 1.0}
+  track4a_ai_runs:
+    - {id: p29_ai_r1b3_24h, type: zero_retrain_cell, source: outputs/p23_blend_base_v2_r1, resize_fraction: 0.5, regime_mode: r1_b3_defensive, compare_against: p23_blend_best_regime_d}
+    - {id: p29_ai_r1b3_mh7030, type: zero_retrain_cell, source: outputs/p28_mh_24_168_7030, resize_fraction: 0.5, regime_mode: r1_b3_defensive, compare_against: p28_mh_24_168_7030}
+    - {id: p29_lgbm_b3_24h, type: lgbm_train, hold_hours: 24, purge_hours: 24, features: "28d + pack_p(3) + pack_m(5) + b3_core(4) = 40d", entry_thresh: 0.0020, exit_thresh: 0.0004}
+  pass_gate_k_ai29:
+    beat_r0_def_counterpart: true
+    min_sharpe_008: 1.644
+    min_sharpe_015: 1.47
+    min_recent10_sharpe_008: 2.00
+    max_ann_turnover: 60.0
+    max_seed_range: 0.25
+    max_abs_corr_vs_t3: 0.15
+  track4b_joint_conditional_runs:
+    classic_margin_strict: true
+    spot_collateral_ratio: 0.0
+    baseline_recent_reuse: p24_q_regd_10_net
+    baseline_recent_mk_reuse: p24_q_regd_10_net_mk
+    baseline_5y_reuse: p26_q_v2_5y
+    runs:
+      - {id: p29_q3_macro, window: recent, trigger: pass_gate_k_macro29, macro_leg: {source: macro_best, budget: "0.50x"}, maker_fill_model: ideal}
+      - {id: p29_q3_barbell, window: recent, trigger: pass_gate_k_barbell29, barbell: barbell_best, maker_fill_model: ideal}
+      - {id: p29_q3_r1b3, window: recent, trigger: pass_gate_k_ai29, ai_source: ai29_best, ai_budget: "1.00x", maker_fill_model: ideal}
+      - {id: p29_q3_full, window: recent, trigger: "count_passed(k_macro29, k_barbell29, k_ai29) >= 2", combine_all_passed: true, maker_fill_model: ideal}
+      - {id: p29_q3_best_mk, window: recent, trigger: any_p29_q3_exists, source: best_p29_q3_recent, maker_fill_model: bar_touch_fallback}
+      - {id: p29_q3_best_5y, window: full_5y, trigger: any_p29_q3_exists, source: best_p29_q3_recent, maker_fill_model: bar_touch_fallback}
+
+track4c_capacity_audit:
+  mandatory: true
+  target: "best_promoted_q3_else_p24_q_regd_10_net"
+  capital_tiers_usd: [1000, 10000, 100000, 500000, 1000000]
+  sqrt_impact_coef: 0.50
+  max_acceptable_sharpe_decay: 0.15
+  report: reports/joint/phase29_cross_market_orthogonal/capacity_audit.md
+
+promotion_gates_q_v3_dev_only:
+  baseline_recent: p24_q_regd_10_net
+  baseline_5y: p26_q_v2_5y
+  classic_margin_only: true
+  criteria:
+    recent_sharpe_008_strictly_above: 2.309
+    recent_ann_return_min: 0.4268
+    recent_mdd_better_than_or_calmar_jump:
+      mdd_target: 0.1173
+      alt_calmar_gain_min: 0.30
+      alt_mdd_cap: 0.12
+    recent_sharpe_015_min: 2.041
+    recent_touch_maker_sharpe_min: 2.375
+    full_5y_sharpe_008_min: 1.996
+    early_era_sharpe_drop_max: 0.05
+    min_margin_ratio_floor: 0.35
+    max_deleverage_triggers_recent: 6
+    gate1_v4_clean_pass: true
+  bootstrap:
+    block_days: 10
+    resamples: 10000
+    seed: 20261215
+    ci_level: 0.90
