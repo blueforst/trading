@@ -1516,6 +1516,7 @@ def curve_digest(info: dict[str, Any]) -> dict[str, Any]:
                 "main_loss": best[side].get("main_loss"), "total_loss": best[side].get("total_loss"),
                 "n_main": best[side].get("n_main"), "n_main_finite": best[side].get("n_main_finite"),
                 "aux_losses": best[side].get("aux_losses"), "n_aux": best[side].get("n_aux"),
+                **({"mix_loss": best[side].get("mix_loss")} if "mix_loss" in best[side] else {}),  # 阶段三十 D01：scale_gate 的融合输出对 24H 的 Huber（只在这种运行上出现）
             }
             for side in ("fit", "val") if side in best
         },
@@ -2473,11 +2474,25 @@ def multiscale_summary(params: AiParams, public: dict[str, Any]) -> dict[str, An
         return out
 
     mix = [row["multiscale"]["mix_huber"] for row in rows if row["multiscale"].get("mix_huber") is not None]
+    gate_split = [row["multiscale"]["gate_weights"] for row in rows]  # 阶段三十 D02：拆分口径只在每个逐折登记都带它时才汇总（阶段二十八的旧登记没有，汇总逐字节不变）
+    dispersion = (
+        {
+            "cross_sectional_std_mean": {name: float(np.median([g["cross_sectional_std_mean"][k] for g in gate_split])) for k, name in enumerate(horizons)},
+            "temporal_mean_std": {name: float(np.median([g["temporal_mean_std"][k] for g in gate_split])) for k, name in enumerate(horizons)},
+            "std_note": ca.GATE_STD_NOTE,
+        }
+        if all(
+            "cross_sectional_std_mean" in g and "temporal_mean_std" in g
+            and len(g["cross_sectional_std_mean"]) == len(horizons) and len(g["temporal_mean_std"]) == len(horizons)
+            for g in gate_split
+        ) else {}
+    )
     return {
         "fusion_mode": params.model_params.fusion_mode,
         "n_runs": len(rows),
         "gate_weights": {name: column(means, k) for k, name in enumerate(horizons)},
         "gate_std_median": {name: float(np.median(stds[:, k])) for k, name in enumerate(horizons)},
+        **dispersion,
         "val_horizon_huber_median": huber_median("val_horizon_huber"),
         "fit_horizon_huber_median": huber_median("fit_horizon_huber"),
         "mix_huber_median": {side: (float(np.median([item[side] for item in mix if item[side] is not None])) if mix and all(item[side] is not None for item in mix) else None)
@@ -2595,9 +2610,29 @@ def training_curves_summary(params: AiParams, public: dict[str, Any]) -> dict[st
             "n_epochs": stats(part, lambda row: row.get("n_epochs")),
         }
     max_epochs = int(getattr(params.model_params, "max_epochs", 0) or 0)
+    scale_gate = params.model_kind == msm.MLP_MULTISCALE and params.model_params.fusion_mode == msm.FUSION_SCALE_GATE
+    has_mix = scale_gate and all("mix_loss" in ((row["curve"]["best"].get(side) or {})) for row in rows for side in ("fit", "val"))
+    if scale_gate:  # 阶段三十 D01：scale_gate 的主任务列是 24H 主头的 Huber，早停盯的是三头 Huber 的算术平均——另列融合输出对 24H 的 mix_huber
+        for fold_name, block in by_fold.items():
+            part = [row for row in rows if str(row["fold"]) == fold_name]
+            if has_mix:
+                block["fit_mix"], block["val_mix"] = (stats(part, lambda row, side=side: row["curve"]["best"][side]["mix_loss"]) for side in ("fit", "val"))
     return {
-        "basis": "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；与早停用的是同一份 float32 目标"
+        "basis": (
+            "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；主任务列是 24H 主头的 Huber，早停依据 = 24H / 72H / 168H 三头验证 Huber 的"
+            "算术平均（val_loss）——不是主任务列" if scale_gate else
+            "eval 模式（Dropout 关闭）、同一轮权重、折内标准化尺度的 SmoothL1；与早停用的是同一份 float32 目标"
+        )
         + ("；双分支 TCN 的拟合段曲线只在恢复最优权重之后算一次（curve_best），验证段逐轮照记" if params.model_kind == TCN_DUAL else ""),
+        **({
+            "early_stopping": {  # 阶段三十 D01：只在新渲染的 scale_gate 汇总里出现（阶段二十八已入库的汇总没有这个键，旧文案逐字节复现）
+                "criterion": "mean of the 24H / 72H / 168H validation Huber",
+                "text": "早停依据 = 24H / 72H / 168H 三头验证 Huber 的算术平均（val_loss），与表中 24H 主头损失不是同一个量",
+                "main_loss_column": "24H 头的 Huber（不是早停量）", "mix_huber_column": "融合输出（三头凸门控还原到 24H 尺度）对 24H 标签的 Huber（mix_huber）",
+            },
+            "median_fit_mix": _stats([(row["curve"]["best"].get("fit") or {}).get("mix_loss") for row in rows], 0),
+            "median_val_mix": _stats([(row["curve"]["best"].get("val") or {}).get("mix_loss") for row in rows], 0),
+        } if has_mix else {}),
         "n_runs": len(rows), "max_epochs": max_epochs,
         "by_fold": by_fold,
         "median_fit_main": _stats([(row["curve"]["best"].get("fit") or {}).get("main_loss") for row in rows], 0),

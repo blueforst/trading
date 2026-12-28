@@ -1486,6 +1486,51 @@ def fit_predict_cost_aware(
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
 
 
+GATE_STD_NOTE = (
+    "std = 该折全部测试样本（时间 × 币种）的总体标准差（时间离散与币间离散混在一起）；cross_sectional_std_mean = 先在每个决策时点上跨"
+    "有效币种算权重的总体标准差（单币截面记 NaN、不计入平均），再对有效时点取算术平均；temporal_mean_std = 先算每个决策时点上的截面均值，"
+    "再算该均值序列跨时间的总体标准差（全部时点）"
+)
+
+
+def multiscale_early_stopping_loss(hubers: Sequence[float], gate: bool) -> float:
+    """``mlp_multiscale`` 的早停量（口径 K28-9；阶段三十 D01 抽成纯函数、算式逐位不变）：``head_24h`` = 验证段 24H 头的 Huber；
+    ``scale_gate``（``gate`` 为真）= 24H / 72H / 168H 三头验证 Huber 的算术平均——与训练曲线小节里的「24H 主头损失」不是同一个量。"""
+    return float(hubers[0]) if not gate else float(np.mean(hubers))
+
+
+def gate_weight_dispersion(weights: Any, hour_idx: Any) -> dict[str, Any]:
+    """阶段三十 Step 0 的外审缺陷 D02（docs/PHASE30_TASK_SPEC.md 2.1 节）：把 ``mlp_multiscale`` 测试段门控权重 ``[n, H]`` 的离散度拆成
+    「同截面币间」与「时序」两个口径。``hour_idx`` 是每一行的决策时点（相同时点 = 同一个截面）。逐列返回：
+
+    * ``cross_sectional_std_mean``：每个截面上（成员数 >= 2）权重的总体标准差，再对有效截面取算术平均；没有有效截面记 NaN；
+    * ``temporal_mean_std``：每个截面（成员数 >= 1）的权重均值序列的总体标准差；
+    * ``n_sections`` / ``n_single_member_sections``：截面数与单币截面数。纯函数、只描述，不改任何预测。"""
+    w = np.asarray(weights, dtype=np.float64)
+    if w.ndim != 2:
+        raise ValueError(f"gate_weight_dispersion 需要 [n, H] 的权重，得到 {w.shape}")
+    hours = np.asarray(hour_idx, dtype=np.int64)
+    if hours.ndim != 1 or hours.size != w.shape[0]:
+        raise ValueError(f"gate_weight_dispersion 的决策时点个数 {hours.size} 与权重行数 {w.shape[0]} 不一致")
+    unique, inverse = np.unique(hours, return_inverse=True)
+    sec = inverse.astype(np.int64)
+    n_sections = int(unique.size)
+    counts = np.bincount(sec, minlength=n_sections).astype(np.float64)
+    cross, temporal = [], []
+    for k in range(w.shape[1]):
+        column = w[:, k]
+        means = np.bincount(sec, weights=column, minlength=n_sections) / np.maximum(counts, 1.0)
+        squares = np.bincount(sec, weights=(column - means[sec]) ** 2, minlength=n_sections)
+        std = np.sqrt(squares / np.maximum(counts, 1.0))
+        multi = counts >= 2.0
+        cross.append(float(np.mean(std[multi])) if multi.any() else math.nan)
+        temporal.append(float(np.std(means)) if n_sections else math.nan)
+    return {
+        "cross_sectional_std_mean": cross, "temporal_mean_std": temporal, "n_sections": n_sections,
+        "n_single_member_sections": int((counts < 2.0).sum()), "std_note": GATE_STD_NOTE,
+    }
+
+
 def fit_predict_multiscale(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False,
 ) -> FoldFit:
@@ -1790,7 +1835,7 @@ def fit_predict_multiscale(
         for k in range(len(horizons)):  # 各头只看标签有效的行；验证行已经 strict_v2 清洗
             valid = m_val_h[k]
             hubers.append(float(huber_loss(val_out[valid, msm.HORIZON_COL + k], y_val_h[k][valid], spec.smooth_l1_beta)) if valid.any() else math.nan)
-        val_loss = hubers[0] if not gate else float(np.mean(hubers))  # 早停量（口径 K28-9）
+        val_loss = multiscale_early_stopping_loss(hubers, gate)  # 早停量（口径 K28-9；阶段三十 D01 抽成纯函数，算式不变）
         entry: dict[str, Any] = {
             "epoch": epoch,
             "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
@@ -1889,7 +1934,10 @@ def fit_predict_multiscale(
         "resident_mb": (x_fit.nbytes + y_fit_h[0].nbytes + y_fit_aux.nbytes) / 2**20,
         "multiscale": {  # 口径 K28-10：门控诊断（只描述）
             "fusion_mode": spec.fusion_mode,
-            "gate_weights": {"mean": [float(v) for v in weights.mean(axis=0)], "std": [float(v) for v in weights.std(axis=0)]},
+            "gate_weights": {  # 阶段三十 D02：std = 该折全部测试样本（时间 × 币种）的总体标准差；另拆出同截面币间与时序两个口径（只描述）
+                "mean": [float(v) for v in weights.mean(axis=0)], "std": [float(v) for v in weights.std(axis=0)],
+                **gate_weight_dispersion(weights, table.hour_idx[test]),
+            },
             "val_horizon_huber": None if best_entry is None else [float(v) for v in best_entry["val_horizon"]],
             "fit_horizon_huber": None if not with_curves else [None if v is None else float(v) for v in best_entry["fit"]["horizons"]["losses"].values()],  # 同口径曲线里最佳轮的拟合段读数
             "mix_huber": None if (not gate or not with_curves) else {side: best_entry[side]["mix_loss"] for side in ("fit", "val")},  # scale_gate 的交易预测对 24H 标签的 Huber
@@ -1945,6 +1993,7 @@ def multiscale_targets(
 __all__ = [
     "COST_VARIANTS",
     "DECISION_KINDS",
+    "GATE_STD_NOTE",
     "RETURN_SCALE",
     "Chunk",
     "ChunkCost",
@@ -1956,6 +2005,8 @@ __all__ = [
     "chunk_cost",
     "fit_predict_cost_aware",
     "fit_predict_multiscale",
+    "gate_weight_dispersion",
+    "multiscale_early_stopping_loss",
     "panel_start_day",
     "multiscale_targets",
     "parse_trade_phases",
