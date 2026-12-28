@@ -145,6 +145,9 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
         "test_the_same_seed_rebuilds_the_same_weights_and_predictions",
         "test_the_formal_config_smoke_runs_on_the_single_phase_cost_aware_path",
     }),
+    "test_phase28_multiscale.py": frozenset({  # 阶段二十八 Track 3：三场 mlp_multiscale 冒烟（device auto）与三场融合
+        "test_smoke_runs_carry_mlp_multiscale_and_the_blends_end_to_end",
+    }),
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"

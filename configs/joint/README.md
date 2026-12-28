@@ -73,3 +73,17 @@
 | `p27_q3_best_mk` | 近期窗（913 天）条件运行：胜出候选 `p27_q3_carry_idle` 只换 `cost.maker_fill_model: bar_touch_fallback`（1H 触价回退 Maker，只在 Maker 档生效；Taker 四档与胜出候选逐位相同），由 `scripts/run_phase27_track4.py --make-configs` 按两份触发判定机械生成：0.08% 档跨组中位净夏普 2.364、年化 43.73%、累计 +147.80%、日线最大回撤 -11.80%；0.15% 档 2.023；Maker 档 2.340 / 年化 43.63%；中位集成组 `g3` 的最低保证金率 37.75%、保证金警戒触发 4 次、封顶压缩 21 次；机会型候选 4,331 个、成交 25 对；内部轧差 16 个小时（返还 +0.07% 初始净值，占四腿手续费 0.39%）；6.9 分钟 |
 
 五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase27_slow_scale_and_horizon/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase27.py --gate-1 passed --test-record outputs/_gate1/p27.json --capacity-audit`）。触发清单与配置生成：`uv run python scripts/run_phase27_track4.py --plan` / `--make-configs`。
+
+## 本轮验证（阶段二十八 Track 4：双窗异构 `Q_v3` 联合大考、晋级门禁与容量审计；条件触发、串行、各只跑一次）
+
+登记在 `docs/PHASE28_REGISTER.md`（第 3.5 节、口径 K28-14 ~ K28-16）与 `docs/phase28_matrix.yaml` 的 `track4_joint_q_v3`。条件触发只看 `reports/indep_ai/phase28_multiscale/trigger.json` 的机械结果（`K_AI28` 主替换 / `K_AI28_AUX` 正交辅助）：`K_AI28` 过线 3 / 19：MH_best `p28_mh_24_168_7030`（t1 / cell，0.08% 档跨组中位 1.7081）、MS_best 无、MS_aux 无；未触发、不补跑 `p28_q3_ms_replace`、`p28_q3_ms_aux`。全部 Classic（`carry.account.spot_collateral_ratio: 0.0`，分离钱包、现货不做质押折算）、内部轧差、盘后全永续腿保证金警戒；AI 段由 `scripts/run_phase28_track4.py --make-configs` 按口径 K28-14 机械生成（六段配置取自预测源自己的配置快照、窗口换成模板 `p24_q_regd_10_net.yaml` / `p26_q_v2_5y.yaml` 的尾部子窗键、五个预算键按登记档、`reuse_preds_sha256` 钉三份组级文件、按阶段二十四 K19 不写 `execution_watch`），不做任何调参。
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p28_q3_mh_replace` | 近期窗（913 天，2023-12-01 ~ 2026-05-31）条件运行（MH_best 存在 → 触发）：AI 腿换成 MH_best `p28_mh_24_168_7030`（t1 / cell，0.08% 档跨组中位 1.7081） 的组级预测（1.00× 预算；格的 D 路径 0.5× 与 `R0_DEF` 两个 Regime 键照搬到联合层，预测源 `outputs/p28_mh_24_168_7030/`，`reuse_preds_sha256` 钉三份组级文件），理想 Maker、Classic、内部轧差。0.08% 档跨组中位净夏普 2.338、年化 44.72%、累计 +152.07%、日线最大回撤 -12.04%；0.15% 档 2.032；Maker 档 2.433 / 年化 46.98%；中位集成组 `g2` 的最低保证金率 38.27%、保证金警戒触发 1 次、封顶压缩 19 次；内部轧差 15 个小时（返还 0.08% 初始净值，占四腿手续费 0.45%）；5.6 分钟 |
+| `p28_q3_best_mk` | 近期窗（913 天，2023-12-01 ~ 2026-05-31）条件运行：胜出候选 `p28_q3_mh_replace` 只换 `cost.maker_fill_model: bar_touch_fallback`（1H 触价回退 Maker，只在 Maker 档生效；Taker 四档与胜出候选逐位相同），由 `scripts/run_phase28_track4.py --make-configs` 按 trigger.json 机械生成。0.08% 档跨组中位净夏普 2.338、年化 44.72%、累计 +152.07%、日线最大回撤 -12.04%；0.15% 档 2.032；Maker 档 2.393 / 年化 45.74%；中位集成组 `g2` 的最低保证金率 38.27%、保证金警戒触发 1 次、封顶压缩 19 次；内部轧差 15 个小时（返还 0.08% 初始净值，占四腿手续费 0.45%）；5.2 分钟 |
+| `p28_q3_best_5y` | 5 年窗（1,918 天，2021-03-01 ~ 2026-05-31）条件运行：胜出候选 `p28_q3_mh_replace` 的同一份 AI 段与规则，`data` / `panel_variant` / `folds` 换成 `p26_q_v2_5y.yaml` 的 5 年窗，1H 触价回退 Maker。0.08% 档跨组中位净夏普 1.943（早期段 1.576 / 近期段 2.339）、年化 35.54%、累计 +394.36%、日线最大回撤 -13.58%；0.15% 档 1.672；触价回退 Maker 档 2.071；中位集成组 `g2` 的最低保证金率 37.14%；11.4 分钟 |
+
+启动（各只跑一次；`--no-stress`；串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/run_phase28_track4.py --plan`（触发清单与每一场的落盘状态）；`scripts/compare_phase28.py`（横向对比 → `reports/joint/phase28_multiscale_native/comparison.{md,json}`，`--gate-1 passed` 必须同时给 `--test-record`；`--capacity-audit` 写 `capacity_audit.{md,json}`）。
+
+五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase28_multiscale_native/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase28.py --gate-1 passed --test-record outputs/_gate1/p28.json --capacity-audit`）。只描述，不触发盲测解封。

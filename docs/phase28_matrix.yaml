@@ -1,0 +1,175 @@
+phase: 28
+version: "1.0-15h"
+title: "Phase 28 (15h Flagship) · Zero-Retrain Multi-Horizon Fusion, 14-Dim Multi-Scale Long Features & Scaled (~55k) Native Multi-Scale Neural Net (mlp_multiscale)"
+base_branch: main
+prerequisite_merge:
+  branch: feat/p27-slow-scale-and-horizon
+  commit: "f647218"
+  status: approved_by_research_team
+work_branch: feat/p28-multiscale-native
+
+seal_policy:
+  dev_window_end: "2026-05-31 23:00:00"
+  sealed_from: "2026-06-01 00:00:00"
+  blind_test_unseal: false
+  rule: "Zero bytes read from >= 2026-06-01 across all tracks."
+
+locked_paths:
+  - src/data/
+  - src/judge/
+  - src/paper/
+  - src/indep_ai/dataset.py
+  - src/indep_ai/models_mlp.py
+  - configs/base.yaml
+  - configs/spot.yaml
+  - configs/metrics.yaml
+  - tests/test_anti_leakage.py
+
+runtime_budget:
+  allocated_hours: 15.0
+  planned_wall_hours: 11.6
+  gpu_runs_mandatory: 3
+  gpu_timeout_guard_hours_per_run: 3.0
+  gpu_timeout_guard_min_new_folds: 18
+  max_concurrent_joint_procs: 1
+  checkpoint_push_after_every_track: true
+  checkpoint_push_after_every_gpu_run: true
+
+track1_multi_horizon_zero_retrain:
+  module: src/indep_ai/multi_horizon.py
+  sources:
+    h24: outputs/p23_blend_base_v2_r1
+    h168: outputs/p27_h168_blend_scaled
+    h336: outputs/p27_h336_blend_28
+  base_rules: "db03 + P0_4_switches + path D (resize_fraction=0.5) + R0_DEF (defillama_lag=1)"
+  macro_gate_threshold: -0.25
+  mandatory_cells:
+    - {id: p28_mh_24_168_eq, mode: weighted, weights: {h24: 0.50, h168: 0.50}, signal_mode: cs_demean, entry_thresh: 0.0020, exit_thresh: 0.0004, save_group_preds: true}
+    - {id: p28_mh_24_168_7030, mode: weighted, weights: {h24: 0.70, h168: 0.30}, signal_mode: cs_demean, entry_thresh: 0.0020, exit_thresh: 0.0004, save_group_preds: true}
+    - {id: p28_mh_24_168_336, mode: weighted, weights: {h24: 0.50, h168: 0.30, h336: 0.20}, signal_mode: cs_demean, entry_thresh: 0.0020, exit_thresh: 0.0004, save_group_preds: true}
+    - {id: p28_mh_24_gate168, mode: macro_gate, main: h24, gate_source: h168, gate_min_z: -0.25, signal_mode: cs_demean, entry_thresh: 0.0020, exit_thresh: 0.0004}
+    - {id: p28_mh_24_gate336, mode: macro_gate, main: h24, gate_source: h336, gate_min_z: -0.25, signal_mode: cs_demean, entry_thresh: 0.0020, exit_thresh: 0.0004}
+    - {id: p28_mh_24_168_z100, mode: weighted, weights: {h24: 0.50, h168: 0.50}, signal_mode: cs_zscore, entry_thresh: 1.00, exit_thresh: 0.25, save_group_preds: true}
+
+track2_multiscale_features_and_lgbm:
+  module: src/indep_ai/multiscale_features.py
+  lookback_max_hours: 1440
+  min_window_valid_ratio: 0.70
+  feature_count: 14
+  features:
+    - ms_ret_14d
+    - ms_ret_30d
+    - ms_ret_60d
+    - ms_cs_rel_14d
+    - ms_cs_rel_30d
+    - ms_cs_rel_60d
+    - ms_btc_rel_14d
+    - ms_btc_rel_30d
+    - ms_pos_30d
+    - ms_pos_60d
+    - ms_vol_ratio_1d_7d
+    - ms_vol_ratio_7d_30d
+    - ms_fund_sum_7d
+    - ms_fund_sum_30d
+  window: "2021-03-01 ~ 2026-05-31 (21 folds, strict_v2, purge_hours=168)"
+  mandatory_runs:
+    - {id: p28_base_lgbm_p168, hold_hours: 24, purge_hours: 168, label_clip: 0.25, multiscale_features: false, batch2_feature_groups: null, entry_thresh: 0.0020, exit_thresh: 0.0004}
+    - {id: p28_ms_lgbm_24h, hold_hours: 24, purge_hours: 168, label_clip: 0.25, multiscale_features: true, batch2_feature_groups: null, entry_thresh: 0.0020, exit_thresh: 0.0004}
+    - {id: p28_ms_lgbm_24h_pm, hold_hours: 24, purge_hours: 168, label_clip: 0.25, multiscale_features: true, batch2_feature_groups: [pack_p, pack_m], entry_thresh: 0.0020, exit_thresh: 0.0004}
+    - {id: p28_ms_lgbm_168h, hold_hours: 168, purge_hours: 168, label_clip: 0.50, multiscale_features: true, batch2_feature_groups: null, entry_thresh: 0.0053, exit_thresh: 0.0011}
+
+track3_native_multiscale_mlp:
+  module: src/indep_ai/models_multiscale.py
+  model_kind: mlp_multiscale
+  architecture:
+    stem_width: 160
+    bottleneck_width: 96
+    readout_width: 96
+    dropout: 0.25
+    multi_horizons: [24, 72, 168]
+    horizon_clips: [0.25, 0.40, 0.50]
+    horizon_aux_weight: 0.50
+    risk_aux_weight: 0.25
+    mix_sup_weight: 0.50
+    purge_hours: 168
+    label_reach_hours: 168
+    cost_aware: {chunk_days: 20, lambda_fee: 0.30, lambda_gross: 0.03, return_scale: 0.01, surrogate_tau: 0.0004, surrogate_tau_deadband: 0.0075}
+    closed_form_params:
+      d42_head_24h: 55143
+      d42_scale_gate: 55434
+      d28_scale_gate: 53194
+  mandatory_gpu_runs:
+    - {id: p28_ms_mlp_24h, multiscale_features: true, fusion_mode: head_24h, expected_params: 55143, workers: 3, fold_cache: true}
+    - {id: p28_ms_mlp_gate, multiscale_features: true, fusion_mode: scale_gate, expected_params: 55434, workers: 3, fold_cache: true}
+    - {id: p28_ms_mlp_28d_ablation, multiscale_features: false, fusion_mode: scale_gate, expected_params: 53194, workers: 3, fold_cache: true}
+  mandatory_blends:
+    - {id: p28_ms_blend_24h, sources: [outputs/p28_ms_lgbm_24h, outputs/p28_ms_mlp_24h]}
+    - {id: p28_ms_blend_gate, sources: [outputs/p28_ms_lgbm_24h, outputs/p28_ms_mlp_gate]}
+    - {id: p28_ms_blend_28d_ablation, sources: [outputs/p28_base_lgbm_p168, outputs/p28_ms_mlp_28d_ablation]}
+  mandatory_cells:
+    - {id: p28_ms_blend_24h_reg_d, source: outputs/p28_ms_blend_24h, resize_fraction: 0.5, regime: defensive}
+    - {id: p28_ms_blend_gate_reg_d, source: outputs/p28_ms_blend_gate, resize_fraction: 0.5, regime: defensive}
+    - {id: p28_ms_blend_28d_reg_d, source: outputs/p28_ms_blend_28d_ablation, resize_fraction: 0.5, regime: defensive}
+
+pass_gates_ai28:
+  primary_replace_k_ai28:
+    sharpe_008_or_low_mdd: {min_sharpe_008: 1.65, alt_sharpe_008: 1.58, alt_max_mdd: 0.12}
+    min_sharpe_015: 1.45
+    min_recent10_sharpe_008: 1.95
+    max_ann_turnover: 65.0
+    max_abs_corr_vs_t3: 0.15
+    max_seed_range: 0.25
+  orthogonal_aux_k_ai28_aux:
+    max_abs_corr_vs_regime_d: 0.65
+    min_sharpe_008: 1.30
+    min_sharpe_015: 1.10
+    min_recent10_sharpe_008: 1.20
+    max_ann_turnover: 55.0
+    max_seed_range: 0.25
+
+track4_joint_q_v3:
+  classic_margin_strict: true
+  spot_collateral_ratio: 0.0
+  recent_window: "2023-12-01 ~ 2026-05-31 (913 days pure dev)"
+  full_5y_window: "2021-03-01 ~ 2026-05-31 (1,918 days pure dev)"
+  baseline_recent_reuse: p24_q_regd_10_net
+  baseline_recent_mk_reuse: p24_q_regd_10_net_mk
+  baseline_5y_reuse: p26_q_v2_5y
+  conditional_runs:
+    - {id: p28_q3_mh_replace, window: recent, trigger: mh_best_exists, ai_source: mh_best, ai_budget: "1.00x", maker_fill_model: ideal}
+    - {id: p28_q3_ms_replace, window: recent, trigger: ms_best_exists, ai_source: ms_best, ai_budget: "1.00x", maker_fill_model: ideal}
+    - {id: p28_q3_ms_aux, window: recent, trigger: "ms_aux_exists and not ms_best_exists", main_ai_budget: "0.75x", extra_ai_legs: [{name: ms_aux, source: ms_aux, budget: "0.50x", shared_universe: true}], maker_fill_model: ideal}
+    - {id: p28_q3_best_mk, window: recent, trigger: any_p28_q3_exists, source: best_p28_q3_recent, maker_fill_model: bar_touch_fallback}
+    - {id: p28_q3_best_5y, window: full_5y, trigger: any_p28_q3_exists, source: best_p28_q3_recent, maker_fill_model: bar_touch_fallback}
+
+track4c_capacity_audit:
+  mandatory: true
+  target: "best_promoted_q3_else_p24_q_regd_10_net"
+  capital_tiers_usd: [1000, 10000, 100000, 500000, 1000000]
+  sqrt_impact_coef: 0.50
+  max_acceptable_sharpe_decay: 0.15
+  report: reports/joint/phase28_multiscale_native/capacity_audit.md
+
+promotion_gates_q_v3_dev_only:
+  baseline_recent: p24_q_regd_10_net
+  baseline_5y: p26_q_v2_5y
+  classic_margin_only: true
+  criteria:
+    recent_sharpe_008_strictly_above: 2.309
+    recent_ann_return_min: 0.4268
+    recent_mdd_better_than_or_calmar_jump:
+      mdd_target: 0.1173
+      alt_calmar_gain_min: 0.30
+      alt_mdd_cap: 0.12
+    recent_sharpe_015_min: 2.041
+    recent_touch_maker_sharpe_min: 2.375
+    full_5y_sharpe_008_min: 1.996
+    early_era_sharpe_drop_max: 0.05
+    min_margin_ratio_floor: 0.35
+    max_deleverage_triggers_recent: 6
+    gate1_v4_clean_pass: true
+  bootstrap:
+    block_days: 10
+    resamples: 10000
+    seed: 20261215
+    ci_level: 0.90

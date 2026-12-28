@@ -42,6 +42,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -49,8 +50,9 @@ import polars as pl
 
 from . import backtester as bt
 from . import cs_loss as csl
+from . import models_multiscale as msm
 from . import train_schedule as ts
-from .dataset import FoldFit, forward_aux_labels
+from .dataset import FoldFit, forward_aux_labels, forward_labels, residual_labels
 from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
 from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
 from .universe import DensePanel
@@ -148,6 +150,10 @@ class _CsFoldFit(FoldFit):
 
 
 def _sigmoid(z: float) -> float:
+    if z < -709.0:  # exp(-z) 超出 double 的范围（math.exp 抛 OverflowError）：σ(z) 取渐近值 exp(z)（下溢为 0）。阶段二十八：55k 参数的网络在
+        return math.exp(z)  # 未训练的头几轮会给出 |z| 上千的分数；|z| ≤ 709 时仍是原式，既有路径逐位不变
+    if z > 709.0:
+        return 1.0
     return 1.0 / (1.0 + math.exp(-z))
 
 
@@ -1480,6 +1486,462 @@ def fit_predict_cost_aware(
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
 
 
+def fit_predict_multiscale(
+    world: Any, params: Any, fold: int, seed: int, *, curves: bool = False,
+) -> FoldFit:
+    """阶段二十八 Track 3：在一折上按时间块训练原生多尺度多头网络 ``mlp_multiscale`` 并预测测试段（口径 K28-8 ~ K28-10）。
+
+    数据准备（折内 ``TableScaler``）、初始化、优化器、20 日时间块、交易项（:func:`chunk_cost` 经可导账本精确回放原始逐小时回测器，
+    状态逐块接力）、梯度裁剪、早停框架与 :func:`fit_predict_cost_aware` 的单时点路径逐项相同；只有三处不同：
+
+    * 监督项（K28-9）：``SmoothL1(p̂_24, ỹ_24) + horizon_aux_weight × [SmoothL1(p̂_72, ỹ_72) + SmoothL1(p̂_168, ỹ_168)] + risk_aux_weight × L_risk``，
+      ``scale_gate`` 另加 ``mix_sup_weight × SmoothL1(ŷ_trade, ỹ_24)``。``ỹ_H`` = H 小时含资金费收益在同一决策时点内去均值
+      （:func:`src.indep_ai.dataset.residual_labels`）→ 按 ``horizon_clips`` 截断 → ÷ √(H / 24) → 折内（拟合段）标准化；各头只看自己标签
+      有效的样本（下标在 CPU 上按块一次算好，与 ``_aux_picks`` 同样的做法），风险辅助头的读法与 M0 相同；
+    * 早停：``head_24h`` 看验证段 24H 头 Huber（与 M0 相同），``scale_gate`` 看验证段三头 Huber 的算术平均（各头只看标签有效的行）；
+    * 边界：``split_rows`` 的标签跨度按 :data:`src.indep_ai.models_multiscale.LABEL_REACH_HOURS`（168）严格截断。
+
+    交易预测是 ``forward`` 输出的第 0 列，按 24H 头的 ``(mu, std)`` 还原到收益单位：``head_24h`` 时就是 ``p̂_24``；``scale_gate`` 时是
+    三个头各自还原后的凸加权 和 ``Σ_k g_k (p̂_k std_k + mu_k)``（模型里折回 24H 标准化尺度放进第 0 列）。测试段的门控权重
+    ``[g_24, g_72, g_168]`` 的均值与标准差进 ``info["multiscale"]``（只描述）。配置约束在 :func:`src.indep_ai.pipeline.load_params`
+    里已拦，这里再拦一次（训练函数被直接调用时同样拒绝）。"""
+    import torch
+    import torch.nn.functional as F
+
+    from . import models_mlp as mlp
+
+    ca = params.cost_aware
+    if ca is None or not ca.enabled:
+        raise ValueError("fit_predict_multiscale 只在 model.params.cost_aware 的交易项打开（λ_f / λ_g > 0）时调用")
+    if params.model_kind != msm.MLP_MULTISCALE:
+        raise ValueError(f"fit_predict_multiscale 只拟合 model.kind: {msm.MLP_MULTISCALE}，得到 {params.model_kind!r}")
+    rules, spec = params.rules, params.model_params
+    schedule = getattr(params, "train_schedule", None)
+    if schedule is None or schedule.boundary_version != ts.BOUNDARY_STRICT_V2:
+        raise ValueError("mlp_multiscale 只配 model.params.boundary_version: strict_v2（168H 头的标签必须严格落在本段内）")
+    if not _training_switches_off(params):
+        raise ValueError("mlp_multiscale 不配训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）")
+    if getattr(params, "cs_loss", None) is not None or getattr(params, "trade_phases", None) is not None:
+        raise ValueError("mlp_multiscale 不配 cs_loss / trade_phases / select_by_trade")
+    if (
+        rules.calibration is not None
+        or rules.crash_guard is not None
+        or rules.no_reversal
+        or rules.decision_hours != 24
+        or rules.signal_mode != bt.CS_DEMEAN
+        or rules.phase_budget is not None
+    ):
+        raise ValueError(
+            "交易成本感知训练只在 D0 规则上定义（无 D1 校准、无崩盘防线、不反手关闭、每日 UTC 00 决策、cs_demean、单时点）"
+        )
+    if rules.decision_stride_days > 1:
+        raise ValueError(
+            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义主动调仓日历下的可导账本：decision_stride_days 只能配纯监督路径或零训练回放"
+        )
+    if rules.phase20:
+        raise ValueError(
+            "model.params.cost_aware 的交易项（λ_f / λ_g > 0）没有定义弱信号滤网下的可导账本：trading.weak_entry_filter_quantile 只能配纯监督路径或零训练回放"
+        )
+    if int(params.window.hold_hours) != 24:
+        raise ValueError("mlp_multiscale 只配 window.hold_hours: 24（交易预测是 24H 量纲；72 / 168H 只是辅助头）")
+    slope_fixed = bool(getattr(params, "short_slope_fixed", False))
+    started = time.perf_counter()
+    table = world.table
+    fit, val, test = ts.split_rows(
+        table, world.codes, world.folds[fold], schedule, params.window.hold_hours, reach_hours=msm.LABEL_REACH_HOURS
+    )  # 阶段二十八：按 168h 的标签跨度严格截断（口径 K28-10）
+    tab = np.asarray(table.tab)
+    if tab.ndim != 2:
+        raise ValueError(f"表格特征必须是 [n, d]，得到 {tab.shape}")
+    in_features = int(tab.shape[1])
+    names = list(params.table_feature_names) if getattr(params, "table_feature_names", None) is not None else None
+    if names is not None and len(names) != in_features:
+        raise ValueError(f"feature_names 有 {len(names)} 个名字，与表格特征的 {in_features} 列对不上")
+    device = pick_device(spec.device)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+
+    scaler = mlp.TableScaler.fit(
+        tab, fit, params.window.table_clip, zero_unestimatable=True
+    )  # 折内只用拟合段估计填补与标准化
+    all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
+    rows = np.concatenate([fit, val, test])
+    x_all = scaler.transform(tab[rows]).astype(np.float32)
+    horizons = list(msm.MULTISCALE_HORIZONS)
+    norm_h, mask_h, stats_h = multiscale_targets(table, world.dense, spec, fit, rows)  # 三个周期头的训练目标（口径 K28-9）
+    mu_main, std_main = stats_h[0]  # 交易预测按 24H 头的尺度还原
+    n_fit, n_val = int(fit.size), int(val.size)
+    aux_labels = forward_aux_labels(
+        world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours
+    )
+    matrix = np.full((rows.size, len(AUX_NAMES)), np.nan, dtype=np.float64)
+    aux_stats: dict[str, dict[str, float]] = {}
+    for h, name in enumerate(AUX_NAMES):
+        clipped, mu, std = _scale_target(aux_labels[name], fit, mlp.AUX_CLIPS[name])
+        matrix[:, h] = (clipped[rows] - mu) / (std + 1e-8)
+        aux_stats[name] = {"mu": mu, "std": std}
+    y_h = [torch.from_numpy(np.where(m, n, 0.0).astype(np.float32)) for n, m in zip(norm_h, mask_h, strict=True)]
+    y_fit_h = [tensor[:n_fit].to(device) for tensor in y_h]
+    y_val_h = [tensor[n_fit : n_fit + n_val].numpy() for tensor in y_h]
+    m_fit_h, m_val_h = [m[:n_fit] for m in mask_h], [m[n_fit : n_fit + n_val] for m in mask_h]
+    y_aux = torch.from_numpy(np.nan_to_num(matrix, nan=0.0).astype(np.float32))
+    x = torch.from_numpy(np.ascontiguousarray(x_all))
+    x_fit, x_val, x_test = (
+        x[:n_fit].to(device),
+        x[n_fit : n_fit + n_val].to(device),
+        x[n_fit + n_val :].to(device),
+    )
+    y_fit_aux = y_aux[:n_fit].to(device)
+    mask_fit = np.isfinite(matrix)
+    model = msm.build_multiscale(
+        spec, in_features=in_features,
+        head_stats=([mu for mu, _ in stats_h], [std for _, std in stats_h]) if spec.fusion_mode == msm.FUSION_SCALE_GATE else None,
+    ).to(device)
+    n_params = mlp.trainable_params(model)
+    if n_params != msm.param_count(in_features, spec):  # 口径 K28-10：实际可训练张量元素总数与闭式强断言相等
+        raise RuntimeError(
+            f"mlp_multiscale 的实际参数量 {n_params} 与闭式 {msm.param_count(in_features, spec)} 不一致"
+        )
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=spec.lr, weight_decay=spec.weight_decay
+    )
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    # 阶段二十四 Track 0：训练内回放不带逐小时事后敞口观测（只读观测，交易项的算式不读它）
+    train_rules = dataclasses.replace(rules, execution_watch=False) if rules.execution_watch else rules
+    dense, pools, cost = (
+        world.dense,
+        dict(world.universe.pools),
+        params.cost.levels[params.cost.base_tag],
+    )
+    chunks = prepare_chunks(
+        build_chunks(table.hour_idx[fit], panel_start_day(dense), ca.chunk_days, phases=(0,)),
+        table,
+        fit,
+        mask_fit[:n_fit],
+        device,
+        replay=True,
+        phases=(0,),
+    )
+    seal = (
+        dense.hour_index(world.folds[fold].val_start)
+        if hasattr(world.folds[fold], "val_start")
+        else (
+            int(table.hour_idx[np.concatenate([val, test])].min())
+            if val.size + test.size
+            else dense.n_hours
+        )
+    )
+    if chunks and chunks[-1].chunk.end >= seal:  # 封存断言：时间块的回放只读拟合段的小时
+        raise ValueError(
+            f"时间块回放读到了验证 / 测试段的小时（最后一块到 {chunks[-1].chunk.end}，验证段从 {seal} 起）"
+        )
+    # 各块各周期头的有效标签：块内下标（取 forward 输出的行）与拟合段下标（取目标），CPU 上按折一次算好
+    horizon_picks: list[list[tuple[Any, Any]]] = []
+    for item in chunks:
+        positions = item.chunk.positions
+        picks = []
+        for k in range(len(horizons)):
+            relative = np.flatnonzero(m_fit_h[k][positions])
+            picks.append((torch.from_numpy(relative).to(device), torch.from_numpy(positions[relative]).to(device)))
+        horizon_picks.append(picks)
+    n_aux = len(AUX_NAMES)
+    history: list[dict[str, Any]] = []
+    best_loss, best_epoch, best_state, stale, best_cost = float("inf"), 0, None, 0, None
+    identity_max = 0.0
+    gate = spec.fusion_mode == msm.FUSION_SCALE_GATE
+
+    def loss_of(out: "torch.Tensor", chunk_i: int, index: "torch.Tensor", item: Any) -> tuple["torch.Tensor", "torch.Tensor"]:
+        """一块的监督项（口径 K28-9；整块作一个批）。返回 ``(预测项, 风险辅助项)``，总损失 = 预测项 + risk_aux_weight × 风险辅助项。"""
+
+        def masked(col: int, relative: "torch.Tensor", target_pos: "torch.Tensor", head: int) -> "torch.Tensor":
+            return F.smooth_l1_loss(out[relative, col], y_fit_h[head][target_pos], beta=spec.smooth_l1_beta)
+
+        total = None
+        for k, (relative, target_pos) in enumerate(horizon_picks[chunk_i]):
+            if relative.numel() == 0:
+                continue
+            term = masked(msm.HORIZON_COL + k, relative, target_pos, k)
+            total = term if total is None else total + spec.horizon_aux_weight * term
+        if gate and horizon_picks[chunk_i][0][0].numel():
+            term = masked(msm.TRADE_COL, *horizon_picks[chunk_i][0], 0)
+            total = term if total is None else total + spec.mix_sup_weight * term
+        pred_loss = out.sum() * 0.0 if total is None else total
+        risk = out.sum() * 0.0
+        padded, counts = item.picks
+        for h in range(n_aux):
+            count = int(counts[0, h])
+            if count:
+                risk = risk + F.smooth_l1_loss(
+                    out[padded[0, h, :count], h + 1],
+                    y_fit_aux[index][padded[0, h, :count], h],
+                    beta=spec.smooth_l1_beta,
+                )
+        return pred_loss, risk
+
+    def _horizon_curve(block: np.ndarray, targets: list[np.ndarray], valid_list: list[np.ndarray]) -> dict[str, Any]:
+        """一段样本上三个周期头的 SmoothL1（各头只看标签有效的样本；验证段的读数与早停量逐位相同）。"""
+        losses: dict[str, float | None] = {}
+        counts: dict[str, int] = {}
+        for k, hours in enumerate(horizons):
+            valid = valid_list[k]
+            counts[str(hours)] = int(valid.sum())
+            losses[str(hours)] = None
+            if valid.any():
+                losses[str(hours)] = float(huber_loss(block[valid, msm.HORIZON_COL + k], targets[k][valid], spec.smooth_l1_beta))
+        return {"losses": losses, "n_valid": counts}
+
+    y_fit_h_np = [tensor[:n_fit].numpy() for tensor in y_h]
+
+    for epoch in range(1, spec.max_epochs + 1):
+        clock = time.perf_counter()
+        state: bt.BacktestState | None = None  # 每轮从同一初始状态起（空仓）；训练末状态从不交给验证 / 测试
+        sums = {"lpred": 0.0, "g": 0.0, "f": 0.0, "n_fills": 0, "n_decision_fills": 0, "slope": 0.0, "days": 0.0, "rows": 0.0}
+        if slope_fixed:  # 阶段十九 P0 只读梯度诊断（开关关闭时不出现）
+            sums["grad"] = {
+                "pred_sq": 0.0, "fee_sq": 0.0, "gross_sq": 0.0,
+                "dot_pf": 0.0, "dot_pg": 0.0, "dot_fg": 0.0,
+                "n_steps": 0, "n_clipped": 0,
+                "fill_long": 0, "fill_short": 0, "fill_flat": 0,
+                "decision_long": 0, "decision_short": 0, "decision_flat": 0,
+            }
+        for chunk_i, item in enumerate(chunks):
+            model.train()
+            index = item.index
+            out = model(x_fit[index])
+            pred_loss, risk_term = loss_of(out, chunk_i, index, item)
+            loss = pred_loss + spec.risk_aux_weight * risk_term
+            sums["lpred"] += float(loss.detach()) * item.rows
+            sums["rows"] += item.rows
+            model.eval()  # 交易项的预测不经过 Dropout：不消耗随机数
+            ph = item.phase_inputs[0]  # 单时点：只有相位 0 一个输入
+            raw = model(x_fit[ph.decisions])[:, msm.TRADE_COL].double() * std_main + mu_main
+            means = (
+                torch.zeros(int(ph.counts.numel()), dtype=torch.float64, device=device).index_add_(0, ph.group, raw) / ph.counts
+            )
+            entry_equity, entry_unrealized, carried = _state_equity(state, rules)
+            trace: list[tuple] = []
+            result = bt.run_backtest(
+                dense,
+                pools,
+                bt.Predictions(ph.hours, ph.symbols, raw.detach().cpu().numpy(), ph.sigma),
+                train_rules,
+                cost,
+                start=dense.time_of(item.chunk.start),
+                end=dense.time_of(item.chunk.end),
+                init_state=state,
+                return_state=True,
+                decision_trace=trace,
+                phase_hours=None,
+            )
+            terms = chunk_cost(
+                dense, result, result.decision_trace, ph.keys, raw - means[ph.group], rules, ca,
+                entry_equity=entry_equity, entry_unrealized=entry_unrealized, carried=carried,
+                short_slope_fixed=slope_fixed, phase=ph.hour,
+            )
+            state = result.state
+            exact = terms.exact
+            fee_term, gross_term = ca.lambda_fee * terms.f, -ca.lambda_gross * terms.g
+            sums["g"] += exact["g"] * exact["n_days"]
+            sums["f"] += exact["f"] * exact["n_days"]
+            sums["days"] += exact["n_days"]
+            sums["n_fills"] += exact["n_fills"]
+            sums["n_decision_fills"] += exact["n_decision_fills"]
+            sums["slope"] += exact["slope_abs_sum"]
+            identity_max = max(identity_max, exact["identity_g"], exact["identity_f"])
+            if slope_fixed:
+                counts_dirs = exact["direction_counts"]
+                for side in ("long", "short", "flat"):
+                    sums["grad"][f"fill_{side}"] += int(counts_dirs["fills"][side])
+                    sums["grad"][f"decision_{side}"] += int(counts_dirs["decisions"][side])
+            loss = loss + fee_term + gross_term
+            optimizer.zero_grad(set_to_none=True)
+            if slope_fixed:  # 裁剪前，三项对共享主干最后一层（Readout 的 Linear(160, 96)）的梯度
+                shared = list(msm.last_shared_layer(model).parameters())
+
+                def _flat(loss_term, _shared=shared, _device=device):
+                    if loss_term is None:
+                        return torch.zeros(sum(p.numel() for p in _shared), dtype=torch.float64, device=_device)
+                    grads = torch.autograd.grad(loss_term, _shared, retain_graph=True, allow_unused=True)
+                    parts = [torch.zeros_like(p).reshape(-1) if g is None else g.detach().reshape(-1) for g, p in zip(grads, _shared, strict=True)]
+                    return torch.cat(parts).double()
+
+                z, v_fee, v_gross = _flat(pred_loss), _flat(fee_term), _flat(gross_term)
+                sums["grad"]["pred_sq"] += float(z.pow(2).sum())
+                sums["grad"]["fee_sq"] += float(v_fee.pow(2).sum())
+                sums["grad"]["gross_sq"] += float(v_gross.pow(2).sum())
+                sums["grad"]["dot_pf"] += float((z * v_fee).sum())
+                sums["grad"]["dot_pg"] += float((z * v_gross).sum())
+                sums["grad"]["dot_fg"] += float((v_fee * v_gross).sum())
+                sums["grad"]["n_steps"] += 1
+            loss.backward()
+            pre_clip = torch.nn.utils.clip_grad_norm_(model.parameters(), spec.grad_clip)
+            if slope_fixed and float(pre_clip) > spec.grad_clip:
+                sums["grad"]["n_clipped"] += 1
+            optimizer.step()
+        val_out = _predict(model, x_val, device)
+        hubers = []
+        for k in range(len(horizons)):  # 各头只看标签有效的行；验证行已经 strict_v2 清洗
+            valid = m_val_h[k]
+            hubers.append(float(huber_loss(val_out[valid, msm.HORIZON_COL + k], y_val_h[k][valid], spec.smooth_l1_beta)) if valid.any() else math.nan)
+        val_loss = hubers[0] if not gate else float(np.mean(hubers))  # 早停量（口径 K28-9）
+        entry: dict[str, Any] = {
+            "epoch": epoch,
+            "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
+            "val_loss": val_loss,
+            "val_horizon": hubers,
+        }
+        if slope_fixed:
+            g = sums["grad"]
+            n = max(int(g["n_steps"]), 1)
+            np_s, nf_s, ng_s = g["pred_sq"] / n, g["fee_sq"] / n, g["gross_sq"] / n
+
+            def _cos(dot: float, a: float, b: float) -> float | None:
+                if a <= 0.0 or b <= 0.0:
+                    return None
+                return float(max(-1.0, min(1.0, dot / math.sqrt(a * b))))
+
+            entry["grad_terms"] = {
+                "n_steps": int(g["n_steps"]), "n_clipped": int(g["n_clipped"]),
+                "clip_rate": float(g["n_clipped"]) / n,
+                "norm_pred": math.sqrt(np_s), "norm_fee": math.sqrt(nf_s), "norm_gross": math.sqrt(ng_s),
+                "cos_pred_fee": _cos(g["dot_pf"] / n, np_s, nf_s),
+                "cos_pred_gross": _cos(g["dot_pg"] / n, np_s, ng_s),
+                "cos_fee_gross": _cos(g["dot_fg"] / n, nf_s, ng_s),
+                "directions": {
+                    "fills": {k: int(g[f"fill_{k}"]) for k in ("long", "short", "flat")},
+                    "decisions": {k: int(g[f"decision_{k}"]) for k in ("long", "short", "flat")},
+                },
+            }
+        entry["cost"] = {
+            "g": sums["g"] / sums["days"],
+            "f": sums["f"] / sums["days"],
+            "n_fills": int(sums["n_fills"]),
+            "n_decision_fills": int(sums["n_decision_fills"]),
+            "slope_abs_sum": sums["slope"],
+            "lpred": sums["lpred"] / max(int(sums["rows"]), 1),
+        }
+        if curves:
+            fit_out = _predict(model, x_fit, device)
+            for side, block, targets, valid_list in (("fit", fit_out, y_fit_h_np, m_fit_h), ("val", val_out, y_val_h, m_val_h)):
+                # 与 M0 同口径的主任务 / 辅助头曲线（主任务 = 24H 头）；总损失换成 K28-9 的合成式，另记三个周期头的读数
+                reordered = np.concatenate([block[:, msm.HORIZON_COL : msm.HORIZON_COL + 1], block[:, 1:1 + n_aux]], axis=1)
+                aux, valid_aux = (y_aux[:n_fit].numpy(), mask_fit[:n_fit]) if side == "fit" else (y_aux[n_fit : n_fit + n_val].numpy(), mask_fit[n_fit : n_fit + n_val])
+                curve = _segment_curve(
+                    reordered, np.where(valid_list[0], targets[0], 0.0), aux, valid_aux, int(valid_list[0].sum()),
+                    SimpleNamespace(aux_weight=spec.risk_aux_weight, smooth_l1_beta=spec.smooth_l1_beta), mlp.MLP_MULTITASK,
+                )
+                horizon = _horizon_curve(block, targets, valid_list)
+                total = curve["main_loss"]
+                for hours in horizons[1:]:
+                    if horizon["losses"][str(hours)] is not None:
+                        total += spec.horizon_aux_weight * horizon["losses"][str(hours)]
+                if gate:
+                    valid = valid_list[0]
+                    mix = float(huber_loss(block[valid, msm.TRADE_COL], targets[0][valid], spec.smooth_l1_beta)) if valid.any() else math.nan
+                    curve["mix_loss"] = mix
+                    total += spec.mix_sup_weight * mix
+                curve["horizons"], curve["total_loss"] = horizon, total
+                entry[side] = curve
+        entry["seconds"] = time.perf_counter() - clock
+        history.append(entry)
+        if val_loss < best_loss:  # NaN 永远不会更小
+            best_loss, best_epoch, stale, best_cost = (val_loss, epoch, 0, entry.get("cost"))
+            best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+        else:
+            stale += 1
+            if stale >= spec.patience:
+                break
+    if best_state is None:  # 验证损失全程 NaN：保留末轮权重并如实记录
+        best_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+    model.load_state_dict(best_state)
+    test_out = _predict(model, x_test, device)
+    pred_test = test_out[:, msm.TRADE_COL] * std_main + mu_main
+    weights = test_out[:, msm.GATE_COL : msm.GATE_COL + len(horizons)]
+    best_entry = history[best_epoch - 1] if history and 1 <= best_epoch <= len(history) else None  # 最佳轮（验证损失全程 NaN 时为 None）
+    with_curves = bool(curves and best_entry is not None and "fit" in best_entry)
+    info: dict[str, Any] = {
+        **device_info(device),
+        "model": params.model_kind,
+        "n_params": n_params,
+        "n_features": in_features,
+        "best_epoch": best_epoch,
+        "n_epochs": len(history),
+        "val_loss": None if best_loss == float("inf") else best_loss,
+        "history": history,
+        "n_fit": n_fit,
+        "n_val": n_val,
+        "n_test": int(test.size),
+        "seed": seed,
+        "seconds": time.perf_counter() - started,
+        "peak_rss_mb": peak_rss_mb(),
+        "peak_gpu_mb": (torch.cuda.max_memory_allocated() // 2**20) if device == "cuda" else None,
+        "target_stats": {"main": {"mu": mu_main, "std": std_main}, **aux_stats},
+        "all_nan_columns": all_nan,
+        "all_nan_feature_names": None if names is None else [names[column] for column in all_nan],
+        "feature_names": names,
+        "resident_mb": (x_fit.nbytes + y_fit_h[0].nbytes + y_fit_aux.nbytes) / 2**20,
+        "multiscale": {  # 口径 K28-10：门控诊断（只描述）
+            "fusion_mode": spec.fusion_mode,
+            "gate_weights": {"mean": [float(v) for v in weights.mean(axis=0)], "std": [float(v) for v in weights.std(axis=0)]},
+            "val_horizon_huber": None if best_entry is None else [float(v) for v in best_entry["val_horizon"]],
+            "fit_horizon_huber": None if not with_curves else [None if v is None else float(v) for v in best_entry["fit"]["horizons"]["losses"].values()],  # 同口径曲线里最佳轮的拟合段读数
+            "mix_huber": None if (not gate or not with_curves) else {side: best_entry[side]["mix_loss"] for side in ("fit", "val")},  # scale_gate 的交易预测对 24H 标签的 Huber
+            "n_valid_labels": {str(hours): {"fit": int(m_fit_h[k].sum()), "val": int(m_val_h[k].sum())} for k, hours in enumerate(horizons)},
+            "head_stats": {str(hours): {"mu": stats_h[k][0], "std": stats_h[k][1], "clip": float(spec.horizon_clips[k])} for k, hours in enumerate(horizons)},
+            "label_reach_hours": int(msm.LABEL_REACH_HOURS),
+        },
+        "cost_aware": {
+            **({"short_slope_fixed": True} if slope_fixed else {}),
+            "lambda_fee": ca.lambda_fee,
+            "lambda_gross": ca.lambda_gross,
+            "chunk_days": ca.chunk_days,
+            "return_scale": ca.return_scale,
+            "surrogate_tau": ca.surrogate_tau,
+            "surrogate_tau_deadband": ca.surrogate_tau_deadband,
+            "n_chunks": len(chunks),
+            "n_decision_rows": int(sum(item.n_decisions for item in chunks)),
+            "identity_max": identity_max,
+            "best": best_cost,
+            "last": history[-1].get("cost") if history else None,
+            **({"execution": {"deadband_post_scale": rules.deadband_post_scale, "order_risk_review": rules.order_risk_review,
+                              "order_review_conservative": rules.order_review_conservative}}
+               if rules.deadband_post_scale or rules.order_risk_review else {}),  # 训练内回放用到的 P0 执行开关（与 M0 的登记同构）
+            **({"grad_terms": _aggregate_grad_terms(history)} if slope_fixed else {}),
+        },
+    }
+    if curves:
+        info["curve_best"] = None if not history or not 1 <= best_epoch <= len(history) else {"epoch": best_epoch, **history[best_epoch - 1]}
+    return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
+
+
+def multiscale_targets(
+    table: Any, dense: Any, spec: Any, fit: np.ndarray, rows: np.ndarray,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[tuple[float, float]]]:
+    """阶段二十八 Track 3：三个周期头的训练目标（口径 K28-9）。``ỹ_H`` = H 小时含资金费收益在同一决策时点内去均值（``residual_labels``）→ 按
+    ``horizon_clips`` 截断 → ÷ √(H / 24) → 在拟合段 ``fit`` 上标准化（``_scale_target`` 同一算式；截断范围随除数一起缩放）。返回
+    ``(rows 上的标准化目标 [3][len(rows)], 有效掩码 [3][len(rows)], 各头的 (mu, std) [3])``；第 0 个是 24H 头——``hold_hours = 24`` 且
+    ``cs_residual`` 标签时它与 ``table.y_fit`` 逐位相同（样本表只对入窗资格成立的行出标签，这里的成员集合同样只取这些行），交易预测按它的
+    ``(mu, std)`` 还原。"""
+    norm_h: list[np.ndarray] = []
+    mask_h: list[np.ndarray] = []
+    stats_h: list[tuple[float, float]] = []
+    for hours, clip in zip(msm.MULTISCALE_HORIZONS, spec.horizon_clips, strict=True):
+        raw = np.where(table.eligible, forward_labels(dense, table.symbol_idx, table.hour_idx, hours), np.nan)  # 与 build_samples 同一成员集合
+        bound = float(clip) / msm.horizon_scale(hours)
+        clipped, mu, std = _scale_target(residual_labels(table.hour_idx, raw) / msm.horizon_scale(hours), fit, (-bound, bound))
+        norm_h.append((clipped[rows] - mu) / (std + 1e-8))
+        mask_h.append(np.isfinite(norm_h[-1]))
+        stats_h.append((mu, std))
+    return norm_h, mask_h, stats_h
+
+
 __all__ = [
     "COST_VARIANTS",
     "DECISION_KINDS",
@@ -1493,7 +1955,9 @@ __all__ = [
     "build_chunks",
     "chunk_cost",
     "fit_predict_cost_aware",
+    "fit_predict_multiscale",
     "panel_start_day",
+    "multiscale_targets",
     "parse_trade_phases",
     "prepare_chunks",
     "surrogate_slope",
