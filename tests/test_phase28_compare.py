@@ -207,7 +207,7 @@ def _state(tree: dict[str, Any], mh: str = "", ms: str = "", aux: str = "", land
     best = lambda name, kind, track: {"candidate": name, "kind": kind, "track": track, "median_sharpe_008": 1.7, "source": name} if name else None  # noqa: E731
     root = tree["root"]
     for name, sharpe in (landed or {}).items():
-        _write(root / cp.JOINT_DIR / name / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": s}}} for s in (sharpe + d,) } for g, d in (("g1", -0.1), ("g2", 0.0), ("g3", 0.1))}}))
+        _write(root / cp.JOINT_DIR / name / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": sharpe + d}}}} for g, d in (("g1", -0.1), ("g2", 0.0), ("g3", 0.1))}}))
     trigger = {"MH_best": best(mh, "cell", "t1"), "MS_best": best(ms, "run", "t2") if ms else None, "MS_aux": best(aux, "run", "t2") if aux else None, "n_passed": 0, "n_candidates": 19}
     _write(cp.trigger_path28(root), json.dumps(trigger))
     return cp.plan_state28(root)
@@ -248,8 +248,8 @@ def test_make_config28_derives_mk_and_5y_from_the_best_recent_classic(tree: dict
     state = _state(tree, mh=CELL, ms="p28_ms_lgbm_24h")
     for name in (cp.MH_REPLACE, cp.MS_REPLACE):
         cp.make_config28(root, name, state)
-    _write(root / cp.JOINT_DIR / cp.MH_REPLACE / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": s}}} for s in (1.9,)} for g in ("g1", "g2", "g3")}}))
-    _write(root / cp.JOINT_DIR / cp.MS_REPLACE / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": s}}} for s in (2.1,)} for g in ("g1", "g2", "g3")}}))
+    _write(root / cp.JOINT_DIR / cp.MH_REPLACE / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": 1.9}}}} for g in ("g1", "g2", "g3")}}))
+    _write(root / cp.JOINT_DIR / cp.MS_REPLACE / "summary.json", json.dumps({"groups": {g: {"levels": {cp.BASE_TAG: {"metrics": {"sharpe": 2.1}}}} for g in ("g1", "g2", "g3")}}))
     state = cp.plan_state28(root)
     assert state["plan"] == [cp.MH_REPLACE, cp.MS_REPLACE, cp.Q3_MK, cp.Q3_5Y] and state["best"] == cp.MS_REPLACE and state["sharpes"] == {cp.MH_REPLACE: 1.9, cp.MS_REPLACE: 2.1}
     assert state["status"] == {cp.MH_REPLACE: "landed", cp.MS_REPLACE: "landed", cp.MS_AUX: "not_triggered", cp.Q3_MK: "pending", cp.Q3_5Y: "pending"}
@@ -288,8 +288,6 @@ def test_ms_aux_with_a_24h_ms_aux_is_refused_by_k26_13_and_accepted_with_a_168h_
     所以 24H 的 MS_aux 在配置解析处即被拒绝（不写任何运行文件），168H 的才解析得过。"""
     root = tree["root"]
     for aux, ok in (("p28_ms_lgbm_24h", False), ("p28_ms_lgbm_168h", True)):
-        for name in (cp.MS_AUX,):
-            path = root / "configs/joint" / f"{name}_{aux}.yaml"
         state = _state(tree, aux=aux)
         (root / "configs/joint" / f"{cp.MS_AUX}.yaml").unlink(missing_ok=True)
         cfg = yaml.safe_load(cp.make_config28(root, cp.MS_AUX, state).read_text(encoding="utf-8"))

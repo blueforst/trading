@@ -3713,7 +3713,7 @@ def p28_ai28_trigger(
     mh_pool, ms_pool = passed_in(("t1",)), passed_in(("t2", "t3"))
     mh_best = max(mh_pool, key=lambda name: candidates[name]["median_sharpe_008"]) if mh_pool else None  # 同分取登记顺序靠前的（max 取第一个）
     ms_best = max(ms_pool, key=lambda name: candidates[name]["median_sharpe_008"]) if ms_pool else None
-    for name, item in candidates.items():  # K_AI28_AUX：未走主替换的 Track 2 / 3 候选
+    for item in candidates.values():  # K_AI28_AUX：未走主替换的 Track 2 / 3 候选
         item["aux_checks"] = None
         if item["track"] in ("t2", "t3") and not item["passed"]:
             corr = item["abs_corr_vs_regime_d"]

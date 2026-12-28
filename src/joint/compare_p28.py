@@ -793,7 +793,6 @@ def build_p28_report(
             raise ValueError(f"{run_id} 的早期 / 近期段天数不是登记的 {SEGMENTS28[0][3]} / {SEGMENTS28[1][3]} 天")
 
     # 独立 AI 线的登记对照（规格书第 5 节；全部附配对 Bootstrap）
-    ai_daily = {**ai["daily"][BASE_TAG], REGIME_D_RUN: reference["daily"][BASE_TAG]}
     ai_views = {tag: {**ai["daily"][tag], REGIME_D_RUN: reference["daily"][tag]} for tag in JOINT_TAGS}
     t1_cells = [name for name, kind, _ in ai["order"] if kind == "cell" and candidates[name]["track"] == "t1"]
     mh_best = (trigger["MH_best"] or {}).get("candidate") or t1_cells[0]
@@ -1070,7 +1069,7 @@ def render_p28_markdown(data: Mapping[str, Any]) -> str:
         "### K_AI28 / K_AI28_AUX 逐项（阈值取自矩阵 `pass_gates_ai28`）", "",
     ]
     rows = []
-    for name, kind, _ in ai["order"]:
+    for name, _, _ in ai["order"]:
         item = trigger["candidates"][name]
         marks = "".join("✓" if item["checks"][key] else "✗" for key in CHECK_NAMES)
         aux = "—" if item["aux_checks"] is None else "".join("✓" if item["aux_checks"][key] else "✗" for key in ("abs_corr_vs_regime_d", "sharpe_008", "sharpe_015", "recent10_sharpe_008", "ann_turnover", "seed_range"))
