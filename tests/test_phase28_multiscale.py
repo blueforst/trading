@@ -299,7 +299,7 @@ def test_illegal_values_of_the_switch_are_refused() -> None:
     with pytest.raises(ValueError, match="只配读表格特征的模型"):
         ai.load_params(tcn)
     assert ai.load_params(_config("p28_ms_lgbm_24h")).multiscale_features is True
-    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2", "multiscale")
+    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2", "batch3", "multiscale")  # 阶段二十九 Track 4A 追加了 Batch 3 面板键
 
 
 def test_check_blend_config_ignores_the_multiscale_flag_between_heterogeneous_sources(tmp_path: Path) -> None:

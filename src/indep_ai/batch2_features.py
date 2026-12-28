@@ -38,14 +38,16 @@ MARKET_FILE = "market_1h.parquet"
 KEY_COLUMNS: tuple[str, ...] = ("symbol", "timestamp")
 
 PACK_P, PACK_M = "pack_p", "pack_m"
+PACK_B3 = "b3_core"  # 阶段二十九 Track 4A：Batch 3 跨市场核心 4 列（面板与拼接住在 batch3_features.py；这里只登记组名与列名，供 parse_groups / feature_names 认识它）
 PER_SYMBOL_COLUMNS: tuple[str, ...] = ("prem_z_168h", "prem_chg_24h", "prem_range_rel_hl")  # Pack P：逐币种溢价衍生（面板逐币种表的特征列）
 PANEL_PER_SYMBOL_COLUMNS: tuple[str, ...] = (*PER_SYMBOL_COLUMNS, "hl_mean_24h")  # 面板逐币种表里可读的全部列（另带导出时用的 hl_mean_24h，只供 Pre-Check 核对）
 MARKET_FEATURES: tuple[str, ...] = ("stable_mcap_chg_30d", "btc_iv_rv_spread", "btc_dvol_chg_24h", "cb_btc_vol_share_24h", "dvol_avail")  # Pack M
+B3_CORE: tuple[str, ...] = ("vix_level", "dxy_chg_30d", "btc_term_slope", "defi_tvl_chg_30d")  # b3_core（docs/PHASE29_REGISTER.md 口径 K29-16）
 STABLE_LAG2 = "stable_mcap_chg_30d_lag2d"  # DefiLlama T−2 对照列（Track 0 的滞后敏感性格专用，不进任何特征组）
 MARKET_COLUMNS: tuple[str, ...] = (*MARKET_FEATURES, STABLE_LAG2)  # 市场级表的全部特征列
-GROUPS: dict[str, tuple[str, ...]] = {PACK_P: PER_SYMBOL_COLUMNS, PACK_M: MARKET_FEATURES}
-GROUP_LABELS: dict[str, str] = {PACK_P: "溢价衍生 Pack P", PACK_M: "市场级正交 Pack M"}
-ALLOWED_GROUPS: tuple[tuple[str, ...], ...] = ((PACK_P,), (PACK_P, PACK_M))
+GROUPS: dict[str, tuple[str, ...]] = {PACK_P: PER_SYMBOL_COLUMNS, PACK_M: MARKET_FEATURES, PACK_B3: B3_CORE}
+GROUP_LABELS: dict[str, str] = {PACK_P: "溢价衍生 Pack P", PACK_M: "市场级正交 Pack M", PACK_B3: "Batch 3 跨市场核心 b3_core"}
+ALLOWED_GROUPS: tuple[tuple[str, ...], ...] = ((PACK_P,), (PACK_P, PACK_M), (PACK_P, PACK_M, PACK_B3))
 
 MS_PER_HOUR = 3_600_000
 MS_PER_DAY = 86_400_000
@@ -53,11 +55,14 @@ MS_PER_DAY = 86_400_000
 # --------------------------------------------------------------------------------------
 # 因果 Regime 缩放（登记第 3.2 (B) 节；零自由参数）
 # --------------------------------------------------------------------------------------
-REGIME_OFF, REGIME_DEFENSIVE, REGIME_SYMMETRIC = "off", "defensive", "symmetric"
-REGIME_MODES: tuple[str, ...] = (REGIME_DEFENSIVE, REGIME_SYMMETRIC)
-REGIME_MODE_LABELS: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM"}
+REGIME_OFF, REGIME_DEFENSIVE, REGIME_SYMMETRIC, REGIME_B3 = "off", "defensive", "symmetric", "r1_b3_defensive"
+REGIME_MODES: tuple[str, ...] = (REGIME_DEFENSIVE, REGIME_SYMMETRIC, REGIME_B3)  # 阶段二十九 Track 4A 追加 r1_b3_defensive（R1_B3，口径 K29-16）
+REGIME_MODE_LABELS: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM", REGIME_B3: "R1_B3"}
 REGIME_INDICATORS: tuple[tuple[str, float], ...] = (  # (列名, 符号)
     ("stable_mcap_chg_30d", 1.0), ("btc_iv_rv_spread", 1.0), ("btc_dvol_chg_24h", 1.0), ("cb_btc_vol_share_24h", -1.0),
+)
+REGIME_B3_INDICATORS: tuple[tuple[str, float], ...] = (  # R1_B3 的 8 个指标：R0_DEF 的 4 个 + Batch 3 的 4 个（VIX / DXY 负向，期限斜率 / DeFi TVL 正向）
+    *REGIME_INDICATORS, ("vix_level", -1.0), ("dxy_chg_30d", -1.0), ("btc_term_slope", 1.0), ("defi_tvl_chg_30d", 1.0),
 )
 REGIME_DEFILLAMA = "stable_mcap_chg_30d"
 REGIME_LAGS: tuple[int, ...] = (1, 2)  # DefiLlama 的日度滞后：1 = T−1（正式）、2 = T−2（滞后敏感性格）
@@ -68,8 +73,19 @@ REGIME_NEUTRAL = 0.5
 REGIME_FORMULA: dict[str, tuple[float, float, float, float]] = {  # 模式 → (截距, 斜率, 下限, 上限)：m = clip(截距 + 斜率 × R, 下限, 上限)
     REGIME_DEFENSIVE: (0.50, 1.00, 0.50, 1.00),
     REGIME_SYMMETRIC: (0.60, 0.65, 0.60, 1.25),
+    REGIME_B3: (0.50, 1.00, 0.50, 1.00),  # 阶段二十九：与 defensive 同一防御式，得分换成 8 指标的 R_b3
 }
 REGIME_RULE = "Regime 缩放：四个带符号市场级指标在 [t−365d, t−1d] 同一 UTC 小时历史上的因果经验百分位取平均，乘在组合波动缩放系数上"
+REGIME_RULES: dict[str, str] = {
+    REGIME_DEFENSIVE: REGIME_RULE, REGIME_SYMMETRIC: REGIME_RULE,
+    REGIME_B3: "Regime 缩放（R1_B3）：R0_DEF 的 4 个指标 + Batch 3 的 vix_level(−) / dxy_chg_30d(−) / btc_term_slope(+) / defi_tvl_chg_30d(+) 共 8 个带符号指标在 "
+    "[t−365d, t−1d] 同一 UTC 小时历史上的因果经验百分位取平均，clip(0.50 + R_b3, 0.50, 1.00) 乘在组合波动缩放系数上",
+}
+
+
+def regime_rule(mode: str) -> str:
+    """某个模式的规则原文（登记文本；未登记的模式回退到 R0 的写法）。"""
+    return REGIME_RULES.get(mode, REGIME_RULE)
 
 # 只读统计的约定（与阶段二十二-A 审计同一口径：不足 5 个成员的截面跳过、Newey-West 滞后 7 天）
 MIN_CS_MEMBERS = 5
@@ -81,11 +97,12 @@ def default_panel_dir() -> Path:
 
 
 def parse_groups(value: Any) -> tuple[str, ...] | None:
-    """``window.batch2_feature_groups``：``null`` / 缺省 = 关闭；只接受 ``["pack_p"]`` 或 ``["pack_p", "pack_m"]``，其他取值报错。"""
+    """``window.batch2_feature_groups``：``null`` / 缺省 = 关闭；只接受 ``["pack_p"]``、``["pack_p", "pack_m"]`` 或 ``["pack_p", "pack_m", "b3_core"]``
+    （阶段二十九），其他取值报错。"""
     if value is None:
         return None
     if isinstance(value, str) or not isinstance(value, Sequence):
-        raise ValueError(f"window.batch2_feature_groups 只能是 null、['{PACK_P}'] 或 ['{PACK_P}', '{PACK_M}']，得到 {value!r}")
+        raise ValueError(f"window.batch2_feature_groups 只能是 null 或 {PACK_P} / {PACK_M} / {PACK_B3} 的前缀列表，得到 {value!r}")
     groups = tuple(str(item) for item in value)
     if groups not in ALLOWED_GROUPS:
         allowed = " / ".join(str(list(item)) for item in ALLOWED_GROUPS)
@@ -314,8 +331,10 @@ def _rolling_percentile(y: np.ndarray) -> np.ndarray:
     return out
 
 
-def regime_score(market: pl.DataFrame, *, defillama_lag: int = 1) -> dict[str, np.ndarray]:
-    """市场级表 → 每个市场级记录的合成得分 ``R_t`` 与参与指标数（登记第 3.2 (B) 节）。"""
+def regime_score(
+    market: pl.DataFrame, *, defillama_lag: int = 1, indicators: tuple[tuple[str, float], ...] = REGIME_INDICATORS,
+) -> dict[str, np.ndarray]:
+    """市场级表 → 每个市场级记录的合成得分 ``R_t`` 与参与指标数（登记第 3.2 (B) 节；``indicators`` 缺省是 R0_DEF 的四个，阶段二十九的 R1_B3 给八个）。"""
     if defillama_lag not in REGIME_LAGS:
         raise ValueError(f"DefiLlama 的日度滞后只能是 {list(REGIME_LAGS)}，得到 {defillama_lag!r}")
     epoch = market["timestamp"].dt.epoch("ms").to_numpy().astype(np.int64)
@@ -325,8 +344,10 @@ def regime_score(market: pl.DataFrame, *, defillama_lag: int = 1) -> dict[str, n
     day0 = first - first % MS_PER_DAY
     days, hours = (epoch - day0) // MS_PER_DAY, (epoch % MS_PER_DAY) // MS_PER_HOUR
     n_days = int(days.max()) + 1 if epoch.size else 0
-    percentiles = np.full((len(REGIME_INDICATORS), n_days, 24), np.nan)
-    for j, (name, sign) in enumerate(REGIME_INDICATORS):
+    percentiles = np.full((len(indicators), n_days, 24), np.nan)
+    for j, (name, sign) in enumerate(indicators):
+        if name not in market.columns:
+            raise ValueError(f"Regime 序列要求市场级表有列 {name}（R1_B3 的另 4 个指标来自 Batch 3 宏面板，经 batch3_features.regime_scale_b3 拼接）")
         column = STABLE_LAG2 if name == REGIME_DEFILLAMA and defillama_lag == 2 else name
         values = np.full((n_days, 24), np.nan)
         values[days, hours] = sign * market[column].to_numpy().astype(np.float64)
@@ -340,20 +361,24 @@ def regime_score(market: pl.DataFrame, *, defillama_lag: int = 1) -> dict[str, n
 
 
 def regime_multiplier(score: Any, mode: str) -> np.ndarray:
-    """得分 → 乘性缩放系数：``defensive`` 为 ``clip(0.50 + 1.00 × R, 0.50, 1.00)``，``symmetric`` 为 ``0.60 + 0.65 × R``。"""
+    """得分 → 乘性缩放系数：``defensive`` 为 ``clip(0.50 + 1.00 × R, 0.50, 1.00)``，``symmetric`` 为 ``0.60 + 0.65 × R``，``r1_b3_defensive`` 同 defensive
+    （得分换成 8 指标的 R_b3）。"""
     if mode not in REGIME_FORMULA:
-        raise ValueError(f"trading.regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r}，得到 {mode!r}")
+        raise ValueError(f"trading.regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r} / {REGIME_B3!r}，得到 {mode!r}")
     intercept, slope, low, high = REGIME_FORMULA[mode]
     return np.clip(intercept + slope * np.asarray(score, dtype=np.float64), low, high)
 
 
 def regime_scale(
-    market: pl.DataFrame, mode: str, *, start: datetime, n_hours: int, defillama_lag: int = 1
+    market: pl.DataFrame, mode: str, *, start: datetime, n_hours: int, defillama_lag: int = 1, indicators: tuple[tuple[str, float], ...] = REGIME_INDICATORS,
 ) -> RegimeScale:
-    """市场级表 → 与稠密面板同一小时轴的 :class:`RegimeScale`（时刻 ``t`` 的系数只用 ``t`` 当天的记录与严格更早的历史）。"""
+    """市场级表 → 与稠密面板同一小时轴的 :class:`RegimeScale`（时刻 ``t`` 的系数只用 ``t`` 当天的记录与严格更早的历史）。``indicators`` 缺省是
+    R0_DEF 的四个；``r1_b3_defensive`` 要传 :data:`REGIME_B3_INDICATORS` 并保证表里有 Batch 3 的四列（见 ``batch3_features.regime_scale_b3``）。"""
     if mode == REGIME_OFF:
         raise ValueError("regime_scale：模式为 off 时不生成序列（关闭 = 回测器的原路径）")
-    score = regime_score(market, defillama_lag=defillama_lag)
+    if mode == REGIME_B3 and indicators is REGIME_INDICATORS:
+        raise ValueError("r1_b3_defensive 需要 8 个指标（REGIME_B3_INDICATORS）与带 Batch 3 四列的市场级表，请走 batch3_features.regime_scale_b3")
+    score = regime_score(market, defillama_lag=defillama_lag, indicators=indicators)
     multipliers, scores, active = np.ones(n_hours), np.full(n_hours, np.nan), np.full(n_hours, -1, dtype=np.int16)
     if score["timestamp_ms"].size:
         hours = (score["timestamp_ms"] - _epoch_ms(start)) // MS_PER_HOUR
@@ -567,11 +592,12 @@ def pack_p_precheck(
 
 
 __all__ = [
-    "ERAS", "GROUPS", "GROUP_LABELS", "MARKET_COLUMNS", "MARKET_FEATURES", "MARKET_FILE", "PACK_M", "PACK_P", "PACK_P_ADMIT_RHO", "PACK_P_IF_ADMITTED",
-    "PACK_P_IF_REJECTED", "PANEL_PER_SYMBOL_COLUMNS", "PER_SYMBOL_COLUMNS", "PER_SYMBOL_FILE",
-    "REGIME_DEFENSIVE", "REGIME_DEFILLAMA", "REGIME_FORMULA", "REGIME_INDICATORS", "REGIME_LAGS", "REGIME_LOOKBACK_DAYS", "REGIME_MIN_ACTIVE",
-    "REGIME_MIN_DAYS", "REGIME_MODES", "REGIME_MODE_LABELS", "REGIME_NEUTRAL", "REGIME_OFF", "REGIME_SYMMETRIC", "STABLE_LAG2",
+    "B3_CORE", "ERAS", "GROUPS", "GROUP_LABELS", "MARKET_COLUMNS", "MARKET_FEATURES", "MARKET_FILE", "PACK_B3", "PACK_M", "PACK_P", "PACK_P_ADMIT_RHO",
+    "PACK_P_IF_ADMITTED", "PACK_P_IF_REJECTED", "PANEL_PER_SYMBOL_COLUMNS", "PER_SYMBOL_COLUMNS", "PER_SYMBOL_FILE",
+    "REGIME_B3", "REGIME_B3_INDICATORS", "REGIME_DEFENSIVE", "REGIME_DEFILLAMA", "REGIME_FORMULA", "REGIME_INDICATORS", "REGIME_LAGS",
+    "REGIME_LOOKBACK_DAYS", "REGIME_MIN_ACTIVE", "REGIME_MIN_DAYS", "REGIME_MODES", "REGIME_MODE_LABELS", "REGIME_NEUTRAL", "REGIME_OFF",
+    "REGIME_RULE", "REGIME_RULES", "REGIME_SYMMETRIC", "STABLE_LAG2",
     "RegimeScale", "attach", "average_ranks", "daily_spearman", "default_panel_dir", "feature_names", "file_identity", "load_market",
-    "load_per_symbol", "newey_west_t", "pack_p_precheck", "panel_identity", "parse_groups", "regime_multiplier", "regime_scale", "regime_score", "spearman",
-    "synthetic_batch2", "to_grid", "to_hour_grid",
+    "load_per_symbol", "newey_west_t", "pack_p_precheck", "panel_identity", "parse_groups", "regime_multiplier", "regime_rule", "regime_scale",
+    "regime_score", "spearman", "synthetic_batch2", "to_grid", "to_hour_grid",
 ]

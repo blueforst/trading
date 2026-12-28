@@ -1,0 +1,146 @@
+{
+ "stage": "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行",
+ "gate": "K_AI29",
+ "primary_tag": "0.0800%",
+ "thresholds": {
+  "beat_r0_def_counterpart": true,
+  "min_sharpe_008": 1.644,
+  "min_sharpe_015": 1.47,
+  "min_recent10_sharpe_008": 2.0,
+  "max_ann_turnover": 60.0,
+  "max_seed_range": 0.25,
+  "max_abs_corr_vs_t3": 0.15
+ },
+ "rule": "K_AI29：候选 = 两个零重训格 + 一场训练（3 个）。① 0.08% 档跨集成组中位净夏普 > 1.644 且严格高于各自的对照（p29_ai_r1b3_24h 对 REGIME_D、p29_ai_r1b3_mh7030 对 p28_mh_24_168_7030、p29_lgbm_b3_24h 对 p23_lgbm_pm）；② 0.15% 档中位 ≥ 1.47；③ 近 10 折（2023-12-01 ~ 2026-05-31 的日收益净夏普，跨组中位）≥ 2.00；④ 年化单边换手（按初始权益归一化、跨组中位）≤ 60×；⑤ 种子组极差（三组 0.08% 档 max − min）≤ 0.25；⑥ 与 p23_ref_t3_dev 的 |ρ| ≤ 0.15（T3 缺证时不可判定、不算通过）。AI29_best = 过线者里 0.08% 中位最高者（同分取登记顺序靠前）。",
+ "candidates": {
+  "p29_ai_r1b3_24h": {
+   "kind": "cell",
+   "order": 0,
+   "source": "p23_blend_base_v2_r1",
+   "path": "D",
+   "mode": "r1_b3_defensive",
+   "signal_mode": "cs_demean",
+   "tier": {
+    "entry": 0.002,
+    "exit": 0.0004,
+    "deadband": 0.03
+   },
+   "median_sharpe_008": 1.5456931775527212,
+   "median_mdd_008": -0.12627970303352265,
+   "median_sharpe_015": 1.3492206326973584,
+   "recent10_sharpe_008": 1.8785269205183046,
+   "ann_turnover": 55.05558044806767,
+   "seed_range_008": 0.05569834673696783,
+   "abs_corr_vs_t3": 0.06634930892574767,
+   "abs_corr_vs_regime_d": 0.9925780040843575,
+   "counterpart": "p23_blend_best_regime_d",
+   "counterpart_median_sharpe_008": 1.643755634772822,
+   "t3_overlap_days": {
+    "g1": 912,
+    "g2": 912,
+    "g3": 912
+   },
+   "checks": {
+    "sharpe_008": false,
+    "beats_counterpart": false,
+    "sharpe_015": false,
+    "recent10_sharpe_008": false,
+    "ann_turnover": true,
+    "seed_range": true,
+    "abs_corr_vs_t3": true
+   },
+   "passed": false
+  },
+  "p29_ai_r1b3_mh7030": {
+   "kind": "cell",
+   "order": 1,
+   "source": "p28_mh_24_168_7030",
+   "path": "D",
+   "mode": "r1_b3_defensive",
+   "signal_mode": "cs_demean",
+   "tier": {
+    "entry": 0.002,
+    "exit": 0.0004,
+    "deadband": 0.03
+   },
+   "median_sharpe_008": 1.6700491149244698,
+   "median_mdd_008": -0.1368606232571945,
+   "median_sharpe_015": 1.4758115229350408,
+   "recent10_sharpe_008": 1.8573794049000607,
+   "ann_turnover": 53.21850030834156,
+   "seed_range_008": 0.15420917217509578,
+   "abs_corr_vs_t3": 0.07157823600779815,
+   "abs_corr_vs_regime_d": 0.8827759635033586,
+   "counterpart": "p28_mh_24_168_7030",
+   "counterpart_median_sharpe_008": 1.7080613590533928,
+   "t3_overlap_days": {
+    "g1": 912,
+    "g2": 912,
+    "g3": 912
+   },
+   "checks": {
+    "sharpe_008": true,
+    "beats_counterpart": false,
+    "sharpe_015": true,
+    "recent10_sharpe_008": false,
+    "ann_turnover": true,
+    "seed_range": true,
+    "abs_corr_vs_t3": true
+   },
+   "passed": false
+  },
+  "p29_lgbm_b3_24h": {
+   "kind": "run",
+   "order": 2,
+   "source": "p29_lgbm_b3_24h",
+   "path": "A",
+   "mode": "off",
+   "signal_mode": "cs_demean",
+   "tier": {
+    "entry": 0.002,
+    "exit": 0.0004,
+    "deadband": 0.03
+   },
+   "median_sharpe_008": 1.024826256503848,
+   "median_mdd_008": -0.12499716298741759,
+   "median_sharpe_015": 0.8142512801810836,
+   "recent10_sharpe_008": 1.7390946913901717,
+   "ann_turnover": 51.647836604364784,
+   "seed_range_008": 0.42903571054927037,
+   "abs_corr_vs_t3": 0.11708132210508501,
+   "abs_corr_vs_regime_d": 0.6728471293433977,
+   "counterpart": "p23_lgbm_pm",
+   "counterpart_median_sharpe_008": 1.5740566425637308,
+   "t3_overlap_days": {
+    "g1": 912,
+    "g2": 912,
+    "g3": 912
+   },
+   "checks": {
+    "sharpe_008": false,
+    "beats_counterpart": false,
+    "sharpe_015": false,
+    "recent10_sharpe_008": false,
+    "ann_turnover": true,
+    "seed_range": false,
+    "abs_corr_vs_t3": true
+   },
+   "passed": false
+  }
+ },
+ "AI29_best": null,
+ "n_passed": 0,
+ "n_candidates": 3,
+ "t3_reference": {
+  "run": "p23_ref_t3_dev",
+  "status": "ok",
+  "reason": "",
+  "n_days": 912
+ },
+ "conventions": {
+  "recent_start": "2023-12-01",
+  "corr_tag": "两侧同取 0.08% 基准档",
+  "seed_range": "三个集成组 0.08% 档净夏普 max − min",
+  "counterpart": "对照的 0.08% 档跨组中位净夏普（已入库汇总现读）；格的三个集成组账本同法"
+ }
+}

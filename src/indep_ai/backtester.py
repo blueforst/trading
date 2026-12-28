@@ -140,7 +140,7 @@ import numpy as np
 import polars as pl
 
 from ..judge import metrics as mt
-from .batch2_features import REGIME_DEFENSIVE, REGIME_LAGS, REGIME_MODES, REGIME_OFF, REGIME_SYMMETRIC, REGIME_RULE, RegimeScale
+from .batch2_features import REGIME_B3, REGIME_DEFENSIVE, REGIME_LAGS, REGIME_MODES, REGIME_OFF, REGIME_SYMMETRIC, REGIME_RULE, RegimeScale, regime_rule
 from .dataset import AuxPanel
 from . import execution as ex
 from .execution import EXECUTION_EVENT_SCHEMA, DiscreteExecution, ExecRules
@@ -202,7 +202,7 @@ PHASE25_TRADING_KEYS: tuple[str, ...] = ("max_adv_participation", "reference_cap
 ADV_PARTICIPATION_WINDOW_BARS = 720  # 参与度硬帽用的因果 30 天 ADV 窗口（小时槽位；开启时 pipeline 核对它与币池的 adv_window_bars 相同）
 ADV_CAP_COUNT_KEY = "n_adv_capped"  # 开关打开时 counts 里多出的计数：ADV 上限压低了原单币基础权重的 (决策点, 合约) 个数
 PHASE23_TRADING_KEYS: tuple[str, ...] = ("regime_scale_mode", "regime_defillama_lag")
-REGIME_CODE: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM"}  # 登记里的模式代号
+REGIME_CODE: dict[str, str] = {REGIME_DEFENSIVE: "R0_DEF", REGIME_SYMMETRIC: "R0_SYM", REGIME_B3: "R1_B3"}  # 登记里的模式代号（R1_B3 = 阶段二十九 Track 4A）
 PHASE_BUDGET_RULE = (
     "六时点组合账户：每个相位一个子策略（等权风险预算 1/n），只更新到期的子策略，它的目标先过与单账户相同的限仓流水线（按它那份预算）；"
     "订单复核在合并的有效账本上做（账户级上限按相位数放大判定，只压各道指令超出受保护基线的新增）；"
@@ -344,6 +344,7 @@ class TradingRules:
     max_adv_participation: float | None = None  # 单币目标名义占该币当月因果 30 日 ADV 的上限比例（如 0.002 = 0.2%）；None = 关闭
     reference_capital_usd: float = 100_000.0  # 换算名义金额用的参考组合资金（USDT）；只在 max_adv_participation 开启时生效
     regime_scale_mode: str = REGIME_OFF  # "off" = 关闭；"defensive"（R0_DEF：m = clip(0.50 + R, 0.50, 1.00)）/ "symmetric"（R0_SYM：m = 0.60 + 0.65 × R）
+    # / "r1_b3_defensive"（R1_B3，阶段二十九：同 R0_DEF 的防御式，得分换成 8 指标的 R_b3；序列由 batch3_features.regime_scale_b3 生成）
     regime_defillama_lag: int = 1  # Regime 得分里 DefiLlama 稳定币市值的日度滞后：1 = T−1（正式）、2 = T−2（滞后敏感性格）
     execution_watch: bool = False  # 打开时连续数量账本也在每个撮合小时全部成交之后量一次净 / 总敞口（与离散路径同一时点、同一决策权益）；只观测、不改任何成交
     # ---- 阶段二十二 P0-C（默认关闭；排在 P0-B 的离散数量键之前）----
@@ -496,7 +497,9 @@ class TradingRules:
             if not self.phase10:
                 raise ValueError("resize_fraction（部分调仓）只与阶段十交易映射同时使用")
         if self.regime_scale_mode not in (REGIME_OFF, *REGIME_MODES):
-            raise ValueError(f"regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r}，得到 {self.regime_scale_mode!r}")
+            raise ValueError(
+                f"regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r} / {REGIME_B3!r}，得到 {self.regime_scale_mode!r}"
+            )
         if isinstance(self.regime_defillama_lag, bool) or self.regime_defillama_lag not in REGIME_LAGS:
             raise ValueError(f"regime_defillama_lag 只能是 {list(REGIME_LAGS)}（DefiLlama 的 T−1 / T−2 日度滞后），得到 {self.regime_defillama_lag!r}")
         if self.regime_scale_mode != REGIME_OFF:
@@ -1739,7 +1742,10 @@ def run_backtest(
         raise ValueError("entry_gate 只在 trading.macro_gate_min_z 打开时传入（关闭 = 原路径，逐位不变）")
     if regime_scale is None:
         if rules.phase23:
-            raise ValueError("trading.regime_scale_mode 打开时必须给出 Regime 缩放序列 regime_scale（src.indep_ai.batch2_features.regime_scale）")
+            raise ValueError(
+                "trading.regime_scale_mode 打开时必须给出 Regime 缩放序列 regime_scale（src.indep_ai.batch2_features.regime_scale；"
+                "r1_b3_defensive 走 src.indep_ai.batch3_features.regime_scale_b3）"
+            )
     elif not rules.phase23:
         raise ValueError("regime_scale 只在 trading.regime_scale_mode 打开时传入（关闭 = 阶段二十二-FIX 的原路径，逐位不变）")
     elif (
@@ -2477,7 +2483,7 @@ def replay(
         first = max(0, dense.hour_index(start)) if start >= dense.start else 0
         last = min(dense.n_hours, dense.hour_index(end) + 1) if end <= dense.end else dense.n_hours
         out["regime"] = {
-            "mode": regime_scale.mode, "code": REGIME_CODE[regime_scale.mode], "defillama_lag": regime_scale.defillama_lag, "rule": REGIME_RULE,
+            "mode": regime_scale.mode, "code": REGIME_CODE[regime_scale.mode], "defillama_lag": regime_scale.defillama_lag, "rule": regime_rule(regime_scale.mode),
             **regime_scale.window(first, max(first, last)),
         }
     for tag, cost in levels.items():
@@ -2770,6 +2776,7 @@ __all__ = [
     "PHASE22C_TRADING_KEYS", "PHASE_BUDGET_RULE", "RESIZE_FRACTION_RULE", "P22FIX_TRADING_KEYS",
     "PHASE25_TRADING_KEYS", "ADV_PARTICIPATION_WINDOW_BARS", "ADV_CAP_COUNT_KEY", "adv_participation_caps",
     "EXECUTION_EVENT_SCHEMA",
+    "PHASE23_TRADING_KEYS", "REGIME_CODE", "REGIME_RULE",  # 阶段二十三 / 二十九的 Regime 模式登记（R1_B3 的规则原文经 batch2_features.regime_rule）
     "EXPOSURE_HOUR_SCHEMA", "ExposureTrace", "signal_day", "ORDER_REVIEW_RULE", "REVIEW_COUNT_KEYS", "REVIEW_TOL", "RISK_REDUCE", "COMPRESSED",
     "CUT", "FORCED", "FROZEN", "review_orders", "SCENARIO_KEYS",
     "base_weight", "btc_daily_returns", "cap_net_exposure", "concentration", "cost_levels", "daily_equity", "daily_returns",

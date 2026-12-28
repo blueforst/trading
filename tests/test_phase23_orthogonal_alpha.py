@@ -222,7 +222,8 @@ def test_multipliers_follow_the_two_locked_formulas() -> None:
     score = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
     assert np.allclose(b2f.regime_multiplier(score, "defensive"), [0.50, 0.75, 1.00, 1.00, 1.00])  # clip(0.50 + R, 0.50, 1.00)：R ≥ 0.50 起贴上限
     assert np.allclose(b2f.regime_multiplier(score, "symmetric"), [0.60, 0.7625, 0.925, 1.0875, 1.25])  # 0.60 + 0.65 × R ∈ [0.60, 1.25]
-    assert b2f.REGIME_FORMULA == {"defensive": (0.50, 1.00, 0.50, 1.00), "symmetric": (0.60, 0.65, 0.60, 1.25)}
+    assert b2f.REGIME_FORMULA == {"defensive": (0.50, 1.00, 0.50, 1.00), "symmetric": (0.60, 0.65, 0.60, 1.25), "r1_b3_defensive": (0.50, 1.00, 0.50, 1.00)}
+    # ^ 阶段二十九 Track 4A 在同一张表上追加了 R1_B3（同防御式；锁定在 tests/test_phase29_b3_ai.py）
     assert (b2f.REGIME_LOOKBACK_DAYS, b2f.REGIME_MIN_DAYS, b2f.REGIME_MIN_ACTIVE, b2f.REGIME_NEUTRAL) == (365, 90, 2, 0.5)
     assert [(name, sign) for name, sign in b2f.REGIME_INDICATORS] == [
         ("stable_mcap_chg_30d", 1.0), ("btc_iv_rv_spread", 1.0), ("btc_dvol_chg_24h", 1.0), ("cb_btc_vol_share_24h", -1.0),
@@ -394,7 +395,8 @@ def test_groups_parse_and_expand_in_the_registered_order() -> None:
             b2f.parse_groups(bad)
     assert b2f.feature_names(None) == () and b2f.feature_names((b2f.PACK_P,)) == b2f.PER_SYMBOL_COLUMNS
     assert b2f.feature_names((b2f.PACK_P, b2f.PACK_M)) == (*b2f.PER_SYMBOL_COLUMNS, *b2f.MARKET_FEATURES)
-    assert set(b2f.GROUP_LABELS) == {b2f.PACK_P, b2f.PACK_M} and b2f.default_panel_dir() == REPO_ROOT / "outputs" / b2f.PANEL_SUBDIR
+    assert set(b2f.GROUP_LABELS) == {b2f.PACK_P, b2f.PACK_M, b2f.PACK_B3} and b2f.default_panel_dir() == REPO_ROOT / "outputs" / b2f.PANEL_SUBDIR
+    assert b2f.GROUP_LABELS[b2f.PACK_B3] == "Batch 3 跨市场核心 b3_core"  # 阶段二十九 Track 4A 追加的组（面板与拼接在 batch3_features.py）
 
 
 def test_synthetic_batch2_is_deterministic_and_strictly_causal() -> None:
@@ -420,7 +422,9 @@ def test_synthetic_batch2_is_deterministic_and_strictly_causal() -> None:
 def test_the_regime_switch_defaults_off_and_keeps_the_locked_field_positions() -> None:
     base = bt.TradingRules()
     assert (base.regime_scale_mode, base.regime_defillama_lag, base.phase23) == ("off", 1, False)
-    assert bt.PHASE23_TRADING_KEYS == ("regime_scale_mode", "regime_defillama_lag") and bt.REGIME_CODE == {"defensive": "R0_DEF", "symmetric": "R0_SYM"}
+    assert bt.PHASE23_TRADING_KEYS == ("regime_scale_mode", "regime_defillama_lag") and bt.REGIME_CODE == {
+        "defensive": "R0_DEF", "symmetric": "R0_SYM", "r1_b3_defensive": "R1_B3",
+    }
     names = list(bt.TradingRules.__dataclass_fields__)
     assert names.index("regime_scale_mode") + 1 == names.index("regime_defillama_lag") and names.index("regime_defillama_lag") + 1 == names.index("execution_watch")
     assert names.index("execution_watch") + 1 == names.index("phase_budget")  # 阶段二十二-FIX 的位置锁不动
@@ -806,7 +810,7 @@ def test_check_blend_config_ignores_model_and_batch2_but_not_the_sample_rows(tmp
     regime = _config("p23_lgbm_base_v2")  # Regime 是 trading 键，不在复用签名里
     regime["trading"]["regime_scale_mode"] = "defensive"
     ai.check_blend_config(mine, source(regime, "regime"), smoke=True)
-    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2", "multiscale")  # 阶段二十八 Track 2 追加了跨尺度特征键
+    assert ai.BLEND_IGNORED_PREFIXES == ("model.", "batch2", "batch3", "multiscale")  # 阶段二十九 Track 4A 追加了 Batch 3 面板键  # 阶段二十八 Track 2 追加了跨尺度特征键
     for section, key, value in (("folds", "purge_hours", 48), ("universe", "top_n", 30), ("data", "end", "2026-05-30 23:00:00")):
         shifted = _config("p23_lgbm_base_v2")
         shifted[section][key] = value
