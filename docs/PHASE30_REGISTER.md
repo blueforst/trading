@@ -295,3 +295,41 @@
 ## 追加记录
 
 <!-- PART4 -->
+
+### 追加 1 · Step 0 的 D01 / D02 清零与 Track 0B / Track 1 的落盘（2026-12-28 ~ 29）
+
+- **D01 / D02**（提交 `59f4b41`，`tests/test_phase30_defects.py` 6 例）：D01 的训练曲线小节以汇总里新带的登记键 `training_curves.early_stopping`
+  为条件切换文案（阶段二十八已入库的三场 `scale_gate` 汇总 `summary.md` 仍逐字节复现，口径 K30-16）；D02 新增 `cross_sectional_std_mean` /
+  `temporal_mean_std`（外审反例 0.0 / 0.3，容差 1e-12），跨种子 × 折的汇总只在新登记齐全时出现。
+- **Track 0B**（纯诊断，不进 DSR 试验池）：两场交叉融合按既有 `--blend-preds` 路径落在 `reports/indep_ai/phase30_diag/blends/`
+  （`p30_diag_blend_lgbm28_mlp42` = `p28_base_lgbm_p168` + `p28_ms_mlp_gate`；`p30_diag_blend_lgbm42_mlp28` = `p28_ms_lgbm_24h` +
+  `p28_ms_mlp_28d_ablation`），两个交叉格 `reports/indep_ai/phase30_diag/runs/`，只读核对 `diag_check.{json,md}`。对角线两项与矩阵引用逐位一致
+  （`p28_ms_blend_28d_reg_d` 1.5607、`p28_ms_blend_gate_reg_d` 1.2826），交叉格与对角线格的规则逐键相同。2×2（UTC 00 0.08% / 六时点中位 / 五窗之和 /
+  日线最大回撤 / 换手 / 极差）：28×28（对角）1.5607 / 1.1589 / -0.2808 / -13.33% / 63.0× / 0.522；28×42（交叉）1.3438 / 1.1663 / -0.2591 / -12.98% /
+  54.3× / 0.379；42×28（交叉）1.3018 / 1.0930 / -0.2394 / -15.75% / 48.6× / 0.076；42×42（对角）1.2826 / 1.2281 / -0.1788 / -15.66% / 52.9× / 0.403。
+  两个交叉格的 UTC 00 读数都落在两个对角之间（主效应 / 交互项的配对 Bootstrap 在横向对比里算）。落盘时修掉两处工程缺陷（都不涉及任何数值）：
+  诊断格的预测源名少写了 `blend_`（格起跑前即被拒，零落盘），以及 `diag` 别名在触发入口里没有换回 `0b`；核对文件按登记命名为
+  `diag_check.{json,md}`。既有 `summary.md` 的订单复核小节表头 `最大 |净敞口| 前 → 后` 是阶段十八起所有已入库运行共有的未转义竖线
+  （历史报告零改动、渲染逐字节复现的用例锁着它），本轮不改，`assert_gfm_tables` 对 Phase 30 自己写的 `.md` 逐表断言通过。
+- **Track 1**（四格零重训落在 `reports/indep_ai/phase30_exec/runs/`，`trigger.{json,md}`）：`K_EXEC30` 过线 **0 / 4**、`K_EXEC30_24h_passed = false`、
+  无 `Exec_best`——`p30_adapt_exec_reg_d` 不登记、`p30_q4_exec` 不触发。四格都通过 ① 物理（五窗之和严格高于对照、回撤不深于对照），全部卡在
+  ② 时点（UTC 00 0.08% 四格都低于对照 0.08 ~ 0.15）与 ③ 底线（0.15% 档低于对照 − 0.01）。读数（格 / 对照）：`p30_exec_asym_resize_24h`
+  1.5597 / 1.6438、六时点中位 1.1059 / 1.1760、五窗之和 -0.2667 / -0.2705、回撤 -12.22% / -12.60%、换手 55.4×、极差 0.240；`p30_exec_sifo_24h`
+  1.4973 / 1.6438、1.2261 / 1.1760、-0.2044 / -0.2705、-10.55% / -12.60%、40.5×、0.057；`p30_exec_asym_resize_mh` 1.6275 / 1.7081、1.2018 / 1.2952、
+  -0.2182 / -0.2243、-14.00% / -13.63%、52.6×、0.171；`p30_exec_sifo_mh` 1.5594 / 1.7081、1.2785 / 1.2952、-0.1721 / -0.2243、-10.82% / -13.63%、
+  38.7×、0.017。可连同结果读的事实：完整的「慢入快出」（开 / 加 0.5×、减 / 平 / 反 1.0×）把日线最大回撤压低 2.0 ~ 2.8 个百分点、换手压到
+  38.7× ~ 40.5×、种子组极差压到 0.017 ~ 0.057（对照 0.079 / 0.182）、五大反转窗口之和改善 5.2 ~ 6.6 个百分点，代价是 UTC 00 与 0.15% 档的净夏普
+  各退 0.14 ~ 0.15。实现口径（K30-4 的补充）：`resize_reduce_fraction = 1.0` 时减仓直接取目标权重（字面的 `held + 1 × (weight − held)` 会差
+  1 ulp，`tests/test_phase30_exec.py` 锁了这一点），所以 `asym_resize` 格的减仓成交与不减速的路径逐位相同；`resize_reduce_fraction =
+  resize_fraction` 时账本 / 成交 / 权益 / 损益与只有 D 的回放逐字节相同。零回归的两份证据：合成面板上 `_adjust_order_weight` 关闭时与
+  `_partial_resize` 逐位相同；真实数据上把已入库的 `p28_ms_blend_28d_reg_d` 用改后的引擎只读重放，9 个明细 CSV 逐字节相同、汇总指标逐项相同。
+  落盘时修掉一处渲染缺陷（触发表的列名与取值键错位，格落盘之后、判定写出之前），判定只写了一次。
+- **Track 2 / Track 3 的训练路径代码定稿（K30-10，先于第一场 GPU 训练）**：`dataset.FoldParams` 增一个默认 `None` 的字段（口径 K30-6），
+  权重公式 `pipeline.time_decay_weights`，LightGBM 走 `sample_weight` / `eval_weight=None`，成本感知路径的 `loss_of` 加权算式抽成
+  `cost_aware.weighted_smooth_l1`、交易项乘 `w_chunk_mean`（口径 K30-7）；`src/indep_ai/models_film_ctx.py`（恰 10,501 个参数，主干与输出头直接取
+  `models_mlp.build_mlp` 构造的同一组模块、两个新增部件在 `torch.random.fork_rng` 里全零初始化，同一种子下与 M0 的初始权重 / Dropout 掩码逐位相同）
+  与 `fit_predict_cost_aware` 的接线（多时点 / 并行选轮 / 训练曲线都支持；验证窗回放经 `rows_forward` 前向）；`fold_code_modules` 计入
+  `models_film_ctx.py`。因 `dataset.py` / `cost_aware.py` 的源码进了按折完成标记的指纹，阶段十六 ~ 二十九的折缓存下次启动按设计退役（K30-9）。
+  测试登记表同步：`MODEL_KINDS` / `PARAM_KINDS` 尾部锁、`INDEP_MODULES`（两个文件）、包 `__all__`、`tests/conftest.py` 的 `CUDA_TESTS`、
+  `COST_AWARE_PREFIXES` 的 p30 显式清单（`p30_mlp_adapt.yaml` 在 Stage 2A 选型后落盘）。新测试：`tests/test_phase30_exec.py` 8 例、
+  `tests/test_phase30_adapt.py` 7 例、`tests/test_phase30_film_ctx.py` 7 例。日常档 2179 passed, 20 skipped。

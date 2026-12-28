@@ -83,12 +83,15 @@ docs/PHASE10_AI_R15_SPEC.md）。
 * :mod:`src.indep_ai.multi_horizon`：阶段二十八 Track 1 的零重训信号层大小周期结合（截面标准化加权融合与门控分数，纯函数）；
 * :mod:`src.indep_ai.multiscale_features`：阶段二十八 Track 2 的 14 维跨尺度长周期特征（只读稠密面板 ``[t − 1440h, t − 1h]``，纯函数）；
 * :mod:`src.indep_ai.models_multiscale`：阶段二十八 Track 3 的原生多尺度多头网络 ``mlp_multiscale``（Pre-LN 瓶颈残差主干 + 24 / 72 / 168H 三头 +
-  ``head_24h`` / ``scale_gate`` 两种融合；``torch`` 只在构网与预测的函数里惰性导入）。
+  ``head_24h`` / ``scale_gate`` 两种融合；``torch`` 只在构网与预测的函数里惰性导入）；
+* :mod:`src.indep_ai.models_film_ctx`：阶段三十 Track 3 的体制内化 FiLM × 跨币种截面上下文 MLP ``mlp_film_ctx``（M0 骨架 + 全零初始化的截面
+  上下文残差 ``cs_alpha[96]`` + FiLM ``Linear(5 → 128)``，恰 10,501 个参数；5 维市场上下文 ``c_t`` 只用同一决策时点的原始特征；
+  ``torch`` 只在构网与预测的函数里惰性导入）。
 """
 
 __all__ = ["backtester", "batch2_features", "batch3_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
            "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution",
-           "exposure_audit", "grid_5m", "models_cs_attn", "models_mlp", "models_multiscale", "models_tcn", "models_tcn_dual", "models_tree", "multi_horizon", "multiscale_features",
+           "exposure_audit", "grid_5m", "models_cs_attn", "models_film_ctx", "models_mlp", "models_multiscale", "models_tcn", "models_tcn_dual", "models_tree", "multi_horizon", "multiscale_features",
            "order_review", "pipeline",
            "reject_model",
            "report", "train_schedule", "turnover", "universe"]

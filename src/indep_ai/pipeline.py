@@ -98,6 +98,7 @@ from . import cost_aware as ca
 from . import cs_loss as csl
 from . import grid_5m as g5
 from . import models_cs_attn as csa
+from . import models_film_ctx as fc
 from . import models_mlp as mlp
 from . import models_multiscale as msm
 from . import models_tcn_dual as dual
@@ -155,6 +156,7 @@ from .universe import (
 )
 
 CS_ATTN = csa.CS_ATTN  # 阶段二十四 Track 1B 的横截面注意力多任务网络（model.kind: mlp_cs_attn）
+FILM_CTX = fc.MLP_FILM_CTX  # 阶段三十 Track 3 的体制内化 FiLM × 截面上下文 MLP（model.kind: mlp_film_ctx）
 TCN_DUAL = dual.TCN_DUAL  # 阶段十五-B 第二批的双分支因果 TCN（model.kind: tcn_dual）
 
 INVENTORY_RUN_ID = "phase9_sample_inventory"
@@ -162,13 +164,15 @@ REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.
 MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM", tr.CATBOOST: "B3 CatBoost", TCN: "因果 TCN",
                                 tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
                                 mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN",
-                                csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络", msm.MLP_MULTISCALE: "阶段二十八 原生多尺度多头网络"}
+                                csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络", msm.MLP_MULTISCALE: "阶段二十八 原生多尺度多头网络",
+                                fc.MLP_FILM_CTX: "阶段三十 体制内化 FiLM × 截面上下文 MLP"}
 EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
                                 mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮",
-                                msm.MLP_MULTISCALE: "训练轮"}
-MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE)
+                                msm.MLP_MULTISCALE: "训练轮", fc.MLP_FILM_CTX: "训练轮"}
+MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE,
+                                fc.MLP_FILM_CTX)
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
-PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -201,6 +205,7 @@ STAGE_P26 = "阶段二十六 慢周期 72H / 168H 异构 AI、干净版 Carry 10
 STAGE_P27 = "阶段二十七 168H / 72H 量纲修复、量纲对齐 168H MLP 与 336H 周期探顶、闲置保证金机会型 Carry 10%、双周期 AI Q_v3 双窗大考与容量审计"  # run.name 以 p27_ 开头的运行：运行名前缀优先于开关标签（docs/PHASE27_REGISTER.md 口径 K27-14；只改报告抬头的标注）
 STAGE_P28 = "阶段二十八 零重训信号层大小周期融合、14 维跨尺度长周期特征与适度扩容（~55k）原生多尺度神经网络 mlp_multiscale"  # run.name 以 p28_ 开头的运行：运行名前缀优先（docs/PHASE28_REGISTER.md 口径 K28-16；只改报告抬头的标注）
 STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行"  # run.name 以 p29_ 开头的运行：运行名前缀优先（docs/PHASE29_REGISTER.md 口径 K29-22；只改报告抬头的标注）
+STAGE_P30 = "阶段三十 架构重构第一弹：外审缺陷清零、慢入快出不对称执行、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行"  # run.name 以 p30_ 开头的运行：运行名前缀优先（docs/PHASE30_REGISTER.md；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
@@ -219,6 +224,8 @@ PHASE25_UNIVERSE_KEYS: tuple[str, ...] = ("rank_min",)  # 阶段二十五 Track 
 PHASE13A2_WINDOW_KEYS: tuple[str, ...] = ("extended_feature_groups",)  # 阶段十三-A2 新增的 window 键（缺省 None = 全部 20 维）
 TIER_WEIGHT_KEYS: tuple[str, ...] = ("trade_pool", "extra_pool")  # universe.train_tier_weights 里允许的键
 WEIGHTED_MODELS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST, tr.BLEND)  # 分层样本权重只定义在这几类模型上（岭回归与 TCN 不加权）
+PHASE30_FOLD_KEYS: tuple[str, ...] = ("time_decay_half_life_days",)  # 阶段三十 Track 2 新增的 folds 键（缺省 None = 等权；docs/PHASE30_REGISTER.md 口径 K30-6）
+DECAY_MODELS: tuple[str, ...] = (tr.LGBM, mlp.MLP_MULTITASK, fc.MLP_FILM_CTX)  # 指数时间衰减只定义在 LightGBM 与带 cost_aware 块的 MLP 上（口径 K30-6）
 PHASE15_RUN_KEYS: tuple[str, ...] = ("fold_cache",)  # 阶段十五-B 新增的 run 键（缺省 False = 不写按折完成标记、不续跑）
 PHASE15_DIAGNOSTIC_KEYS: tuple[str, ...] = ("training_curves",)  # 阶段十五-B 新增的 diagnostics 键（缺省 False = 不记同口径训练曲线）
 FOLD_CACHE_DIR = "fold_cache"  # outputs/<run_id>/fold_cache/：按 (种子, 折) 的完成标记
@@ -479,6 +486,13 @@ class AiParams:
             switches.append(f"六时点组合账户（{' / '.join(f'{hour:02d}' for hour in rules.phase_budget)} UTC；{bt.PHASE_BUDGET_RULE}）")
         if rules.resize_fraction is not None:  # 阶段二十二 P0-C 的 D
             switches.append(f"部分调仓（比例 {rules.resize_fraction:g}；{bt.RESIZE_FRACTION_RULE}）")
+        if rules.phase30:  # 阶段三十 Track 1 的慢入快出（默认关闭：关闭时这一行不存在）
+            switches.append(
+                f"慢入快出（开仓 {format(rules.open_fraction, 'g') if rules.open_fraction is not None else '1'}×、"
+                f"同向加仓 {format(rules.resize_fraction, 'g') if rules.resize_fraction is not None else '1'}×、"
+                f"同向减仓 {format(rules.resize_reduce_fraction, 'g') if rules.resize_reduce_fraction is not None else format(rules.resize_fraction, 'g') if rules.resize_fraction is not None else '1'}×；"
+                f"{bt.ASYMMETRIC_EXEC_RULE}）"
+            )
         if rules.phase23:  # 阶段二十三 Track 0 的因果 Regime 缩放（默认关闭：关闭时这一行不存在）
             switches.append(
                 f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{b2f.regime_rule(rules.regime_scale_mode)}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
@@ -516,6 +530,11 @@ class AiParams:
             switches.append(f"+{msf.FEATURE_COUNT} 维跨尺度长周期特征（14d / 30d / 60d 趋势、截面相对强弱、相对 BTC、高低点位置、波动率结构比、资金费拥挤度；只读 [t − 1440h, t − 1h]）")
         if self.folds.rolling_fit_months is not None:  # 阶段十三-A2
             switches.append(f"滑动训练窗 {self.folds.rolling_fit_months} 个自然月（历史不足的折截断在 folds.fit_start）")
+        if self.folds.time_decay_half_life_days is not None:  # 阶段三十 Track 2（默认关闭：关闭时这一行不存在）
+            switches.append(
+                f"拟合段指数时间衰减（w = 2^(−Δt / {self.folds.time_decay_half_life_days:g} 天)，Δt = fold.fit_end − 样本决策时刻；"
+                f"权重均值归一为 1，验证段等权）"
+            )
         if self.universe.train_tier_weights is not None:
             tiers = self.universe.train_tier_weights
             switches.append(f"训练池分层加权（交易池 {tiers.trade_pool:g} / 扩展池 {tiers.extra_pool:g}，拟合与早停同权）")
@@ -620,6 +639,25 @@ class AiParams:
                 )
                 + f"≤{p.max_epochs} 轮早停耐心 {p.patience}，grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，辅助头权重 {p.aux_weight:g}"
             )
+        if name == fc.MLP_FILM_CTX:  # 阶段三十 Track 3
+            p: mlp.MlpParams = self.model_params
+            decay = self.folds.time_decay_half_life_days
+            return (
+                f"体制内化 FiLM × 截面上下文 MLP：M0 主干 {self.n_table_features}→{p.hidden1}→{p.hidden2}（LayerNorm+GELU+Dropout {p.dropout:g}），"
+                f"第一层后接跨币种截面上下文残差 h1 + tanh(cs_alpha[{p.hidden1}])·(h1 − 截面均值)、第二层后接 FiLM 调制 "
+                f"(1 + {fc.MOD_SCALE:g}·tanh γ)·h2 + {fc.MOD_SCALE:g}·tanh β（γ / β = Linear({fc.CTX_DIM} → {2 * p.hidden2})(c_t)，两个新增部件全零初始化），"
+                f"5 维市场上下文 {' / '.join(fc.CTX_NAMES)}（同一决策时点的原始特征上算、折内 z-score 截断 ±{fc.CTX_CLIP:g}），"
+                f"{fc.film_ctx_param_count(self.n_table_features, p):,} 个可训练参数；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                + (
+                    f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
+                    if self.cost_aware is not None else ""
+                )
+                + f"≤{p.max_epochs} 轮早停耐心 {p.patience}（验证段 24H 主头 Huber），grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，辅助头权重 {p.aux_weight:g}"
+                + (f"；拟合段指数时间衰减半衰期 {decay:g} 天" if decay is not None else "")
+                + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
+            )
         if name == TCN_DUAL:  # 阶段十五-B 第二批
             p: dual.DualParams = self.model_params
             return (
@@ -669,6 +707,7 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
         dual.TCN_DUAL: (dual.DualParams, set(dual.DualParams.__dataclass_fields__)),  # 阶段十五-B 第二批
         csa.CS_ATTN: (csa.CsAttnParams, set(csa.CsAttnParams.__dataclass_fields__)),  # 阶段二十四 Track 1B
         msm.MLP_MULTISCALE: (msm.MsParams, set(msm.MsParams.__dataclass_fields__)),  # 阶段二十八 Track 3
+        fc.MLP_FILM_CTX: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),  # 阶段三十 Track 3：与 M0 同一组训练超参
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
@@ -745,6 +784,15 @@ def _rolling_months(value: Any) -> int | None:
     if isinstance(value, bool) or months != value or months < 1:
         raise ValueError(f"folds.rolling_fit_months 必须是正整数或 null，得到 {value!r}")
     return months
+
+
+def _half_life_days(value: Any) -> float | None:
+    """``folds.time_decay_half_life_days``（阶段三十 Track 2）：缺省 / null 即等权；给出时必须是正的有限数（规格书 4.1 锁定 540.0）。"""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"folds.time_decay_half_life_days 必须是 > 0 的有限数或 null（等权），得到 {value!r}")
+    return float(value)
 
 
 def _feature_groups(value: Any) -> tuple[str, ...] | None:
@@ -885,8 +933,18 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     kind, model_params = _model_params(model)
     if trading.get("max_adv_participation") is not None and int(universe.get("adv_window_bars", bt.ADV_PARTICIPATION_WINDOW_BARS)) != bt.ADV_PARTICIPATION_WINDOW_BARS:
         raise ValueError(f"trading.max_adv_participation 的因果 ADV 窗口固定为 {bt.ADV_PARTICIPATION_WINDOW_BARS} 小时：universe.adv_window_bars 必须与它相同")
-    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE):
-        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四）或 mlp_multiscale（阶段二十八），得到 {kind!r}")
+    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX):
+        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四）、mlp_multiscale（阶段二十八）或 mlp_film_ctx（阶段三十），得到 {kind!r}")
+    if kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3（口径 K30-12）：只配交易项打开的成本感知训练（多时点 / 并行选轮 / 曲线登记可用）；其余组合声明即报错
+        if cost_aware is None or not cost_aware.enabled:
+            raise ValueError("model.kind: mlp_film_ctx 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0）")
+        if (schedule is not None and (schedule.sample_order != ts.SAMPLE_SHUFFLE or schedule.label_horizon_hours is not None or schedule.shuffle_chunks)) \
+                or cs_loss is not None:
+            raise ValueError("model.kind: mlp_film_ctx 不配训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）/ cs_loss")
+        if float(trading.get("weak_entry_filter_quantile") or 0.0) > 0.0 or int(trading.get("decision_stride_days", 1)) > 1:
+            raise ValueError("model.kind: mlp_film_ctx 不配弱信号滤网 / 主动调仓日历")
+        if window.get("extended_features") or window.get("extended_feature_groups") or batch2_groups is not None or multiscale:
+            raise ValueError("model.kind: mlp_film_ctx 只定义在 28 维表格特征上（不配扩展特征 / Batch 2 特征组 / 跨尺度长周期特征）")
     if kind == csa.CS_ATTN:  # 阶段二十四 Track 1B（口径 K11）：只配交易项打开的单时点成本感知训练；多时点 / 截面损失 / 训练安排 / 曲线登记声明即报错
         if cost_aware is None or not cost_aware.enabled:
             raise ValueError("model.kind: mlp_cs_attn 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0，单时点 utc00）")
@@ -978,6 +1036,14 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         batch3_dir = b3f.default_panel_dir()  # 缺省宏面板目录 outputs/p29_dev_batch3_panel
     if multiscale and kind == TCN:
         raise ValueError(f"window.{PHASE28_WINDOW_KEY} 只配读表格特征的模型（岭回归 / 树模型 / MLP / 双分支 TCN），得到 model.kind = {kind!r}")
+    half_life = _half_life_days(folds.get("time_decay_half_life_days"))
+    if half_life is not None:  # 阶段三十 Track 2（口径 K30-6）：只定义在 LightGBM 与带 cost_aware 块的 MLP 上；与分层样本加权互斥
+        if kind not in DECAY_MODELS:
+            raise ValueError(f"folds.time_decay_half_life_days 只支持 {DECAY_MODELS}，得到 model.kind = {kind!r}（其余模型类别等权）")
+        if kind != tr.LGBM and (cost_aware is None or not cost_aware.enabled):
+            raise ValueError("folds.time_decay_half_life_days 在 MLP 上只配交易项打开的 model.params.cost_aware 训练（时间块路径才有样本权重）")
+        if tiers is not None:
+            raise ValueError("folds.time_decay_half_life_days 不与 universe.train_tier_weights 同时使用（两种拟合段样本加权会混杂，规格书 4.1）")
     return AiParams(
         run_name=name, run_id=run_id or name, seeds=seeds, output_dir=resolve_path(run["output_dir"]),
         reports_dir=resolve_path(run["reports_dir"]), panel_dir=resolve_path(data["panel_dir"]),
@@ -999,6 +1065,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
             oos_end=_datetime(folds["oos_end"], "folds.oos_end"), test_months=int(folds["test_months"]), n_folds=int(folds["n_folds"]),
             val_days=int(folds["val_days"]), purge_hours=int(folds["purge_hours"]),
             rolling_fit_months=_rolling_months(folds.get("rolling_fit_months")),
+            time_decay_half_life_days=half_life,
         ),
         model_kind=kind, model_params=model_params, rules=rules,
         cost=CostParams(
@@ -1034,13 +1101,14 @@ def smoke_params(params: AiParams) -> AiParams:
     model_params = params.model_params
     if params.model_kind == TCN:
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
-    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE):  # 冒烟只跑 2 轮（正式配置的超参不变）
+    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX):  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
         folds=FoldParams(
             fit_start=SMOKE_FIT_START, oos_start=SMOKE_OOS_START, oos_end=SMOKE_OOS_END, test_months=1, n_folds=2, val_days=10,
             purge_hours=params.folds.purge_hours, rolling_fit_months=params.folds.rolling_fit_months,
+            time_decay_half_life_days=params.folds.time_decay_half_life_days,
         ),
         model_params=model_params,
     )
@@ -1324,6 +1392,24 @@ def tier_weights(table: SampleTable, tiers: TierWeights | None) -> np.ndarray | 
     return np.where(table.in_trade_pool, tiers.trade_pool, tiers.extra_pool)
 
 
+def time_decay_weights(hour_idx: np.ndarray, fit: np.ndarray, fit_end: datetime, panel_start: datetime, half_life_days: float | None) -> np.ndarray | None:
+    """阶段三十 Track 2 的拟合段指数时间衰减权重（规格书 4.1 节 / 口径 K30-6）：``w_raw = 2^(−Δt / H)``，``Δt = (fold.fit_end − t_i) / 86400 s``，
+    ``t_i`` 是样本的决策时刻（面板起点 + ``hour_idx`` 小时）；再按拟合段均值归一为 1.0。只返回拟合段（与 ``fit`` 等长）的权重；验证段与
+    测试段恒为等权 1.0（不经过这里）。断言 ``Δt ≥ 0``（拟合段的决策时刻都不晚于 ``fit_end``）、权重全部有限且 > 0、均值恰为 1.0（1e-12）。
+    ``half_life_days`` 为 None（开关关闭）时返回 None：调用方走不加权的原路径，逐位不变。"""
+    if half_life_days is None:
+        return None
+    stamps = np.asarray(hour_idx, dtype=np.int64)[np.asarray(fit, dtype=np.int64)]
+    delta_seconds = np.asarray([(fit_end - (panel_start + index * HOUR)).total_seconds() for index in stamps], dtype=np.float64)
+    if delta_seconds.size and float(delta_seconds.min()) < 0.0:
+        raise ValueError(f"拟合段有决策时刻晚于 fold.fit_end（Δt 最小 {float(delta_seconds.min()) / 86400.0:.6f} 天）：时间衰减权重要求 Δt ≥ 0")
+    raw = np.power(2.0, -delta_seconds / 86400.0 / float(half_life_days))
+    weights = raw / raw.mean()
+    if not (np.isfinite(weights).all() and (weights > 0.0).all() and abs(float(weights.mean()) - 1.0) <= 1e-12):
+        raise ValueError(f"时间衰减权重必须是有限正数且均值恰为 1.0（得到均值 {float(weights.mean())!r}）")
+    return weights
+
+
 def fit_fold(
     world: World, params: AiParams, fold: int, seed: int, *, telemetry: bool = False, importance: bool = False,
     aux_labels: dict[str, np.ndarray] | None = None,
@@ -1351,6 +1437,11 @@ def fit_fold(
     weight = tier_weights(table, params.universe.train_tier_weights)
     if weight is not None and params.model_kind not in WEIGHTED_MODELS:
         raise ValueError(f"分层样本权重只定义在 {WEIGHTED_MODELS} 上，得到 {params.model_kind!r}")
+    half_life = getattr(getattr(params, "folds", None), "time_decay_half_life_days", None)  # 旧测试的轻量参数对象没有 folds → 关闭
+    decay = (  # 阶段三十 Track 2：拟合段指数时间衰减权重（开关关闭时 None = 原路径；与分层权重互斥，load_params 已校验）
+        None if half_life is None
+        else time_decay_weights(table.hour_idx, fit, world.folds[fold].fit_end, world.dense.start, half_life)
+    )
     if params.model_kind == TCN:  # 序列标准化统计量只在本折拟合段上估计
         mu, sigma = seq_statistics(table.seq, fit)
         result = train_tcn_fold(standardize_seq(table.seq, mu, sigma, params.window), target, fit, val, test, table.hour_idx, spec, seed, label_clip=clip)
@@ -1358,18 +1449,18 @@ def fit_fold(
         result = tr.fit_predict_ridge(table.tab, target, fit, val, test, spec, seed, label_clip=clip, table_clip=params.window.table_clip)
     elif params.model_kind in (tr.LGBM, tr.CATBOOST):
         fitter = tr.fit_predict_lgbm if params.model_kind == tr.LGBM else tr.fit_predict_catboost
-        result = fitter(
+        result = fitter(  # 阶段三十 Track 2：时间衰减只给拟合段 sample_weight，早停的验证段不加权（eval_weight=None，规格书 4.1）
             table.tab, target, fit, val, test, spec, seed, label_clip=clip, return_model=importance,
-            sample_weight=None if weight is None else weight[fit], eval_weight=None if weight is None else weight[val],
+            sample_weight=decay if decay is not None else None if weight is None else weight[fit], eval_weight=None if (weight is None or decay is not None) else weight[val],
         )
     elif params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度多头网络的时间块成本感知训练（单时点）
         result = ca.fit_predict_multiscale(world, params, fold, seed, curves=getattr(params, "training_curves", False))
-    elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind == csa.CS_ATTN:  # 阶段十六：按时间块训练，交易项经可导账本回传
+    elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind in (csa.CS_ATTN, fc.MLP_FILM_CTX):  # 阶段十六 / 阶段三十 Track 3：按时间块训练，交易项经可导账本回传
         if aux_labels is None:
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
         result = ca.fit_predict_cost_aware(
             world, params, fold, seed, curves=getattr(params, "training_curves", False), cs_loss=getattr(params, "cs_loss", None),
-            trade_phases=getattr(params, "trade_phases", None),
+            trade_phases=getattr(params, "trade_phases", None), decay=decay,
         )
     elif params.model_kind in MLP_KINDS:
         aux_targets = None
@@ -1416,6 +1507,13 @@ def fit_fold(
         }
         row["weight_sum_fit"], row["weight_sum_val"] = float(weight[fit].sum()), float(weight[val].sum())
         row["val_loss_weighted"] = info.get("val_loss_weighted")
+    if decay is not None and cost_aware is None:  # 阶段三十 Track 2：树模型的逐折权重登记（只描述；成本感知路径的登记在 cost_aware 块里）
+        row["time_decay"] = {
+            "half_life_days": float(params.folds.time_decay_half_life_days), "w_min": float(decay.min()), "w_max": float(decay.max()),
+            "w_mean": float(decay.mean()), "n_fit": int(decay.size),
+        }
+    if "film_ctx" in info:  # 阶段三十 Track 3：体制内化 FiLM 的只读诊断（只描述）
+        row["film_ctx"] = info["film_ctx"]
     history, best = info.get("history"), info.get("best_epoch")
     if telemetry and history and best:  # TCN：最佳训练轮上的训练损失（树模型没有逐轮历史，不记）
         row["train_loss"] = history[int(best) - 1]["train_loss"]
@@ -1536,6 +1634,8 @@ def fold_code_modules(kind: str) -> tuple[str, ...]:
         return ("models_cs_attn.py", "models_mlp.py", *shared)
     if kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度网络借用 models_mlp 的预测 / 缩放助手
         return ("models_multiscale.py", "models_mlp.py", *shared)
+    if kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3：FiLM × 截面上下文网络借用 models_mlp 的主干 / 预测 / 缩放助手
+        return ("models_film_ctx.py", "models_mlp.py", *shared)
     if kind == TCN_DUAL:
         return ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", *shared)
     return ("models_tree.py", *shared)
@@ -1617,12 +1717,19 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         rules.pop("pred_ema_halflife_days", None)
     if params.rules.macro_gate_min_z is None:  # 阶段二十八 Track 1 的大周期方向门控：关闭时不计入，指纹逐位不变
         rules.pop("macro_gate_min_z", None)
+    for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1 的慢入快出：关闭时不计入，指纹逐位不变
+        if getattr(params.rules, key) is None:
+            rules.pop(key, None)
+    folds_declared = dataclasses.asdict(params.folds)
+    if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2 的指数时间衰减：关闭时不计入，指纹逐位不变（口径 K30-6）
+        for key in PHASE30_FOLD_KEYS:
+            folds_declared.pop(key, None)
     if params.rules.decision_stride_days == 1:  # 主动调仓日历关闭时两个键都不计入
         rules.pop("decision_stride_days")
         rules.pop("decision_day_phase")
     schedule = getattr(params, "train_schedule", None)  # 阶段十八 P1：训练安排打开时指纹才计入它的键与 train_schedule.py 的源码（全关时逐位不变）
     h.update(json.dumps(rp.yamlable({
-        "window": dataclasses.asdict(params.window), "universe": dataclasses.asdict(params.universe), "folds": dataclasses.asdict(params.folds),
+        "window": dataclasses.asdict(params.window), "universe": dataclasses.asdict(params.universe), "folds": folds_declared,
         "rules": rules, "seeds": list(params.seeds), "model_kind": params.model_kind,
         "model_params": {**dataclasses.asdict(params.model_params), **ts.declared(schedule),
                          **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
@@ -2531,6 +2638,8 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
             n_params = csa.cs_attn_param_count(params.n_table_features, params.model_params)
         elif params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度网络的闭式参数量
             n_params = msm.param_count(params.n_table_features, params.model_params)
+        elif params.model_kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3：FiLM × 截面上下文网络的闭式参数量（矩阵 expected_params 10,501）
+            n_params = fc.film_ctx_param_count(params.n_table_features, params.model_params)
         else:
             n_params = mlp.param_count(params.model_kind, params.n_table_features, params.model_params)
         if params.model_kind in PARAM_KINDS and getattr(params, "phase15", False):  # 闭式参数量 = 实际可训练张量元素总数（逐折登记的 n_params）
@@ -2585,6 +2694,53 @@ def runs_all(training: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """一个重复单元的全部逐折训练登记：集成组是各成员种子的折列表，单模型是它自己的折列表。"""
     members = training.get("members") or {"": training.get("folds") or []}
     return [list(member) for member in members.values()]
+
+
+def film_ctx_summary(params: AiParams, public: dict[str, Any]) -> dict[str, Any]:
+    """阶段三十 Track 3：跨 ``种子 × 折`` 的 FiLM 只读诊断汇总（口径 K30-12）。``abs(tanh(cs_alpha))`` 的均值 / 最大值：先对每个重复单元的折取中位、
+    再对重复单元取中位（另给全体折的 ``[min, max]``）；测试段按原始市场上下文分组的 ``gamma`` / ``beta``：组内截面均值与时序标准差各取全体折的中位。"""
+    rows = [row for unit in public.values() for member in runs_all(unit["training"]) for row in member if row.get("film_ctx")]
+    if not rows:
+        return {"n_runs": 0, "ctx_names": list(fc.CTX_NAMES), "rule": fc.__doc__.split("\n")[0] if fc.__doc__ else ""}
+    units = [unit for unit in public.values() if any(row.get("film_ctx") for member in runs_all(unit["training"]) for row in member)]
+
+    def two_level(key: str) -> dict[str, float]:
+        values = np.array([float(row["film_ctx"][key]) for row in rows], dtype=np.float64)
+        per_unit = [float(np.median([float(row["film_ctx"][key]) for member in runs_all(unit["training"]) for row in member if row.get("film_ctx")])) for unit in units]
+        return {"median": float(np.median(per_unit)), "min": float(values.min()), "max": float(values.max())}
+
+    def group(name: str) -> dict[str, Any]:
+        parts = [row["film_ctx"]["test"]["groups"][name] for row in rows]
+        finite = {key: [part[key] for part in parts if part.get(key) is not None] for key in ("gamma_mean", "gamma_time_std", "beta_mean", "beta_time_std")}
+
+        def med(key: str) -> float | None:
+            return float(np.median(finite[key])) if finite[key] else None
+
+        return {"n_sections": int(sum(int(part["n_sections"]) for part in parts)), "gamma_mean": med("gamma_mean"), "gamma_time_std": med("gamma_time_std"),
+                "beta_mean": med("beta_mean"), "beta_time_std": med("beta_time_std"), "cross_sectional_std": 0.0}
+
+    return {
+        "n_runs": len(rows), "n_params_added": int(rows[0]["film_ctx"]["n_params_added"]), "ctx_names": list(fc.CTX_NAMES),
+        "cs_alpha_abs_mean": two_level("cs_alpha_abs_mean"), "cs_alpha_abs_max": two_level("cs_alpha_abs_max"),
+        "standardization": {key: [float(v) for v in np.median(np.array([row["film_ctx"]["standardization"][key] for row in rows], dtype=np.float64), axis=0)]
+                            for key in ("mean", "std")},
+        "test": {"n_sections": int(sum(int(row["film_ctx"]["test"]["n_sections"]) for row in rows)),
+                 "groups": {name: group(name) for name in rows[0]["film_ctx"]["test"]["groups"]}},
+        "note": "gamma / beta 是 FiLM 实际的调制量 0.5·tanh(·)（每个截面先对 64 维取均值）；分组用原始上下文：mkt_vol_ratio ≥ 1.0 为高波动突变、"
+                "mkt_breadth_24h > 0.7 / < 0.3 为 V 反广度两极；c_t 跨币共享，同截面 std 恒为 0，这里只报时序 std（总体）",
+    }
+
+
+def time_decay_summary(public: dict[str, Any]) -> dict[str, Any]:
+    """阶段三十 Track 2：树模型逐折登记的拟合段时间衰减权重汇总（跨 ``种子 × 折`` 的 w_min / w_max / w_mean 的中位与 ``[min, max]``；只描述）。"""
+    rows = [row for unit in public.values() for member in runs_all(unit["training"]) for row in member if row.get("time_decay")]
+    if not rows:
+        return {"n_runs": 0}
+    out: dict[str, Any] = {"n_runs": len(rows), "half_life_days": float(rows[0]["time_decay"]["half_life_days"])}
+    for key in ("w_min", "w_max", "w_mean"):
+        values = np.array([float(row["time_decay"][key]) for row in rows], dtype=np.float64)
+        out[key] = {"median": float(np.median(values)), "min": float(values.min()), "max": float(values.max())}
+    return out
 
 
 def training_curves_summary(params: AiParams, public: dict[str, Any]) -> dict[str, Any] | None:
@@ -2825,6 +2981,10 @@ def build_summary(
             }
     if params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：门控诊断（只描述；口径 K28-10）
         summary["multiscale"] = multiscale_summary(params, public)
+    if params.model_kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3：体制内化 FiLM 的只读诊断汇总（只描述；口径 K30-12）
+        summary["film_ctx"] = film_ctx_summary(params, public)
+    if params.folds.time_decay_half_life_days is not None and params.model_kind in (tr.LGBM, tr.CATBOOST):  # 阶段三十 Track 2：树模型的权重登记汇总
+        summary["time_decay"] = time_decay_summary(public)
     if params.model_kind == TCN_DUAL:  # 阶段十五-B 第二批：分钟分支的结构登记（只描述；整窗全屏蔽的样本数按第一个重复单元的逐折登记合计）
         spec: dual.DualParams = params.model_params
         folds = runs_all(runs[str(units[0])]["training"])
@@ -2939,6 +3099,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE28_TRADING_KEYS:  # 阶段二十八 Track 1 的新键同理（大周期方向门控；默认关闭时快照与阶段二十七及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1 的新键同理（慢入快出；默认关闭时快照与阶段二十九及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）
         if declared["universe"].get(key, 1) in (None, 1):
             sections["universe"].pop(key, None)
@@ -2946,10 +3109,13 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
 
 
 def fold_section(cfg: dict[str, Any], folds: FoldParams) -> dict[str, Any]:
-    """配置快照的 ``folds`` 段：阶段十三-A2 的 ``rolling_fit_months`` 只在该配置声明了它时才列入（AI 线与联合层的快照函数共用）。"""
+    """配置快照的 ``folds`` 段：阶段十三-A2 的 ``rolling_fit_months`` 与阶段三十的 ``time_decay_half_life_days`` 只在该配置声明了它时才列入
+    （AI 线与联合层的快照函数共用）。"""
     out = dataclasses.asdict(folds)
     if "rolling_fit_months" not in (cfg.get("folds") or {}):
         out.pop("rolling_fit_months", None)
+    if "time_decay_half_life_days" not in (cfg.get("folds") or {}):  # 阶段三十 Track 2：未声明时快照与阶段二十九及以前逐字节相同
+        out.pop("time_decay_half_life_days", None)
     return out
 
 
@@ -3131,12 +3297,16 @@ def _reuse_signature(params: AiParams, *, smoke: bool = False) -> dict[str, Any]
     开 / 关的两套评估里复用（源运行读过的面板是否仍是当前这一份，另由 :func:`_check_reuse_panel` 按源汇总的登记核对）。"""
     universe = dataclasses.asdict(params.universe)
     universe["stablecoin_bases"] = sorted(universe["stablecoin_bases"])
+    folds = dataclasses.asdict(params.folds)
+    if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2：关闭时该键不进复用签名（已入库运行的签名逐位不变，口径 K30-6）
+        for key in PHASE30_FOLD_KEYS:
+            folds.pop(key, None)
     return {
         "data": {
             "panel_dir": os.path.normcase(os.path.normpath(str(params.panel_dir))), "start": params.data_start,
             "end": params.data_end, "btc_symbol": params.btc_symbol,
         },
-        "universe": universe, "folds": dataclasses.asdict(params.folds), "window": dataclasses.asdict(params.window),
+        "universe": universe, "folds": folds, "window": dataclasses.asdict(params.window),
         "model": {"kind": params.model_kind, **dataclasses.asdict(params.model_params), **ts.declared(getattr(params, "train_schedule", None)),
                   **({"short_slope_fixed": True} if getattr(params, "short_slope_fixed", False) else {}),
                   **({"cs_loss": dataclasses.asdict(params.cs_loss)} if getattr(params, "cs_loss", None) is not None else {}),
@@ -3886,6 +4056,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P28
     if params.run_name.startswith("p29_"):  # 阶段二十九：运行名前缀优先于开关标签（口径 K29-22；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P29
+    if params.run_name.startswith("p30_"):  # 阶段三十：运行名前缀优先于开关标签（旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P30
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -3908,13 +4080,13 @@ def _member_rank_ic(table: SampleTable, member: dict[str, Any]) -> float | None:
 
 
 __all__ = [
-    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "CS_ATTN", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
+    "AiParams", "BLEND_MEMBERS", "BLEND_WEIGHT", "CALIBRATION_KEYS", "CostParams", "GROUP_PREFIX", "INVENTORY_RUN_ID", "CS_ATTN", "FILM_CTX", "PHASE30_FOLD_KEYS", "DECAY_MODELS", "MLP_KINDS", "MODEL_KINDS", "MODEL_LABELS",
     "PHASE13A2_FOLD_KEYS", "PHASE13A2_UNIVERSE_KEYS", "PHASE13A2_WINDOW_KEYS", "PHASE13_DATA_KEYS", "PHASE13_DIAGNOSTIC_KEYS",
     "PHASE13_UNIVERSE_KEYS", "PHASE13_WINDOW_KEYS", "PHASE23_DATA_KEYS", "PHASE23_WINDOW_KEY", "PHASE25_UNIVERSE_KEYS", "PHASE29_DATA_KEYS", "PHASE_RUN_ID",
     "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29",
+    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "STAGE_P30",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",
@@ -3923,6 +4095,6 @@ __all__ = [
     "check_blend_config", "load_params", "load_regime", "load_reused_groups", "load_reused_members", "load_reused_predictions", "median_seed", "prediction_keys",
     "resolve_existing", "resolve_sources", "resolved_switch_sections", "run_indep_ai", "run_sample_inventory", "run_seed", "save_outputs",
     "seed_predictions", "seed_slices", "parallel_seeds", "with_batch2",
-    "sha256_file", "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights", "verify_reuse_manifest",
+    "sha256_file", "smoke_params", "snapshot", "strip_phase13_keys", "tier_weights", "time_decay_weights", "time_decay_summary", "film_ctx_summary", "verify_reuse_manifest",
     "window_info", "write_summary_files",
 ]

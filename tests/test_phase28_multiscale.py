@@ -502,7 +502,8 @@ def test_the_three_track3_configs_and_three_blends_match_the_matrix_and_the_regi
         assert params.window.label_mode == "cs_residual" and params.n_table_features == (42 if run["multiscale_features"] else 28)
         assert params.model_detail().startswith("原生多尺度多头网络") and f"{run['expected_params']:,} 个可训练参数" in params.model_detail()
         assert params.model_label == ai.MODEL_LABELS[msm.MLP_MULTISCALE] and ai.EPOCH_LABELS[msm.MLP_MULTISCALE] == "训练轮"
-    assert ai.MODEL_KINDS[-1] == ai.PARAM_KINDS[-1] == msm.MLP_MULTISCALE and ai.fold_code_modules(msm.MLP_MULTISCALE) == ("models_multiscale.py", "models_mlp.py", "dataset.py", "universe.py")
+    assert msm.MLP_MULTISCALE in ai.MODEL_KINDS and msm.MLP_MULTISCALE in ai.PARAM_KINDS and ai.MODEL_KINDS[-1] == ai.PARAM_KINDS[-1]  # 阶段三十在末尾追加 mlp_film_ctx，多尺度仍在登记里
+    assert ai.fold_code_modules(msm.MLP_MULTISCALE) == ("models_multiscale.py", "models_mlp.py", "dataset.py", "universe.py")
     assert [item["id"] for item in track3["mandatory_blends"]] == list(BLEND_SOURCES)
     for blend in track3["mandatory_blends"]:
         mine, source = _config(blend["id"]), _config(BLEND_SOURCES[blend["id"]][0])

@@ -497,6 +497,9 @@ def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
     if not rules.phase28:  # 阶段二十八 Track 1：大周期方向门控关闭时同样不登记（与登记落盘时逐字节相同）
         for key in bt.PHASE28_TRADING_KEYS:
             out.pop(key, None)
+    for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1：慢入快出的两个键关闭时同样不登记（与登记落盘时逐字节相同）
+        if getattr(rules, key) is None:
+            out.pop(key, None)
     return out
 
 
@@ -4110,3 +4113,711 @@ def p29_write_trigger(root: Path, trigger: Mapping[str, Any]) -> Path:
     _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
     _write_atomic(path.with_suffix(".md"), p29_trigger_markdown(trigger))
     return path
+
+
+# ======================================================================================
+# 阶段三十：零重训格（Track 0B 交叉融合诊断 / Track 1 慢入快出 / Track 2B 适应格 / Track 3 FiLM 格）与三份触发判定
+# （docs/PHASE30_REGISTER.md 第 3.3 ~ 3.6 节与口径 K30-1 ~ K30-14；全部只用 21 折开发窗的开发面板，零重训、零调参；每格只跑一次）
+# ======================================================================================
+P30_MATRIX_PATH = "docs/phase30_matrix.yaml"
+P30_STAGE = ai.STAGE_P30
+P30_PRIMARY = "0.0800%"
+P30_STRESS = "0.1500%"
+P30_TRACKS: tuple[str, ...] = ("0b", "exec", "adapt", "film")
+P30_TRACK_LABEL = {"0b": "Track 0B", "exec": "Track 1", "adapt": "Track 2B", "film": "Track 3"}
+P30_OUT_DIR = {
+    "0b": "reports/indep_ai/phase30_diag", "exec": "reports/indep_ai/phase30_exec",
+    "adapt": "reports/indep_ai/phase30_adapt", "film": "reports/indep_ai/phase30_film",
+}
+P30_RUNS_DIR = {track: f"{folder}/runs" for track, folder in P30_OUT_DIR.items()}
+P30_DETAIL_DIR = {track: f"{LOCAL_ROOT}/p30_{track}_cells" for track in P30_TRACKS}
+P30_TRIGGER_FILE = "trigger.json"
+P30_OVERRIDDEN_RULE_KEYS = ("resize_fraction", "resize_reduce_fraction", "open_fraction", "regime_scale_mode", "regime_defillama_lag", "execution_watch")
+P30_REGIME_D_RUN = P25_REGIME_D_RUN  # 24H 族 / Adapt / Film 的对照：Phase 23 的 REGIME_D 格
+P30_MH_RUN = "p28_mh_24_168_7030"  # MH 族的对照：Phase 28 Track 1 的 70 / 30 多周期格
+P30_ANCHOR_FOLDER = {P30_REGIME_D_RUN: P23_RUNS_DIR, P30_MH_RUN: P28_MH_RUNS_DIR}
+P30_HOURS = (0, 4, 8, 12, 16, 20)
+P30_AGING_BUCKETS: dict[str, tuple[int, ...]] = {"M1": (3, 6, 9, 12), "M2": (4, 7, 10, 1), "M3": (5, 8, 11, 2)}  # 自然月（口径 K30-1）
+P30_REVERSAL_LABELS = ("TOP_69K", "CRASH_LUNA", "VSQ_2301", "VSQ_2310", "VSQ_2408")
+
+
+@dataclass(frozen=True)
+class Cell30:
+    """阶段三十的一个零重训格：复用来源运行（训练场 / 融合运行 / 多周期合成）的组级预测，只换路径 D、慢入快出的两个键与 Regime。
+    ``params_config`` 给出解析参数与规则的配置（缺省 ``configs/indep_ai/<prediction_run>.yaml``；多周期合成源没有自己的配置文件，用 24H 源的）。"""
+
+    id: str
+    track: str  # 0b | exec | adapt | film
+    prediction_run: str
+    family: str = "24h"  # 24h | mh | diag
+    anchor: str | None = None  # 对照格（K_EXEC30 / K_ADAPT30 / K_FILM30 的比较对象）
+    resize_fraction: float | None = None
+    resize_reduce_fraction: float | None = None
+    open_fraction: float | None = None
+    mode: str = REGIME_OFF
+    defillama_lag: int = 1
+    params_config: str | None = None
+
+    @property
+    def config(self) -> str:
+        return self.params_config or f"configs/indep_ai/{self.prediction_run}.yaml"
+
+    @property
+    def source(self) -> str:
+        return self.config
+
+
+def p30_load_matrix(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / P30_MATRIX_PATH).read_text(encoding="utf-8"))
+
+
+def _p30_opt(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def _p30_exec(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "resize_fraction": _p30_opt(item.get("resize_fraction")), "resize_reduce_fraction": _p30_opt(item.get("resize_reduce_fraction")),
+        "open_fraction": _p30_opt(item.get("open_fraction")),
+    }
+
+
+def p30_diag_cells(matrix: Mapping[str, Any]) -> list[Cell30]:
+    """Track 0B 的两个交叉融合格（矩阵 ``track0b_p28_cross_diag.cells``）：预测源 = 本阶段为它落盘的融合运行 ``p30_diag_blend_<代号>``
+    （左源 × 右源，50 / 50 截面 Z-score 融合），规则 = D 路径 0.5× + R0_DEF（与对角线格逐键相同；口径 K30-3）。"""
+
+    def blend_name(cell_id: str) -> str:
+        if not cell_id.startswith("p30_diag_") or not cell_id.endswith("_reg_d"):
+            raise ValueError(f"Track 0B 的格 ID 应形如 p30_diag_<代号>_reg_d，得到 {cell_id!r}")
+        return f"p30_diag_blend_{cell_id[len('p30_diag_'): -len('_reg_d')]}"  # = 融合运行名 = configs/indep_ai/<融合运行名>.yaml
+
+    return [
+        Cell30(
+            id=str(item["id"]), track="0b", family="diag", prediction_run=blend_name(str(item["id"])),
+            resize_fraction=0.5, resize_reduce_fraction=None, open_fraction=None, mode=REGIME_DEFENSIVE,
+        )
+        for item in matrix["track0b_p28_cross_diag"]["cells"]
+    ]
+
+
+def p30_exec_cells(matrix: Mapping[str, Any]) -> list[Cell30]:
+    """Track 1 的四个慢入快出格（矩阵 ``track1_debt5_asymmetric_exec.cells``）：预测源与对照按矩阵，执行开关按矩阵逐格。"""
+    return [
+        Cell30(
+            id=str(item["id"]), track="exec", family=str(item["family"]), anchor=str(item["anchor_run"]), prediction_run=str(item["prediction_source"]),
+            mode=str(item["regime_scale_mode"]), defillama_lag=int(item.get("defillama_lag", 1)), **_p30_exec(item),
+            params_config=P28_MH_RULES_CONFIG if str(item["prediction_source"]) == P30_MH_RUN else None,
+        )
+        for item in matrix["track1_debt5_asymmetric_exec"]["cells"]
+    ]
+
+
+def p30_adapt_cells(matrix: Mapping[str, Any], *, exec_best: Mapping[str, Any] | None = None) -> list[Cell30]:
+    """Track 2B 的适应格（矩阵 ``track2_debt4_adaptation.stage2b_fusion_and_cells.cells``）：``p30_adapt_reg_d`` 恒登记；``p30_adapt_exec_reg_d``
+    只在 ``exec_best``（K_EXEC30 过线的 24H 格的执行开关）给出时登记，并沿用它的两个键。"""
+    section = matrix["track2_debt4_adaptation"]["stage2b_fusion_and_cells"]
+    blend = str(section["blend_id"])
+    out: list[Cell30] = []
+    for item in section["cells"]:
+        if item.get("conditional_on"):
+            if exec_best is None:
+                continue
+            out.append(Cell30(
+                id=str(item["id"]), track="adapt", anchor=matrix["track2_debt4_adaptation"]["gate_K_ADAPT30"]["anchor"], prediction_run=blend,
+                resize_fraction=float(item.get("resize_fraction", 0.5)),  # 矩阵只写条件：规则与 p30_adapt_reg_d 相同，另加 Exec_best 的两个键
+                mode=str(item.get("regime_scale_mode") or REGIME_DEFENSIVE),
+                **{key: exec_best[key] for key in ("open_fraction", "resize_reduce_fraction") if key in exec_best},
+            ))
+        else:
+            out.append(Cell30(
+                id=str(item["id"]), track="adapt", anchor=matrix["track2_debt4_adaptation"]["gate_K_ADAPT30"]["anchor"], prediction_run=blend,
+                resize_fraction=float(item["resize_fraction"]), mode=str(item["regime_scale_mode"]),
+            ))
+    return out
+
+
+def p30_film_cells(matrix: Mapping[str, Any]) -> list[Cell30]:
+    """Track 3 的两个融合格（矩阵 ``track3_debt12_film_ctx.fusion_and_cells``）：预测源 = ``p30_blend_film_raw``；``d_only`` 有路径 D、无 R0_DEF，
+    ``reg_d`` 路径 D + R0_DEF。"""
+    section = matrix["track3_debt12_film_ctx"]["fusion_and_cells"]
+    return [
+        Cell30(
+            id=str(item["id"]), track="film", family="24h", anchor=str(section.get("anchor") or P30_REGIME_D_RUN), prediction_run=str(section["blend_id"]),
+            resize_fraction=float(item["resize_fraction"]), mode=REGIME_OFF if item.get("regime_scale_mode") is None else str(item["regime_scale_mode"]),
+        )
+        for item in section["cells"]
+    ]
+
+
+def p30_all_cells(matrix: Mapping[str, Any], *, exec_best: Mapping[str, Any] | None = None) -> list[Cell30]:
+    cells = [*p30_diag_cells(matrix), *p30_exec_cells(matrix), *p30_adapt_cells(matrix, exec_best=exec_best), *p30_film_cells(matrix)]
+    ids = [cell.id for cell in cells]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Phase 30 登记的格 ID 有重复")
+    return cells
+
+
+def p30_find_cell(matrix: Mapping[str, Any], cell_id: str, *, exec_best: Mapping[str, Any] | None = None) -> Cell30:
+    for cell in p30_all_cells(matrix, exec_best=exec_best):
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在 Phase 30 登记的格清单里（或它的条件尚未成立）")
+
+
+def p30_params(root: Path, cell: Cell30) -> ai.AiParams:
+    """这一格用于建世界与六段核对的解析参数（预测来源的配置；只换运行名）。"""
+    cfg = yaml.safe_load((root / cell.config).read_text(encoding="utf-8"))
+    return ai.load_params({**cfg, "run": {**cfg["run"], "name": cell.id}}, run_id=cell.id)
+
+
+def p30_check_rules_source(root: Path, cell: Cell30, rules: bt.TradingRules) -> dict[str, Any]:
+    """「规则 = 预测来源入库时的 trading 段」的证据：来源目录里 ``config_snapshot.yaml`` 的 ``resolved.trading`` 逐键等于这一格的规则
+    （覆写键之外；非 ``TradingRules`` 字段的键不比）。对不上即拒绝。"""
+    path = root / LOCAL_ROOT / cell.prediction_run / "config_snapshot.yaml"
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id}：预测来源 {cell.prediction_run} 没有入库的配置快照（{path.as_posix()}）")
+    landed = dict((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("resolved", {}).get("trading", {}) or {})
+    fields = {f.name for f in dataclasses.fields(bt.TradingRules)}
+    checked, skipped = {}, []
+    for key, value in landed.items():
+        if key in P30_OVERRIDDEN_RULE_KEYS:
+            continue
+        if key not in fields:
+            skipped.append(key)
+            continue
+        mine = getattr(rules, key)
+        if mine != value:
+            raise ValueError(
+                f"{cell.id}：规则来源 {cell.config} 解析出的 trading.{key} = {mine!r} 与预测来源入库快照的 {value!r} 不一致——来源的规则段不是这份配置"
+            )
+        checked[key] = mine
+    return {"source": path.relative_to(root).as_posix(), "n_checked": len(checked), "overridden": list(P30_OVERRIDDEN_RULE_KEYS), "not_rule_fields": skipped}
+
+
+def p30_rules(root: Path, cell: Cell30) -> bt.TradingRules:
+    """这一格实际使用的全部交易规则：预测来源配置的 trading 段 + 路径 D + 慢入快出的两个键 + Regime（口径 K30-4 / K30-5）；统一 P0 执行基线必须已经全部打开。"""
+    rules = p30_params(root, cell).rules
+    if rules.phase_budget is not None or rules.decision_hours != 24:
+        raise ValueError(f"{cell.id}：Phase 30 的格只登记每日 UTC 00 决策的 A / D 两条路径")
+    rules = dataclasses.replace(
+        rules, resize_fraction=cell.resize_fraction, resize_reduce_fraction=cell.resize_reduce_fraction, open_fraction=cell.open_fraction,
+        regime_scale_mode=cell.mode, regime_defillama_lag=int(cell.defillama_lag), execution_watch=True,
+    )
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    p30_check_rules_source(root, cell, rules)
+    return rules
+
+
+def p30_units(summary: Mapping[str, Any]) -> dict[str, Any]:
+    return summary["groups"] if "groups" in summary else summary["runs"]
+
+
+def p30_phase_medians(summary: Mapping[str, Any], tag: str = P30_PRIMARY) -> list[float]:
+    """六个相位各自「三个集成组净夏普的中位数」（口径 K30-1 的 six_phase 基础量，顺序 00 / 04 / 08 / 12 / 16 / 20）。"""
+    units = p30_units(summary)
+    return [float(np.median([float(units[g]["phases"][str(hour)]["metrics"]["sharpe"]) for g in units])) for hour in P30_HOURS]
+
+
+def p30_six_phase(summary: Mapping[str, Any], tag: str = P30_PRIMARY) -> dict[str, Any]:
+    """``{"median": 六个相位中位数的中位, "min": 六个相位中位数的最小值（最差时点）, "per_phase": {...}}``（口径 K30-1）。"""
+    medians = p30_phase_medians(summary, tag)
+    return {"median": float(np.median(medians)), "min": float(min(medians)), "per_phase": {str(hour): value for hour, value in zip(P30_HOURS, medians, strict=True)}}
+
+
+def p30_m123(summary: Mapping[str, Any], tag: str = P30_PRIMARY) -> dict[str, Any]:
+    """季度内老化（口径 K30-1）：三个集成组的基准档日收益先逐日平均成一条序列，再在自然月桶 M1 / M2 / M3 上算年化夏普；``gap`` = M1 − M3。"""
+    daily = p25_daily(summary, tag)
+    dates = next(iter(daily.values()))[0]
+    if any(other[0] != dates for other in daily.values()):
+        raise RuntimeError("三个集成组的日收益日期向量不一致，无法逐日平均")
+    mean_series = np.mean([values for _, values in daily.values()], axis=0)
+    out: dict[str, Any] = {}
+    for name, months in P30_AGING_BUCKETS.items():
+        mask = np.asarray([int(day[5:7]) in months for day in dates])
+        out[name] = float(bt.sharpe_of(mean_series[mask]))
+    out["gap"] = out["M1"] - out["M3"]
+    return out
+
+
+def p30_reversal(summary: Mapping[str, Any], windows: Mapping[str, Sequence[str]], tag: str = P30_PRIMARY) -> dict[str, Any]:
+    """五大反转窗口的累计净收益（口径 K30-2）：每窗 ``Π(1 + r_d) − 1``（两端含），跨组中位与逐组读数；``sum`` = 五窗之和的跨组中位与逐组读数。"""
+    daily = p25_daily(summary, tag)
+    out: dict[str, Any] = {"windows": {}, "sum": {}}
+    totals: dict[str, float] = {}
+    for name, (start, end) in windows.items():
+        per: dict[str, float] = {}
+        for unit, (dates, returns) in daily.items():
+            mask = np.asarray([(start <= day <= end) for day in dates])
+            per[unit] = float(np.prod(1.0 + returns[mask]) - 1.0) if mask.any() else 0.0
+            totals[unit] = totals.get(unit, 0.0) + per[unit]
+        out["windows"][name] = {"start": start, "end": end, "median": float(np.median(list(per.values()))), "groups": per}
+    out["sum"] = {"median": float(np.median(list(totals.values()))), "groups": totals}
+    return out
+
+
+def p30_exec_switches(cell: Cell30) -> dict[str, Any]:
+    return {key: getattr(cell, key) for key in ("resize_fraction", "resize_reduce_fraction", "open_fraction")}
+
+
+def p30_run_cell(
+    root: Path, matrix: Mapping[str, Any], cell: Cell30, worlds: P25Worlds, *, log: Callable[[str], None] = print,
+) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个 Phase 30 格（每格只跑一次；全部 5 档 + 日频相位 + 事后敞口观测）：与阶段二十七 / 二十八同一重放（:func:`p27_run_cell`），
+    阶段标签换成阶段三十，另登记本格的执行开关、对照与规则来源核对。返回 (入库汇总, 逐单明细)。"""
+    params, rules = p30_params(root, cell), p30_rules(root, cell)
+    view = Cell27(
+        id=cell.id, prediction_run=cell.prediction_run, hold_hours=int(params.window.hold_hours), path="D" if cell.resize_fraction is not None else "A",
+        resize_fraction=cell.resize_fraction, mode=cell.mode, defillama_lag=cell.defillama_lag,
+    )
+    summary, details = p27_run_cell(root, matrix, view, worlds, log=log, stage=P30_STAGE, track=f"t{cell.track}", params=params, rules=rules)
+    summary["rules_source"] = cell.config
+    summary["path_switch"].update({"resize_reduce_fraction": rules.resize_reduce_fraction, "open_fraction": rules.open_fraction})
+    summary["phase30"] = {
+        "track": cell.track, "family": cell.family, "anchor": cell.anchor, "exec_switches": p30_exec_switches(cell),
+        "rules_source_check": p30_check_rules_source(root, cell, rules),
+    }
+    return summary, details
+
+
+def p30_cell_markdown(summary: Mapping[str, Any]) -> str:
+    """格汇总的 Markdown（只描述）：主计分档各集成组的净夏普 / 年化收益 / 最大回撤 / 年化单边换手，另列 0.15% 压力档、相位下限，以及 UTC 00:00
+    主指标旁并列的六时点中位 / 最差时点（口径 K30-1，D03 纪律）。"""
+    primary = str(summary["primary_tag"])
+    info = summary.get("phase30") or {}
+    six = p30_six_phase(summary, primary)
+    label = P30_TRACK_LABEL.get(str(info.get("track") or ""), "Phase 30")
+    switches = info.get("exec_switches") or {}
+    exec_text = "、".join(
+        f"{key} {value:g}" for key, value in switches.items() if value is not None
+    ) or "A 路径（无调仓比例）"
+    lines = [
+        f"# {summary['cell']} — 阶段三十 {label} 零重训格（预测 `{summary['prediction_run']}`；{exec_text}"
+        + ("" if summary.get("mode") in (None, "off") else f"；Regime {summary['mode']}") + "）", "",
+        f"- 来源运行的组级预测：`{summary['prediction_run']}`（{summary['hold_hours']}H 标签）；规则来源：`{summary['rules_source']}`"
+        + ("" if not info.get("anchor") else f"；对照：`{info['anchor']}`"),
+        f"- 窗口：{summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；主计分档 {primary}",
+        f"- 执行档：开仓 {summary['tier']['entry']:.4f} / 平仓 {summary['tier']['exit']:.4f} / 死区 {summary['tier']['deadband']:.2f}；DefiLlama 滞后 {summary['defillama_lag']} 天",
+        f"- 六时点（{primary}，各相位跨组中位净夏普再取中位 / 最小）：中位 {six['median']:.4f}、最差时点 {six['min']:.4f}", "",
+        f"| 集成组 | 净夏普 UTC 00（{primary}） | 年化收益 | 日线最大回撤 | 年化单边换手 | 净夏普（0.15%） | 相位下限 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for group, block in summary["groups"].items():
+        level, stress = block["levels"][primary], block["levels"].get(P30_STRESS)
+        phase_low = min((float(item["metrics"]["sharpe"]) for item in block["phases"].values()), default=None)
+        lines.append(
+            f"| {group} | {level['metrics']['sharpe']:.4f} | {level['metrics']['ann_return']:.2%} | {level['metrics']['max_drawdown']:.2%} | "
+            f"{level.get('turnover_annual', float('nan')):.1f}× | {'—' if stress is None else format(stress['metrics']['sharpe'], '.4f')} | "
+            f"{'—' if phase_low is None else format(phase_low, '.4f')} |"
+        )
+    if summary.get("execution_watch"):
+        lines += ["", "- 成交之后的全账户事后敞口观测（`execution_watch`）只观测、不补成交；逐组统计见 `summary.json`。"]
+    lines += ["", "- 每格只跑一次、零调参；本文件只描述，判定见本轨的 `trigger.json` 与横向对比报告。", ""]
+    return "\n".join(lines)
+
+
+def _p30_cell_from_summary(summary: Mapping[str, Any]) -> Cell30:
+    """落盘汇总里登记的格定义（快照 / 复现用；与 :func:`p30_run_cell` 写进汇总的键一一对应）。"""
+    info, switches = summary["phase30"], summary["path_switch"]
+    return Cell30(
+        id=str(summary["cell"]), track=str(info["track"]), prediction_run=str(summary["prediction_run"]), family=str(info["family"]),
+        anchor=info.get("anchor"), resize_fraction=switches.get("resize_fraction"), resize_reduce_fraction=switches.get("resize_reduce_fraction"),
+        open_fraction=switches.get("open_fraction"), mode=str(summary.get("mode") or REGIME_OFF), defillama_lag=int(summary["defillama_lag"]),
+        params_config=str(summary["rules_source"]),
+    )
+
+
+def p30_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cfg = yaml.safe_load((root / str(summary["rules_source"])).read_text(encoding="utf-8"))
+    info = summary["phase30"]
+    resolved = yaml.safe_load(ai.snapshot(cfg, p30_params(root, _p30_cell_from_summary(summary))))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "kind", "path", "mode", "defillama_lag", "stride", "prediction_run", "hold_hours", "signal_mode", "pred_ema_halflife_days", "capital", "min_notional", "primary_tag")}
+    head["path_switch"], head["phase30"] = summary["path_switch"], {key: value for key, value in info.items() if key != "rules_source_check"}
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p30_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """Phase 30 格落盘（与阶段二十二 ~ 二十九同一状态机）；已落盘的格拒绝覆写。"""
+    track = str(summary["phase30"]["track"])
+    return p27_write_cell(root, summary, details, snapshot, runs_dir=P30_RUNS_DIR[track], detail_dir=P30_DETAIL_DIR[track], markdown=p30_cell_markdown)
+
+
+def p30_land_cell(root: Path, matrix: Mapping[str, Any], cell: Cell30, worlds: P25Worlds, *, log: Callable[[str], None] = print) -> Path:
+    """跑一个 Phase 30 格并落盘（已落盘的格拒绝覆盖）。"""
+    log(f"[{cell.id}] 预测集 {cell.prediction_run}；{p30_exec_switches(cell)}；Regime {cell.mode}")
+    summary, details = p30_run_cell(root, matrix, cell, worlds, log=log)
+    return p30_write_cell(worlds.out_root, summary, details, p30_cell_snapshot(root, summary))
+
+
+def p30_summary_path(root: Path, cell: Cell30) -> Path:
+    return root / P30_RUNS_DIR[cell.track] / cell.id / "summary.json"
+
+
+def p30_load_summary(root: Path, cell: Cell30) -> dict[str, Any]:
+    path = p30_summary_path(root, cell)
+    if not path.exists():
+        raise FileNotFoundError(f"{cell.id} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p30_load_run(root: Path, name: str) -> dict[str, Any]:
+    """一场入库的 AI 线运行（训练场 / 融合运行）的汇总。"""
+    path = root / "reports/indep_ai" / name / "summary.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{name} 尚未落盘（{path.as_posix()}）")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def p30_write_trigger(root: Path, track: str, trigger: Mapping[str, Any]) -> Path:
+    """触发判定落盘（JSON + Markdown；只写一次，已存在即拒绝覆写）。"""
+    path = root / P30_OUT_DIR[track] / P30_TRIGGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} 已经存在：触发判定只写一次")
+    _write_atomic(path, json.dumps(trigger, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+    _write_atomic(path.with_suffix(".md"), trigger["markdown"])
+    return path
+
+
+def p30_candidate_facts(summary: Mapping[str, Any], windows: Mapping[str, Sequence[str]], tag: str = P30_PRIMARY) -> dict[str, Any]:
+    """一个候选（格或运行）在门禁里用到的全部读数：UTC 00 两个成本档的跨组中位净夏普、六时点中位 / 最差时点、老化三桶与落差、五大反转窗口与
+    之和、回撤 / 换手 / 极差的中位数（口径 K30-1 / K30-2）。只读。"""
+    try:
+        stress = p25_median_sharpe(summary, P30_STRESS)
+    except KeyError:  # 只有主计分档的受限格没有 0.15% 档
+        stress = None
+    return {
+        "utc00_08": p25_median_sharpe(summary, tag), "utc00_15": stress,
+        "six_phase_median": p30_six_phase(summary, tag)["median"], "six_phase_min": p30_six_phase(summary, tag)["min"],
+        "six_phase_per_phase": p30_six_phase(summary, tag)["per_phase"], "m123": p30_m123(summary, tag),
+        "reversal": p30_reversal(summary, windows, tag), "reversal_sum": p30_reversal(summary, windows, tag)["sum"]["median"],
+        "mdd": p25_median_mdd(summary, tag), "ann_turnover": p25_turnover(summary, tag), "seed_range": p25_seed_range(summary, tag),
+    }
+
+
+def _p30_mark(ok: bool | None) -> str:
+    return "✗" if ok is False else "✓" if ok else "缺证"
+
+
+def _p30_table(header: Sequence[str], rows: Sequence[Sequence[str]], *, align: str | None = None) -> list[str]:
+    return ["| " + " | ".join(header) + " |", "| " + " | ".join(align or ([":---"] + ["---:"] * (len(header) - 1))) + " |", *(
+        "| " + " | ".join(row) + " |" for row in rows
+    )]
+
+
+def p30_exec_decide(candidates: dict[str, dict[str, Any]], anchors: dict[str, dict[str, Any]], gate: Mapping[str, Any], order: Sequence[str]) -> dict[str, Any]:
+    """``K_EXEC30`` 的机械判定（纯函数；规格书 3.2 节）：24H 格对照 ``p23_blend_best_regime_d``、MH 格对照 ``p28_mh_24_168_7030``。每格三条：
+    ① 五大反转窗口累计收益之和严格高于对照 且 全期日线最大回撤不深于对照 ``max_drawdown_worse_tol``；② 「UTC 00 0.08% ≥ 对照」或
+    「全 6 时点中位 ≥ 对照 + 0.03 且 UTC 00 退步 ≤ 0.02」；③ 0.15% 档 ≥ 对照 − 0.01、换手 ≤ ``max_turnover``、种子组极差 ≤ ``max_seed_range``。
+    ``Exec_best`` = 过线的 24H 组格里六时点中位最高者（同分取登记顺序靠前）；``K_EXEC30_24h_passed`` = 有 24H 格过线。"""
+    out: dict[str, dict[str, Any]] = {}
+    for name in order:
+        item, anchor = candidates[name], anchors[candidates[name]["anchor"]]
+        reversal = item["reversal_sum"] > anchor["reversal_sum"]
+        checks = {
+            "reversal_sum_better": bool(reversal),
+            "mdd_not_deeper": bool(item["mdd"] >= anchor["mdd"] - float(gate["max_drawdown_worse_tol"])),
+            "utc00_not_worse": bool(item["utc00_08"] >= anchor["utc00_08"]),
+            "six_phase_gain": bool(item["six_phase_median"] >= anchor["six_phase_median"] + 0.03 and item["utc00_08"] >= anchor["utc00_08"] - 0.02),
+            "stress_15": bool(item["utc00_15"] >= anchor["utc00_15"] + float(gate["stress_15_tol"])),
+            "turnover": bool(item["ann_turnover"] <= float(gate["max_turnover"])),
+            "seed_range": bool(item["seed_range"] <= float(gate["max_seed_range"])),
+        }
+        checks["physical"] = checks["reversal_sum_better"] and checks["mdd_not_deeper"]
+        checks["sharpe_rule"] = checks["utc00_not_worse"] or checks["six_phase_gain"]
+        passed = checks["physical"] and checks["sharpe_rule"] and checks["stress_15"] and checks["turnover"] and checks["seed_range"]
+        out[name] = {**item, "checks": checks, "passed": bool(passed)}
+    passing_24h = [name for name in order if out[name]["passed"] and candidates[name]["family"] == "24h"]
+    best = max(passing_24h, key=lambda name: (candidates[name]["six_phase_median"], -order.index(name))) if passing_24h else None
+    passing_mh = [name for name in order if out[name]["passed"] and candidates[name]["family"] == "mh"]
+    return {
+        "candidates": out, "n_passed": sum(item["passed"] for item in out.values()), "K_EXEC30_24h_passed": best is not None,
+        "Exec_best": None if best is None else {"cell": best, "family": "24h", "six_phase_median": candidates[best]["six_phase_median"]},
+        "MH_passed": passing_mh,
+    }
+
+
+def p30_adapt_decide(candidates: dict[str, dict[str, Any]], anchor: dict[str, Any], gate: Mapping[str, Any], order: Sequence[str]) -> dict[str, Any]:
+    """``K_ADAPT30`` 的机械判定（纯函数；规格书 4.3 节，对照 ``p23_blend_best_regime_d``）：① M3 夏普相对对照提升 ≥ ``m3_gain_min`` 或
+    M1 − M3 老化落差收窄 ≥ ``or_aging_gap_reduction_min``，且五大反转窗口之和严格高于对照；② 六时点中位 > ``six_phase_median_gt`` 且最差时点
+    ≥ ``six_phase_min_ge``；③ UTC 00 0.08% ≥ ``utc00_08_ge``、0.15% ≥ ``utc00_15_ge``、换手 ≤ ``max_turnover``、极差 ≤ ``max_seed_range``、
+    ``|ρ|`` vs ``p23_ref_t3_dev`` ≤ ``max_abs_rho_t3``（缺证不算通过）。``Adapt_best`` = 过线格里 UTC 00 0.08% 最高者（同分取登记顺序靠前）。"""
+    out: dict[str, dict[str, Any]] = {}
+    for name in order:
+        item = candidates[name]
+        gain = item["m123"]["M3"] - anchor["m123"]["M3"]
+        reduction = (anchor["m123"]["gap"] - item["m123"]["gap"]) / anchor["m123"]["gap"] if anchor["m123"]["gap"] > 0 else float("-inf")
+        checks = {
+            "m3_gain": bool(gain >= float(gate["m3_gain_min"])), "aging_gap_reduction": bool(reduction >= float(gate["or_aging_gap_reduction_min"])),
+            "reversal_sum_better": bool(item["reversal_sum"] > anchor["reversal_sum"]),
+            "six_phase_median": bool(item["six_phase_median"] > float(gate["six_phase_median_gt"])),
+            "six_phase_min": bool(item["six_phase_min"] >= float(gate["six_phase_min_ge"])),
+            "utc00_08": bool(item["utc00_08"] >= float(gate["utc00_08_ge"])), "utc00_15": bool(item["utc00_15"] >= float(gate["utc00_15_ge"])),
+            "turnover": bool(item["ann_turnover"] <= float(gate["max_turnover"])), "seed_range": bool(item["seed_range"] <= float(gate["max_seed_range"])),
+            "abs_corr_vs_t3": None if item["abs_corr_vs_t3"] is None else bool(item["abs_corr_vs_t3"] <= float(gate["max_abs_rho_t3"])),
+        }
+        checks["physical"] = (checks["m3_gain"] or checks["aging_gap_reduction"]) and checks["reversal_sum_better"]
+        checks["robust"] = checks["six_phase_median"] and checks["six_phase_min"]
+        passed = all(value is True for key, value in checks.items() if key not in ("m3_gain", "aging_gap_reduction")) and (
+            checks["m3_gain"] or checks["aging_gap_reduction"]
+        )
+        out[name] = {**item, "m3_gain": gain, "aging_gap_reduction": reduction, "checks": checks, "passed": bool(passed)}
+    passing = [name for name in order if out[name]["passed"]]
+    best = max(passing, key=lambda name: (candidates[name]["utc00_08"], -order.index(name))) if passing else None
+    return {
+        "candidates": out, "n_passed": len(passing), "K_ADAPT30_passed": best is not None,
+        "Adapt_best": None if best is None else {"cell": best, "utc00_08": candidates[best]["utc00_08"]},
+    }
+
+
+def p30_film_decide(
+    single: dict[str, Any], single_anchor: dict[str, Any], candidates: dict[str, dict[str, Any]], gate: Mapping[str, Any], order: Sequence[str],
+) -> dict[str, Any]:
+    """``K_FILM30`` 的机械判定（纯函数；规格书 5.2 节）：① 单模 ``p30_mlp_film_ctx`` 的六时点中位严格高于 ``p23_mlp_base_v2`` 或五大反转窗口之和
+    严格优于它；② 任一融合格（``reg_d`` / ``d_only``）UTC 00 0.08% ≥ ``cell_utc00_08_ge`` 且六时点中位 ≥ ``cell_six_ph_med_ge``、0.15% ≥
+    ``cell_utc00_15_ge``、换手 ≤ ``max_turnover``、极差 ≤ ``max_seed_range``、``|ρ|`` vs T3 ≤ ``max_abs_rho_t3``（缺证不算通过）。
+    ``Film_best`` = 过线格里 UTC 00 0.08% 最高者（同分取登记顺序靠前）。"""
+    single_checks = {
+        "six_phase_median": bool(single["six_phase_median"] > single_anchor["six_phase_median"]),
+        "reversal_sum_better": bool(single["reversal_sum"] > single_anchor["reversal_sum"]),
+    }
+    out: dict[str, dict[str, Any]] = {}
+    for name in order:
+        item = candidates[name]
+        checks = {
+            "utc00_08": bool(item["utc00_08"] >= float(gate["cell_utc00_08_ge"])), "six_phase_median": bool(item["six_phase_median"] >= float(gate["cell_six_ph_med_ge"])),
+            "utc00_15": bool(item["utc00_15"] >= float(gate["cell_utc00_15_ge"])), "turnover": bool(item["ann_turnover"] <= float(gate["max_turnover"])),
+            "seed_range": bool(item["seed_range"] <= float(gate["max_seed_range"])),
+            "abs_corr_vs_t3": None if item["abs_corr_vs_t3"] is None else bool(item["abs_corr_vs_t3"] <= float(gate["max_abs_rho_t3"])),
+        }
+        out[name] = {**item, "checks": checks, "passed": bool(all(value is True for value in checks.values()))}
+    passing = [name for name in order if out[name]["passed"]]
+    best = max(passing, key=lambda name: (candidates[name]["utc00_08"], -order.index(name))) if passing else None
+    single_ok = single_checks["six_phase_median"] or single_checks["reversal_sum_better"]
+    keys = ("utc00_08", "utc00_15", "six_phase_median", "six_phase_min", "m123", "reversal", "reversal_sum", "ann_turnover", "seed_range")
+    return {
+        "single": {**{key: single[key] for key in keys}, "checks": single_checks, "passed": bool(single_ok)},
+        "single_anchor": {key: single_anchor[key] for key in ("utc00_08", "six_phase_median", "m123", "reversal", "reversal_sum")},
+        "candidates": out, "n_passed": len(passing), "K_FILM30_passed": bool(single_ok and best is not None),
+        "Film_best": None if best is None else {"cell": best, "utc00_08": candidates[best]["utc00_08"]},
+    }
+
+
+def _p30_anchor_facts(root: Path, names: Sequence[str], windows: Mapping[str, Sequence[str]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for name in names:
+        path = root / P30_ANCHOR_FOLDER[name] / name / "summary.json"
+        if not path.exists():
+            raise FileNotFoundError(f"对照 {name} 尚未落盘（{path.as_posix()}）")
+        out[name] = p30_candidate_facts(json.loads(path.read_text(encoding="utf-8")), windows)
+    return out
+
+
+def p30_exec_trigger(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """``K_EXEC30``：Track 1 四格全部落盘之后的触发判定（只读；阈值取自矩阵 ``gate_K_EXEC30``，对照格的读数全部来自入库汇总、不重跑）。"""
+    section = matrix["track1_debt5_asymmetric_exec"]
+    windows = section.get("reversal_windows") or matrix["physical_diagnostics"]["reversal_windows"]
+    cells = p30_exec_cells(matrix)
+    missing = [cell.id for cell in cells if not p30_summary_path(root, cell).exists()]
+    if missing:
+        raise FileNotFoundError(f"Track 1 的格还没有全部落盘（缺 {len(missing)} 个：{', '.join(missing)}）")
+    anchors = _p30_anchor_facts(root, sorted({cell.anchor for cell in cells if cell.anchor}), windows)
+    candidates = {
+        cell.id: {**p30_candidate_facts(p30_load_summary(root, cell), windows), "family": cell.family, "anchor": cell.anchor, "exec_switches": p30_exec_switches(cell)}
+        for cell in cells
+    }
+    decision = p30_exec_decide(candidates, anchors, section["gate_K_EXEC30"], [cell.id for cell in cells])
+    trigger = {
+        "stage": P30_STAGE, "track": "exec", "gate": "K_EXEC30", "primary_tag": P30_PRIMARY, "stress_tag": P30_STRESS,
+        "thresholds": section["gate_K_EXEC30"], "reversal_windows": {name: list(pair) for name, pair in windows.items()}, "anchors": anchors,
+        **decision, "n_candidates": len(candidates),
+        "rule": "三条同时满足才过线：① 五大反转窗口累计净收益之和严格高于对照 且 全期日线最大回撤不深于对照 + max_drawdown_worse_tol；"
+                "② UTC 00 0.08% 档净夏普 ≥ 对照，或 全 6 时点中位 ≥ 对照 + 0.03 且 UTC 00 退步 ≤ 0.02；③ 0.15% 档 ≥ 对照 − 0.01、年化单边换手 ≤ 60.0×、"
+                "种子组极差 ≤ 0.25。Exec_best = 过线的 24H 组格里全 6 时点中位最高者；K_EXEC30_24h_passed 只看 24H 组（MH 组过线只记录、不触发 Track 4）",
+        "conventions": {"six_phase": "各相位跨集成组中位净夏普 → 六个数的中位 / 最小（口径 K30-1）", "reversal": "两端含的窗口内日收益复合 − 1，跨组中位；五窗算术和（口径 K30-2）",
+                        "mdd": "三个集成组日线最大回撤的中位数（负数）", "seed_range": "三个集成组 0.08% 档净夏普 max − min"},
+    }
+    trigger["markdown"] = p30_exec_trigger_markdown(trigger)
+    return trigger
+
+
+def _p30_cells_mark(trigger: Mapping[str, Any], keys: Sequence[str], cols: Sequence[str], cell_of) -> list[str]:
+    """候选格表：``keys`` 是每个数据列在 ``cell_of`` 里的键（与 ``cols[1:-1]`` 一一对应）。"""
+    if len(keys) != len(cols) - 2:
+        raise ValueError("触发判定表的列名与取值键个数不一致")
+    rows = []
+    for name, item in trigger["candidates"].items():
+        rows.append([f"`{name}`", *[cell_of(name, item, key) for key in keys], "过线" if item["passed"] else "不过线"])
+    return _p30_table(cols, rows)
+
+
+def p30_exec_trigger_markdown(trigger: Mapping[str, Any]) -> str:
+    cand, anc = trigger["candidates"], trigger["anchors"]
+    cell = lambda name, item, key: {  # noqa: E731
+        "family": item["family"], "anchor": f"`{item['anchor']}`", "utc00": f"{item['utc00_08']:.4f} / {anc[item['anchor']]['utc00_08']:.4f}",
+        "six": f"{item['six_phase_median']:.4f} / {anc[item['anchor']]['six_phase_median']:.4f}",
+        "rev": f"{item['reversal_sum']:+.4f} / {anc[item['anchor']]['reversal_sum']:+.4f}", "mdd": f"{item['mdd']:.2%} / {anc[item['anchor']]['mdd']:.2%}",
+        "s15": f"{item['utc00_15']:.4f} / {anc[item['anchor']]['utc00_15']:.4f}", "turn": f"{item['ann_turnover']:.1f}×", "range": f"{item['seed_range']:.3f}",
+        "c1": _p30_mark(item["checks"]["physical"]), "c2": _p30_mark(item["checks"]["sharpe_rule"]), "c3": _p30_mark(
+            item["checks"]["stress_15"] and item["checks"]["turnover"] and item["checks"]["seed_range"]),
+    }[key]
+    cols = ("格", "族", "对照", "UTC 00 净夏普 0.08%（格 / 对照）", "六时点中位（格 / 对照）", "五窗之和（格 / 对照）", "日线最大回撤（格 / 对照）",
+            "0.15% 档（格 / 对照）", "换手", "极差", "① 物理", "② 时点", "③ 底线", "结论")
+    best = trigger["Exec_best"]
+    lines = [
+        "# 阶段三十 Track 1 · `K_EXEC30` 触发判定", "",
+        f"- 过线：{trigger['n_passed']} / {trigger['n_candidates']}；`K_EXEC30_24h_passed` = {trigger['K_EXEC30_24h_passed']}；"
+        f"`Exec_best` = {(best or {}).get('cell') or '无'}" + (f"；仅 MH 组过线：{', '.join(trigger['MH_passed'])}" if trigger["MH_passed"] and best is None else ""),
+        f"- 判定规则：{trigger['rule']}", "",
+        *_p30_cells_mark(trigger, ("family", "anchor", "utc00", "six", "rev", "mdd", "s15", "turn", "range", "c1", "c2", "c3"), cols, cell), "",
+        "## 五大历史反转窗口的累计净收益（跨集成组中位；两端含）", "",
+        *_p30_table(
+            ("对象", *P30_REVERSAL_LABELS, "五窗之和"),
+            [(f"`{name}`", *[f"{item['reversal']['windows'][label]['median']:+.2%}" for label in P30_REVERSAL_LABELS], f"{item['reversal_sum']:+.2%}")
+             for name, item in {**anc, **cand}.items()], align=[":---"] + ["---:"] * 6,
+        ), "",
+        "## 季度内老化（三组均值日收益的年化夏普；口径 K30-1）", "",
+        *_p30_table(
+            ("对象", "M1", "M2", "M3", "M1 − M3"),
+            [(f"`{name}`", *[f"{item['m123'][key]:.4f}" for key in ("M1", "M2", "M3")], f"{item['m123']['gap']:.4f}") for name, item in {**anc, **cand}.items()],
+        ), "",
+        "- 只读、机械判定；过线只触发 Track 4 的条件运行 `p30_q4_exec`（仅 24H 组）与 `p30_adapt_exec_reg_d`，不构成提名或晋级。", "",
+    ]
+    return "\n".join(lines)
+
+
+def p30_adapt_trigger(root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str], list[float]] | None, t3_evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``K_ADAPT30``：Track 2B 的格（``p30_adapt_reg_d`` 恒有；``p30_adapt_exec_reg_d`` 落盘时才参与）全部落盘之后的触发判定（只读）。"""
+    section = matrix["track2_debt4_adaptation"]
+    gate, windows = section["gate_K_ADAPT30"], matrix["physical_diagnostics"]["reversal_windows"]
+    cells = [cell for cell in p30_adapt_cells(matrix, exec_best=p30_exec_best_of(root, matrix)) if p30_summary_path(root, cell).exists()]
+    if not cells or not any(cell.id == "p30_adapt_reg_d" for cell in cells):
+        raise FileNotFoundError("Track 2B 的 p30_adapt_reg_d 尚未落盘")
+    anchor_name = str(gate["anchor"])
+    anchors = _p30_anchor_facts(root, [anchor_name], windows)
+    candidates = {}
+    for cell in cells:
+        summary = p30_load_summary(root, cell)
+        corr, overlap = p28_abs_corr_vs_t3(summary, P30_PRIMARY, t3_daily)
+        candidates[cell.id] = {**p30_candidate_facts(summary, windows), "abs_corr_vs_t3": corr, "t3_overlap_days": overlap, "exec_switches": p30_exec_switches(cell)}
+    decision = p30_adapt_decide(candidates, anchors[anchor_name], gate, [cell.id for cell in cells])
+    trigger = {
+        "stage": P30_STAGE, "track": "adapt", "gate": "K_ADAPT30", "primary_tag": P30_PRIMARY, "stress_tag": P30_STRESS, "thresholds": gate,
+        "anchor_name": anchor_name, "anchor": anchors[anchor_name], "reversal_windows": {name: list(pair) for name, pair in windows.items()},
+        "t3_reference": {"run": P28_T3_RULE_RUN, "status": None if t3_daily is not None else "missing", "evidence": dict(t3_evidence or {})},
+        **decision, "n_candidates": len(candidates),
+        "rule": "三条同时满足才过线：① 季末 M3 夏普相对对照提升 ≥ 0.15（或 M1 − M3 老化落差收窄 ≥ 25%）且五大反转窗口之和严格高于对照；"
+                "② 全 6 时点中位 > 1.176 且最差时点 ≥ 0.95；③ UTC 00 0.08% ≥ 1.644、0.15% ≥ 1.46、换手 ≤ 65.0×、极差 ≤ 0.25、|ρ| vs p23_ref_t3_dev ≤ 0.15（缺证不算通过）。"
+                "Adapt_best = 过线格里 UTC 00 0.08% 档净夏普最高者",
+        "conventions": {"six_phase": "各相位跨集成组中位净夏普 → 六个数的中位 / 最小（口径 K30-1）", "m123": "三组均值日收益在自然月桶上的年化夏普；落差 = M1 − M3",
+                        "reversal": "两端含的窗口内日收益复合 − 1，跨组中位；五窗算术和（口径 K30-2）", "abs_corr_vs_t3": "同代号集成组日收益 Pearson 相关的绝对值，跨组中位"},
+    }
+    trigger["markdown"] = p30_adapt_trigger_markdown(trigger)
+    return trigger
+
+
+def p30_exec_best_of(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any] | None:
+    """K_EXEC30 的 24H 过线格的执行开关（``p30_adapt_exec_reg_d`` 与 Track 4 的 ``p30_q4_exec`` 据它登记）；触发判定未落盘或 24H 组没过线时 None。"""
+    path = root / P30_OUT_DIR["exec"] / P30_TRIGGER_FILE
+    if not path.exists():
+        return None
+    best = json.loads(path.read_text(encoding="utf-8")).get("Exec_best")
+    if not best:
+        return None
+    cell = p30_find_cell(matrix, best["cell"])
+    return {"cell": cell.id, "open_fraction": cell.open_fraction, "resize_reduce_fraction": cell.resize_reduce_fraction}
+
+
+def p30_adapt_trigger_markdown(trigger: Mapping[str, Any]) -> str:
+    anc = trigger["anchor"]
+    cell = lambda name, item, key: {  # noqa: E731
+        "utc00": f"{item['utc00_08']:.4f}", "six": f"{item['six_phase_median']:.4f} / {item['six_phase_min']:.4f}", "m3": f"{item['m123']['M3']:.4f}（{item['m3_gain']:+.4f}）",
+        "gap": f"{item['m123']['gap']:.4f}（收窄 {item['aging_gap_reduction']:+.1%}）", "rev": f"{item['reversal_sum']:+.4f}", "s15": f"{item['utc00_15']:.4f}",
+        "turn": f"{item['ann_turnover']:.1f}×", "range": f"{item['seed_range']:.3f}", "rho": "缺证" if item["abs_corr_vs_t3"] is None else f"{item['abs_corr_vs_t3']:.3f}",
+        "c1": _p30_mark(item["checks"]["physical"]), "c2": _p30_mark(item["checks"]["robust"]),
+        "c3": _p30_mark(all(item["checks"][key] for key in ("utc00_08", "utc00_15", "turnover", "seed_range")) and item["checks"]["abs_corr_vs_t3"]),
+    }[key]
+    cols = ("格", "UTC 00 净夏普 0.08%", "六时点中位 / 最差时点", "M3（对对照的提升）", "M1 − M3（收窄）", "五窗之和", "0.15% 档", "换手", "极差", "abs ρ vs T3", "① 物理", "② 稳健", "③ 底线", "结论")
+    best = trigger["Adapt_best"]
+    lines = [
+        "# 阶段三十 Track 2B · `K_ADAPT30` 触发判定", "",
+        f"- 过线：{trigger['n_passed']} / {trigger['n_candidates']}；`K_ADAPT30_passed` = {trigger['K_ADAPT30_passed']}；`Adapt_best` = {(best or {}).get('cell') or '无'}",
+        f"- 对照 `{trigger['anchor_name']}`：UTC 00 0.08% {anc['utc00_08']:.4f}、六时点中位 {anc['six_phase_median']:.4f} / 最差 {anc['six_phase_min']:.4f}、"
+        f"M1 / M2 / M3 {anc['m123']['M1']:.4f} / {anc['m123']['M2']:.4f} / {anc['m123']['M3']:.4f}（落差 {anc['m123']['gap']:.4f}）、五窗之和 {anc['reversal_sum']:+.4f}",
+        f"- 判定规则：{trigger['rule']}", "",
+        *_p30_cells_mark(trigger, ("utc00", "six", "m3", "gap", "rev", "s15", "turn", "range", "rho", "c1", "c2", "c3"), cols, cell), "",
+        f"- T3 参照 `{P28_T3_RULE_RUN}`：{'可判定' if trigger['t3_reference']['status'] is None else '缺证'}；缺证时 ③ 不算通过。", "",
+        "## 五大历史反转窗口的累计净收益（跨集成组中位；两端含）", "",
+        *_p30_table(
+            ("对象", *P30_REVERSAL_LABELS, "五窗之和"),
+            [(name, *[f"{item['reversal']['windows'][label]['median']:+.2%}" for label in P30_REVERSAL_LABELS], f"{item['reversal_sum']:+.2%}")
+             for name, item in {f"对照 `{trigger['anchor_name']}`": anc, **{f"`{k}`": v for k, v in trigger['candidates'].items()}}.items()],
+        ), "",
+        "- 只读、机械判定；过线只触发 Track 4 的条件运行 `p30_q4_adapt`，不构成提名或晋级。", "",
+    ]
+    return "\n".join(lines)
+
+
+def p30_film_trigger(root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str], list[float]] | None, t3_evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``K_FILM30``：``p30_mlp_film_ctx`` 与两个融合格全部落盘之后的触发判定（只读；单模对照 ``p23_mlp_base_v2``）。"""
+    section = matrix["track3_debt12_film_ctx"]
+    gate, windows = section["gate_K_FILM30"], matrix["physical_diagnostics"]["reversal_windows"]
+    cells = p30_film_cells(matrix)
+    missing = [cell.id for cell in cells if not p30_summary_path(root, cell).exists()]
+    if missing or not (root / "reports/indep_ai" / section["run"]["id"] / "summary.json").exists():
+        raise FileNotFoundError(f"Track 3 的对象还没有全部落盘（缺格：{', '.join(missing) or '无'}；单模 {section['run']['id']}）")
+    single = p30_candidate_facts(p30_load_run(root, section["run"]["id"]), windows)
+    single_anchor = p30_candidate_facts(p30_load_run(root, str(matrix["incumbent_references"]["ai_single_legs_28d"]["mlp_21f"])), windows)
+    candidates = {}
+    for cell in cells:
+        summary = p30_load_summary(root, cell)
+        corr, overlap = p28_abs_corr_vs_t3(summary, P30_PRIMARY, t3_daily)
+        candidates[cell.id] = {**p30_candidate_facts(summary, windows), "abs_corr_vs_t3": corr, "t3_overlap_days": overlap, "mode": cell.mode}
+    decision = p30_film_decide(single, single_anchor, candidates, gate, [cell.id for cell in cells])
+    trigger = {
+        "stage": P30_STAGE, "track": "film", "gate": "K_FILM30", "primary_tag": P30_PRIMARY, "stress_tag": P30_STRESS, "thresholds": gate,
+        "single_run": section["run"]["id"], "single_anchor_run": str(matrix["incumbent_references"]["ai_single_legs_28d"]["mlp_21f"]),
+        "reversal_windows": {name: list(pair) for name, pair in windows.items()},
+        "t3_reference": {"run": P28_T3_RULE_RUN, "status": None if t3_daily is not None else "missing", "evidence": dict(t3_evidence or {})},
+        **decision, "n_candidates": len(candidates),
+        "rule": "两条同时满足才过线：① 单模 p30_mlp_film_ctx 的全 6 时点中位严格高于 p23_mlp_base_v2 或五大反转窗口之和严格优于它；"
+                "② 任一融合格 UTC 00 0.08% ≥ 1.644 且六时点中位 ≥ 1.20、0.15% ≥ 1.46、换手 ≤ 60.0×、极差 ≤ 0.25、|ρ| vs p23_ref_t3_dev ≤ 0.15（缺证不算通过）。"
+                "Film_best = 过线格里 UTC 00 0.08% 档净夏普最高者",
+        "conventions": {"six_phase": "各相位跨集成组中位净夏普 → 六个数的中位 / 最小（口径 K30-1）", "reversal": "两端含的窗口内日收益复合 − 1，跨组中位；五窗算术和（口径 K30-2）"},
+    }
+    trigger["markdown"] = p30_film_trigger_markdown(trigger)
+    return trigger
+
+
+def p30_film_trigger_markdown(trigger: Mapping[str, Any]) -> str:
+    single, anchor = trigger["single"], trigger["single_anchor"]
+    cell = lambda name, item, key: {  # noqa: E731
+        "utc00": f"{item['utc00_08']:.4f}", "six": f"{item['six_phase_median']:.4f} / {item['six_phase_min']:.4f}", "rev": f"{item['reversal_sum']:+.4f}",
+        "s15": f"{item['utc00_15']:.4f}", "turn": f"{item['ann_turnover']:.1f}×", "range": f"{item['seed_range']:.3f}",
+        "rho": "缺证" if item["abs_corr_vs_t3"] is None else f"{item['abs_corr_vs_t3']:.3f}",
+        "c2": _p30_mark(all(item["checks"][key] for key in ("utc00_08", "six_phase_median", "utc00_15", "turnover", "seed_range")) and item["checks"]["abs_corr_vs_t3"]),
+    }[key]
+    cols = ("融合格", "UTC 00 净夏普 0.08%", "六时点中位 / 最差时点", "五窗之和", "0.15% 档", "换手", "极差", "abs ρ vs T3", "② 融合达标", "结论")
+    best = trigger["Film_best"]
+    lines = [
+        "# 阶段三十 Track 3 · `K_FILM30` 触发判定", "",
+        f"- `K_FILM30_passed` = {trigger['K_FILM30_passed']}；① 单模纯净胜出 = {trigger['single']['passed']}（六时点中位严格高于对照 "
+        f"{single['checks']['six_phase_median'] and '✓' or '✗'}、五窗之和严格优于对照 {single['checks']['reversal_sum_better'] and '✓' or '✗'}）；"
+        f"过线的融合格 {trigger['n_passed']} / {trigger['n_candidates']}；`Film_best` = {(best or {}).get('cell') or '无'}",
+        f"- 单模 `{trigger['single_run']}` 对 `{trigger['single_anchor_run']}`：UTC 00 0.08% {single['utc00_08']:.4f} / {anchor['utc00_08']:.4f}、"
+        f"六时点中位 {single['six_phase_median']:.4f} / {anchor['six_phase_median']:.4f}、五窗之和 {single['reversal_sum']:+.4f} / {anchor['reversal_sum']:+.4f}",
+        f"- 判定规则：{trigger['rule']}", "",
+        *_p30_cells_mark(trigger, ("utc00", "six", "rev", "s15", "turn", "range", "rho", "c2"), cols, cell), "",
+        "## 五大历史反转窗口的累计净收益（跨集成组中位；两端含）", "",
+        *_p30_table(
+            ("对象", *P30_REVERSAL_LABELS, "五窗之和"),
+            [(f"`{trigger['single_anchor_run']}`（对照）", *[f"{anchor['reversal']['windows'][label]['median']:+.2%}" for label in P30_REVERSAL_LABELS], f"{anchor['reversal_sum']:+.2f}"),
+             (f"`{trigger['single_run']}`", *[f"{single['reversal']['windows'][label]['median']:+.2%}" for label in P30_REVERSAL_LABELS], f"{single['reversal_sum']:+.2f}"),
+             *[(f"`{name}`", *[f"{item['reversal']['windows'][label]['median']:+.2%}" for label in P30_REVERSAL_LABELS], f"{item['reversal_sum']:+.2%}")
+               for name, item in trigger["candidates"].items()]],
+        ), "",
+        f"- T3 参照 `{P28_T3_RULE_RUN}`：{'可判定' if trigger['t3_reference']['status'] is None else '缺证'}；缺证时 ② 不算通过。", "",
+        "- 只读、机械判定；过线只触发 Track 4 的条件运行 `p30_q4_film`，不构成提名或晋级。", "",
+    ]
+    return "\n".join(lines)

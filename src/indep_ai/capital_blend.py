@@ -362,6 +362,7 @@ def _check_rules(rules: bt.TradingRules, n: int, regime_scale: Any, dense: Any) 
             ("崩盘防线", rules.crash_guard is not None), ("不反手", rules.no_reversal), ("主动调仓日历", rules.decision_stride_days > 1),
             ("弱信号滤网", rules.phase20), ("decision_hours != 24", rules.decision_hours != 24),
             ("ADV 参与度硬帽", rules.max_adv_participation is not None),
+            ("慢入快出（阶段三十 Track 1）", rules.phase30),
         ) if given
     ]
     if unsupported:
