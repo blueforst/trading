@@ -1,6 +1,6 @@
 # Phase 29 Track 1 · data_ext Batch 3 跨市场数据源审计（只读开发窗 2020-01-01 ~ 2026-05-31 23:00 UTC）
 
-> Gate 1：unknown
+> Gate 1：passed（uv run pytest -n 3 --dist loadgroup -q -p no:cacheprovider -m not historical → 应收 2890 个测试全部完成：2890 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1033 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 9087b238fa3d（开始、结束与消费时都是这个提交且工作区干净，2026-12-28T11:46:49+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase29.py --record-tests 产出）
 
 > 决策时钟：每天 00:00 UTC，21 折开发验证窗 2021-03-01 ~ 2026-05-31；面板 `outputs/p29_dev_batch3_panel/macro_1h.parquet`（56,232 行 × 52 列）。只读体检、不构成任何特征或模型的提名。
 
