@@ -4729,6 +4729,38 @@ def p30_exec_best_of(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any] | 
     return {"cell": cell.id, "open_fraction": cell.open_fraction, "resize_reduce_fraction": cell.resize_reduce_fraction}
 
 
+P30_STAGE2A_MODES: tuple[str, ...] = ("m63_eq", "q21_hl540", "m63_hl540")  # Stage 2A 三场的 Adapt_mode 代号（登记顺序）
+
+
+def p30_stage2a_decide(medians: Mapping[str, float], tie_tol: float) -> dict[str, Any]:
+    """Stage 2A 的机械选型（纯函数；规格书 4.3 节 / 口径 K30-8）：按全 6 UTC 时点中位净夏普（0.08% 档、三组中位）取最高者为 ``Adapt_mode``；
+    若 ``m63_eq`` 与 ``m63_hl540`` 的差值 < ``tie_tol`` 且两者都不劣于 ``q21_hl540``，优先取更简洁 ``m63_eq``（规则分支记 ``tie_prefer_m63_eq``）。
+    平局（恰相等）取登记顺序靠前的一场。"""
+    missing = [mode for mode in P30_STAGE2A_MODES if mode not in medians]
+    if missing:
+        raise ValueError(f"Stage 2A 选型缺场：{', '.join(missing)}")
+    order = list(P30_STAGE2A_MODES)
+    best = max(order, key=lambda mode: (float(medians[mode]), -order.index(mode)))
+    branch = "highest_six_phase_median"
+    a, b, c = (float(medians[mode]) for mode in P30_STAGE2A_MODES)
+    if abs(a - c) < float(tie_tol) and a >= b and c >= b and best != "m63_eq":  # 并列带内不看谁略高：两者都不劣于 q21 就取更简洁的
+        best, branch = "m63_eq", "tie_prefer_m63_eq"
+    return {"Adapt_mode": best, "rule_branch": branch, "six_phase_median": {mode: float(medians[mode]) for mode in order}, "tie_tol": float(tie_tol)}
+
+
+def p30_stage2a_select(root: Path, matrix: Mapping[str, Any]) -> dict[str, Any]:
+    """Stage 2A 选型记录（只读入库汇总；三场任何一场未落盘即拒绝）：每场的六时点中位（口径 K30-1）与门禁用到的全部读数，另记选型结果。"""
+    section = matrix["track2_debt4_adaptation"]
+    rule, windows = section["stage2b_selection_rule"], matrix["physical_diagnostics"]["reversal_windows"]
+    runs = {f"p30_lgbm_{mode}": mode for mode in P30_STAGE2A_MODES}
+    facts = {name: p30_candidate_facts(p30_load_run(root, name), windows) for name in runs}
+    decision = p30_stage2a_decide({runs[name]: facts[name]["six_phase_median"] for name in runs}, rule["tie_tol_m63_eq_prefer"])
+    return {
+        "stage": P30_STAGE, "track": "2a", "metric": rule["metric"], "primary_tag": P30_PRIMARY, "runs": {name: {"mode": runs[name], **facts[name]} for name in runs},
+        **decision, "rule": "按 metric 取最高者为 Adapt_mode；若 m63_eq 与 m63_hl540 的差值 < tie_tol 且两者都不劣于 q21_hl540，优先取更简洁的 m63_eq；平局取登记顺序靠前",
+    }
+
+
 def p30_adapt_trigger_markdown(trigger: Mapping[str, Any]) -> str:
     anc = trigger["anchor"]
     cell = lambda name, item, key: {  # noqa: E731

@@ -26,6 +26,9 @@ import test_phase10_ai_r15 as T10
 import test_phase13a2_precision_upgrade as T13A2  # noqa: F401  (decoupled 夹具)
 from src.config import UTC, REPO_ROOT, load_config
 from src.indep_ai import backtester as bt
+from pathlib import Path
+
+from src.indep_ai import cells as ce
 from src.indep_ai import cost_aware as ca
 from src.indep_ai import dataset as ds
 from src.indep_ai import models_mlp as mlp
@@ -142,6 +145,31 @@ def test_load_params_refuses_the_decay_outside_its_scope():
     film = copy.deepcopy(load_config(AI_DIR / "p30_mlp_film_ctx.yaml"))
     film["folds"]["time_decay_half_life_days"] = 540.0
     assert ai.load_params(film).folds.time_decay_half_life_days == 540.0  # 带成本感知块的 MLP（M0 / FiLM）可用
+
+
+# ======================================================================================
+# 三之二、Stage 2A 的机械选型（规格书 4.3 节 / 口径 K30-8）
+# ======================================================================================
+def test_stage2a_selection_is_mechanical_with_the_registered_tie_rule():
+    decide = ce.p30_stage2a_decide
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.20}, 0.01) == {
+        "Adapt_mode": "m63_hl540", "rule_branch": "highest_six_phase_median", "six_phase_median": {"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.20}, "tie_tol": 0.01,
+    }
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.20}, 0.15)["Adapt_mode"] == "m63_eq"  # 差值落在并列带内且都不劣于 q21：取更简洁的 m63_eq
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.108}, 0.01)["rule_branch"] == "tie_prefer_m63_eq"
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.10}, 0.01)["Adapt_mode"] == "m63_eq"  # 恰相等：登记顺序靠前
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.105}, 0.01)["Adapt_mode"] == "m63_eq"  # m63_eq 自己最高
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.12, "m63_hl540": 1.108}, 0.01)["Adapt_mode"] == "q21_hl540"  # 并列带内但都劣于 q21：取最高者
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.11}, 0.01)["Adapt_mode"] == "m63_hl540"  # 差值恰等于容差：不算并列带（严格小于）
+    assert decide({"m63_eq": 1.10, "q21_hl540": 1.05, "m63_hl540": 1.095}, 0.01)["rule_branch"] == "highest_six_phase_median"  # m63_eq 自己最高：本来就是它
+    assert decide({"m63_eq": 1.095, "q21_hl540": 1.05, "m63_hl540": 1.10}, 0.01)["rule_branch"] == "tie_prefer_m63_eq"  # m63_eq 略低也在并列带内
+    with pytest.raises(ValueError, match="缺场"):
+        decide({"m63_eq": 1.10, "q21_hl540": 1.05}, 0.01)
+    matrix = ce.p30_load_matrix(REPO_ROOT)
+    assert matrix["track2_debt4_adaptation"]["stage2b_selection_rule"]["metric"] == "six_phase_median_08"
+    assert matrix["track2_debt4_adaptation"]["stage2b_selection_rule"]["record_path"] == "reports/indep_ai/phase30_adapt/stage2a_select.json"
+    with pytest.raises(FileNotFoundError, match="尚未落盘"):
+        ce.p30_stage2a_select(Path("_no_such_root_"), matrix)
 
 
 # ======================================================================================

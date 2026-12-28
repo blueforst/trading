@@ -5,6 +5,7 @@
     uv run python scripts/run_phase30_cells.py --track diag  --list          # Track 0B：两场交叉融合与两个格的落盘状态
     uv run python scripts/run_phase30_cells.py --track diag                  # 融合运行没落盘的先落（各只跑一次）→ 未落盘的格 → diag_check.json
     uv run python scripts/run_phase30_cells.py --track exec                  # Track 1：四个慢入快出格 → trigger.{json,md}（K_EXEC30）
+    uv run python scripts/run_phase30_cells.py --track 2a                   # Stage 2A：三场 LGBM 落盘后的机械选型 → reports/indep_ai/phase30_adapt/stage2a_select.json
     uv run python scripts/run_phase30_cells.py --track adapt                 # Track 2B：融合运行 p30_blend_adapt_r1 → 格 → trigger（K_ADAPT30）
     uv run python scripts/run_phase30_cells.py --track film                  # Track 3：融合运行 p30_blend_film_raw → 两个格 → trigger（K_FILM30）
     uv run python scripts/run_phase30_cells.py --track exec --cells a,b      # 指定的格（逗号分隔）
@@ -98,6 +99,21 @@ def land(root: Path, matrix: dict[str, Any], cell: ce.Cell30, worlds: ce.P25Worl
     return "ran"
 
 
+def write_stage2a_select(root: Path, matrix: dict[str, Any]) -> int:
+    """Stage 2A 的机械选型（只读三场 LGBM 的入库汇总；只写一次）：Adapt_mode 决定 p30_mlp_adapt / p30_blend_adapt_r1 的 folds 与 LGBM 一侧的来源。"""
+    path = root / matrix["track2_debt4_adaptation"]["stage2b_selection_rule"]["record_path"]
+    if path.exists():
+        print(f"[2a] 选型记录已存在（{path.relative_to(root).as_posix()}），不重写")
+        return 0
+    record = ce.p30_stage2a_select(root, matrix)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ce._write_atomic(path, json.dumps(record, ensure_ascii=False, indent=1, default=ce._jsonable) + "\n")
+    print(f"[2a] Adapt_mode = {record['Adapt_mode']}（{record['rule_branch']}）；六时点中位 " + " / ".join(
+        f"{mode} {value:.4f}" for mode, value in record["six_phase_median"].items()
+    ) + f" → {path.relative_to(root).as_posix()}", flush=True)
+    return 0
+
+
 def write_trigger(root: Path, matrix: dict[str, Any], track: str) -> int:
     path = root / ce.P30_OUT_DIR[track] / ce.P30_TRIGGER_FILE
     if track == "0b":  # Track 0B 的只读核对（命令行的 diag 别名在 main 里已换成 0b）
@@ -179,7 +195,7 @@ def write_diag_check(root: Path, matrix: dict[str, Any]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="阶段三十：零重训格（Track 0B / 1 / 2B / 3）与触发判定")
-    parser.add_argument("--track", required=True, choices=[*ce.P30_TRACKS, "diag"], help="哪一轨（diag = Track 0B 的别名）")
+    parser.add_argument("--track", required=True, choices=[*ce.P30_TRACKS, "diag", "2a"], help="哪一轨（diag = Track 0B 的别名；2a = Stage 2A 的机械选型记录）")
     parser.add_argument("--list", action="store_true", help="只列融合运行与格的落盘状态")
     parser.add_argument("--cells", default="", help="逗号分隔的格 ID")
     parser.add_argument("--trigger", action="store_true", help="只做触发判定（对象齐备后，只写一次）")
@@ -193,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     args.track = "0b" if args.track == "diag" else args.track
     matrix = ce.p30_load_matrix(root)
+    if args.track == "2a":
+        return write_stage2a_select(root, matrix)
     if args.list:
         show(root, matrix, args.track)
         return 0
