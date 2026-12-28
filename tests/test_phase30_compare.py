@@ -68,7 +68,7 @@ def test_compare_p30_registers_the_module_entry_and_matrix_constants() -> None:
                                 "recent_sharpe_015": recent["sharpe_15"], "recent_touch_maker_sharpe": recent["touch_maker_sharpe"],
                                 "five_year_sharpe_008": five["sharpe_08"], "five_year_early_sharpe": five["early_sharpe_08"]}
     assert cp.POOL_UNTIL == "阶段三十" and cp.EXEC_KEYS == ("open_fraction", "resize_reduce_fraction") and cp.REGIME_D_RUN == ce.P25_REGIME_D_RUN
-    assert cp.diag22_weights30() and set(cp.diag22_weights30()) == set(cp.diag22_weights30()) and len(cp.diag22_weights30()) == 5
+    assert len(cp.diag22_weights30()) == 5 and all(cp.DIAG_A in weights for weights in cp.diag22_weights30().values())  # 五个登记对照都以对角 28 × 28 为基点
 
 
 def test_p30_joint_runs_are_labelled_phase30_and_other_prefixes_keep_their_labels() -> None:
@@ -141,13 +141,16 @@ def test_reversal_windows_corr_and_film_facts_match_hand_values() -> None:
     facts = cp.window_facts30(days, returns, {"VSQ_2408": ["2024-08-05", "2024-09-20"]})
     assert facts["VSQ_2408"]["n_days"] == 4 and abs(facts["VSQ_2408"]["total_return"] - (1.10 * 0.95 * 1.02 * 1.03 - 1.0)) < 1e-15
     assert abs(facts["VSQ_2408"]["max_drawdown"] - (1.10 * 0.95 / 1.10 - 1.0)) < 1e-15  # 窗口内净值 / 窗口内运行最高 − 1 的最小值（第二日回撤 5%）
-    with pytest.raises(ValueError, match="没有任何日收益"):
-        cp.window_facts30(days, returns, {"X": ["2025-01-01", "2025-01-31"]})
+    assert cp.window_facts30(days, returns, {"X": ["2025-01-01", "2025-01-31"]})["X"] == {"total_return": None, "max_drawdown": None, "n_days": 0}  # 账本覆盖不了的窗口：记 0 天、读数 None（不填零）
     windows = {"W": ["2024-08-05", "2024-09-20"]}
     daily = {"g1": (days, returns.tolist()), "g2": (days, (-returns).tolist()), "g3": (days, (returns * 0.5).tolist())}
     block = cp.reversal30(daily, windows)
     assert set(block["windows"]["W"]["groups"]) == {"g1", "g2", "g3"} and block["windows"]["W"]["median"] == pytest.approx(np.prod(1.0 + 0.5 * returns[1:5]) - 1.0)  # 三组 {a, −a, a/2} 的中位 = a/2 那一组
     assert block["sum"]["median"] == pytest.approx(block["windows"]["W"]["median"]) and block["windows"]["W"]["groups"]["g2"]["total_return"] < 0 < block["windows"]["W"]["groups"]["g1"]["total_return"]
+    assert block["sum"]["n_complete_groups"] == 3
+    partial = cp.reversal30(daily, {"W": ["2024-08-05", "2024-09-20"], "X": ["2021-11-10", "2021-12-20"]})  # 近期窗账本：第二个窗口一天都没有 → 五窗之和 None、覆盖组数 0
+    assert partial["sum"] == {"median": None, "groups": {"g1": None, "g2": None, "g3": None}, "n_complete_groups": 0} and partial["windows"]["X"]["median"] is None
+    assert partial["windows"]["X"]["n_days"] == {"g1": 0, "g2": 0, "g3": 0} and partial["windows"]["W"]["median"] == pytest.approx(block["windows"]["W"]["median"])
     long_days = [f"2024-{1 + index // 28:02d}-{1 + index % 28:02d}" for index in range(100)]  # 100 个共同日期（不足 60 天记 None）
     long_returns = np.sin(np.arange(100) / 3.0) * 0.01
     assert cp.daily_corr30({"daily": {"g1": (long_days, long_returns.tolist()), "g2": (long_days, long_returns.tolist())}}, {"daily": {"g1": (long_days, (-long_returns).tolist())}}) == pytest.approx(-1.0)

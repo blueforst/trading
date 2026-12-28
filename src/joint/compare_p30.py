@@ -38,6 +38,7 @@ from ..indep_ai import compare_p22 as c22
 from ..indep_ai import compare_p23 as c23
 from ..indep_ai import dsr
 from ..indep_ai import eval_common as ec
+from ..indep_ai.pipeline import runs_all
 from ..judge import metrics as mt
 from . import compare_p24 as c24
 from . import compare_p25 as c25
@@ -550,7 +551,8 @@ def ai_objects30(matrix: Mapping[str, Any], *, exec_best: Mapping[str, Any] | No
         add(cell.prediction_run, "run", DIAG_BLEND_DIR, "0b", f"交叉融合 LGBM {side}（原始）")
         add(cell.id, "cell", ce.P30_RUNS_DIR["0b"], "0b", f"交叉融合 LGBM {side}（+ D + R0_DEF）")
     for cell in ce.p30_exec_cells(matrix):
-        add(cell.id, "cell", ce.P30_RUNS_DIR["exec"], "exec", f"慢入快出（开仓 {cell.open_fraction}× / 同向加仓 {cell.resize_fraction}× / 同向减仓 {cell.resize_reduce_fraction}×）")
+        parts = [f"开仓 {_fmt(cell.open_fraction, 1)}×", f"同向加仓 {_fmt(cell.resize_fraction, 1)}×", f"同向减仓 {_fmt(cell.resize_reduce_fraction, 1)}×"]
+        add(cell.id, "cell", ce.P30_RUNS_DIR["exec"], "exec", f"慢入快出（{' / '.join(part for part in parts if '—' not in part)}）")
     for mode in STAGE2A_MODES:
         add(f"p30_lgbm_{mode}", "run", AI30_RUNS_DIR, "adapt", f"Stage 2A LightGBM（{mode}）")
     add(ADAPT_MLP, "run", AI30_RUNS_DIR, "adapt", "Stage 2B 六时点成本感知 MLP（Adapt_mode）")
@@ -642,8 +644,19 @@ def check_ai_object30(root: Path, name: str, obj: Mapping[str, Any], matrix: Map
             decay = flat.get("folds.time_decay_half_life_days")
             if (decay is None) != (grid["half_life"] is None) or (decay is not None and abs(float(decay) - grid["half_life"]) > 1e-12):
                 raise ValueError(f"{label} 的时间衰减半衰期 {decay!r} 不是登记的 {grid['half_life']!r}")
-            if (summary.get("time_decay") is None) != (grid["half_life"] is None or name in (ADAPT_MLP,)):
-                raise ValueError(f"{label} 汇总的 time_decay 登记 {summary.get('time_decay')!r} 与折网格的半衰期 {grid['half_life']!r} 不符")
+            if summary.get("blend"):  # 融合运行不训练：配置里的半衰期只是源运行的登记，逐折权重登记应为空
+                if int((summary.get("time_decay") or {}).get("n_runs") or 0) != 0:
+                    raise ValueError(f"{label} 是融合运行，却带有逐折时间衰减登记 {summary.get('time_decay')!r}")
+            elif flat.get("model.kind") == "lgbm":  # 树模型：逐折权重登记汇总在 summary.time_decay（口径 K30-6）
+                block = summary.get("time_decay")
+                has = isinstance(block, dict) and int(block.get("n_runs") or 0) > 0
+                if has != (grid["half_life"] is not None) or (has and abs(float(block["half_life_days"]) - grid["half_life"]) > 1e-12):
+                    raise ValueError(f"{label} 汇总的 time_decay 登记 {block!r} 与折网格的半衰期 {grid['half_life']!r} 不符")
+            else:  # 成本感知 MLP：逐折登记在 cost_aware.time_decay（口径 K30-7）
+                blocks = [(row.get("cost_aware") or {}).get("time_decay") for unit in summary["runs"].values() for member in runs_all(unit["training"] or {}) for row in member]
+                has = bool(blocks) and all(block is not None for block in blocks)
+                if has != (grid["half_life"] is not None) or (has and any(abs(float(block["half_life_days"]) - grid["half_life"]) > 1e-12 for block in blocks)):
+                    raise ValueError(f"{label} 逐折 cost_aware.time_decay 登记（{len(blocks)} 折，{sum(block is not None for block in blocks)} 折有）与折网格的半衰期 {grid['half_life']!r} 不符")
         else:
             cell = ce.p30_find_cell(matrix, name, exec_best=exec_best)
             rules = summary.get("rules") or {}
@@ -705,18 +718,22 @@ def trigger_consistency30(landed: Mapping[str, Any] | None, recomputed: Mapping[
     return {"consistent": all(checks.values()), "checks": checks, "diff": diffs}
 
 
-def _rank_ic(root: Path, name: str, obj: Mapping[str, Any], summary: Mapping[str, Any]) -> float | None:
-    """RankIC（3 集成组中位，口径 K30-15 / D03）：训练场 / 融合运行读自己的汇总；零重训格读预测源的汇总（同一份预测）；对照没有登记时 ``None``。"""
-    block = summary.get("aggregate", {}).get("diagnostics", {}) if obj["kind"] == "run" else {}
+def _rank_ic(root: Path, name: str, obj: Mapping[str, Any], summary: Mapping[str, Any], objects: Mapping[str, Mapping[str, Any]] | None = None) -> float | None:
+    """RankIC（3 集成组中位，口径 K30-15 / D03）：训练场 / 融合运行读自己的汇总；零重训格读预测源的汇总（同一份预测：先按对象登记找，再按
+    reports/indep_ai/<预测源>/ 找）；对照没有登记时 ``None``。"""
     if obj["kind"] == "run":
-        value = (block.get("mean_rank_ic") or {}).get("median")
+        value = ((summary.get("aggregate") or {}).get("diagnostics", {}) or {}).get("mean_rank_ic", {}).get("median")
         return None if value is None else float(value)
     source = str(summary.get("prediction_run") or "")
-    path = root / AI30_RUNS_DIR / source / "summary.json"
-    if not source or not path.is_file():
+    if not source:
         return None
-    value = ((_load_json(path).get("aggregate") or {}).get("diagnostics", {}) or {}).get("mean_rank_ic", {}).get("median")
-    return None if value is None else float(value)
+    candidates = [root / objects[source]["folder"] / source / "summary.json"] if objects and source in objects else []
+    candidates.append(root / AI30_RUNS_DIR / source / "summary.json")
+    for path in candidates:
+        if path.is_file():
+            value = (((_load_json(path).get("aggregate") or {}).get("diagnostics", {}) or {}).get("mean_rank_ic") or {}).get("median")
+            return None if value is None else float(value)
+    return None
 
 
 def ai_inputs30(root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str], list[float]] | None, t3_evidence: Mapping[str, Any] | None, seals: list[dict[str, Any]]) -> dict[str, Any]:
@@ -742,7 +759,7 @@ def ai_inputs30(root: Path, matrix: Mapping[str, Any], t3_daily: tuple[list[str]
     for name, summary in summaries.items():
         corr, overlap = ce.p28_abs_corr_vs_t3(summary, BASE_TAG, t3_daily)
         facts[name] = {
-            **ce.p30_candidate_facts(summary, windows), "rank_ic": _rank_ic(root, name, objects[name], summary), "abs_corr_vs_t3": corr, "t3_overlap_days": overlap,
+            **ce.p30_candidate_facts(summary, windows), "rank_ic": _rank_ic(root, name, objects[name], summary, objects), "abs_corr_vs_t3": corr, "t3_overlap_days": overlap,
             "abs_corr_vs_regime_d": None if name == REGIME_D_RUN else ce.p25_abs_corr_vs_regime_d(root, summary, BASE_TAG),
         }
     daily = {tag: {name: {"groups": list(GROUPS), "daily": ce.p25_daily(summary, tag)} for name, summary in summaries.items()} for tag in JOINT_TAGS}
@@ -808,32 +825,42 @@ def film_facts30(summary: Mapping[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------------------
 # 五大反转窗口 / 跨家族相关 / 五条晋级门禁 / 容量审计对象
 # --------------------------------------------------------------------------------------
-def window_facts30(dates: Sequence[str], returns: np.ndarray, windows: Mapping[str, Sequence[str]]) -> dict[str, dict[str, float]]:
-    """口径 K30-2：每个窗口（两端含）的累计净收益 ``Π(1 + r) − 1`` 与窗口内最大回撤深度（窗口内净值 / 窗口内运行最高 − 1 的最小值）。"""
+def window_facts30(dates: Sequence[str], returns: np.ndarray, windows: Mapping[str, Sequence[str]]) -> dict[str, dict[str, Any]]:
+    """口径 K30-2：每个窗口（两端含）的累计净收益 ``Π(1 + r) − 1`` 与窗口内最大回撤深度（窗口内净值 / 窗口内运行最高 − 1 的最小值）。
+    联合层的近期窗（2023-12 起）覆盖不了前两个窗口：没有一天落在窗口里时记 ``n_days = 0``、两个读数为 ``None``（不填零、不报错）。"""
     days = np.asarray([str(day)[:10] for day in dates])
     values = np.asarray(returns, dtype=np.float64)
-    out: dict[str, dict[str, float]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for label, (start, end) in windows.items():
         picked = values[(days >= str(start)) & (days <= str(end))]
         if picked.size == 0:
-            raise ValueError(f"反转窗口 {label}（{start} ~ {end}）里没有任何日收益")
+            out[label] = {"total_return": None, "max_drawdown": None, "n_days": 0}
+            continue
         nav = np.cumprod(1.0 + picked)
         out[label] = {"total_return": float(nav[-1] - 1.0), "max_drawdown": float((nav / np.maximum.accumulate(nav) - 1.0).min()), "n_days": int(picked.size)}
     return out
 
 
 def reversal30(daily: Mapping[str, tuple[Sequence[str], Sequence[float]]], windows: Mapping[str, Sequence[str]]) -> dict[str, Any]:
-    """一条账本组（各集成组的 (日期, 日收益)）的五大反转窗口读数：每窗累计净收益的跨组中位数与逐组（另带窗口内最大回撤深度）、五窗算术和。"""
+    """一条账本组（各集成组的 (日期, 日收益)）的五大反转窗口读数：每窗累计净收益的跨组中位数与逐组（另带窗口内最大回撤深度）、五窗算术和。
+    任一组覆盖不了全部五个窗口（近期窗账本）时「五窗之和」记 ``None``，另报覆盖的窗口数。"""
     per_unit = {unit: window_facts30(dates, np.asarray(values, dtype=np.float64), windows) for unit, (dates, values) in daily.items()}
-    sums = {unit: sum(float(block[label]["total_return"]) for label in windows) for unit, block in per_unit.items()}
+    complete = {unit: all(block[label]["n_days"] > 0 for label in windows) for unit, block in per_unit.items()}
+    sums = {unit: (sum(float(block[label]["total_return"]) for label in windows) if complete[unit] else None) for unit, block in per_unit.items()}
+    covered = [unit for unit, ok in complete.items() if ok]
+
+    def med(label: str, key: str = "total_return") -> float | None:
+        values = [per_unit[unit][label][key] for unit in daily if per_unit[unit][label][key] is not None]
+        return float(np.median(values)) if values else None
+
     return {
         "windows": {
             label: {
-                "start": str(pair[0]), "end": str(pair[1]), "median": float(np.median([per_unit[unit][label]["total_return"] for unit in per_unit])),
+                "start": str(pair[0]), "end": str(pair[1]), "n_days": {unit: per_unit[unit][label]["n_days"] for unit in per_unit}, "median": med(label),
                 "groups": {unit: {"total_return": per_unit[unit][label]["total_return"], "max_drawdown": per_unit[unit][label]["max_drawdown"]} for unit in per_unit},
             } for label, pair in windows.items()
         },
-        "sum": {"median": float(np.median(list(sums.values()))), "groups": sums},
+        "sum": {"median": float(np.median([sums[unit] for unit in covered])) if covered else None, "groups": sums, "n_complete_groups": len(covered)},
     }
 
 
@@ -1053,7 +1080,8 @@ def build_p30_report(
     scan_data = dsr.scan_dev_runs(root, until=POOL_UNTIL) if scan is None else scan
     pool = dsr.trial_pool_summary(scan_data)
     scanned = {run["run_id"] for run in scan_data["included"]}
-    gate7_codes = {name: name for name in (LGBM_BASE, *ai["order"]) if name in scanned and name not in (REGIME_D_RUN, MH_RUN, DIAG_A, DIAG_D) and (root / AI30_RUNS_DIR / name / "summary.json").is_file()}
+    gate7_names = (LGBM_BASE, MLP_BASE, BLEND_BASE, ADAPT_MLP, ADAPT_BLEND, FILM_MLP, FILM_BLEND, *(f"p30_lgbm_{mode}" for mode in STAGE2A_MODES))  # 三份 21 折对照 + 本阶段七场训练 / 融合运行（零重训格在子目录、不进试验池）
+    gate7_codes = {name: name for name in gate7_names if name in scanned}
     gate7 = c21.gate7_facts(scan_data, pool, gate7_codes) if gate7_codes else {}
 
     def view_of(run_id: str, tag: str) -> dict[str, Any]:
@@ -1081,7 +1109,7 @@ def build_p30_report(
         "track4c": capacity,
         "gate7": {"threshold": float(dsr.DSR_PASS), "pool": {key: pool[key] for key in c21.POOL_KEYS} | {"n_days": pool["window"]["n_days"]}, "pool_until": POOL_UNTIL,
                   "n_passed": sum(gate7[code]["passed"] for code in gate7), "n_all_groups_passed": sum(gate7[code]["all_groups_passed"] for code in gate7), "by_code": gate7,
-                  "not_in_scan": [name for name in (ADAPT_MLP, ADAPT_BLEND, FILM_MLP, FILM_BLEND, *(f"p30_lgbm_{mode}" for mode in STAGE2A_MODES)) if name not in scanned]},
+                  "not_in_scan": [name for name in gate7_names if name not in scanned]},
         "checks": {
             "joint": joint_checks, "identity_max": max(block["identity"] for block in (*ai["checks"].values(), *joint_checks.values())),
             "netting_identity_max": max((block["netting_identity"] or 0.0) for block in joint_checks.values()),
@@ -1099,7 +1127,7 @@ def build_p30_report(
 
 P30_CAVEATS: tuple[str, ...] = (
     "全部判决只描述开发与内部验证池上的已入库结果，不触发盲测解封；条件触发的运行未触发不补跑、触发了必须跑齐。",
-    "Track 1 的两个执行键（`trading.open_fraction` / `trading.resize_fraction` 的减仓侧 `trading.resize_reduce_fraction`）代码缺省仍为关闭；联合层 AI 腿的透传只在条件联合运行的配置里显式打开。",
+    "Track 1 的两个执行键（`trading.open_fraction` / `trading.resize_reduce_fraction`）代码缺省仍为关闭；联合层 AI 腿的透传只在条件联合运行的配置里显式打开。",
     "六时点中位 / 最差时点、M1 / M2 / M3 与五大反转窗口都按口径 K30-1 / K30-2 现算；门禁一律按本算式判定，矩阵引用值的出入如实披露。",
     "配对 Bootstrap 只对净夏普与累计净收益两个可由日收益逐样本重算的统计量给出；换手是整段账本的汇总量、种子组极差是跨集成组的离散度，只报点估计与逐组范围。",
     "DSR 试验池只扫 reports/indep_ai/ 一级目录里 21 折开发窗的运行：两场 63 折 LightGBM（以及 Adapt_mode 为月度折时的 p30_mlp_adapt 与其融合）按既有规则记为跳过、不进试验池；"
@@ -1193,10 +1221,11 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     # Q3：Track 2 月度滚动 + 指数衰减
     modes = " / ".join(f"`{mode}` {float(stage2a['six_phase_median'][mode]):.4f}" for mode in stage2a["six_phase_median"])
     adapt_boot = "；".join(f"{name} {ci(name)}（{decisions['ai_contrasts'][name]}）" for name in ai["contrasts"] if any(token in name for token in ("p30_lgbm_", "p30_mlp_adapt", "p30_blend_adapt_r1", "p30_adapt_")))
+    adapt_names = [name for name in (ADAPT_MLP, ADAPT_BLEND, *trig["adapt"].get("candidates", {})) if name in facts]
     adapt_rows = "；".join(
         f"`{name}` {facts[name]['utc00_08']:.4f} / 六时点中位 {facts[name]['six_phase_median']:.3f} / M1 {facts[name]['m123']['M1']:.3f} / M3 {facts[name]['m123']['M3']:.3f}"
-        f"（落差 {facts[name]['m123']['gap']:.3f}）/ 极差 {facts[name]['seed_range']:.3f}" for name in (ADAPT_MLP, ADAPT_BLEND, *(item["cell"] if isinstance(item, dict) else item for item in trig["adapt"].get("candidates", {})))
-    )
+        f"（落差 {facts[name]['m123']['gap']:.3f}）/ 极差 {facts[name]['seed_range']:.3f}" for name in adapt_names
+    ) or "（Stage 2B 尚未落盘）"
     q3 = (
         f"**Q3 · Track 2 · 月度 63 折滚动 + 540 天指数衰减能否压平季度内老化并提升全时点稳健性？** Stage 2A 六时点中位（0.08% 档）：{modes} → `Adapt_mode` = `{stage2a.get('Adapt_mode')}`（{stage2a.get('rule_branch')}）；"
         f"对照 `{LGBM_BASE}` 六时点中位 {facts[LGBM_BASE]['six_phase_median']:.4f}、`{MLP_BASE}` {facts[MLP_BASE]['six_phase_median']:.4f}。Stage 2B：{adapt_rows}；"
@@ -1207,12 +1236,26 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     film = ai["film"]
     contrast = film["contrast"]
     groups = film["groups"]
+
+    def _value(group: str, key: str) -> str:
+        value = (groups.get(group) or {}).get(key)
+        return "—" if value is None else f"{float(value):+.4f}"
+
+    def _diff(name: str, key: str) -> str:
+        value = (contrast.get(name) or {}).get(key)
+        return "—" if value is None else f"{float(value):+.4f}"
+
     single = trig["film"].get("single") or {}
     film_rows = "；".join(
         f"`{name}` {facts[name]['utc00_08']:.4f} / 六时点中位 {facts[name]['six_phase_median']:.3f} / 0.15% {facts[name]['utc00_15']:.4f} / 换手 {facts[name]['ann_turnover']:.1f}× / 极差 {facts[name]['seed_range']:.3f}"
-        for name in trig["film"].get("candidates", {})
-    ) or "—"
+        for name in trig["film"].get("candidates", {}) if name in facts
+    ) or "（Track 3 的格尚未落盘）"
     film_boot = "；".join(f"{name} {ci(name)}（{decisions['ai_contrasts'][name]}）" for name in ai["contrasts"] if "film" in name) or "—"
+    single_text = (
+        f"单模 `{FILM_MLP}` 六时点中位 {facts[FILM_MLP]['six_phase_median']:.4f} 对 `{MLP_BASE}` {facts[MLP_BASE]['six_phase_median']:.4f}（单模判据{'过' if single.get('passed') else '不过'}）；"
+        if FILM_MLP in facts else f"单模 `{FILM_MLP}` 尚未落盘；"
+    )
+    alpha_mean = film["cs_alpha_abs_mean"].get("median")
     qv = decisions["q_v4"]
     promo_text = "、".join(f"`{run_id}` {item['n_passed']} / 5" for run_id, item in qv["candidates"].items()) or "（近期窗没有候选）"
     passed_all_text = "、".join(f"`{item['run_id']}`" for item in qv["passed_all"]) or "没有"
@@ -1224,12 +1267,9 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     cap = decisions["capacity"]
     cap_text = f"容量上限 {float(cap['capital_usd']):,.0f} U" if cap["capital_usd"] is not None else "在登记的资金档内未触顶"
     q4 = (
-        f"**Q4 · Track 3 · 体制内化 FiLM × 截面上下文 MLP 的内部表征是否随市场状态分化、融合后能否过 K_FILM30，并带动 Q_v4？** "
-        f"单模 `{FILM_MLP}` 六时点中位 {facts[FILM_MLP]['six_phase_median']:.4f} 对 `{MLP_BASE}` {facts[MLP_BASE]['six_phase_median']:.4f}（单模判据 {decisions['K_FILM30']['single'] and '过' if (single.get('passed')) else '不过'}）；"
-        f"表征分化：abs(tanh(cs_alpha)) 均值 {float(film['cs_alpha_abs_mean'].get('median', float('nan'))):.4f}，gamma 均值 高波动突变 {float((groups.get('vol_ratio_ge_1') or {}).get('gamma_mean', float('nan'))):+.4f} 对 低波动 "
-        f"{float((groups.get('vol_ratio_lt_1') or {}).get('gamma_mean', float('nan'))):+.4f}（差 {float(contrast['vol_high_minus_low']['gamma_mean'] if contrast['vol_high_minus_low']['gamma_mean'] is not None else float('nan')):+.4f}）、"
-        f"beta 差 {float(contrast['vol_high_minus_low']['beta_mean'] if contrast['vol_high_minus_low']['beta_mean'] is not None else float('nan')):+.4f}；广度 > 0.7 对 < 0.3 的 gamma 差 "
-        f"{float(contrast['breadth_high_minus_low']['gamma_mean'] if contrast['breadth_high_minus_low']['gamma_mean'] is not None else float('nan')):+.4f}。"
+        f"**Q4 · Track 3 · 体制内化 FiLM × 截面上下文 MLP 的内部表征是否随市场状态分化、融合后能否过 K_FILM30，并带动 Q_v4？** {single_text}"
+        f"表征分化：abs(tanh(cs_alpha)) 均值 {_fmt(alpha_mean)}，gamma 均值 高波动突变 {_value('vol_ratio_ge_1', 'gamma_mean')} 对 低波动 {_value('vol_ratio_lt_1', 'gamma_mean')}"
+        f"（差 {_diff('vol_high_minus_low', 'gamma_mean')}）、beta 差 {_diff('vol_high_minus_low', 'beta_mean')}；广度 > 0.7 对 < 0.3 的 gamma 差 {_diff('breadth_high_minus_low', 'gamma_mean')}。"
         f"融合格：{film_rows}；K_FILM30 过线 {k_film['n_passed']} / {k_film['n_candidates']}，Film_best = {_tick((k_film['Film_best'] or {}).get('cell'))}；登记对照：{film_boot}。"
         f"**Track 4 · Q_v4**：触发清单 {_list(track4['plan']) or '无'}，已落盘 {_list(track4['landed']) or '无'}，胜出 `{track4['best_q4'] or '无'}`；对 Q_v3 旗舰 `{BASELINE_RECENT}`（{track4['views'][BASE_TAG][BASELINE_RECENT]['sharpe']:.4f}）的基准档差 {recent_boot}；"
         f"五条晋级门禁 {promo_text}，全过 {passed_all_text}；{five_text}；容量审计对象 `{cap['run_id']}`（{cap['basis']}）：{cap_text}。只描述，不触发盲测解封。"
@@ -1280,11 +1320,15 @@ def _section_physical(data: Mapping[str, Any]) -> list[str]:
     for name in order:
         item = facts[name]["reversal"]
         rows.append((name, *[f"{item['windows'][label]['median']:+.2%}" for label in REVERSAL_LABELS], f"{item['sum']['median']:+.2%}"))
-    lines += [*_table(("对象", *REVERSAL_LABELS, "五窗之和"), rows), "", "联合层的五大窗口（Taker 0.08% 档总账户；另报窗口内最大回撤深度）：", ""]
+    lines += [*_table(("对象", *REVERSAL_LABELS, "五窗之和"), rows), "", "联合层的五大窗口（Taker 0.08% 档总账户；每格 = 累计净收益 / 窗口内最大回撤深度，跨组中位；近期窗账本覆盖不了的窗口记 —）：", ""]
     rows = []
     for run_id, block in data["track4"]["reversal"].items():
-        rows.append((run_id, *[f"{block['windows'][label]['median']:+.2%} / {np.median([g['max_drawdown'] for g in block['windows'][label]['groups'].values()]):.2%}" for label in REVERSAL_LABELS],
-                     f"{block['sum']['median']:+.2%}"))
+        cells = []
+        for label in REVERSAL_LABELS:
+            window = block["windows"][label]
+            depths = [group["max_drawdown"] for group in window["groups"].values() if group["max_drawdown"] is not None]
+            cells.append("—" if window["median"] is None else f"{window['median']:+.2%} / {float(np.median(depths)):.2%}")
+        rows.append((run_id, *cells, f"{block['sum']['median']:+.2%}" if block["sum"]["median"] is not None else f"—（覆盖 {block['sum']['n_complete_groups']} / 3 组）"))
     lines += [*_table(("联合运行", *REVERSAL_LABELS, "五窗之和"), rows), "",
               "### 4. 内部表征分化与跨家族相关矩阵", "",
               f"- `{FILM_MLP}`：abs(tanh(cs_alpha)) 均值 {_fmt(data['ai']['film']['cs_alpha_abs_mean'].get('median'))}（全体折 [{_fmt(data['ai']['film']['cs_alpha_abs_mean'].get('min'))}, {_fmt(data['ai']['film']['cs_alpha_abs_mean'].get('max'))}]）、"
@@ -1297,8 +1341,8 @@ def _section_physical(data: Mapping[str, Any]) -> list[str]:
     lines += [*_table(("市场状态分组（原始上下文）", "截面数", "gamma 均值", "gamma 时序 std", "beta 均值", "beta 时序 std"), rows), ""]
     contrast = film["contrast"]
     lines += [
-        f"- 分化度（组均值差）：高波动突变 − 低波动 gamma {_fmt(contrast['vol_high_minus_low']['gamma_mean'], 4, True)} / beta {_fmt(contrast['vol_high_minus_low']['beta_mean'], 4, True)}；"
-        f"广度 > 0.7 − < 0.3 gamma {_fmt(contrast['breadth_high_minus_low']['gamma_mean'], 4, True)} / beta {_fmt(contrast['breadth_high_minus_low']['beta_mean'], 4, True)}。{film['note']}", "",
+        f"- 分化度（组均值差）：高波动突变 − 低波动 gamma {_fmt((contrast.get('vol_high_minus_low') or {}).get('gamma_mean'), 4, True)} / beta {_fmt((contrast.get('vol_high_minus_low') or {}).get('beta_mean'), 4, True)}；"
+        f"广度 > 0.7 − < 0.3 gamma {_fmt((contrast.get('breadth_high_minus_low') or {}).get('gamma_mean'), 4, True)} / beta {_fmt((contrast.get('breadth_high_minus_low') or {}).get('beta_mean'), 4, True)}。{film['note']}", "",
         "跨家族相关矩阵（三个集成组基准档日收益逐日平均后的 Pearson 相关，共同日期）：", "",
     ]
     corr = data["ai"]["correlation"]
@@ -1449,12 +1493,15 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
     else:
         lines += ["近期窗没有触发任何 Q_v4 条件场。", ""]
     promo = t4["promotion"]
-    rows = []
-    for run_id, item in promo["candidates"].items():
-        rows.append((run_id, *(("✓" if item["checks"][key]["passed"] else ("—" if not item["checks"][key].get("determinable", True) else "✗")) for key in ("a", "b", "c", "d", "e")), f"{item['n_passed']} / 5", _yes(item["passed"])))
-    lines += ["### Q_v4 五条晋级门禁（纯开发窗、Classic；门槛取自矩阵 `promotion_gates_Q_v4`）", "", *_table(("候选", "①", "②", "③", "④", "⑤", "通过", "五条全过"), rows, left=1), "",
-              "✓ 通过、✗ 未过、— 不可判定（没有对应的派生场）。", ""]
-    lines += [f"- {key}：{text}" for key, text in PROMOTION_ITEMS30] + [""]
+    lines += ["### Q_v4 五条晋级门禁（纯开发窗、Classic；门槛取自矩阵 `promotion_gates_Q_v4`）", ""]
+    if promo["candidates"]:
+        rows = []
+        for run_id, item in promo["candidates"].items():
+            rows.append((run_id, *(("✓" if item["checks"][key]["passed"] else ("—" if not item["checks"][key].get("determinable", True) else "✗")) for key in ("a", "b", "c", "d", "e")), f"{item['n_passed']} / 5", _yes(item["passed"])))
+        lines += [*_table(("候选", "①", "②", "③", "④", "⑤", "通过", "五条全过"), rows, left=1), "", "✓ 通过、✗ 未过、— 不可判定（没有对应的派生场）。", ""]
+    else:
+        lines += ["近期窗没有触发的 Q_v4 候选，五条门禁无从判定（没有触发任何条件场）。", ""]
+    lines += [f"- {text}" for _, text in PROMOTION_ITEMS30] + [""]
     for run_id, item in promo["candidates"].items():
         c_ = item["checks"]
         lines += [
@@ -1470,9 +1517,12 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
                  _pct(seg[run_id]['segments'][BASE_TAG]['full_5y']['total_return']), _pct(seg[run_id]['segments'][BASE_TAG]['full_5y']['max_drawdown']),
                  *(f"{seg[run_id]['slices'][name]['sharpe']:.3f}" for name, *_ in c9.P13_CRASHES)) for run_id in t4["five_year"]]
         lines += [*_table(("运行", "早期段", "近期段", "5 年全期", "5 年累计", "5 年最大回撤", *(f"{name} 净夏普" for name, *_ in c9.P13_CRASHES)), rows), ""]
-        lines += ["配对 Bootstrap（5 年窗三段；净夏普差 [90% 区间]）：", "", *c26._ci_table({name: entry["full_5y"] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
-        for span, label in (("early_era", "早期段"), ("recent_era", "近期段")):
-            lines += [f"{label}：", "", *c26._ci_table({name: entry[span] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG,), "sharpe"), ""]
+        if t4["bootstrap_five"]:
+            lines += ["配对 Bootstrap（5 年窗三段；净夏普差 [90% 区间]）：", "", *c26._ci_table({name: entry["full_5y"] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
+            for span, label in (("early_era", "早期段"), ("recent_era", "近期段")):
+                lines += [f"{label}：", "", *c26._ci_table({name: entry[span] for name, entry in t4["bootstrap_five"].items()}, (BASE_TAG,), "sharpe"), ""]
+        else:
+            lines += ["5 年窗没有 Q_v4 候选（胜出候选的 5 年窗场没有触发），没有配对对照。", ""]
     else:
         lines += ["5 年窗场没有触发。", ""]
     runs = [t4["baseline"], *t4["recent_candidates"]]
@@ -1480,6 +1530,8 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
     rows = [(run_id, *(f"{value:+.4f}" if value is not None else "—" for value in t4["pillars_mid"][run_id].values())) for run_id in runs]
     lines += [*_table(("运行", *c24.PILLAR_KEYS), rows), "", "### 容量审计（Track 4）", "", *c26.render_capacity_markdown(data["track4c"], title=False), ""]
     return lines
+
+
 def _render_p30_markdown(data: Mapping[str, Any]) -> list[str]:
     boot, seal, decisions, checks = data["boot"], data["seal_check"], data["decisions"], data["checks"]
     lines = [
