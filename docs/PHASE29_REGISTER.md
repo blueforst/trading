@@ -461,3 +461,78 @@ pass_gate_k_ai29,track4b_joint_conditional_runs,track4c_capacity_audit}` 与 `pr
   （含冒烟）；`tests/test_phase24_rule_regime.py` / `tests/test_phase6_tri_pillar.py` 同步锁定新公式与第 13 个组合层模块。
 - **结论**：`K_BARBELL29` 过线 → Track 4B 的条件运行 `p29_q3_barbell`（`barbell: barbell_best`）触发；是否把三个开关设为代码默认留研发团队裁定
   （代码默认仍全部关闭）。
+
+### 追加 4（2026-12-28 14:45 ~ 16:15；Track 4A 的工程口径与落盘事实；由接替会话执行并提交（`b885ed8`），本会话逐项复核后补记——口径条目写于落盘之后）
+- **工程口径（请研发团队确认）**
+  - **K29-35 `b3_core` 的登记位置**：组名登记在 `src/indep_ai/batch2_features.py`（`PACK_B3 = "b3_core"`、`B3_CORE` 四列、`GROUPS` / `GROUP_LABELS` / `ALLOWED_GROUPS` 追加三组前缀
+    `[pack_p, pack_m, b3_core]`），面板的读取与拼接住在 `src/indep_ai/batch3_features.py`（`load_macro` 读入硬断言 `max(timestamp) < DEV_SEALED_FROM`、时刻唯一且
+    1H 整点；`attach` 按样本决策时点 `t` 取 `timestamp = t` 的行；列序 = `batch2_names`，`b3_core` 排在 Pack P / M 之后）。折缓存指纹在组里声明了 `b3_core` 时并入
+    `batch3_features.py` 的源码与宏面板的身份（字节数 + SHA-256）；复用签名多一个 `batch3_panel` 键，融合核对按前缀忽略它。
+  - **K29-36 `R1_B3` 的登记与取值**：`trading.regime_scale_mode` 的新取值 `r1_b3_defensive`（`REGIME_B3`，代号 `R1_B3`），公式与 `defensive` 同一张表里的
+    `(0.50, 1.00, 0.50, 1.00)`，得分换成 8 指标；`regime_score` / `regime_scale` 多一个 `indicators` 参数（缺省仍是 R0_DEF 的四个），`regime_scale` 对
+    `r1_b3_defensive` 拒绝不带 8 指标清单的调用；零重训格的序列经 `batch3_features.regime_scale_b3`（Batch 2 市场级表按 `timestamp` 左连接 Batch 3 宏面板，
+    没有宏记录的小时那 4 个指标不参与）。汇总与快照：训练场 / 格的 `regime.rule` 按模式取原文（R0_DEF / R0_SYM 的文本逐字节不变），格另登记 `indicators`
+    与两份面板的身份。`run.name` 以 `p29_` 开头的运行抬头标阶段二十九（前缀优先于开关标签）。
+  - **K29-37 零重训格的规则来源**：两个格的规则来源都是 `configs/indep_ai/p23_blend_base_v2_r1.yaml`（`p28_mh_24_168_7030` 是不带配置的融合场，它入库时的
+    trading 段也出自这份配置），另把覆写键（`regime_scale_mode` / `regime_defillama_lag` / `resize_fraction` / `execution_watch`）之外的规则与预测来源目录里入库的
+    `config_snapshot.yaml` 逐键核对（26 项，对不上即拒绝），核对结果登记在汇总的 `rules_source_check`。
+  - **K29-38 `K_AI29` 的机械判定**：① 的对照读已入库汇总现算的 0.08% 档跨组中位净夏普，候选须严格高于它且 > 1.644；⑥ 与阶段二十八的 ⑤ 同一算式
+    （`p28_abs_corr_vs_t3`，参照经登记册核验后读入，缺证不可判定、不算通过）；`AI29_best` 同分取登记顺序靠前；落盘的 `trigger.json` 在横向对比里按落盘汇总
+    重算并逐项核对。
+- **面板与序列事实**：真实开发面板上 `b3_core` 四列的样本覆盖率 99.8%（`btc_term_slope` 80.7%，COIN-M 季度期限结构自有记录起），抽样核对拼接值等于宏面板
+  `timestamp = t` 的行；`R1_B3` 序列 8 个指标全部有效的时点自 2021-07-04 08:00 UTC 起（R0_DEF 的 4 个自 2020-03-31 起），21 折回放窗上系数均值 0.943、
+  最小 0.520、贴上限 51.6%、平均有效指标 7.70；与 `R0_DEF` 得分的相关 0.76。
+- **落盘**：训练场 `reports/indep_ai/p29_lgbm_b3_24h/`（21 折 × 9 种子只跑一次，CPU 404.8 秒；`n_features` 40）；两个格 `reports/indep_ai/phase29_b3/runs/<格>/`
+  （各约 174 秒，明细 `outputs/p29_b3_cells/`，不入库）；`trigger.{json,md}`；`reports/indep_ai/dsr_audit/summary.{md,json}` 重生成（试验池 117 场、`n_raw` 351、
+  `N_eff` 3.1433）。
+- **结果（`K_AI29` 六项全过 0 / 3；`AI29_best` = 无）**：
+
+  | 候选 | 0.08% 中位 | 对照 0.08% | 差 [90% 区间] | 0.15% | 近 10 折 | 换手 | 极差 | \|ρ\| T3 / REGIME_D | 未过 |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+  | `p29_ai_r1b3_24h`（格） | 1.5457 | `REGIME_D` 1.6438 | -0.098 [-0.171, +0.075] | 1.3492 | 1.8785 | 55.1× | 0.0557 | 0.066 / 0.993 | ①②③ |
+  | `p29_ai_r1b3_mh7030`（格） | 1.6700 | `p28_mh_24_168_7030` 1.7081 | -0.038 [-0.138, +0.045] | 1.4758 | 1.8574 | 53.2× | 0.1542 | 0.072 / 0.883 | ①（严格高于对照）③ |
+  | `p29_lgbm_b3_24h`（训练场） | 1.0248 | `p23_lgbm_pm` 1.5741 | -0.549 [-0.798, -0.128]（稳定退步） | 0.8143 | 1.7391 | 51.6× | 0.4290 | 0.117 / 0.673 | ①②③⑤ |
+
+  - 两个 R1_B3 格对各自的 R0_DEF 对照都是证据不足的负向差：8 指标得分与 R0_DEF 高度同向（`p29_ai_r1b3_24h` 对 `REGIME_D` 的日收益 |ρ| 0.993），
+    换手与极差都过线，差的是 ③ 近 10 折（1.879 / 1.857 < 2.00）与 0.15% 档。
+  - `b3_core` 四列加进 LightGBM 后，RankIC 几乎不变（0.0905 对 `p23_lgbm_pm` 的 0.0917）而扣费后净夏普 1.574 → 1.025、种子组极差 0.449 → 0.429、三个集成组
+    1.450 / 1.021 / 1.025——与阶段二十八「14 维聚合特征扣费后没有净增益」同一方向，且幅度更大（只描述，不调参）。
+- **测试**：`tests/test_phase29_b3_ai.py` 15 个用例（矩阵登记 / 封存拒收 / 拼接 / 与 R0_DEF 得分的关系 / 零未来泄漏 / 配置只差特征组 / 开关关闭时的拒绝与快照不变 /
+  8 指标强制 / 两个格的登记 / `K_AI29` 的四种判定情形 / 落盘触发判定的复现（历史层））；`INDEP_MODULES`（两处）与 `__init__` 登记 `batch3_features.py`。
+- **结论**：`K_AI29` 不过线 → Track 4B 的 `p29_q3_r1b3` 不触发、不实现。
+
+### 追加 5（2026-12-28 16:15 ~ 17:25；Track 4B / 4C 的工程口径与三场条件联合运行的落盘事实；由接替会话执行、未提交，本会话复核后补记并提交——**口径条目写于三场联合运行落盘之后**，与追加 1 ~ 3「口径先于运行」的次序不同，如实说明）
+- **工程口径（请研发团队确认）**
+  - **K29-39 联合层的接线**：`src/joint/quad_pipeline.py` 把规则腿的体制叠加包（`tri_pipeline.build_regime_overlay`，三个杠铃开关全关时为 `None`）经
+    `quad_level` / `replay_tiers` / `stress_replays` 传给 `quad_pillar.run_quad` 的 `regime_overlay`（阶段二十四已为外部体制乘数预留的同一入口，按支柱相乘）；
+    汇总只在打开时多一个 `regime_overlay` 块（取中位集成组的基准档），配置快照只在打开时把三个开关写进 `resolved.portfolio`——全关时与阶段二十八
+    逐字节相同（`tests/test_phase29_compare.py` 的联合冒烟：全关没有这个键、全开有登记块与快照键）。`run_id` 以 `p29_` 开头的联合运行记阶段二十九。
+  - **K29-40 条件场的机械生成**（`src/joint/compare_p29.py` 的 `plan_state29` / `config29` / `make_config29`，入口 `scripts/run_phase29_track4.py`）：
+    触发清单 = 三份 `trigger.json` 的三个胜出者各一场（`Macro_best` → `p29_q3_macro`、`Barbell_best` → `p29_q3_barbell`、`AI29_best` → `p29_q3_r1b3`），过线 ≥ 2 项加
+    `p29_q3_full`，存在任一近期窗 Classic `Q_v3` 加 `p29_q3_best_mk` 与 `p29_q3_best_5y`（胜出者 = 已落盘近期窗 Classic 场里 0.08% 档跨组中位净夏普最高者，
+    同分取登记顺序靠前）。`p29_q3_barbell` = 近期窗模板 `p24_q_regd_10_net.yaml` + `portfolio` 的三个开关取自 `Barbell_best` 那一场（AI 腿原样 = `REGIME_D`）；
+    `p29_q3_best_mk` = 胜出场只换 `cost.maker_fill_model: bar_touch_fallback`；`p29_q3_best_5y` = 胜出场的 AI 段与规则 + `p26_q_v2_5y.yaml` 的 `data` /
+    `panel_variant` / 折 + 触价回退 Maker。未触发的 `p29_q3_macro` / `p29_q3_r1b3` / `p29_q3_full` 不实现（`macro_leg` 因 `K_MACRO29` 不过线没有接入）、不生成。
+  - **K29-41 运行方式**：与阶段二十七 / 二十八相同——`scripts/run_phase12a_quad.py --config … --run-id … --no-stress`，串行、各只跑一次、全部 Classic。
+  - **K29-42 `best_p29_q3_recent` 的取法**：只看 `CLASSIC_RECENT` 四场里已落盘的（不含 `_mk` / `_5y`），本阶段只有 `p29_q3_barbell` 一场。
+- **触发清单**：`K_MACRO29` 0 / 4、`K_BARBELL29` 2 / 4、`K_AI29` 0 / 3 → 触发 `p29_q3_barbell`、`p29_q3_best_mk`、`p29_q3_best_5y`，三场全部落盘、没有未触发的目录。
+- **落盘**：`reports/joint/<运行>/{config_snapshot.yaml,summary.json,summary.md}`；三场各约 234 / 233 / 501 秒（近期窗两场各 913 天、5 年窗 1,918 天），账务与归因
+  恒等式误差 0。`p29_q3_barbell` 的开关事实（近期窗）：CTA 新开仓被缩放 584 笔、OI_Rev 放行 164 笔、DVOL 门控拦下 41 笔，CTA 倒数定仓乘数均值 0.913、最小 0.519；
+  `p29_q3_best_5y`（5 年窗）：1,168 / 289 / 58。
+- **结果（0.08% 档跨组中位净夏普；括号内为对 Q_v2 基线的配对 Bootstrap 90% 区间）**：
+
+  | 运行 | 窗口 | 净夏普 | 年化 | 回撤 | 0.15% 档 | Maker | 最低保证金率 | 降杠杆 |
+  | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `p24_q_regd_10_net`（Q_v2 基线） | 近期 | 2.3087 | 42.68% | -11.73% | 2.0407 | 2.4596（理想） | 38.11% | 3 |
+  | `p29_q3_barbell` | 近期 | 2.4431（+0.134 [-0.002, +0.374]，证据不足） | 43.37% | -11.57% | 2.2354（+0.195 [+0.022, +0.417]，稳定改善） | 2.5806（理想；+0.121 [-0.013, +0.356]） | 37.63% | 3 |
+  | `p29_q3_best_mk` | 近期 | 与上行四个 Taker 档逐位相同 | | | | 2.5170（触价；对基线 `_mk` +0.142 [+0.003, +0.373]，稳定改善） | | |
+  | `p26_q_v2_5y`（Q_v2 基线） | 5 年 | 1.9959 | +415.33% 累计 | -12.64% | 1.7259 | 2.1003（触价） | 37.80% | |
+  | `p29_q3_best_5y` | 5 年 | 2.0910（+0.095 [-0.001, +0.178]，证据不足；早期段 +0.008 [-0.070, +0.075]、近期段 +0.189 [+0.032, +0.372]，稳定改善） | +444.95% 累计 | -12.67% | 1.8012（+0.075 [-0.019, +0.155]） | 2.1865（触价；+0.086 [-0.002, +0.174]） | 37.32% | |
+
+  - 5 年窗早期段 1.587 对基线 1.578（下限 1.528）、近期段 2.603 对 2.414。四支柱归因（中位集成组、基准档、初始净值单位）：近期窗 OI_Rev 腿 +0.245 对基线
+    +0.198、CTA 腿 +0.183 对 +0.200、AI 腿 +0.964 对 +0.971、Carry +0.070 对 +0.062；5 年窗 OI_Rev +0.314 对 +0.143、CTA +0.899 对 +0.877、AI +2.911 对 +2.822、
+    Carry +0.323 对 +0.309——改善仍主要来自被 DVOL 门控与倒数定仓改写的 OI_Rev 腿（与 Track 3 的纯规则对照一致），AI 腿在联合账户里几乎不变。
+  - `p29_q3_best_5y` 的最低保证金率 0.3732 对基线 0.3780、保证金减半 40 次对 45 次；两个 5 年窗场都用 1H 触价回退 Maker。
+- **五条晋级门禁与容量审计**：在横向对比里随 Gate 1 记录判定（追加 6）；干跑（Gate 1 = unknown）下 `p29_q3_barbell` ① ~ ④ 全过、⑤ 只差 Gate 1 记录。
+- **测试**：`tests/test_phase29_compare.py`（登记 / 真值表 / 配置生成 / 合成汇总的登记核对 / 联合冒烟 / 落盘复现，历史层只在全量档运行）；`JOINT_MODULES` /
+  `P29_JOINT_CONFIGS` 与 `dsr.PHASES` 尾部断言同步。

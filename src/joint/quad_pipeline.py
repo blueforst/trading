@@ -67,6 +67,7 @@ from ..oi_rev.metrics_data import METRICS_COLUMNS, make_synthetic_metrics, read_
 from ..portfolio import audit_p0 as a0
 from ..portfolio import audit_p11 as a11
 from ..portfolio import tri_pillar as tp
+from ..portfolio import regime as rg
 from ..portfolio import tri_pipeline as tq
 from . import quad_p24 as q24
 from . import quad_p27 as q27
@@ -84,6 +85,7 @@ STAGE_P25 = "阶段二十五 正交新支柱扩张与多支柱联合统一账户
 STAGE_P26 = ai.STAGE_P26  # run_id 形如 p26_* 的运行记阶段二十六（docs/PHASE26_REGISTER.md 口径 K26-16：前缀优先于开关标签）
 STAGE_P27 = ai.STAGE_P27  # run_id 形如 p27_* 的运行记阶段二十七（docs/PHASE27_REGISTER.md 口径 K27-14：前缀优先于开关标签）
 STAGE_P28 = ai.STAGE_P28  # run_id 形如 p28_* 的运行记阶段二十八（docs/PHASE28_REGISTER.md 口径 K28-16：前缀优先于开关标签）
+STAGE_P29 = ai.STAGE_P29  # run_id 形如 p29_* 的运行记阶段二十九（docs/PHASE29_REGISTER.md 口径 K29-22：前缀优先于开关标签）
 GROUP_MODE_SMOKE = "in_process_smoke"  # 冒烟模式没有可核对的本地预测源：组级模式在冒烟里退回进程内训练（闸门由单测直接核对）
 EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
     "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
@@ -165,6 +167,8 @@ class QuadParams:
         """汇总里的阶段名：``p25_*`` 的运行记阶段二十五（前缀优先于开关标签）；开了阶段二十四 Track 3 任一开关（组级预测尾部子窗闸 /
         跨支柱轧差 / 触价撮合模型）的运行记阶段二十四（看开关不看运行名——老配置换任何运行名重跑，阶段标注都不变）；``p12b_*`` 的运行记
         阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if str(self.run_id).startswith("p29_"):
+            return STAGE_P29
         if str(self.run_id).startswith("p28_"):
             return STAGE_P28
         if str(self.run_id).startswith("p27_"):
@@ -706,7 +710,7 @@ def quad_level(
     inputs: dict[str, Any], tri: tq.TriParams, carry_cost: cb.CarryCost, *, ai_leg: qp.AiLeg | None, cta_cost: float,
     cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None, tag: str = "stress",
     guard: qp.MarginGuard | None = None, netting: bool = False, fill_model: qp.BarTouchFillModel | None = None,
-    extra_ai_legs: Sequence[tuple[str, qp.AiLeg]] = (), spot_collateral_ratio: float = 0.0,
+    extra_ai_legs: Sequence[tuple[str, qp.AiLeg]] = (), spot_collateral_ratio: float = 0.0, regime_overlay: Any = None,
 ) -> tq.TriLevel:
     """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。
 
@@ -714,11 +718,12 @@ def quad_level(
     maker 档的触价撮合模型（缺省关闭）——轧差打开时另断言「四支柱 + 轧差」恒等式的绝对误差不超过 ``NETTING_TOL``（口径 K22；窗口长于近期窗或
     期末权益超过 3 倍时按 :func:`quad_pillar.netting_identity_tol` 放大，口径 K26-17）。
     ``extra_ai_legs`` 是阶段二十五的扩展 AI 腿（缺省空 = 阶段二十四逐位相同）；``spot_collateral_ratio`` 是阶段二十七 Track 3 的统一保证金
-    现货质押折算比例（缺省 ``0.0`` = Classic，逐位不变）。"""
+    现货质押折算比例（缺省 ``0.0`` = Classic，逐位不变）。``regime_overlay`` 是阶段二十九 Track 3 的规则腿体制叠加包
+    （:class:`src.portfolio.regime.RegimeOverlay`；缺省 ``None`` = 关闭，引擎读不到新状态、逐位不变）。"""
     result = qp.run_quad(
         inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
         oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg, guard=guard, netting=netting, fill_model=fill_model, extra_ai_legs=extra_ai_legs,
-        spot_collateral_ratio=spot_collateral_ratio,
+        spot_collateral_ratio=spot_collateral_ratio, regime_overlay=regime_overlay,
     )
     initial = tri.carry.account.initial_equity
     check = qp.quad_account_check(result.ledger, initial_equity=initial)
@@ -733,7 +738,7 @@ def quad_level(
 
 def replay_tiers(
     inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs | None, unit: str, *, only_base: bool = False,
-    fill_model: qp.BarTouchFillModel | None = None, xai: Sequence[XaiUnit] = (),
+    fill_model: qp.BarTouchFillModel | None = None, xai: Sequence[XaiUnit] = (), rule_overlay: Any = None,
 ) -> tuple[dict[float, tq.TriLevel], tq.TriLevel | None]:
     """四档成本各跑一遍完整回放，外加（配置了的话）小资金 Maker 专项档；主 AI 腿与各扩展腿每遍各新建一条（扩展腿无成交延迟，
     各自的 Regime 序列随腿生效）。四档按永续单边费率为键（与 :func:`src.portfolio.tri_pipeline.run_tri_levels` 相同）。``only_base``
@@ -760,14 +765,14 @@ def replay_tiers(
         return {cost.fee_perp_one_way: quad_level(
             inputs, tri, cost.at(cost.fee_perp_one_way), ai_leg=main, cta_cost=cost.fee_perp_one_way,
             oi_cost=cost.fee_perp_one_way, guard=params.guard, netting=netting, extra_ai_legs=extras,
-            spot_collateral_ratio=params.spot_collateral_ratio,
+            spot_collateral_ratio=params.spot_collateral_ratio, regime_overlay=rule_overlay,
         )}, None
     levels = {}
     for level in cost.all_levels:
         main, extras = legs(tier_tag(level), level)
         levels[level] = quad_level(
             inputs, tri, cost.at(level), ai_leg=main, cta_cost=level, oi_cost=level, guard=params.guard, netting=netting, extra_ai_legs=extras,
-            spot_collateral_ratio=params.spot_collateral_ratio,
+            spot_collateral_ratio=params.spot_collateral_ratio, regime_overlay=rule_overlay,
         )
     maker_cost, maker_cta = cost.maker_cost, tri.cta_maker_cost
     if maker_cost is None or maker_cta is None:
@@ -777,6 +782,7 @@ def replay_tiers(
         inputs, tri, maker_cost, ai_leg=main, cta_cost=maker_cta.fee_one_way,
         cta_fee_taker=maker_cta.fee_taker_one_way, oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
         guard=params.guard, netting=netting, fill_model=fill_model, extra_ai_legs=extras, spot_collateral_ratio=params.spot_collateral_ratio,
+        regime_overlay=rule_overlay,
     )
     return levels, maker
 
@@ -1024,7 +1030,7 @@ AI_OPEN_KINDS: tuple[str, ...] = (bt.OPEN, bt.REVERSE, bt.RESIZE)
 
 def stress_replays(
     inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs, unit: str, *, oi_windows: Sequence[tuple[datetime, datetime]],
-    flat: Sequence[tuple[int, int]], xai: Sequence[XaiUnit] = (),
+    flat: Sequence[tuple[int, int]], xai: Sequence[XaiUnit] = (), rule_overlay: Any = None,
 ) -> dict[str, Any]:
     """一个集成组的双冲击压力重放（基准成本档，每个场景都从初始现金完整重放统一账户）。
 
@@ -1053,7 +1059,7 @@ def stress_replays(
         )
         level = quad_level(
             variant if use_oi else inputs, tri, cost.at(fee), ai_leg=leg, cta_cost=fee, oi_cost=fee, guard=params.guard,
-            extra_ai_legs=fresh_extras(),
+            extra_ai_legs=fresh_extras(), regime_overlay=rule_overlay,
         )
         result = level.result
         assert result.oi_result is not None and result.ai_result is not None
@@ -1100,7 +1106,7 @@ def build_summary(
     info: dict[str, Any], ai_in: AiInputs | None, zero: dict[str, Any] | None,
     stress: dict[str, dict[str, Any]] | None, oi_windows: Sequence[tuple[datetime, datetime]] | None, oi_source: dict[str, Any] | None,
     flat: Sequence[tuple[int, int]], elapsed: float, listing: pl.DataFrame | None, window_kind: dict[str, str] | None = None,
-    xai: Sequence[XaiUnit] = (),
+    xai: Sequence[XaiUnit] = (), rule_regime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """一次运行的汇总字典（``summary.json`` 的内容）。
 
@@ -1128,6 +1134,8 @@ def build_summary(
     summary["risks"] = qp.pillar_risks(quad.timestamps, quad.equity, quad.ledger, initial_equity=initial)
     summary["stage"] = params.stage
     summary["config_line"] = config_line(params)
+    if rule_regime is not None:  # 阶段二十九 Track 3：规则腿的体制叠加登记（关闭时没有这个键，与阶段十二 ~ 二十八逐字节相同）
+        summary["regime_overlay"] = rule_regime
     summary["units"], summary["median_unit"] = list(units), median_unit
     summary["window"]["n_units"] = len(units)
     if window_kind is not None:  # 阶段十二-B 盲测：报告抬头的窗口性质（历史研究对照窗之外的窗口才给）
@@ -1280,6 +1288,15 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
         "cta": _resolved_cta(tri.cta), "carry": lv.resolved_params(tri.carry), "oi_rev": ov.resolved_params(tri.oi),
         "portfolio": {"s_vol_source": tri.s_vol_source},
     }
+    if tri.regime_scale_mode != rg.REGIME_OFF or tri.barbell_components():  # 阶段二十九 Track 3：规则腿体制叠加只在打开时写进快照（全关时键集与此前逐字节相同）
+        resolved["portfolio"] = {
+            **resolved["portfolio"],
+            **({"regime_scale_mode": tri.regime_scale_mode, "regime_targets": list(tri.regime_targets),
+                "regime_market_panel": repo_path_text(tri.regime_market_panel)} if tri.regime_scale_mode != rg.REGIME_OFF else {}),
+            **({"cta_inverse_r_scale": tri.cta_inverse_r_scale, "oi_dvol_gate_min_pct": tri.oi_dvol_gate_min_pct,
+                "tradfi_guard": tri.tradfi_guard,
+                "batch3_market_panel": repo_path_text(tri.batch3_market_panel) if tri.tradfi_guard else None} if tri.barbell_components() else {}),
+        }
     if params.guard is not None:  # 阶段十二-B 的两个开关只在开启时写进快照（关闭时快照与阶段十二-A 逐字节相同）
         resolved["margin_guard"] = dataclasses.asdict(params.guard)
     if params.ai is not None:
@@ -1491,6 +1508,17 @@ def run_phase12a_quad(
         if params.extra_ai:  # 阶段二十五：扩展 AI 腿（与主腿同一套预测两道闸，各自的世界 / 币池 / Regime）
             xai = xai_legs_inputs(params, smoke=smoke, panel=perp)
             con.print(f"      扩展 AI 腿 × {len(xai)}：" + "、".join(f"{one.name}（{one.budget}）" for one in xai) + " ...")
+    rule_overlay, rule_registry = tq.build_regime_overlay(tri, inputs["carry"].bars, smoke=smoke)  # 阶段二十九 Track 3：规则腿体制叠加（全关时 None）
+    if rule_overlay is not None and not params.enabled and zero_check:
+        raise ValueError("规则腿体制叠加打开时不挂 AI 腿的运行没有登记（Q0 零回归自检只对 T3_ASVOL 原配置有意义）")
+    if rule_overlay is not None:  # 与三支柱运行的终端提示同一口径
+        if tri.regime_scale_mode != rg.REGIME_OFF:
+            con.print(
+                f"      规则腿外部体制叠加 {rg.REGIME_CODE[tri.regime_scale_mode]}：目标 {'、'.join(tri.regime_targets)}"
+                f"（市场面板 {tri.regime_market_panel.name}）"
+            )
+        for switch in rule_overlay.components:
+            con.print(f"      规则腿体制开关 {switch}：{rg.BARBELL_RULE[switch]}（目标 {'、'.join(rg.BARBELL_TARGETS[switch])}）")
     fee = tri.carry.cost.fee_perp_one_way
     tiers = 1 if only_base else len(tri.carry.cost.all_levels) + int(tri.carry.cost.maker_cost is not None and tri.cta_maker_cost is not None)
     con.print(
@@ -1500,7 +1528,7 @@ def run_phase12a_quad(
     if params.maker_fill_model != qp.MAKER_IDEAL and not only_base:
         bars = inputs["carry"].bars
         fill_model = qp.build_bar_touch_model(perp, spot, start=bars.start, n_hours=bars.n_hours)
-    runs = {unit: replay_tiers(inputs, params, ai_in, unit, only_base=only_base, fill_model=fill_model, xai=xai) for unit in params.units}
+    runs = {unit: replay_tiers(inputs, params, ai_in, unit, only_base=only_base, fill_model=fill_model, xai=xai, rule_overlay=rule_overlay) for unit in params.units}
     zero, replays, oi_windows, oi_source = None, None, None, None  # replays 是压力重放的结果（别与开关参数 stress 重名）
     flat: tuple[tuple[int, int], ...] = ()
     if not params.enabled:
@@ -1517,12 +1545,19 @@ def run_phase12a_quad(
         flat = flat_hours(ai_in.dense, ai_flat_windows)
         rule_only = quad_level(inputs, tri, tri.carry.cost.at(fee), ai_leg=None, cta_cost=fee, oi_cost=fee) if smoke else None
         oi_windows, oi_source = oi_top2_windows(root, smoke=smoke, rule_only=rule_only)
-        replays = {unit: stress_replays(inputs, params, ai_in, unit, oi_windows=oi_windows or (), flat=flat, xai=xai) for unit in params.units}
+        replays = {unit: stress_replays(inputs, params, ai_in, unit, oi_windows=oi_windows or (), flat=flat, xai=xai, rule_overlay=rule_overlay) for unit in params.units}
     con.print("[5/6] 汇总完成")
     listing = cp.listing_table(perp) if tri.audit_concentration else None
+    rule_regime = None
+    if rule_overlay is not None:  # 阶段二十九 Track 3：叠加打开时才有这个登记块；中位重复单元与 build_summary 同一选法
+        median_levels, _ = runs[ai.median_seed(
+            {unit: unit_block(levels, maker, leverage=tri.carry.account.max_futures_leverage, n_months=tri.n_months) for unit, (levels, maker) in runs.items()},
+            params.units, tier_tag(fee),
+        )]
+        rule_regime = tq.regime_summary_block(tri, median_levels, rule_overlay, rule_registry, bar_hours=tri.cta.signals.bar_hours)
     summary = build_summary(
         params, inputs, runs, smoke=smoke, info=info, ai_in=ai_in, zero=zero, stress=replays, oi_windows=oi_windows, oi_source=oi_source,
-        flat=flat, elapsed=time.perf_counter() - started, listing=listing, window_kind=window_kind, xai=xai,
+        flat=flat, elapsed=time.perf_counter() - started, listing=listing, window_kind=window_kind, xai=xai, rule_regime=rule_regime,
     )
     summary["elapsed_sec"] = time.perf_counter() - started
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
@@ -1554,7 +1589,7 @@ def run_phase12a_quad(
 
 __all__ = [
     "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GUARD_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE",
-    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
+    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
     "AiInputs", "Markets", "QuadParams", "XaiUnit", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
     "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
     "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",
