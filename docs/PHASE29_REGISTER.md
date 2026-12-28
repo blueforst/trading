@@ -316,3 +316,50 @@ pass_gate_k_ai29,track4b_joint_conditional_runs,track4c_capacity_audit}` 与 `pr
   用该记录生成正式横向对比与容量审计 → 入库复现用例 → 全量档 → 补记本登记、`AGENTS.md`、`PROGRESS.md` 并推送。
 
 ## 追加记录
+
+### 追加 1（2026-12-28 12:08 ~ 13:05；Step 0 之后 Track 1 的落盘事实；写于 Track 2 任何一场回测启动之前）
+
+- **接口实测（只读、零落盘，2026-12-28 12:30 前后）**：FRED `fredgraph.csv` 的表头是 `observation_date,<序列>`（不是 `DATE`），`cosd` / `coed` 生效，
+  请求窗口内没有封存线之后的行；Deribit `get_funding_rate_history` 的 `result` 直接是行列表（不是 `{"data": […]}`），每行
+  `{timestamp, index_price, interest_8h, interest_1h, prev_index_price}`，时间戳在整点、两端都含、720 小时一页实测不截断（2020-02 的 696 小时
+  请求返回 696 行）——任务书称 `interest_1h`，与实测字段名一致；DefiLlama 两个 `historicalChainTvl` 端点是 `[{date: 纪元秒, tvl}]`（全网自
+  2017-09-26 起），`overview/dexs` 的日度图在 `totalDataChart: [[纪元秒, 成交量], …]`，其余 17 个键都是「当前」统计量（封存之后的信息）——
+  `dex_vol` 的原始快照只留截断后的 `{"totalDataChart": […]}`；S3 `data/futures/cm/monthly/klines/` 下 272 个合约目录里匹配季度正则的 52 个
+  （`BTCUSD_200925` ~ `ETHUSD_261225`，2020-09 起）+ 永续 `BTCUSD_PERP` / `ETHUSD_PERP`，永续归档延伸到 2026-11——计划只取 `2020-09 ~ 2026-05`
+  的月份（单测断言封存线之后的月份一个都不取）。
+- **Deribit 时间戳的含义**：首行在请求起点的下一个整点（`01:00`），带 `prev_index_price`（前一小时）与 `index_price`（本小时），即 ``timestamp``
+  是该小时资金**已经发生**的时刻，与登记的 `available_time = timestamp` 一致。
+- **K29-2 的落地**：`src/data_ext/batch3.py`（1,400 行）复用 `batch2.py` 的 30 余个与数据集无关的叶子；数据集相关的发布层按
+  `Landing`（唯一键 / Schema / 时间列 / 分组列 / 原始快照路径规则 / 解析器）表驱动移植，`batch2.py` 零改动。四个数据集的落地规格都是
+  「每组一个 Parquet、按唯一键去重保留最后一条、按时间列升序」：FRED 每序列一个文件、COIN-M 每合约一个文件、Deribit 每品种一个文件、
+  DefiLlama 每端点一个文件。测试里查出并修掉两处实现缺陷：`cm` 的状态库键逆推原始路径的规则与计划不一致（`Landing.raw_of`，否则
+  `--check-raw` 与「依据可信原始页」的核验找不到文件）、`_window_sum` 与网格下标没有对齐（168 小时窗少 168 个槽位）。
+- **采集结果（2026-12-28 12:38 ~ 12:44，经本机代理，共 336 秒）**：四源全部「已完整下载并验证」、全部发布且可研究，`complete = usable = True`、
+  `degraded = []`。FRED 6 个单元 `9,949` 行（`2019-01-02 ~ 2026-05-31`）；COIN-M `474` 个归档全部 `ok` 且与 `.CHECKSUM` 核对一致、`308,627` 行
+  （`2020-09-01 00:00 ~ 2026-05-31 23:00`，50 个季度合约 + 2 个永续）；Deribit `158` 页 `112,302` 行（`2020-01-01 01:00 ~ 2026-05-31 23:00`）；
+  DefiLlama 4 个单元 `12,727` 行（TVL 自 2014-02-17 起、DEX 量自 2014-02-17 起，到 `2026-05-31`）。`--check-raw` 四源健康、`--check-publication`
+  四源都是验证过的完整版本（依据 `journal`）。逐单元清单 `_manifest/{fred,cm,funding,defillama}.parquet` = `6 / 474 / 158 / 4` 行。
+- **导出面板 `outputs/p29_dev_batch3_panel/macro_1h.parquet`**：`56,232` 行 × `52` 列（`timestamp` + Batch 2 市场级 8 列 + Batch 3 列 43 个），
+  `5.4 MiB`；逐列因果证明 `max(available_time − t) = 0` 毫秒（38 个派生列全部有证明），四个 as-of 水平列（`vix_level / hy_oas_level /
+  defi_tvl_level / dex_vol_level`）各 200 条边界抽样通过、`join_asof` 独立重算最大绝对差 0；重算的 Batch 2 A 类 4 列与阶段二十三面板逐值相同。
+  导出审计入库副本 `reports/joint/phase29_cross_market_orthogonal/batch3_export_audit.json`。用时约 5 秒。
+- **与登记写法有出入的两处（请研发团队确认）**：
+  1. 可得掩码按**源**记而不是按列：`fred_avail / cm_avail / funding_avail / defillama_avail` 四个常量列（可得 `1.0`、不可获得 `0.0`），不是 K29-7
+     写的逐列 `<列名>_avail`（信息等价，面板少约 40 列）。
+  2. 规格书 `M_t` 的 `cb_btc_prem_z_168h` 与 `D_t` 的 `eth_btc_dvol_spread` 是 Batch 2 的市场级特征，但阶段二十三的 `market_1h.parquet` 没有
+     导出这两列；本轮按同一套 Batch 2 函数重算并入（K29-8 已登记 `cb_btc_prem_z_168h`，`eth_btc_dvol_spread` 同理）。
+- **数据事实（只读审计 `reports/data_ext/batch3_audit.{md,json}`，Gate 1 结论在收口时随 Gate 记录重生成）**：
+  - FRED 的 `BAMLH0A0HYM2`（高收益信用利差）接口只提供 `2023-12-26` 起的观测（`638` 个），`hy_oas_level / hy_oas_chg_30d` 在开发窗的有限值
+    占比 `37.8% / 36.0%`；其余 FRED 列自 `2020-01-01` 起全覆盖。`tradfi_guard` 的 `S_tradfi` 在该指标攒够 90 个观测（约 `2024-06`）之前只有
+    VIX 与 DXY 两个指标参与（`n_active = 2`，仍 ≥ 2）。
+  - 季度合约期限结构自 `2020-09-01 01:00` 起：`front` 基差有限值占比 `89.4%`（缺的 10.6% 几乎全是 `2020-09` 之前的历史），`next` / 期限斜率
+    `72.9%`（至多两个 `DTE ≤ 180` 的合约）；`btc_q_front_basis_ann` 中位 `6.4%`、范围 `-16% ~ +56%`，`btc_term_slope` 均值 `+0.07%`。
+  - Deribit 资金费剪刀差有限值占比 `99.7% ~ 99.95%`；`sol_eth_tvl_ratio_chg_30d` 自 `2021-04-17`（Solana TVL 起点）起 `79.9%`。
+  - 正交性（21 折窗逐日 Spearman，对 BTC 的 28 维同源特征）：`btc_q_front_basis_ann` 与 `fund_sum_168h` 的 `|ρ|` 最高（`0.674`，永续资金费
+    本身是基差的代理），`defi_tvl_chg_30d` 对 `fund_sum_72h` `0.599`、对 `stable_mcap_chg_30d` `0.411`，`us_curve_10y_2y` 对 `stable_mcap_chg_30d_lag2d`
+    `0.635`；`us10y_chg_30d`（`0.071`）、`dxy_chg_30d`（`0.216`）、`vix_chg_20d`（`0.171`）、`eth_btc_dvol_spread`（`0.213`）、`eth_btc_basis_spread`
+    （`0.221`）最正交。
+- **测试**：`tests/test_phase29_batch3.py` 13 个用例（矩阵锁定、封存拒收、逐列因果与截断不变性、期限结构与资金费剪刀差手算验算、弹性降级、
+  导出审计的因果闸门、格汇总的读入闸门、冒烟世界的带证据发布 / 读回闸门 / 覆盖缩减拒发布 / 只读核对、CLI 冒烟、AST 隔离），4.9 秒；
+  `tests/test_data_ext_isolation.py` 与联合层模块集合锁 41 个用例通过。Ruff 在本轮新增文件上零告警。
+- **本机时钟**：Step 0 开工 12:08（UTC+8），Track 1 收口 13:05，累计约 57 分钟（规划 2.5 ~ 3.5 小时）。
