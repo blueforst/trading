@@ -4,15 +4,16 @@
 1. **登记**：``compare_p29.py`` 进 ``JOINT_MODULES``、``P29_JOINT_CONFIGS`` 与 ``configs/joint/`` 的 p29 配置一一对应、入口 ``scripts/run_phase29_track4.py`` /
    ``scripts/compare_phase29.py`` 在位、六场条件运行的登记顺序 = 矩阵顺序、``run_id`` 以 ``p29_`` 开头的联合运行记阶段二十九；
 2. **纯函数的机械判定**：``q3_plan29`` 的真值表（三个胜出者各看一项；过线 ≥ 2 → 合体场；任一近期窗 ``Q_v3`` 落盘 → 触价 Maker 与 5 年窗）、
-   ``best_classic_q3_29`` 的同分取舍、落盘 ``trigger.json`` 对重算判定的逐项一致性、机械判词、开关表的排版；
+   ``best_classic_q3_29`` 的同分取舍、落盘 ``trigger.json`` 对重算判定的逐项一致性、机械判词、开关表的排版；Batch 3 正交性排名只覆盖候选特征列
+   （重算的 Batch 2 市场级列、诊断列与可得掩码列只作参照）；GFM 口径的表结构检查（表头里未转义的竖线、紧贴列表项的表、行格数）；
 3. **触发清单与配置生成**（伪造树 + 仓内模板）：``plan_state29`` 的状态机（not_triggered / pending / configured / landed、半截目录记 stale）、
    ``p29_q3_barbell`` 的逐键形状（模板 + ``Barbell_best`` 的三个开关 + Classic 显式 0.0）、两个衍生场从胜出的近期窗 Classic 场派生、拒绝覆写与未触发、
    生成的杠铃场过联合层配置解析；
 4. **登记核对**（合成汇总）：``check_ai_input29`` 对登记形状的 40 维 LightGBM 训练场与 R1_B3 零重训格通过、对篡改（特征维数 / 缺账务恒等式 / 阶段 /
    D 路径 / 特征组 / Regime 代号）拒绝，``regime_d29`` 的参照核对；
 5. **编排冒烟**：规则腿三个杠铃开关全开的联合冒烟把 ``regime_overlay`` 登记进汇总与快照，全关时没有这个键；
-6. **落盘复现（只在全量档运行）**：触发清单与三份 trigger.json 一致、已落盘的联合运行过登记核对、篡改即拒绝；入库对比报告由入库运行逐字节复现
-   （直接写标准装饰器 ``@pytest.mark.historical``，申请 ``production_rule_sources`` 夹具）。
+6. **落盘复现（只在全量档运行）**：触发清单与三份 trigger.json 一致、已落盘的联合运行过登记核对、篡改即拒绝；入库对比报告由入库运行逐字节复现，
+   报告与三份触发报告的每张表都过 GFM 口径的结构检查（直接写标准装饰器 ``@pytest.mark.historical``，申请 ``production_rule_sources`` 夹具）。
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ import numpy as np
 import pytest
 import yaml
 from landed_paths import needs_rule_sources
-from test_phase5_carry import assert_tables_well_formed
+from test_phase5_carry import assert_gfm_tables, assert_tables_well_formed
 
 from src.config import REPO_ROOT
 from src.indep_ai import cells as ce
@@ -117,6 +118,35 @@ def test_verdict_words_and_switch_text_follow_the_interval() -> None:
     assert cp._switch_text(SWITCHES) == "cta_inverse_r_scale ✓ / oi_dvol_gate_min_pct 0.33 / tradfi_guard ✗"
     assert cp._switch_text({"tradfi_guard": True}) == "cta_inverse_r_scale ✗ / oi_dvol_gate_min_pct — / tradfi_guard ✓"
     assert cp._pair({"cta": 1152, "oi": 285}) == "1,152 / 285" and cp._pair({"cta": 0}) == "0 / —"
+
+
+def test_gfm_table_check_rejects_unescaped_header_pipes_and_tables_glued_to_a_list_item() -> None:
+    good = "## 标题\n\n- 判定：过线\n\n| 候选 | max \\|ρ\\| vs 28 维 |\n|:---|---:|\n| a | 0.674 |\n\n| 对照 | 差 [90% 区间] |\n| :--- | ---: |\n| x − y | +0.1 [-0.2, +0.4] |\n"
+    assert_gfm_tables(good)  # 转义过的竖线不算单元格边界；``| :--- |`` 与 ``|:---|`` 两种分隔行都认
+    unescaped = good.replace("max \\|ρ\\| vs 28 维", "max |ρ| vs 28 维")
+    with pytest.raises(AssertionError, match="表头有 4 格、分隔行有 2 格"):
+        assert_gfm_tables(unescaped)
+    with pytest.raises(AssertionError, match="表前没有空行"):
+        assert_gfm_tables(good.replace("过线\n\n| 候选", "过线\n| 候选"))
+    with pytest.raises(AssertionError, match="列数与表头不一致"):
+        assert_gfm_tables(good.replace("| a | 0.674 |", "| a |"))
+    assert_tables_well_formed(unescaped)  # 旧检查只认 ``| ---`` 分隔行：这张坏表它拦不住（所以阶段二十九的报告两个检查都过）
+
+
+def test_orthogonality_ranking_only_covers_batch3_candidate_columns() -> None:
+    from src.data_ext import batch3_features as b3f
+
+    assert cp.B3_REFERENCE_COLUMNS == ("cb_btc_prem_z_168h", "eth_btc_dvol_spread", *b3f.DIAG_COLUMNS, *b3f.AVAIL_FLAGS)
+    candidates = set(b3f.BATCH3_COLUMNS) - set(b3f.DIAG_COLUMNS) - set(b3f.AVAIL_FLAGS)
+    assert not candidates & set(cp.B3_REFERENCE_COLUMNS) and len(candidates) == 30
+    rows = [
+        {"column": "binance_btc_fund_24h", "max_abs_rho_vs_28": 1.0, "most_correlated_28": "fund_sum_24h"},
+        {"column": "fred_avail", "max_abs_rho_vs_28": 0.9}, {"column": "cb_btc_prem_z_168h", "max_abs_rho_vs_28": 0.8}, {"column": "eth_btc_dvol_spread", "max_abs_rho_vs_28": 0.95},
+        {"column": "btc_q_front_basis_ann", "max_abs_rho_vs_28": -0.674}, {"column": "eth_q_front_basis_ann", "max_abs_rho_vs_28": 0.675},
+        {"column": "vix_level", "max_abs_rho_vs_28": None}, {"column": "dxy_chg_30d", "max_abs_rho_vs_28": 0.216},
+    ]
+    assert [row["column"] for row in cp._b3_ranked(rows)] == ["eth_q_front_basis_ann", "btc_q_front_basis_ann", "dxy_chg_30d"]
+    assert [row["column"] for row in cp._b3_ranked(list(reversed(rows)))] == ["eth_q_front_basis_ann", "btc_q_front_basis_ann", "dxy_chg_30d"]
 
 
 def test_trigger_consistency29_compares_every_registered_reading() -> None:
@@ -437,6 +467,9 @@ def test_landed_p29_report_is_reproduced_from_the_landed_runs(production_rule_so
     assert json.loads(json.dumps(jsonable(built["data"]), ensure_ascii=False)) == landed
     assert built["markdown"] == (REPO_ROOT / cp.OUT_DIR / "comparison.md").read_text(encoding="utf-8")
     assert_tables_well_formed(built["markdown"])
+    assert_gfm_tables(built["markdown"])  # 每张表在 GFM 里都渲染成表：表头没有未转义的竖线、表前有空行
+    for relative in (f"{cp.MACRO_OUT}/trigger.md", f"{cp.BARBELL_OUT}/trigger.md", f"{cp.AI29_OUT}/{ce.P29_TRIGGER_FILE}".removesuffix(".json") + ".md"):
+        assert_gfm_tables((REPO_ROOT / relative).read_text(encoding="utf-8"))
     from scripts import compare_phase29 as entry
 
     lines = entry.summary_text(built["data"])

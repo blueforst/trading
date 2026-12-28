@@ -75,6 +75,15 @@ SEGMENTS29: tuple[tuple[str, str, str, int], ...] = c26.SEGMENTS26
 BOOT: dict[str, Any] = dict(c20.BOOT)
 DSR_PASS = float(dsr.DSR_PASS)
 POOL_UNTIL = "阶段二十九"
+# Batch 3 审计的正交性表里面不是候选特征列的那些：重算进宏面板的两个 Batch 2 市场级列（只作参照）、数据层登记的诊断列与可得掩码列。
+# 横向对比的「对 28 维同源特征的最大 |Spearman|」只在其余 30 个候选特征列里排名——诊断列 ``binance_btc_fund_24h`` 就是 28 维里的 ``fund_sum_24h``，
+# 对它必然是 1.000，排进「前三」会读成 Batch 3 与旧特征完全共线（与 ``src/data_ext/batch3_features.py`` 的 DIAG_COLUMNS / AVAIL_FLAGS 逐项相同，见测试）。
+B3_REFERENCE_COLUMNS: tuple[str, ...] = (
+    "cb_btc_prem_z_168h", "eth_btc_dvol_spread",
+    "btc_front_dte", "eth_front_dte", "btc_n_valid_contracts", "deribit_btc_interest_24h", "deribit_eth_interest_24h", "binance_btc_fund_24h",
+    "defi_tvl_level", "dex_vol_level", "fred_vix_avail_ms",
+    "fred_avail", "cm_avail", "funding_avail", "defillama_avail",
+)
 IDENTITY_TOL = 1e-9
 NETTING_TOL = float(qp.NETTING_TOL)
 METRIC_TOL = 1e-9
@@ -784,6 +793,14 @@ def _load_barbell_runs(root: Path, seals: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _b3_ranked(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Batch 3 候选特征列按对 28 维同源特征的最大 |Spearman| 降序（``B3_REFERENCE_COLUMNS`` 里的参照列不参与；没有有限值的行不排；同值按列名）。"""
+    return sorted(
+        (row for row in rows if row["column"] not in B3_REFERENCE_COLUMNS and row.get("max_abs_rho_vs_28") is not None),
+        key=lambda row: (-abs(float(row["max_abs_rho_vs_28"])), str(row["column"])),
+    )
+
+
 def _load_batch3_audit(root: Path) -> dict[str, Any]:
     path = root / "reports/data_ext/batch3_audit.json"
     if not path.is_file():
@@ -940,7 +957,8 @@ def build_p29_report(
             "file": batch3["panel"]["file"], "n_rows": int(batch3["panel"]["n_rows"]), "n_columns": len(batch3["panel"]["columns"]),
             "window": batch3["window"], "causal": batch3["causal"], "n_columns_with_proof": int(batch3["causal"]["n_columns_with_proof"]),
             "max_available_minus_t_ms": int(batch3["causal"]["max_available_minus_t_ms"]),
-            "orthogonality_rows": batch3["orthogonality"]["rows"], "coverage_sources": batch3["coverage_sources"],
+            "orthogonality_rows": batch3["orthogonality"]["rows"], "orthogonality_reference_columns": list(B3_REFERENCE_COLUMNS),
+            "coverage_sources": batch3["coverage_sources"],
             "publication_check": batch3["publication_check"], "terciles": batch3["terciles"],
         },
         "macro": {
@@ -1095,13 +1113,19 @@ def p29_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     # Q1：Batch 3
     b3 = data["batch3"]
     causal_ok = "零泄漏" if b3["max_available_minus_t_ms"] <= 0 else "**有泄漏**"
-    ortho = sorted((row for row in b3["orthogonality_rows"] if row.get("max_abs_rho_vs_28") is not None), key=lambda row: abs(float(row["max_abs_rho_vs_28"])), reverse=True)
-    top_rho = "、".join(f"`{row['column']}` {float(row['max_abs_rho_vs_28']):.3f}" for row in ortho[:3])
+    ranked = _b3_ranked(b3["orthogonality_rows"])
+    top_rho = "、".join(f"`{row['column']}` {float(row['max_abs_rho_vs_28']):.3f}" for row in ranked[:3])
+    same_source = next((row for row in b3["orthogonality_rows"] if row["column"] == "binance_btc_fund_24h" and row.get("max_abs_rho_vs_28") is not None), None)
+    reference_note = (
+        f"（只看 {len(ranked)} 个候选特征列；资金费剪刀差里重算的 Binance 腿 `binance_btc_fund_24h` 就是 28 维里的 `{same_source['most_correlated_28']}`，"
+        f"对它 {float(same_source['max_abs_rho_vs_28']):.3f}，连同重算的 Batch 2 市场级列与诊断 / 可得掩码列一起只作参照、不参与排名）"
+        if same_source is not None else "（只看候选特征列；重算的 Batch 2 市场级列与诊断 / 可得掩码列只作参照、不参与排名）"
+    )
     q1 = (
         f"**Q1 · Track 1 · Batch 3 四大全新外部跨市场数据源的覆盖、因果与正交性？** 四个零 API Key 源（FRED / Binance CM 季度合约 / Deribit 资金费 / DefiLlama）全部落盘、无降级"
         f"（发布检查脚本退出码都是 0）；面板 {int(b3['n_rows']):,} 行 × {int(b3['n_columns'])} 列（{b3['window']['start'][:10]} ~ {b3['window']['end'][:10]}），"
         f"{int(b3['n_columns_with_proof'])} 列有因果证明、`max(available_time − t) = {int(b3['max_available_minus_t_ms'])} ms`（{causal_ok}）；"
-        f"对 28 维同源特征的最大 |Spearman| 前三：{top_rho}；其余候选都更低（逐列见第 1 节与 `reports/data_ext/batch3_audit.json`）。"
+        f"候选特征列对 28 维同源特征的最大 |Spearman| 前三：{top_rho}{reference_note}；其余候选都更低（逐列见第 1 节与 `reports/data_ext/batch3_audit.json`）。"
     )
 
     # Q2：macro timing
@@ -1175,11 +1199,22 @@ def _section_batch3(data: Mapping[str, Any]) -> list[str]:
     rows = []
     for source, block in b3["coverage_sources"].items():
         rows.append((source, block.get("dataset") or "—", _int(block.get("n_rows")), str(block.get("n_groups")), str(block.get("first") or "—"), str(block.get("last") or "—")))
-    lines += [*_table(("源", "数据集", "行数", "组数", "起点", "终点"), rows), "", "### 对 28 维同源特征的最大 |Spearman|（前 12 列）", ""]
+    lines += [*_table(("源", "数据集", "行数", "组数", "起点", "终点"), rows), "", "### 候选特征列对 28 维同源特征的最大 |Spearman|（前 12 列）", ""]
+    ranked = _b3_ranked(b3["orthogonality_rows"])
     rows = []
-    for row in sorted((r for r in b3["orthogonality_rows"] if r.get("max_abs_rho_vs_28") is not None), key=lambda r: abs(float(r["max_abs_rho_vs_28"])), reverse=True)[:12]:
+    for row in ranked[:12]:
         rows.append((row["column"], f"{float(row['max_abs_rho_vs_28']):.3f}", row.get("most_correlated_28") or "—", f"{float(row.get('max_abs_rho_vs_batch2') or 0.0):.3f}", row.get("most_correlated_batch2") or "—"))
-    lines += [*_table(("候选列", "max |ρ| vs 28 维", "最相关旧特征", "max |ρ| vs Batch 2", "最相关 Batch 2"), rows), ""]
+    lines += [*_table(("候选列", "max \\|ρ\\| vs 28 维", "最相关旧特征", "max \\|ρ\\| vs Batch 2", "最相关 Batch 2"), rows), ""]
+    reference = sorted(
+        (row for row in b3["orthogonality_rows"] if row["column"] in B3_REFERENCE_COLUMNS and row.get("max_abs_rho_vs_28") is not None),
+        key=lambda row: -abs(float(row["max_abs_rho_vs_28"])),
+    )
+    if reference:
+        lines += [
+            "- 不参与排名的参照列（对 28 维同源特征的最大 |Spearman|）：" + "、".join(
+                f"`{row['column']}` {float(row['max_abs_rho_vs_28']):.3f}（最像 `{row.get('most_correlated_28') or '—'}`）" for row in reference[:4]
+            ) + f"；共 {len(b3['orthogonality_rows']) - len(ranked)} 列，逐列见 `reports/data_ext/batch3_audit.json`。", "",
+        ]
     return lines
 
 
@@ -1202,7 +1237,7 @@ def _section_macro(data: Mapping[str, Any]) -> list[str]:
         f"- `K_MACRO29`：过线 {sum(1 for r in MACRO_RUNS if macro['trigger']['runs'][r]['passed'])} / 4，`Macro_best` = {_tick(macro['best'])}",
         f"- 门槛：5 年 ≥ {macro['gate']['min_sharpe_008_5y']}、近期 ≥ {macro['gate']['min_sharpe_008_recent']}、回撤 ≤ {macro['gate']['max_drawdown_5y']:.0%} 且 0.15% ≥ {macro['gate']['min_sharpe_015_5y']}、"
         f"换手 ≤ {macro['gate']['max_ann_turnover']:.0f}×、|ρ| REGIME_D / T3 ≤ {macro['gate']['max_abs_corr_vs_regime_d']} / {macro['gate']['max_abs_corr_vs_t3_5y']}", "",
-        *_table(("运行", "0.08% 净夏普", "累计", "最大回撤", "0.15% 档", "Maker 档", "年化单边换手", "早期", "近期", "|ρ| REGIME_D", "|ρ| T3 5y", "通过"), rows), "",
+        *_table(("运行", "0.08% 净夏普", "累计", "最大回撤", "0.15% 档", "Maker 档", "年化单边换手", "早期", "近期", "\\|ρ\\| REGIME_D", "\\|ρ\\| T3 5y", "通过"), rows), "",
     ]
     phases = {run_id: macro["facts"][run_id]["phases"] for run_id in MACRO_RUNS}
     if all(phases.values()):
@@ -1243,6 +1278,7 @@ def _section_barbell(data: Mapping[str, Any]) -> list[str]:
     lines = [
         "## Track 3 · 跨体制组合层杠铃 + TradFi 压力防御（5 年窗，基线 `p26_t3_5y`）", "",
         f"- `K_BARBELL29`：过线 {sum(1 for r in BARBELL_RUNS if barbell['trigger']['runs'][r]['passed'])} / 4，`Barbell_best` = {_tick(barbell['best'])}，开关 {_switch_text(barbell['barbell_best_switches']) if barbell['best'] else '—'}",
+        "",
         *_table(("运行", "早期 0.08%", "近期 0.08%", "5 年 0.08%", "累计", "最大回撤", "卡玛", "0.15% 档", "Maker 档", "通过"), rows), "",
     ]
     rows = []
@@ -1274,7 +1310,8 @@ def _section_ai(data: Mapping[str, Any]) -> list[str]:
     lines = [
         "## Track 4A · 独立 AI 线三候选（21 折开发验证窗；0.08% 基准档）", "",
         f"- `K_AI29`：过线 {trigger['n_passed']} / {trigger['n_candidates']}，`AI29_best` = {_tick((trigger['AI29_best'] or {}).get('candidate'))}；⑥ 的参照 `p23_ref_t3_dev` {ai['t3_reference']['status'] or '—'}（{ai['t3_reference']['n_days'] or 0} 天）；落盘判定与重算{'一致' if data['checks']['trigger_consistent'] else '**不一致**'}",
-        *_table(("候选", "类别", "净夏普", "年化收益", "日线最大回撤", "年化单边换手", "近 10 折", "种子组极差", "|ρ| T3", "|ρ| REGIME_D", "对照 0.08%", "①②③④⑤⑥", "六项全过"), rows), "",
+        "",
+        *_table(("候选", "类别", "净夏普", "年化收益", "日线最大回撤", "年化单边换手", "近 10 折", "种子组极差", "\\|ρ\\| T3", "\\|ρ\\| REGIME_D", "对照 0.08%", "①②③④⑤⑥", "六项全过"), rows), "",
         f"六项门禁：① 0.08% 档中位 > {trigger['thresholds']['min_sharpe_008']} 且严格高于对照；② 0.15% 档 ≥ {trigger['thresholds']['min_sharpe_015']}；③ 近 10 折 ≥ {trigger['thresholds']['min_recent10_sharpe_008']}；"
         f"④ 换手 ≤ {trigger['thresholds']['max_ann_turnover']}×；⑤ 极差 ≤ {trigger['thresholds']['max_seed_range']}；⑥ |ρ| T3 ≤ {trigger['thresholds']['max_abs_corr_vs_t3']}", "",
     ]
@@ -1298,7 +1335,7 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
                  "—" if v[BASE_TAG][run_id]['n_triggers'] is None else f"{int(v[BASE_TAG][run_id]['n_triggers'])}",
                  f"{v[BASE_TAG][run_id]['ai_leg']['turnover']:.1f}×" if v[BASE_TAG][run_id]['ai_leg']['turnover'] is not None else "—")
                 for run_id in recent_runs]
-        lines += [*_table(("运行", "说明", "净夏普 0.08%", "年化收益", "日线最大回撤", "净夏普 0.15%", "净夏普 Maker", "最低保证金率", "降杠杆触发", "AI 腿年化单边换手"), rows), ""]
+        lines += [*_table(("运行", "说明", "净夏普 0.08%", "年化收益", "日线最大回撤", "净夏普 0.15%", "净夏普 Maker", "最低保证金率（跨组中位）", "降杠杆触发", "AI 腿年化单边换手"), rows), ""]
         taker_boot = {name: entry for name, entry in t4["bootstrap"].items() if BASE_TAG in entry}
         lines += ["配对 Bootstrap（近期窗；净夏普差 [90% 区间]）：", "", *c26._ci_table(taker_boot, (BASE_TAG, STRESS_TAG, MAKER_TAG), "sharpe"), ""]
         if t4["taker_identical"] is not None:
@@ -1314,7 +1351,7 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
         lines += [
             f"- `{run_id}`：① 净夏普 {_num(c_['a']['sharpe'], 4)} / 年化 {_pct(c_['a']['ann_return'])}；② 回撤 {_pct(item['recent_max_drawdown'])}、卡玛 {_num(c_['b']['calmar'])}"
             f"（基线 {_num(c_['b']['baseline_calmar'])}）；③ 0.15% 档 {_num(c_['c']['sharpe_015'], 4)}、触价 Maker {_num(c_['c']['touch_maker_sharpe'], 4)}；④ 5 年全期 {_num(c_['d'].get('full_5y_sharpe'), 4)} / 早期段 {_num(c_['d'].get('early_sharpe'), 4)}"
-            f"（下限 {_num(promo['thresholds']['early_era_sharpe_floor'], 3)}）；⑤ 最低保证金率 {_pct(c_['e']['min_margin_ratio'])}、降杠杆 {c_['e']['n_deleverage_triggers']} 次、Gate 1 {c_['e']['gate_1']}、封存{'零越界' if c_['e']['sealed'] else '未通过'}。",
+            f"（下限 {_num(promo['thresholds']['early_era_sharpe_floor'], 3)}）；⑤ 最低保证金率 {_pct(c_['e']['min_margin_ratio'])}（中位集成组的账块，口径 K27-13；跨组中位 {_pct(t4['views'][BASE_TAG][run_id]['min_margin_ratio'])}）、降杠杆 {c_['e']['n_deleverage_triggers']} 次、Gate 1 {c_['e']['gate_1']}、封存{'零越界' if c_['e']['sealed'] else '未通过'}。",
         ]
     lines += ["", "### 5 年窗（早期段 / 近期段 / 全期 + 崩盘切片）", ""]
     if t4["five_year"]:

@@ -24,6 +24,7 @@ from src.macro_timing import pipeline as mp
 from src.macro_timing import report as mr
 from src.macro_timing import signals as sg
 from src.portfolio import regime as pr
+from test_phase5_carry import assert_gfm_tables
 from tests.test_phase4_meta_ai import SHARED, imported_modules, src_roots
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -400,6 +401,7 @@ def test_k_macro29_is_mechanical_and_fails_closed() -> None:
     assert missing["passed"] is False and missing["n_passed"] == 0 and all(item["value"] is None for item in missing["checks"].values())
     markdown = mr.trigger_markdown(trigger)
     assert "`b`" in markdown and "过线" in markdown
+    assert_gfm_tables(markdown)  # 表头里的 |ρ| 写成 \|ρ\|，否则 GFM 不认这张表
 
 
 def test_load_references_gates_and_t3_identity(tmp_path: Path) -> None:

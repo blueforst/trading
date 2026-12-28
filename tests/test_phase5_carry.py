@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,37 @@ def assert_tables_well_formed(text: str) -> None:
         else:
             index += 1
     assert not any("\\times" in raw or "&#" in raw for raw in lines), "报告里有未渲染的 LaTeX / HTML 实体"
+
+
+_GFM_DELIMITER = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+\s*$")
+
+
+def _gfm_cells(line: str) -> list[str]:
+    body = line.strip()
+    assert body.startswith("|") and body.endswith("|") and len(body) >= 2, f"表格行没有以竖线收尾：{line[:80]}"
+    return re.split(r"(?<!\\)\|", body[1:-1])
+
+
+def assert_gfm_tables(text: str) -> None:
+    """GFM 口径的表结构检查（阶段二十九起的新报告用；``assert_tables_well_formed`` 只认 ``| ---`` 开头的分隔行、按原始竖线数，
+    拦不住 ``|:---|`` 风格的表，也拦不住表头里未转义的竖线）：每张表的表头与分隔行格数相同（只数未转义的竖线——表头里的 ``|ρ|``
+    必须写成 ``\\|ρ\\|``，否则表头格数多于分隔行、GFM 不认这张表）、表体每行格数与表头相同、表前是空行（紧跟列表项或段落的表头不会被
+    渲染成表）。"""
+    lines = text.split("\n")
+    index = 0
+    while index + 1 < len(lines):
+        if lines[index].startswith("|") and _GFM_DELIMITER.fullmatch(lines[index + 1].strip()):
+            assert index == 0 or not lines[index - 1].strip(), f"第 {index + 1} 行的表前没有空行：{lines[index - 1][:60]!r}"
+            header = _gfm_cells(lines[index])
+            delimiter = _gfm_cells(lines[index + 1])
+            assert len(header) == len(delimiter), f"第 {index + 1} 行的表头有 {len(header)} 格、分隔行有 {len(delimiter)} 格：{lines[index][:80]}"
+            row = index + 2
+            while row < len(lines) and lines[row].startswith("|"):
+                assert len(_gfm_cells(lines[row])) == len(header), f"第 {row + 1} 行的列数与表头不一致：{lines[row][:80]}"
+                row += 1
+            index = row
+        else:
+            index += 1
 
 
 # --------------------------------------------------------------------------------------

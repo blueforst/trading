@@ -124,7 +124,7 @@ def trigger_markdown(trigger: Mapping[str, Any]) -> str:
             )
         )
     rows += _table(
-        ("运行", "① 5 年夏普", "② 近期夏普", "③ 回撤 / 0.15% 夏普", "④ 换手", "⑤ |ρ| REGIME_D / T3", "通过", "判定"), table, left=1,
+        ("运行", "① 5 年夏普", "② 近期夏普", "③ 回撤 / 0.15% 夏普", "④ 换手", "⑤ \\|ρ\\| REGIME_D / T3", "通过", "判定"), table, left=1,
     )
     refs = trigger.get("references") or {}
     t3 = refs.get("t3_5y")

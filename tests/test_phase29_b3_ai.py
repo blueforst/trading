@@ -22,6 +22,8 @@ import numpy as np
 import polars as pl
 import pytest
 import yaml
+from landed_paths import needs_rule_sources
+from test_phase5_carry import assert_gfm_tables
 from test_phase28_multiscale import FAKE_DATES, GROUPS, T3_DAYS, _fake_returns, _fake_summary, _noise, _write_fake
 
 from src.config import REPO_ROOT
@@ -295,6 +297,7 @@ def test_ai29_trigger_passes_everything_and_breaks_ties_by_registered_order(tmp_
     trigger = _trigger(fake)
     assert trigger["gate"] == "K_AI29" and trigger["thresholds"] == TRACK4["pass_gate_k_ai29"]
     assert trigger["n_candidates"] == trigger["n_passed"] == 3 and set(trigger["candidates"]) == set(fake["names"])
+    assert_gfm_tables(ce.p29_trigger_markdown(trigger))  # 表头里的 |ρ(T3)| 写成 \|ρ(T3)\|，否则 GFM 不认这张表
     assert trigger["AI29_best"]["candidate"] == "p29_ai_r1b3_24h"  # 三者同分 → 取登记顺序靠前的
     checks = ("sharpe_008", "beats_counterpart", "sharpe_015", "recent10_sharpe_008", "ann_turnover", "seed_range", "abs_corr_vs_t3")
     for item in trigger["candidates"].values():
@@ -353,7 +356,10 @@ def test_ai29_trigger_refuses_a_fourth_candidate_or_overwrite(tmp_path: Path) ->
 # 四、入库产物复现（只读已落盘文件；训练场 + 两个格 + trigger.json）
 # ======================================================================================
 @pytest.mark.historical
-def test_the_landed_trigger_is_reproduced_from_the_landed_candidate_summaries() -> None:
+@needs_rule_sources("p23_ref_t3_dev")
+def test_the_landed_trigger_is_reproduced_from_the_landed_candidate_summaries(production_rule_sources: Any) -> None:
+    # ⑥ 读登记在册的真实 T3 参照：pytest 会话会把纯规则来源登记册换成合成树的空表，必须经 production_rule_sources 夹具换回生产登记册
+    #（否则同一会话里只要有模块在收集期导入 compare_p9，这里就读成缺证——单跑通过、整场失败）。
     root = REPO_ROOT
     landed = json.loads((root / ce.P29_OUT_DIR / ce.P29_TRIGGER_FILE).read_text(encoding="utf-8"))
     from src.indep_ai import compare_p23 as c23
