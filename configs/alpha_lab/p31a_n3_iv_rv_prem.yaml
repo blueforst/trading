@@ -1,0 +1,15 @@
+run_id: p31a_n3_iv_rv_prem
+phase: phase31a
+track: track2_new_pillars
+family: N3_vol_regime
+strategy: N3_vol_regime_ivrv
+description: "N3 期权隐波溢价风险管理多头（Batch 2 btc_iv_rv_spread 365D 因果分位状态机，BTC / ETH 等波多头）"
+symbols: ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+clock_hours: 24
+pct_lookback_days: 365
+full_min_pct: 0.60
+flat_max_pct: 0.30
+hysteresis_band: 0.05
+trend_ma_days: 30
+target_vol_ann: 0.12
+max_single_weight: 0.50

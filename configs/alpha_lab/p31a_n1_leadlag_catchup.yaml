@@ -1,0 +1,16 @@
+run_id: p31a_n1_leadlag_catchup
+phase: phase31a
+track: track2_new_pillars
+family: N1_leadlag
+strategy: N1_leadlag
+description: "N1 跨资产领涨-滞后扩散（catchup：做多 gap 最高 Top-3 滞后币 / 做空 gap 最低 Bottom-3 过度反应币）"
+clock_hours: 4
+shock_sigma_mult: 1.5
+beta_lookback_hours: 168
+beta_clip: [0.2, 2.5]
+top_k: 3
+hold_hours: 8
+direction: catchup
+target_vol_ann: 0.10
+max_gross_leverage: 0.80
+universe: "月度 Top-20 剔除 BTC / ETH 后的 Rank 3-20"

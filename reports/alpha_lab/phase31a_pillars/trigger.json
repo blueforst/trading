@@ -1,0 +1,624 @@
+{
+ "meta": {
+  "phase": "phase31a",
+  "track": "track2_new_pillars",
+  "gate": "K_NEW_PILLAR31A",
+  "sealed_from": "2026-06-01T00:00:00+00:00",
+  "window": [
+   "2021-03-01T00:00:00+00:00",
+   "2026-05-31T23:00:00+00:00"
+  ],
+  "n_days": 1918,
+  "base_tag": "0.0800%"
+ },
+ "thresholds": {
+  "sharpe_5y_08_ge": 0.85,
+  "sharpe_5y_15_ge": 0.65,
+  "sharpe_5y_touch_maker_ge": 0.9,
+  "sharpe_early_08_ge": 0.5,
+  "sharpe_recent_08_ge": 0.7,
+  "max_drawdown_le": 0.18,
+  "max_turnover": 60.0,
+  "max_abs_rho_qv3": 0.25,
+  "max_abs_rho_regime_d": 0.25,
+  "max_abs_rho_t3_5y": 0.25,
+  "max_identity_err": 1e-13
+ },
+ "runs": {
+  "p31a_n1_leadlag_catchup": {
+   "family": "N1_leadlag",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": -2.767877386557855,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": -4.738722903729854,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": -1.7795585114792505,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": -3.095195017247102,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": -2.4343139040052026,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.39948917364919,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 78.96423262282858,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": false
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.03329748634666635,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.003508895166102969,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.03762453448098483,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 4.274358644806853e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 4,
+   "passed": false,
+   "sharpe_5y_08": -2.767877386557855
+  },
+  "p31a_n1_leadlag_overreact": {
+   "family": "N1_leadlag",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": -2.002653044663167,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": -3.9916647080589485,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": -1.1396620039757972,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": -1.622634467644394,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": -2.3885288324830003,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.3033843223517704,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 85.78342719813789,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": false
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.025130466266221837,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.0021845327479345145,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.029790847226600838,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 2.7200464103316335e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 4,
+   "passed": false,
+   "sharpe_5y_08": -2.002653044663167
+  },
+  "p31a_n2_settle_post_rev": {
+   "family": "N2_funding_settlement",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": -1.3577884035235683,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": -2.5610236206003463,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": -0.8422153876857551,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": -1.338508869183085,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": -1.4597538674750958,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.22642889927504217,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 53.9377990378719,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": true
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.004905467175422921,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.033632744111237664,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.012276306317638961,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 5.828670879282072e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 5,
+   "passed": false,
+   "sharpe_5y_08": -1.3577884035235683
+  },
+  "p31a_n2_settle_pre_drift": {
+   "family": "N2_funding_settlement",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": -1.635777383208025,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": -3.2306348673400005,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": -0.9668510205618931,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": -1.360330889539348,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": -2.169912634094993,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.23750629279906832,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 66.49965150557709,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": false
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.010926547834101016,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.013140102480740965,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.026354834402663986,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 3.3306690738754696e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 4,
+   "passed": false,
+   "sharpe_5y_08": -1.635777383208025
+  },
+  "p31a_n3_vol_squeeze_bo": {
+   "family": "N3_vol_regime",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": 0.1290617759946677,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": 0.09816866561818116,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": 0.1511330863864637,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": 0.1510384352852378,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": 0.10073632420735151,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.21797601078697726,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 5.900557990279976,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": true
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.16538717625177332,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.023095453445753603,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.30291775470504595,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": false
+    },
+    "max_identity_err": {
+     "value": 6.647460359943125e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 4,
+   "passed": false,
+   "sharpe_5y_08": 0.1290617759946677
+  },
+  "p31a_n3_iv_rv_prem": {
+   "family": "N3_vol_regime",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": 0.7298492322341587,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": 0.6981253662440051,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": true
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": 0.7524895407527613,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": 0.4616810145266989,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": 1.0148297432640396,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": true
+    },
+    "max_drawdown_le": {
+     "value": -0.19167896708254895,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 5.554891341275067,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": true
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.1812723383038532,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.026890388917632572,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.27422200285276616,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": false
+    },
+    "max_identity_err": {
+     "value": 5.2735593669694936e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 6,
+   "passed": false,
+   "sharpe_5y_08": 0.7298492322341587
+  },
+  "p31a_n4_btc_alt_dvol": {
+   "family": "N4_btc_vs_alt",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": -0.49645798126513124,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": -0.5920692743122313,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": -0.43808271546430716,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": -1.024549846025696,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": -0.0940442647005594,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.4623450707081844,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 13.819385522036308,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": true
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.01383716459186739,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.006361000367251753,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.04440409994346997,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 6.63358257213531e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 5,
+   "passed": false,
+   "sharpe_5y_08": -0.49645798126513124
+  },
+  "p31a_n4_btc_alt_mom": {
+   "family": "N4_btc_vs_alt",
+   "checks": {
+    "sharpe_5y_08_ge": {
+     "value": 0.28379418854823085,
+     "op": ">=",
+     "threshold": 0.85,
+     "passed": false
+    },
+    "sharpe_5y_15_ge": {
+     "value": 0.1327924819165048,
+     "op": ">=",
+     "threshold": 0.65,
+     "passed": false
+    },
+    "sharpe_5y_touch_maker_ge": {
+     "value": 0.37426635565381383,
+     "op": ">=",
+     "threshold": 0.9,
+     "passed": false
+    },
+    "sharpe_early_08_ge": {
+     "value": 0.33546182028419674,
+     "op": ">=",
+     "threshold": 0.5,
+     "passed": false
+    },
+    "sharpe_recent_08_ge": {
+     "value": 0.23562466261322174,
+     "op": ">=",
+     "threshold": 0.7,
+     "passed": false
+    },
+    "max_drawdown_le": {
+     "value": -0.2008813515064266,
+     "op": ">=",
+     "threshold": -0.18,
+     "passed": false
+    },
+    "max_turnover": {
+     "value": 36.61084833217813,
+     "op": "<=",
+     "threshold": 60.0,
+     "passed": true
+    },
+    "max_abs_rho_qv3": {
+     "value": 0.016028635541665698,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_regime_d": {
+     "value": 0.03931305568350573,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_abs_rho_t3_5y": {
+     "value": 0.06460589983310426,
+     "op": "<=",
+     "threshold": 0.25,
+     "passed": true
+    },
+    "max_identity_err": {
+     "value": 5.995204332975845e-15,
+     "op": "<=",
+     "threshold": 1e-13,
+     "passed": true
+    }
+   },
+   "n_passed": 5,
+   "passed": false,
+   "sharpe_5y_08": 0.28379418854823085
+  }
+ },
+ "n_candidates": 8,
+ "passed_ids": [],
+ "new_pillar_best": null
+}

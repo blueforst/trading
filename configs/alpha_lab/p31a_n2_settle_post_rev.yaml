@@ -1,0 +1,15 @@
+run_id: p31a_n2_settle_post_rev
+phase: phase31a
+track: track2_new_pillars
+family: N2_funding_settlement
+strategy: N2_funding_settlement
+variant: post_rev
+description: "N2 8H 资金费结算微结构（post_rev：T_settle + 1h 开盘建仓，极端正费率做多 / 极端负费率做空，持有 4H 至 T_settle + 5h）"
+settle_hours_utc: [0, 8, 16]
+entry_offset_hours: 1
+hold_hours: 4
+min_abs_funding_8h: 0.0005
+top_k_per_side: 3
+target_vol_ann: 0.10
+max_gross_leverage: 0.80
+universe: "月度 Top-20"

@@ -1,0 +1,17 @@
+run_id: p31a_n4_btc_alt_dvol
+phase: phase31a
+track: track2_new_pillars
+family: N4_btc_vs_alt
+strategy: N4_btc_vs_alt
+variant: dvol
+description: "N4 BTC vs 山寨篮子跨层级轮动（dvol：C_t = 0.5*pct(eth_btc_dvol_spread) + 0.5*pct(alt_fund_7d - btc_fund_7d)，Beta-Neutral）"
+clock_hours: 24
+alt_basket_n: 10
+beta_lookback_days: 30
+beta_clip: [0.5, 2.0]
+pct_lookback_days: 365
+high_thresh: 0.65
+low_thresh: 0.35
+exit_mid: 0.50
+target_vol_ann: 0.12
+max_gross_leverage: 1.50
