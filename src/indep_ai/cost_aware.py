@@ -38,6 +38,7 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import math
+import os
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -313,6 +314,14 @@ _LAST_VALID: dict[
 ] = {}  # 稠密面板对象（保活，避免 id 复用）→ 各 (合约, 小时) 之前（含）最后一根有效 K 线的下标（-1 = 还没有）
 
 
+def fast_fit_enabled() -> bool:
+    """只影响训练与训练内选轮，默认关闭；环境变量由 spawn 子进程继承。"""
+    value = os.environ.get("TRADING_FAST_FIT", "0")
+    if value not in ("0", "1"):
+        raise ValueError("TRADING_FAST_FIT 只接受 0 或 1")
+    return value == "1"
+
+
 def last_valid_index(dense: DensePanel) -> np.ndarray:
     """``[合约, 小时] → 截至该小时（含）最后一根有效 1H K 线的下标``（int32；还没有有效 K 线为 -1）。整块面板算一次、按面板对象缓存。"""
     hit = _LAST_VALID.get(id(dense))
@@ -345,6 +354,7 @@ def chunk_cost(
     short_slope_fixed: bool = False,
     phase: int = 0,
     coverage_days: bool = False,
+    fast_fit: bool = False,
 ) -> ChunkCost:
     """一块的交易项（模块文档「交易项」与「反传」两段）。
 
@@ -405,13 +415,23 @@ def chunk_cost(
             },
         )
     rows_of = {j: row for row, j in enumerate(involved)}
-    index = last_valid_index(dense)[np.asarray(involved, dtype=np.int64)]
-    prior_index = np.full((len(involved), h1 - h0 + 1), -1, dtype=np.int32)  # prior_index[:, i] = 截至第 i 小时之前（不含）最后一根有效 K 线
-    if h0 >= 1:  # 面板第一小时之前没有任何 K 线：那一个小时之前记 -1
-        prior_index[:, 0] = index[:, h0 - 1]
-        prior_index[:, 1:] = index[:, h0:h1]
+    if fast_fit:
+        # 先限定小时区间，再按行取值；避免反复复制每个合约的全部历史。
+        index = last_valid_index(dense)
+        rows_involved = np.asarray(involved, dtype=np.int64)
+        prior_index = np.full((len(involved), h1 - h0 + 1), -1, dtype=np.int32)  # prior_index[:, i] = 截至第 i 小时之前（不含）最后一根有效 K 线
+        if h0 >= 1:  # 面板第一小时之前没有任何 K 线：那一个小时之前记 -1
+            prior_index[:] = index[rows_involved, h0 - 1:h1]
+        else:
+            prior_index[:, 1:] = index[rows_involved, :h1]
     else:
-        prior_index[:, 1:] = index[:, :h1]
+        index = last_valid_index(dense)[np.asarray(involved, dtype=np.int64)]
+        prior_index = np.full((len(involved), h1 - h0 + 1), -1, dtype=np.int32)  # prior_index[:, i] = 截至第 i 小时之前（不含）最后一根有效 K 线
+        if h0 >= 1:  # 面板第一小时之前没有任何 K 线：那一个小时之前记 -1
+            prior_index[:, 0] = index[:, h0 - 1]
+            prior_index[:, 1:] = index[:, h0:h1]
+        else:
+            prior_index[:, 1:] = index[:, :h1]
     prev = np.where(prior_index >= 0, dense.close[np.asarray(involved, dtype=np.int64)[:, None], np.maximum(prior_index, 0)], np.nan)  # 块起点之前也用整块面板的最后有效价
     grid = np.asarray(involved, dtype=np.int64)[:, None]
     cols = np.arange(h0, h1 + 1)[None, :]
@@ -579,16 +599,29 @@ def chunk_cost(
     sign = np.where(after > before, 1.0, np.where(after < before, -1.0, 0.0)).reshape(n)
     coef_f = weight[hour - h0] * rate * price * sign
     carried_symbols = [j for j in involved if j in held]
-    carried_coef, carried_qty = [], []
-    for j in carried_symbols:
-        value = segment(
-            np.array([rows_of[j]]),
-            np.array([h0]),
-            np.array([first_fill.get(j, h1 + 1)]),
-            np.array([False]),
-        )[0]
-        carried_coef.append(value)
-        carried_qty.append(held[j])
+    if fast_fit:
+        # 每个带入合约仍按原顺序计入一次，合并逐币的小数组运算。
+        carried_qty = [held[j] for j in carried_symbols]
+        if carried_symbols:
+            carried_coef = segment(
+                np.asarray([rows_of[j] for j in carried_symbols], dtype=np.int64),
+                np.full(len(carried_symbols), h0, dtype=np.int64),
+                np.asarray([first_fill.get(j, h1 + 1) for j in carried_symbols], dtype=np.int64),
+                np.zeros(len(carried_symbols), dtype=bool),
+            ).tolist()
+        else:
+            carried_coef = []
+    else:
+        carried_coef, carried_qty = [], []
+        for j in carried_symbols:
+            value = segment(
+                np.array([rows_of[j]]),
+                np.array([h0]),
+                np.array([first_fill.get(j, h1 + 1)]),
+                np.array([False]),
+            )[0]
+            carried_coef.append(value)
+            carried_qty.append(held[j])
     price_flow = ledger["price_pnl"].to_numpy() + ledger["funding_pnl"].to_numpy()
     exact_g, unrealized, prior = (
         float(np.sum(weight * price_flow)),
@@ -838,7 +871,7 @@ def _validation_inputs(
 def _validation_trade_terms(
     rules: bt.TradingRules, ca: CostAwareParams, model: Any, x_val: Any, std_main: float, mu_main: float, device: str,
     dense: DensePanel, pools: dict[datetime, list[str]], cost: Any, val_inputs: tuple[PhaseInput, ...], val_window: tuple[int, int],
-    rows_forward: Any = None,
+    rows_forward: Any = None, fit_index: np.ndarray | None = None,
 ) -> tuple[list[float], list[float], list[int]]:
     """阶段二十二 P1：验证窗上逐相位的实际交易项（只读、不带梯度）——从空仓起、只用验证窗、eval 模式，日界与缩放与训练项同一函数
     （:func:`chunk_cost`）；返回各相位的 ``f``、``g`` 与成交笔数。``rows_forward``（阶段三十 Track 3 的 ``mlp_film_ctx``）给出时，验证段的
@@ -859,11 +892,11 @@ def _validation_trade_terms(
             result = bt.run_backtest(
                 dense, pools, bt.Predictions(inp.hours, inp.symbols, raw, inp.sigma), rules, cost,
                 start=dense.time_of(start), end=dense.time_of(end), decision_trace=trace,
-                phase_hours=None if inp.hour == 0 else (inp.hour,),
+                phase_hours=None if inp.hour == 0 else (inp.hour,), _fit_valid_index=fit_index,
             )  # 阶段二十四 Track 0：调用方传进来的 ``rules`` 已剥掉只读观测开关 ``execution_watch``（交易项的算式不读它）
             terms = chunk_cost(
                 dense, result, result.decision_trace, inp.keys, torch.tensor(raw - means[group], dtype=torch.float64), rules, ca,
-                entry_equity=float(rules.initial_equity), entry_unrealized=0.0, carried={}, phase=inp.hour, coverage_days=True,
+                entry_equity=float(rules.initial_equity), entry_unrealized=0.0, carried={}, phase=inp.hour, coverage_days=True, fast_fit=fit_index is not None,
             )
             fees.append(float(terms.exact["f"]))
             gross.append(float(terms.exact["g"]))
@@ -1241,6 +1274,7 @@ def fit_predict_cost_aware(
             total = total + cs.lambda_ic * csl.torch_ic_loss(pred_ret, extra["ic"])
         return total
 
+    fit_index = last_valid_index(dense) if ca.enabled and fast_fit_enabled() else None
     val_inputs, val_window = _validation_inputs(world, table, val, device, trade, fold)  # 阶段二十二 P1：select_by_trade 的验证窗相位输入（其余为空）
     order_rng = np.random.default_rng(seed) if shuffle else None  # 打乱块序用独立的生成器：不动 torch / numpy 的全局随机数流（关闭时逐位不变）
     for epoch in range(1, spec.max_epochs + 1):
@@ -1298,7 +1332,7 @@ def fit_predict_cost_aware(
                         cost,
                         start=dense.time_of(item.chunk.start),
                         end=dense.time_of(item.chunk.end),
-                        init_state=states.get(ph.hour),
+                        init_state=states.get(ph.hour), _fit_valid_index=fit_index,
                         return_state=True,
                         decision_trace=trace,
                         phase_hours=None if ph.hour == 0 else (ph.hour,),  # 阶段二十二 P1：该相位每天只在 ph.hour 决策（相位 0 = 主回测口径）
@@ -1315,7 +1349,7 @@ def fit_predict_cost_aware(
                         entry_unrealized=entry_unrealized,
                         carried=carried,
                         short_slope_fixed=slope_fixed,
-                        phase=ph.hour,
+                        phase=ph.hour, fast_fit=fit_index is not None,
                     )
                     states[ph.hour] = result.state
                     exact = terms.exact
@@ -1392,7 +1426,7 @@ def fit_predict_cost_aware(
         if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：验证窗上逐相位实际回放（eval 模式、不带梯度、从空仓起）
             val_fees, val_gross, val_fills = _validation_trade_terms(
                 train_rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window,
-                rows_forward=(lambda selector: forward_rows("val", selector)) if film else None,  # 阶段三十 Track 3：截面号 + 上下文一起交给模型
+                fit_index=fit_index, rows_forward=(lambda selector: forward_rows("val", selector)) if film else None,  # 阶段三十 Track 3：截面号 + 上下文一起交给模型
             )
             trade_criterion = val_loss + float(np.mean([ca.lambda_fee * f - ca.lambda_gross * g for f, g in zip(val_fees, val_gross, strict=True)]))
             improved = trade_criterion < alt_best_criterion  # 平局取最早（NaN 永远不会更小）

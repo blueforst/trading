@@ -1741,6 +1741,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
         "cost_aware": None if params.cost_aware is None else {
             **dataclasses.asdict(params.cost_aware), **ts.declared_cost_aware(schedule),
+            **({"fast_fit": True} if ca.fast_fit_enabled() else {}),
             **_training_cost(params),  # 阶段二十二-FIX P0-3：交易项在训练里实际按它回放的基准成本档
         },
     }), sort_keys=True, ensure_ascii=False).encode())

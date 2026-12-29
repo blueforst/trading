@@ -1479,6 +1479,7 @@ def _phase10_decision(
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
     regime: float | None = None, adv_cap: Mapping[int, float] | None = None, ema: _PredEMA | None = None,
     entry_gate: Mapping[int, float] | None = None, macro_events: list[tuple] | None = None,
+    fit_bases: dict[float, float] | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1526,7 +1527,7 @@ def _phase10_decision(
             hit = scores.get(j)
             if hit is not None:
                 capped = None if adv_cap is None else adv_cap.get(j)  # 阶段二十五 Track 1：当月 ADV 参与度硬帽（关闭时 None、逐位不变）
-                base = float(base_weight(hit[1], rules, capped))
+                base = fit_bases[hit[1]] if fit_bases is not None else float(base_weight(hit[1], rules, capped))
                 if capped is not None and base < float(base_weight(hit[1], rules)):
                     counts[ADV_CAP_COUNT_KEY] = counts.get(ADV_CAP_COUNT_KEY, 0) + 1
                 weight, kind = decide_target(state.get(j, 0.0), hit[0], base, rules)
@@ -1744,6 +1745,21 @@ def _phase10_decision(
     )
 
 
+def _restore_flat_marks(
+    idle: list[tuple[int, _Pos]], dense: DensePanel, valid_index: np.ndarray, first: int, last: int,
+) -> None:
+    """让空仓且无挂单的合约追平 [first, last]。只读截至 last 的最后有效价，整段缺线则保留起始状态。"""
+    if last < first:
+        return
+    for j, pos in idle:
+        seen = int(valid_index[j, last])
+        if seen < first:
+            pos.stale += last - first + 1
+        else:
+            pos.last_price = float(dense.close[j, seen])
+            pos.stale = last - seen
+
+
 def run_backtest(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, cost: CostSpec, *,
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
@@ -1754,6 +1770,7 @@ def run_backtest(
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
     decision_hook: Callable[..., None] | None = None, regime_scale: RegimeScale | None = None,
     entry_gate: Mapping[int, Mapping[int, float]] | None = None,
+    _fit_valid_index: np.ndarray | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1816,6 +1833,15 @@ def run_backtest(
         raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
     exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review else None)
     lookup = preds.lookup()
+    fit_bases = None
+    if _fit_valid_index is not None:
+        # 仅训练用连续数量路径。特殊账户、外部钩子或离散撮合仍走原版。
+        if not rules.phase10 or rules.phase22 or rules.execution_watch or decision_hook is not None or exposure_trace is not None:
+            _fit_valid_index = None
+        elif rules.max_adv_participation is None and lookup:
+            # 用同一公式一次计算所有有效波动率的基础权重，不改变打分、截面或交易顺序。
+            sigmas = list(dict.fromkeys(pair[1] for pair in lookup.values()))
+            fit_bases = dict(zip(sigmas, base_weight(np.asarray(sigmas), rules).tolist(), strict=True))
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
     stamps = sorted(pools)
     fold_of: dict[int, int] = {}
@@ -1898,6 +1924,11 @@ def run_backtest(
         flows[3] += abs(notional)  # 本小时成交名义
         fill_rows.append((now, dense.symbols[j], kind, price, qty_delta, notional, rate, fee, weight, priced_by))
 
+    # 两次决策之间，不会给空仓且无挂单的合约发新单。持仓、未成交单始终逐小时处理。
+    # 使用原字典的顺序，保证资金费、盯市与费用的浮点运算顺序相同。
+    marking = positions
+    idle: list[tuple[int, _Pos]] = []
+    idle_start = start_index
     for i in range(dense.hour_index(start), dense.hour_index(end) + 1):
         now = dense.time_of(i)
         while pointer < len(stamps) and stamps[pointer] <= now:  # 0) 月初刷新当月币池
@@ -1917,6 +1948,9 @@ def run_backtest(
         # 1) 决策点：缺省每个 decision_hours 小时一次；decision_hours = 24 时每天只在 00:00 UTC 一次（相位重放按固定小时）
         if ((now.hour in phases if phases is not None else now.hour == 0) if rules.decision_hours == 24
                 else i % rules.decision_hours == 0 and (phases is None or now.hour in phases)):
+            if _fit_valid_index is not None:
+                _restore_flat_marks(idle, dense, _fit_valid_index, idle_start, i - 1)
+                idle_start = i
             targets: dict[int, tuple[float, str]] = {}
             flat = bool(flat_windows) and inside_windows(i, flat_windows)  # 只读诊断：窗口内的决策点强制空仓
             for j, pos in positions.items():  # 退池：持仓合约不在当月币池 → 目标 0（强制空仓窗口里：全部持仓 → 目标 0）
@@ -1940,6 +1974,7 @@ def run_backtest(
                     regime=None if regime_scale is None else float(regime_scale.multipliers[i]),
                     adv_cap=adv_caps, ema=ema,
                     entry_gate=None if entry_gate is None else entry_gate.get(i), macro_events=macro_rows if entry_gate is not None else None,
+                    fit_bases=fit_bases,
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -2049,8 +2084,11 @@ def run_backtest(
                 post_net=math.fsum(post.values()), post_gross=math.fsum(abs(value) for value in post.values()), post_equity=post_equity,
                 n_filled=len(fill_rows) - filled_before,
             )
+        if _fit_valid_index is not None and i == idle_start:
+            marking = {j: pos for j, pos in positions.items() if pos.qty != 0.0 or j in pending}
+            idle = [(j, pos) for j, pos in positions.items() if j not in marking]
         # 3) 资金费结算：结算小时结束时仍持仓的合约（结算小时 K 线无效则没有结算）
-        for j, pos in positions.items():
+        for j, pos in marking.items():
             rate = dense.funding_rate[j, i]
             if pos.qty != 0.0 and rate == rate and rate != 0.0:
                 pnl = -pos.qty * float(dense.close[j, i]) * float(rate)
@@ -2058,7 +2096,7 @@ def run_backtest(
                 funding_flow += pnl
                 flows[0] += pnl
         # 4) 盯市与缺线保护
-        for j, pos in list(positions.items()):
+        for j, pos in list(marking.items()):
             if dense.valid[j, i]:
                 pos.last_price = float(dense.close[j, i])
                 pos.stale = 0
@@ -2074,14 +2112,14 @@ def run_backtest(
                 pos.w_cur = 0.0
         # 5) 记一行账本
         cash += flows[0]
-        unrealized = _unrealized(positions)
+        unrealized = _unrealized(marking)
         equity = cash + unrealized
         last_equity = equity  # 阶段二十二 P0-B：下一小时顺延指令成交时复核用的权益（缺省路径上只是多一次赋值，不改任何数值）
-        gross = math.fsum(abs(pos.qty) * pos.last_price for pos in positions.values() if pos.qty != 0.0)
+        gross = math.fsum(abs(pos.qty) * pos.last_price for pos in marking.values() if pos.qty != 0.0)
         if equity > 0.0:
             max_mtm = max(max_mtm, gross / equity)
         rows.append(
-            (now, equity, cash, unrealized, gross, sum(1 for p in positions.values() if p.qty > 0.0), sum(1 for p in positions.values() if p.qty < 0.0),
+            (now, equity, cash, unrealized, gross, sum(1 for p in marking.values() if p.qty > 0.0), sum(1 for p in marking.values() if p.qty < 0.0),
              flows[1], funding_flow, flows[2], flows[3])
         )
         if now.hour == 23:
@@ -2093,6 +2131,8 @@ def run_backtest(
             exposure_trace.hours.append((i, net_w, gross_w, sum(1 for j in held if not dense.valid[j, i])))
             if decided is not None:
                 exposure_trace.decisions[decided].update(mtm_net=net_w, mtm_gross=gross_w, mtm_equity=equity)
+    if _fit_valid_index is not None:
+        _restore_flat_marks(idle, dense, _fit_valid_index, idle_start, dense.hour_index(end))
     ledger = pl.DataFrame(rows, schema=LEDGER_SCHEMA, orient="row")
     equity = ledger["equity"].to_numpy()
     symbol_rows = [
