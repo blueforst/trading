@@ -592,6 +592,13 @@ def _expected_grid30(root: Path, matrix: Mapping[str, Any], name: str) -> dict[s
     raise ValueError(f"没有登记折网格的运行 {name}")
 
 
+def blend_decay_ok30(block: Any, inherited: Any) -> bool:
+    """融合运行不训练：``summary.time_decay`` 只能是空的（缺省 / 非字典 / ``n_runs`` = 0），或逐位等于 A 侧源运行（树模型）自己的登记汇总
+    （``pipeline`` 对带半衰期的 LightGBM 正文配置照常汇总复用来源的逐折登记，融合的汇总因此是继承来的，不是它训练出来的）。"""
+    empty = block is None or not isinstance(block, dict) or int(block.get("n_runs") or 0) == 0
+    return empty or (inherited is not None and block == inherited)
+
+
 def check_ai_object30(root: Path, name: str, obj: Mapping[str, Any], matrix: Mapping[str, Any], seals: list[dict[str, Any]], *, exec_best: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """一个独立 AI 线对象（训练场 / 融合运行 / 零重训格 / 已入库对照）的登记核对（任何一项不符即报错）：阶段、窗口与折网格、集成组与成本档、
     逐档指标重算、账务恒等式、封存核验记录，另核 Phase 30 配置快照里的登记键（封存声明 / 统一 P0 基线 / strict_v2 / 运行名 / 折网格 / 时间衰减 / 模型类别）
@@ -644,9 +651,11 @@ def check_ai_object30(root: Path, name: str, obj: Mapping[str, Any], matrix: Map
             decay = flat.get("folds.time_decay_half_life_days")
             if (decay is None) != (grid["half_life"] is None) or (decay is not None and abs(float(decay) - grid["half_life"]) > 1e-12):
                 raise ValueError(f"{label} 的时间衰减半衰期 {decay!r} 不是登记的 {grid['half_life']!r}")
-            if summary.get("blend"):  # 融合运行不训练：配置里的半衰期只是源运行的登记，逐折权重登记应为空
-                if int((summary.get("time_decay") or {}).get("n_runs") or 0) != 0:
-                    raise ValueError(f"{label} 是融合运行，却带有逐折时间衰减登记 {summary.get('time_decay')!r}")
+            if summary.get("blend"):  # 融合运行不训练：summary.time_decay 只能是空的，或逐位等于 A 侧源运行（树模型）的登记汇总（继承自复用来源）
+                source = next((item for item in summary["blend"]["sources"] if item.get("side") == "A"), None)
+                inherited = None if source is None else _load_json(root / "reports/indep_ai" / str(source["run_id"]) / "summary.json").get("time_decay")
+                if not blend_decay_ok30(summary.get("time_decay"), inherited):
+                    raise ValueError(f"{label} 是融合运行，summary.time_decay {summary.get('time_decay')!r} 不是空、也不等于 A 侧源 {None if source is None else source['run_id']} 的登记 {inherited!r}")
             elif flat.get("model.kind") == "lgbm":  # 树模型：逐折权重登记汇总在 summary.time_decay（口径 K30-6）
                 block = summary.get("time_decay")
                 has = isinstance(block, dict) and int(block.get("n_runs") or 0) > 0
@@ -662,8 +671,9 @@ def check_ai_object30(root: Path, name: str, obj: Mapping[str, Any], matrix: Map
             rules = summary.get("rules") or {}
             source_config = _load_yaml(root, cell.config)
             want.update({"run.name": str(source_config["run"]["name"]), "trading.execution_watch": True, "folds.n_folds": n_folds})
+            regime_off = cell.mode in (None, "off")  # 不叠加 Regime 的格：引擎里两个 regime 键都是 None（开关关闭时的登记值）
             for key, expected in (("resize_fraction", cell.resize_fraction), ("open_fraction", cell.open_fraction), ("resize_reduce_fraction", cell.resize_reduce_fraction),
-                                  ("regime_scale_mode", cell.mode), ("regime_defillama_lag", int(cell.defillama_lag))):
+                                  ("regime_scale_mode", None if regime_off else cell.mode), ("regime_defillama_lag", None if regime_off else int(cell.defillama_lag))):
                 if rules.get(key) != expected:
                     raise ValueError(f"{label} 的规则键 {key} = {rules.get(key)!r} 不是登记的 {expected!r}")
             if summary.get("prediction_run") != cell.prediction_run or summary.get("kind") != "cell" or summary.get("signal_mode") != "cs_demean":
@@ -1264,6 +1274,7 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
         f"5 年窗 `{name.split(' − ')[0]}` 对 `{name.split(' − ')[1]}`：" + "、".join(f"{span} {c26._ci26(entry[BASE_TAG]['sharpe'])}（{qv['five_year'][name][span]}）" for span, entry in spans.items())
         for name, spans in track4["bootstrap_five"].items()
     ) or "5 年窗场没有触发"
+    promo_sentence = f"五条晋级门禁 {promo_text}，全过 {passed_all_text}" if qv["candidates"] else "五条晋级门禁：近期窗没有候选，无从判定"
     cap = decisions["capacity"]
     cap_text = f"容量上限 {float(cap['capital_usd']):,.0f} U" if cap["capital_usd"] is not None else "在登记的资金档内未触顶"
     q4 = (
@@ -1272,7 +1283,7 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
         f"（差 {_diff('vol_high_minus_low', 'gamma_mean')}）、beta 差 {_diff('vol_high_minus_low', 'beta_mean')}；广度 > 0.7 对 < 0.3 的 gamma 差 {_diff('breadth_high_minus_low', 'gamma_mean')}。"
         f"融合格：{film_rows}；K_FILM30 过线 {k_film['n_passed']} / {k_film['n_candidates']}，Film_best = {_tick((k_film['Film_best'] or {}).get('cell'))}；登记对照：{film_boot}。"
         f"**Track 4 · Q_v4**：触发清单 {_list(track4['plan']) or '无'}，已落盘 {_list(track4['landed']) or '无'}，胜出 `{track4['best_q4'] or '无'}`；对 Q_v3 旗舰 `{BASELINE_RECENT}`（{track4['views'][BASE_TAG][BASELINE_RECENT]['sharpe']:.4f}）的基准档差 {recent_boot}；"
-        f"五条晋级门禁 {promo_text}，全过 {passed_all_text}；{five_text}；容量审计对象 `{cap['run_id']}`（{cap['basis']}）：{cap_text}。只描述，不触发盲测解封。"
+        f"{promo_sentence}；{five_text}；容量审计对象 `{cap['run_id']}`（{cap['basis']}）：{cap_text}。只描述，不触发盲测解封。"
     )
     return [{"q": f"Q{index}", "a": text} for index, text in enumerate((q1, q2, q3, q4), start=1)]
 
@@ -1280,6 +1291,14 @@ def p30_answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
 # --------------------------------------------------------------------------------------
 # Markdown
 # --------------------------------------------------------------------------------------
+def _t3_status_text(ref: Mapping[str, Any] | None) -> str:
+    """T3 参照的可判定状态：触发判定里 ``status`` 为 None 即可判定（登记惯例），缺证时写原因与来源。"""
+    ref = ref or {}
+    evidence = ref.get("evidence") or {}
+    status = ref.get("status") or ("可判定" if evidence.get("status") == "ok" else str(evidence.get("status") or "缺证"))
+    return str(status) + (f"（{evidence['reason']}）" if evidence.get("reason") else "") + (f"（{evidence['source']}）" if evidence.get("source") else "")
+
+
 def _fmt(value: Any, digits: int = 4, signed: bool = False) -> str:
     return "—" if value is None else format(float(value), f"+.{digits}f" if signed else f".{digits}f")
 
@@ -1347,7 +1366,7 @@ def _section_physical(data: Mapping[str, Any]) -> list[str]:
     ]
     corr = data["ai"]["correlation"]
     rows = [(row, *[("—" if corr["values"][row][col] is None else f"{float(corr['values'][row][col]):+.3f}") for col in corr["cols"]]) for row in corr["rows"]]
-    lines += [*_table(("新模型", *corr["cols"]), rows), "", f"- T3 参照 `{c23.RULE_RUN}` {data['ai']['t3_reference'].get('status') or '—'}；参照缺证时相关记 —。", ""]
+    lines += [*_table(("新模型", *corr["cols"]), rows), "", f"- T3 参照 `{c23.RULE_RUN}`：{_t3_status_text(data['ai']['t3_reference'])}；参照缺证时相关记 —。", ""]
     return lines
 
 
@@ -1432,7 +1451,7 @@ def _section_adapt(data: Mapping[str, Any]) -> list[str]:
             "m3_gain", "aging_gap_reduction", "reversal_sum_better", "six_phase_median", "six_phase_min", "utc00_08", "utc00_15", "turnover", "seed_range", "abs_corr_vs_t3")), f"{trigger['n_passed'] and item['passed'] and '过线' or '不过线'}"))
     lines += [
         f"- K_ADAPT30 过线 {trigger['n_passed']} / {trigger['n_candidates']}，Adapt_best = {_tick((trigger.get('Adapt_best') or {}).get('cell'))}；对照 `{trigger['anchor_name']}`：M3 {anchor['m123']['M3']:.3f} / 落差 {anchor['m123']['gap']:.3f} / 六时点中位 {anchor['six_phase_median']:.4f} / 最差 {anchor['six_phase_min']:.4f} / UTC 00 {anchor['utc00_08']:.4f} / 0.15% {anchor['utc00_15']:.4f} / 五窗之和 {anchor['reversal_sum']:+.2%}。", "",
-        *_table(("格", "M3 提升", "落差收窄", "M3 提升", "落差收窄", "五窗更好", "六时点中位", "最差时点", "UTC 00 0.08%", "UTC 00 0.15%", "换手", "极差", "\\|ρ\\| T3", "结论"), rows, left=1), "",
+        *_table(("格", "M3 提升", "落差收窄", "① M3 提升", "① 落差收窄", "① 五窗更好", "② 六时点中位", "② 最差时点", "③ UTC 00 0.08%", "③ UTC 00 0.15%", "③ 换手", "③ 极差", "③ \\|ρ\\| T3", "结论"), rows, left=1), "",
         f"- 判定规则：{trigger['rule']}", "",
         "登记对照（配对 Bootstrap；基准档净夏普差 [90% 区间]）：", "",
         *c26._ci_table({name: ai["bootstrap"][name] for name in ai["contrasts"] if any(token in name for token in ("p30_lgbm_", "p30_mlp_adapt", "p30_blend_adapt_r1", "p30_adapt_"))}, (BASE_TAG, STRESS_TAG), "sharpe"), "",
@@ -1460,7 +1479,7 @@ def _section_film(data: Mapping[str, Any]) -> list[str]:
                      *(("✓" if checks[key] else ("缺证" if checks[key] is None else "✗")) for key in ("utc00_08", "six_phase_median", "utc00_15", "turnover", "seed_range", "abs_corr_vs_t3")),
                      "过线" if item["passed"] else "不过线"))
     lines += [
-        *_table(("格", "UTC 00 0.08%", "UTC 00 0.15%", "六时点中位 / 最差", "M1 / M2 / M3", "五窗之和", "回撤", "换手", "极差", "UTC 00", "六时点中位", "0.15%", "换手", "极差", "\\|ρ\\| T3", "结论"), rows, left=1), "",
+        *_table(("格", "UTC 00 0.08%", "UTC 00 0.15%", "六时点中位 / 最差", "M1 / M2 / M3", "五窗之和", "回撤", "换手", "极差", "② UTC 00", "② 六时点中位", "② 0.15%", "② 换手", "② 极差", "② \\|ρ\\| T3", "结论"), rows, left=1), "",
         f"- K_FILM30 过线 {trigger['n_passed']} / {trigger['n_candidates']}，Film_best = {_tick((trigger.get('Film_best') or {}).get('cell'))}；`K_FILM30_passed` = {trigger['K_FILM30_passed']}（单模判据与任一格过线同时成立）。", "",
         f"- 判定规则：单模 {trigger['thresholds']['single_mlp_rule']}；格 UTC 00 0.08% ≥ {trigger['thresholds']['cell_utc00_08_ge']}、六时点中位 ≥ {trigger['thresholds']['cell_six_ph_med_ge']}、0.15% ≥ {trigger['thresholds']['cell_utc00_15_ge']}、换手 ≤ {trigger['thresholds']['max_turnover']}×、极差 ≤ {trigger['thresholds']['max_seed_range']}、|ρ| T3 ≤ {trigger['thresholds']['max_abs_rho_t3']}。", "",
         "登记对照（配对 Bootstrap；基准档净夏普差 [90% 区间]）：", "",

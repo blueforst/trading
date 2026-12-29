@@ -120,6 +120,17 @@ def test_verdict_words_follow_the_interval() -> None:
     assert (cp._verdict(_entry(0.2, 0.05, 0.4)), cp._verdict(_entry(-0.2, -0.4, -0.05)), cp._verdict(_entry(0.2, -0.05, 0.4))) == ("稳定改善", "稳定退步", "证据不足")
     assert cp._verdict({"maker": {"sharpe": {"ci_low": None}}}, cp.MAKER_TAG) == "不可判定"
     assert cp._list(["a", "b"]) == "`a`、`b`" and cp._tick(None) == "无" and cp._tick("x") == "`x`"
+    assert cp._t3_status_text({"status": None, "evidence": {"status": "ok", "reason": "", "source": "outputs/x.csv"}}) == "可判定（outputs/x.csv）"
+    assert cp._t3_status_text({"status": "missing", "evidence": {"status": "blocked", "reason": "越窗", "source": ""}}) == "missing（越窗）" and cp._t3_status_text(None) == "缺证"
+
+
+def test_blend_time_decay_block_is_empty_or_inherited_from_the_a_side_source() -> None:
+    """融合运行不训练：summary.time_decay 只能是空的，或逐位等于 A 侧源运行自己的登记汇总（pipeline 对带半衰期的 LightGBM 正文配置照常汇总复用来源的逐折登记）。"""
+    inherited = {"n_runs": 189, "half_life_days": 540.0, "w_min": {"median": 0.42, "min": 0.2, "max": 0.85}}
+    assert cp.blend_decay_ok30(inherited, inherited) and cp.blend_decay_ok30(dict(inherited), inherited)
+    assert cp.blend_decay_ok30(None, inherited) and cp.blend_decay_ok30({}, inherited) and cp.blend_decay_ok30({"n_runs": 0}, inherited) and cp.blend_decay_ok30("x", inherited)
+    assert not cp.blend_decay_ok30({**inherited, "n_runs": 188}, inherited) and not cp.blend_decay_ok30(inherited, None)  # 自己编的登记、或 A 侧没有登记 → 拒绝
+    assert not cp.blend_decay_ok30(inherited, {"n_runs": 0})
 
 
 def test_diag22_weights_are_the_registered_main_effects_and_interaction() -> None:
