@@ -667,9 +667,9 @@ def causal_btc_168h_returns(dense: DensePanel, btc_symbol: str) -> np.ndarray:
     out = np.full(n, np.nan, dtype=np.float64)
     reach = SELLOFF_WINDOW_HOURS + 1
     if n >= reach:
-        first = close[: n - reach + 1]  # close[i − 169]，i = 169 … n − 1
+        first = close[: n - reach]  # close[i − 169]，i = 169 … n − 1（共 n − 169 个）
         last = close[SELLOFF_WINDOW_HOURS : n - 1]  # close[i − 1]
-        ok = valid[: n - reach + 1] & valid[SELLOFF_WINDOW_HOURS : n - 1] & np.isfinite(first) & np.isfinite(last) & (first > 0.0)
+        ok = valid[: n - reach] & valid[SELLOFF_WINDOW_HOURS : n - 1] & np.isfinite(first) & np.isfinite(last) & (first > 0.0)
         with np.errstate(invalid="ignore", divide="ignore"):
             out[reach:] = np.where(ok, last / first - 1.0, np.nan)
     return out

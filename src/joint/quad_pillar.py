@@ -299,7 +299,7 @@ class AiLeg:
     def __init__(
         self, dense: DensePanel, pools: Mapping[datetime, Sequence[str]], preds: bt.Predictions, rules: bt.TradingRules, cost: bt.CostSpec, *,
         account: Any = None, flat_windows: Sequence[tuple[int, int]] = (), execution_delay_hours: int = 0,
-        regime_scale: Any = None, name: str = AI,
+        regime_scale: Any = None, name: str = AI, selloff_returns: Any = None,
     ) -> None:
         if name != AI:  # 主腿用缺省标签 "ai"；扩展腿的名字由配置给出（账本列 / 轧差与触价记账都用它当腿标签），不许占用既有腿标签
             check_xai_name(name)
@@ -327,6 +327,15 @@ class AiLeg:
         ):
             raise ValueError("regime_scale 与规则 / 稠密面板不一致：模式、DefiLlama 滞后、小时轴起点与长度都要相同")
         self.regime_scale = regime_scale
+        # 阶段三十二 Track 1B：因果暴跌防线（trading.selloff_open_fraction 打开时必给 bt.causal_btc_168h_returns 的 [n_hours] 序列，与本腿稠密面板同一小时轴；
+        # 关闭时不传 = 原路径，逐位不变）。决策时点触发与否在 on_decided 里按面板下标查，与独立 AI 线的 run_backtest 同一算式
+        if not rules.selloff:
+            if selloff_returns is not None:
+                raise ValueError("selloff_returns 只在 trading.selloff_open_fraction 打开时传入（关闭 = 原路径，逐位不变）")
+        elif selloff_returns is None or len(selloff_returns) != dense.n_hours:
+            raise ValueError("trading.selloff_open_fraction 打开时必须给出与稠密面板同一小时轴的 BTC 168h 因果收益序列 selloff_returns（bt.causal_btc_168h_returns）")
+        self.selloff_returns = None if selloff_returns is None else np.asarray(selloff_returns, dtype=np.float64)
+        self.selloff_rows: list[tuple] = []  # 暴跌防线的逐笔事件（拦截 / 乘比例；开关关闭时恒为空）
         self.name = name  # 阶段二十五：本腿在账户里的标签（主腿 "ai"；扩展腿是配置给的名字，账本列前缀 f"xai_{name}_"）
         self.n_delay_deferred = 0  # 因延迟成交而顺延的（指令, 小时）次数；延迟为 0 时恒为 0
         self.n_deleverage_fills = 0  # 主动降杠杆的成交笔数（不计入 n_fills）
@@ -460,6 +469,11 @@ class AiLeg:
                 self.cost.fee_one_way,
             )
 
+    def _selloff_at(self, hour: int) -> dict[str, Any]:
+        """阶段三十二 Track 1B：这个面板下标的暴跌防线状态（给 :func:`bt._phase10_decision` 的三个关键字）。"""
+        ret = float(self.selloff_returns[hour])  # type: ignore[index]
+        return {"selloff_active": bool(np.isfinite(ret) and ret < self.rules.selloff_btc_7d_thresh), "selloff_rows": self.selloff_rows, "selloff_ret": ret}
+
     # ---- 钩子 1：决策 ----
     def on_decided(self, t: datetime, i: int) -> None:
         """决策点（排队指令，不动现金）：退池 / 强制空仓 → 状态机与映射流水线（与独立 AI 线同一个函数）→ 2.2× 缩减。"""
@@ -481,6 +495,8 @@ class AiLeg:
             regime=None if self.regime_scale is None else float(self.regime_scale.multipliers[hour]),
             # 阶段二十七 Track 1：因果预测平滑的状态（关闭时 None = 这一段不存在）
             ema=self.pred_ema,
+            # 阶段三十二 Track 1B：因果暴跌防线（关闭时三个键都不传 = 原路径逐位不变；打开时与 run_backtest 同一判定：有限且 < 阈值即触发）
+            **({} if self.selloff_returns is None else self._selloff_at(hour)),
         )
         self.max_target = max(self.max_target, gross)
         self.counts["n_decisions"] += 1

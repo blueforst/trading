@@ -1,0 +1,69 @@
+{
+ "cell": "p32_tranche1_check",
+ "reference": "reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json",
+ "tolerance": "bit-identical",
+ "groups": {
+  "g1": {
+   "n_differences": 0,
+   "differences": [],
+   "extra_keys": {
+    "0.0500%": [],
+    "0.0800%": [],
+    "0.1000%": [],
+    "0.1500%": [],
+    "maker": []
+   },
+   "n_fills": 5774,
+   "n_fills_mine": 5774,
+   "fills_identical": true,
+   "fills_extra_columns": [],
+   "n_ledger": 46032,
+   "ledger_identical": true,
+   "ledger_extra_columns": [],
+   "identical": true,
+   "max_abs_diff_daily_returns_08": 0.0
+  },
+  "g2": {
+   "n_differences": 0,
+   "differences": [],
+   "extra_keys": {
+    "0.0500%": [],
+    "0.0800%": [],
+    "0.1000%": [],
+    "0.1500%": [],
+    "maker": []
+   },
+   "n_fills": 6109,
+   "n_fills_mine": 6109,
+   "fills_identical": true,
+   "fills_extra_columns": [],
+   "n_ledger": 46032,
+   "ledger_identical": true,
+   "ledger_extra_columns": [],
+   "identical": true,
+   "max_abs_diff_daily_returns_08": 0.0
+  },
+  "g3": {
+   "n_differences": 0,
+   "differences": [],
+   "extra_keys": {
+    "0.0500%": [],
+    "0.0800%": [],
+    "0.1000%": [],
+    "0.1500%": [],
+    "maker": []
+   },
+   "n_fills": 6214,
+   "n_fills_mine": 6214,
+   "fills_identical": true,
+   "fills_extra_columns": [],
+   "n_ledger": 46032,
+   "ledger_identical": true,
+   "ledger_extra_columns": [],
+   "identical": true,
+   "max_abs_diff_daily_returns_08": 0.0
+  }
+ },
+ "identical": true,
+ "verdict": "IDENTICAL"
+}

@@ -1,0 +1,98 @@
+{
+ "rule": "K32-7（docs/PHASE32_REGISTER.md）：两次逐位对账 ALL IDENTICAL 才放行；计时门按早 / 中 / 晚折权重与平均 14 轮推算 T_proj_6ph，≤ 6.5h 走 Branch A",
+ "parity": [
+  {
+   "model": "p32_mlp_asym_ls",
+   "fold": 10,
+   "seed": 42,
+   "epochs": 2,
+   "mode_b_seconds": 46.887885093688965,
+   "mode_c_seconds": 29.85778045654297,
+   "mode_b_env": "TRADING_FAST_FIT=0",
+   "mode_c_env": "TRADING_FAST_FIT=1",
+   "summary_hash_fields": [
+    "alt",
+    "diag",
+    "params",
+    "pred",
+    "rows"
+   ],
+   "summary_hash_differences": [],
+   "summary_hash_identical": true,
+   "pkl_fields": [
+    "fingerprint"
+   ],
+   "pkl_n_differences": null,
+   "pkl_differences": null,
+   "pkl_note": "pkl 指纹文件名不带 tag、无法确认两份都是这次对账的产物（后来的计时探针会覆盖同名文件）；权重 / 挤空概率的字节比较待带 tag 的重跑，先只按汇总指纹判定",
+   "verdict": "ALL IDENTICAL",
+   "pkl_compared": false,
+   "peak_gpu_mb_b": 105.3359375,
+   "peak_gpu_mb_c": 105.3359375
+  },
+  {
+   "model": "p32_tcn_ca",
+   "fold": 10,
+   "seed": 42,
+   "epochs": 2,
+   "mode_b_seconds": 55.66912317276001,
+   "mode_c_seconds": 40.39305114746094,
+   "mode_b_env": "TRADING_FAST_FIT=0",
+   "mode_c_env": "TRADING_FAST_FIT=1",
+   "summary_hash_fields": [
+    "alt",
+    "diag",
+    "params",
+    "pred",
+    "rows"
+   ],
+   "summary_hash_differences": [],
+   "summary_hash_identical": true,
+   "pkl_fields": [
+    "fingerprint"
+   ],
+   "pkl_n_differences": null,
+   "pkl_differences": null,
+   "pkl_note": "pkl 指纹文件名不带 tag、无法确认两份都是这次对账的产物（后来的计时探针会覆盖同名文件）；权重 / 挤空概率的字节比较待带 tag 的重跑，先只按汇总指纹判定",
+   "verdict": "ALL IDENTICAL",
+   "pkl_compared": false,
+   "peak_gpu_mb_b": 1305.1552734375,
+   "peak_gpu_mb_c": 1305.1552734375
+  }
+ ],
+ "timing_gate": {
+  "config": "tcn_ca，6 相位 trade_phases [0, 4, 8, 12, 16, 20]，TRADING_FAST_FIT=1，机器空闲，3 个进程各跑折 0 / 10 / 20 × 种子 42 / 1042 / 2042 × 2 轮",
+  "seeds": [
+   42,
+   1042,
+   2042
+  ],
+  "folds": [
+   0,
+   10,
+   20
+  ],
+  "epochs": 2,
+  "n_procs": 3,
+  "fold_seconds": {
+   "0": 13.4,
+   "10": 333.4,
+   "20": 701.5
+  },
+  "fold_weights": {
+   "0": 0.1519,
+   "10": 0.3407,
+   "20": 0.5075
+  },
+  "avg_epochs": 14,
+  "weighted_two_epoch_seconds": 471.61783856865566,
+  "t_proj_6ph_hours": 57.773185224660324,
+  "branch_a_max_hours": 6.5,
+  "branch": "Branch B（trade_phases: [0]）",
+  "peak_gpu_mb_max": 1419.8740234375,
+  "gpu_note": "3 进程 6 相位时显存 5,810 / 6,144 MiB、GPU 利用率 72%（nvidia-smi 2026-12-30 03:22），单进程单折对照折 10 每 2 轮 40.4 秒",
+  "branch_b_single_process_fold10_two_epoch_seconds": 16.005333423614502,
+  "branch_b_peak_gpu_mb": 1099.65869140625
+ },
+ "formal": {}
+}

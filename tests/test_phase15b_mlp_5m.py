@@ -889,8 +889,8 @@ def test_batch2_configs_register_only_their_differences(stem: str):
     assert dual.param_count(params.model_params) == 111_405 and "111,405" in params.model_detail() and g5.VIEW_LABELS[view] in params.model_detail()
     # 阶段二十四 Track 1B 在 tcn_dual 之后登记了 mlp_cs_attn（横截面注意力），阶段二十八 Track 3 又登记了 mlp_multiscale（原生多尺度网络）：
     # 它们是 MODEL_KINDS 里晚于阶段十五-B 的两个模型类别
-    assert ai.MODEL_KINDS[-4:] == (ai.TCN_DUAL, ai.CS_ATTN, "mlp_multiscale", "mlp_film_ctx")  # 阶段三十在末尾追加 mlp_film_ctx
-    assert ai.PARAM_KINDS == (*ai.MLP_KINDS, ai.TCN_DUAL, ai.CS_ATTN, "mlp_multiscale", "mlp_film_ctx")  # 阶段三十在末尾追加 mlp_film_ctx（参数量另与逐折登记核对）
+    assert ai.MODEL_KINDS[-6:] == (ai.TCN_DUAL, ai.CS_ATTN, "mlp_multiscale", "mlp_film_ctx", "mlp_asym_ls", "tcn_ca")  # 阶段三十在末尾追加 mlp_film_ctx；阶段三十二再追加 mlp_asym_ls / tcn_ca
+    assert ai.PARAM_KINDS == (*ai.MLP_KINDS, ai.TCN_DUAL, ai.CS_ATTN, "mlp_multiscale", "mlp_film_ctx", "mlp_asym_ls", "tcn_ca")  # 阶段三十 / 三十二在末尾追加（参数量另与逐折登记核对）
     assert ai.PHASE15_DATA_KEYS == ("grid_5m_dir",)
     assert T10.INDEP_MODULES >= {"grid_5m.py", "models_tcn_dual.py"} and T9.INDEP_MODULES == T10.INDEP_MODULES
     assert ai.fold_code_modules(ai.TCN_DUAL) == ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", "dataset.py", "universe.py")

@@ -302,3 +302,10 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 - 只验证了 `p30_mlp_adapt`（六时点成本感知 M0 多任务 MLP）与 `p30_mlp_film_ctx`（FiLM）两个模型；对 `a8e96d6` 的 36 项指纹逐字节相同（每一版候选 + 最终四对配对每对 9 项）。原机四对配对加权提速 MLP 1.695× / FiLM 1.646×（`reports/indep_ai/phase31b_fast_fit/benchmark.{md,json}`）。
 - 用法（PowerShell，只在验收后的独立训练进程里）：`$env:TRADING_FAST_FIT = "1"`（Windows 派生的子进程会继承；恢复用 `Remove-Item Env:TRADING_FAST_FIT`）。是否设为正式训练默认留研发团队裁定（`docs/PHASE31B_REGISTER.md` 追加 1）。
 - 入口：`scripts/report_phase31b_fast_fit.py`（由 `reports/indep_ai/phase31b_fast_fit/raw/` 重建三份报告）；`scripts/compare_phase31b.py --record-tests outputs/_gate1/p31b.json -- -m "not historical" -n 3 --dist loadgroup -q`（Gate 1 v4 记录）、`--rebuild-reports`（逐字节核对）；归因线 `scripts/run_phase31b_attrib.py` → `reports/alpha_lab/phase31b_attrib/`。
+
+## 阶段三十二：多批分时 / 暴跌防线 / 多空解耦挤空头 / 原始序列 TCN（两场 GPU 训练 + 全部零重训格；各只跑一次）
+
+- `p32_mlp_asym_ls.yaml`：Track 2 的 `model.kind: mlp_asym_ls`（多空解耦 + 路径 / 终点双挤空头，13,015 参数），六时点成本感知交易项（`trade_phases: [0, 4, 8, 12, 16, 20]`、`select_by_trade: true`），28 维 strict_v2 特征，统一 P0 执行基线四开关显式打开；`TRADING_FAST_FIT=1`、`--workers 3`。
+- `p32_tcn_ca.yaml`：Track 3 的 `model.kind: tcn_ca`（滚动 4H 因果序列 TCN，16,365 参数），计时保护门判定后的 **Branch B**（`trade_phases: [0]`，单时点成本感知交易项；监督仍覆盖全 6 相位、评估完整出全 6 相位表），`TRADING_FAST_FIT=1`、`--workers 3`。
+- 派生格不新增配置：Track 1A / 1B 的多批与暴跌防线格、Track 2 的三种 `asym_mode` 单腿与三个融合格、Track 3 的两个家族融合与固定等权三家族融合都由 `scripts/run_phase32_cells.py` 按 `docs/phase32_matrix.yaml` 在已落盘的组级预测上零重训回放（规则取 `p23_blend_base_v2_r1.yaml` 的执行段与各预测来源的登记）。
+- 入口：`scripts/run_phase32_cells.py`（格）、`scripts/run_phase32_fast_fit_record.py`（K32-7 逐位对账与计时门记录 → `reports/joint/phase32_arch_breakthrough/fast_fit_parity.json`）、`scripts/compare_phase32.py --record-tests outputs/_gate1/p32.json -- -m "not historical" -n 3 --dist loadgroup -q`（Gate 1 v4 记录）与 `--gate-1 passed --test-record …`（横向对比 `reports/joint/phase32_arch_breakthrough/comparison.{md,json}`）。

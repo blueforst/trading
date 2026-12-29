@@ -3,6 +3,8 @@
 # 登记：docs/PHASE32_REGISTER.md 口径 K32-6 / K32-7、docs/PHASE32_TASK_SPEC.md 第 5 节（事前锁定，零调参）。配置正文 = configs/indep_ai/p30_mlp_film_ctx.yaml，
 #   只改运行名与 model 段：λ_fee = 0.30 / λ_gross = 0.03、并行选轮、strict_v2、统一 P0 执行基线、execution_watch、fold_cache、训练曲线全部沿用；
 #   trade_phases 按计时保护门（口径 K32-7）的结论取 [0, 4, 8, 12, 16, 20]（Branch A，T_proj_6ph ≤ 6.5h）或 [0]（Branch B）。
+#   2026-12-30 计时门实测（机器空闲、TRADING_FAST_FIT=1、3 进程 × 折 0 / 10 / 20 × 种子 42 / 1042 / 2042 × 2 轮）：折 0 / 10 / 20 每 2 轮 13.4 / 333.4 / 701.5 秒，
+#   按早 / 中 / 晚折权重 0.1519 / 0.3407 / 0.5075 与平均 14 轮推算 T_proj_6ph = 57.8h > 6.5h → Branch B（trade_phases: [0]；监督仍覆盖全 6 相位、评估完整出全 6 相位）。
 # 网络（src/indep_ai/models_tcn_ca.py）：table.seq [N, 6, 168] 聚合为 [N, 6, 42] 滚动因果 4H 柱（零 28 维表格列），折内 fit 段标准化截断 ±5；
 #   Conv1d(6, 24, 1) + 4 个因果扩张残差块（k = 3，dilations 1 / 2 / 4 / 8，RF = 61 柱 = 244h）+ concat(末柱, 掩码均值) → Linear(48, 32) → LN → 5 头，恰 16,365 个可训练参数。
 # 运行（正式实验只跑一次；21 折 × 9 种子，--workers 3，TRADING_FAST_FIT=1；启动前折 10 / 种子 42 / 2 轮的 0 vs 1 逐位对账与 2 轮 × 3 折 × 3 种子计时门已过）：
@@ -86,7 +88,7 @@ model:                           # 阶段三十二 Track 3：成本感知滚动 
       return_scale: 0.01
       surrogate_tau: 0.0004
       surrogate_tau_deadband: 0.0075
-    trade_phases: [0, 4, 8, 12, 16, 20]
+    trade_phases: [0]              # Branch B（口径 K32-7 计时门：T_proj_6ph = 57.8h > 6.5h；训练项只在 UTC 00 相位回放，评估仍出全 6 相位表）
     select_by_trade: true
 
 trading:                         # 成本感知滞后死区 4H 交易映射（规格书 4.1）
