@@ -28,5 +28,5 @@
 ## 收工
 
 - 代码：补丁（`2656747`）+ C1（`fa1db1b`）+ C2（`c08b9a5`、`dc25526`）+ 31-A 扫描范围修复（`6ba7c6f`）+ 归因线与报告脚本；全部新开关默认关闭，关闭时阶段九 ~ 三十一-A 的已入库结果逐字节复现。
-- 测试：`tests/test_fast_fit_replay.py`（12 条，含两条 `slow`）、`tests/test_phase31b_attrib.py`（11 条）、`tests/test_phase31b_fast_fit.py`（6 条）；Ruff 零告警；Gate 1 v4 记录 `outputs/_gate1/p31b.json`（游离 HEAD 干净检出，必测范围 = 阶段三十的必测范围 + 本阶段两个测试文件）与全量档结果见登记追加 3。
+- 测试：`tests/test_fast_fit_replay.py`（12 条，含两条 `slow`）、`tests/test_phase31b_attrib.py`（11 条）、`tests/test_phase31b_fast_fit.py`（6 条）；Gate 1 v4 记录 `outputs/_gate1/p31b.json`：官方范围、提交 `3ae0211a9565`（游离 HEAD 干净检出）、3020 passed / 0 failed / 0 error / 0 skipped、pytest 30 分 14 秒、Ruff 只有锁定目录既有的 6 条 B905；全量档 3040 passed, 107 skipped，36 分 17 秒（skipped 都是按封存红线不读取历史档的用例）（第一遍记录在 `ded632c` 上 3019 passed / 1 failed——DSR 历史体检的未纳入清单因新目录 `reports/indep_ai/phase31b_fast_fit/` 多出一行，按每阶段重生成的口径重跑 `scripts/audit_dsr_history.py`（`3ae0211`，试验池与体检名单数字不变）后重出）。
 - 留研发团队裁定：是否把 `TRADING_FAST_FIT` 训练内快速路径设为正式训练的默认（或仅对 `cost_aware` 训练默认打开）；是否接受 C1 的三项在同一提交；`_TrainLedger` 下 `max_mtm_leverage` / `equity` 的「只在事件小时上有定义」口径；`xlag_corr_btc_168h` 不进 Phase 32 单变量候选之后，31-A 其余 15 个探针是否还值得按同一偏秩相关口径过一遍（附表三探针已过，均不建议）。
