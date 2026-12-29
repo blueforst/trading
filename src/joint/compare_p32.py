@@ -628,7 +628,8 @@ def partial_rank_18(root: Path, probe_run: str, control_runs: Sequence[str], *, 
         if len(controls) != len(control_runs):
             continue
         stamps = probe["timestamp"].to_list()
-        days = np.asarray([s.strftime("%Y-%m-%d") for s in stamps])
+        # 时点块按「日期 + 小时」切（每个决策时点一块；31A 的 scan_cells 同样按逐时点块算），早期 / 近期再按块的日期分
+        days = [s.strftime("%Y-%m-%d %H") for s in stamps]
         hours = np.asarray([int(s.strftime("%H")) for s in stamps], dtype=np.int64)
         label = np.asarray(probe["y_true"].to_list(), dtype=np.float64)
         xp = np.asarray(probe["y_hat"].to_list(), dtype=np.float64)
@@ -639,9 +640,10 @@ def partial_rank_18(root: Path, probe_run: str, control_runs: Sequence[str], *, 
         blocks = _day_blocks(list(days))
         for hour in HOURS:
             full, early, recent = [], [], []
-            for a, b, day in blocks:
+            for a, b, _ in blocks:
                 if int(stamps[a].strftime("%H")) != hour:
                     continue
+                day = stamps[a].strftime("%Y-%m-%d")
                 keep = np.isfinite(xp[a:b]) & np.isfinite(label[a:b]) & np.all([np.isfinite(x[a:b]) for x in xs], axis=0)
                 n = int(keep.sum())
                 if n < PARTIAL_MIN_MEMBERS:
@@ -1216,15 +1218,15 @@ def _section_tcn(data: Mapping[str, Any]) -> list[str]:
               "### 控制 LGBM + MLP 预测后的 18 格偏秩相关（对未来 24H 残差收益；每格 = 逐时点偏秩相关的均值）", ""]
     part = t["partial"]
     rows = [(f"{g}@{h:02d}", _fmt(part["cells"][k]["full"], 4, True), _fmt(part["cells"][k]["early"], 4, True), _fmt(part["cells"][k]["recent"], 4, True), _fmt(part["cells"][k]["n_timestamps"], 0))
-            for k in sorted(part["cells"]) for g, h in [k.split("@")]]
+            for k in sorted(part["cells"]) for g, h in [(k.split("@")[0], int(k.split("@")[1]))]]
     lines += [*_table(("格", "全窗", "早期（≤ 2023-11-30）", "近期", "时点数"), rows), "",
               f"- 18 格中位：全窗 {_fmt(part['full']['median'], 4, True)}（正格 {part['full']['n_positive']} / {part['full']['n_cells']}）、早期 {_fmt(part['early']['median'], 4, True)}（{part['early']['n_positive']} / {part['early']['n_cells']}）、近期 {_fmt(part['recent']['median'], 4, True)}（{part['recent']['n_positive']} / {part['recent']['n_cells']}）。", "",
               "### 同亏日重叠（三组日收益中位序列各自最差 10% 交易日）与预测最像的旧特征", "",
-              f"- TCN 最差 {t['overlap']['n_worst_days']} 天（均值 {_pct(t['overlap']['worst_mean_return'], 2)}）：" + "；".join(f"与 {c} 重叠 {_pct(v['overlap_of_probe'])}（对方口径 {_pct(v['overlap_of_other'])}）" for c, v in t["overlap"]["others"].items()) + "。",
+              f"- TCN 最差 {t['overlap']['n_worst_days']} 天（均值 {_pct(t['overlap']['worst_mean_return'], 2)}）：" + "；".join(f"与 {c} 重叠 {_pct(v['overlap_of_probe'], 1, False)}（对方口径 {_pct(v['overlap_of_other'], 1, False)}）" for c, v in t["overlap"]["others"].items()) + "。",
               "- TCN 预测与 28 维表格特征的截面 Spearman（跨组中位，|ρ| 前五）：" + "、".join(f"{x['feature']} {x['spearman']:+.3f}" for x in t["feature_spearman"].get("top_abs", [])) + "（31A 的 ΔR² 多因子归因未在本轮重算，只给单特征相关）。", "",
               "### 融合格（0.08% 基准档）", ""]
     rows = []
-    for c in ("TCN", "REGIME_D", "BL_28_R1", "p32_blend_lgbm_tcn_regd", *BLEND3_CELLS):
+    for c in ("TCN", "REGIME_D", "BL_28_R1", "p32_blend_lgbm_tcn_regd", "p32_blend3_eq_raw", *BLEND3_CELLS):
         if c not in data["objects"]:
             continue
         f = data["objects"][c]["facts"]

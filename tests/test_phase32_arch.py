@@ -417,3 +417,22 @@ def test_p32_ai_leg_selloff_sequence_is_required_only_when_the_switch_is_on(smok
     state = leg._selloff_at(hour)
     assert state["selloff_active"] is True and state["selloff_ret"] == -0.1 and state["selloff_rows"] is leg.selloff_rows  # 逐笔事件由 _phase10_decision 追加
     assert leg._selloff_at(hour + 1)["selloff_active"] is False and leg.selloff_rows == []
+
+
+def test_p32_partial_rank_18_splits_by_decision_timestamp_not_by_day(tmp_path):
+    """18 格 = 3 组 × 6 个决策时点：时点块必须按「日期 + 小时」切——按日期切块时每个块的首个时点都是 UTC 00，其余五个相位会被整块跳过（只剩 3 格）。"""
+    rng = np.random.default_rng(321)
+    stamps = [datetime(2024, 1, 1, h, tzinfo=UTC) + __import__("datetime").timedelta(days=d) for d in range(40) for h in (0, 4, 8, 12, 16, 20)]
+    for group, run in (("g1", "probe"), ("g2", "probe"), ("g3", "probe"), ("g1", "ctrl"), ("g2", "ctrl"), ("g3", "ctrl")):
+        n_members = 12
+        frame = pl.DataFrame({
+            "timestamp": [s for s in stamps for _ in range(n_members)], "y_true": rng.standard_normal(len(stamps) * n_members),
+            "y_hat": rng.standard_normal(len(stamps) * n_members),
+        })
+        (tmp_path / ce.LOCAL_ROOT / run).mkdir(parents=True, exist_ok=True)
+        frame.write_parquet(tmp_path / ce.LOCAL_ROOT / run / f"predictions_{group}.parquet")
+    early = cp._day_blocks(["2024-01-01", "2024-01-01", "2024-01-02"])
+    assert early == [(0, 2, "2024-01-01"), (2, 3, "2024-01-02")]
+    out = cp.partial_rank_18(tmp_path, "probe", ("ctrl",))
+    assert sorted(out["cells"]) == sorted(f"g{g}@{h:02d}" for g in (1, 2, 3) for h in (0, 4, 8, 12, 16, 20))
+    assert all(cell["n_timestamps"] == 40 for cell in out["cells"].values()) and out["full"]["n_cells"] == 18
