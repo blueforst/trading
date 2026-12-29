@@ -442,3 +442,12 @@
   `configs/indep_ai/README.md` 阶段二十六 ~ 二十九节的 26 行表格单元里有未转义的 `|ρ|`，GFM 会把这些行拆成多列（阶段三十节的行已转义）；是否回修留研发团队裁定。
 - **耗时口径**（计划任务 BelowNormal 优先级，与阶段二十八同一启动方式）：Stage 2B 6 小时 51 分、Track 3 8 小时 20 分（逐次拟合比 Stage 2B 慢 14% ~ 21%），链条合计
   15 小时 36 分（56,186 秒，含两段 `--track` 的 10 分 + 15 分）；逐折耗时与 GPU 利用率抽样（16% ~ 38%、三进程 4.1 ~ 4.3 GB / 6 GB、CPU 48%）记在追加 3 / 4 与本节。
+
+
+### 追加 6 · Step 5 收口：Gate 1 记录、正式横向对比与容量审计、全量档与提交清单（2026-12-29）
+
+- **提交清单**（`git log fd5bf35..HEAD`）：`d136807`（Step 0 原件与登记）、`59f4b41`（D01 / D02）、`863ce3f`（Track 0B / Track 1 + 训练路径代码定稿）、`5d22ca6`（Stage 2A + 配置 + Track 4 联合层代码）、`bc47f67`（Stage 2B）、`26d4e72`（Track 3 + DSR 重生成）、`94cc40a`（Track 4 机械判定、对比代码干跑修订、配置索引、追加 5）、`9fa7726`（正式横向对比与容量审计；全量档所在的提交）与最后的文档提交（`AGENTS.md` 阶段三十段落、`PROGRESS.md` 行与收工记录、本节）。
+- **Gate 1 记录** `outputs/_gate1/p30.json`（格式 v4，`scripts/compare_phase30.py --record-tests … -- -m "not historical" -n 3 --dist loadgroup -q`，经一次性计划任务无窗口启动）：在游离 HEAD 的干净检出 `94cc40a` 上跑出，2933 passed、0 failed、0 error、0 skipped，pytest 28 分 35 秒；应收 / 实跑测试 ID 逐条对账，Ruff 只剩锁定区的 6 条既有 B905。正式报告由该记录生成（`--gate-1 passed --test-record … --capacity-audit`）：`reports/joint/phase30_arch_v3_adaptation_exec/comparison.{md,json}` 与 `capacity_audit.{md,json}`，逐字节复现用例（`historical` 两条）在报告落盘后跑过（2 passed，2 分 37 秒；其中落盘触发核对用例的封存记录条数断言在零触发下为空集，改为子集断言——只动这一条 `historical` 用例，不在 Gate 1 范围内，Gate 记录不受影响）。
+- **全量档**（计划任务、运行期间仓库不动）：2953 passed, 107 skipped，36 分 20 秒（`9fa7726` 的干净检出；skipped 全部是按封存红线不读取的 `historical` 复现用例，不计入 passed）。
+- **正式报告通读**：首页四问、判决一览、D03 四项体检、Track 0B / 1 / 2 / 3 各节、Track 4、第七项观察、核对与注意逐节读完；核对块的数字——420 条日收益序列、28 / 28 份输入留有封存核验记录、最晚末日 2026-05-31、账务恒等式最大误差 1.05e-13、三份触发判定与重算一致——与干跑逐值相同；GFM 表格检查通过。结果一句话：三个触发器都不过线（`K_EXEC30` 0 / 4、`K_ADAPT30` 0 / 1、`K_FILM30` 0 / 2），`Q_v4` 零触发，容量审计回落 `p29_q3_barbell`（668,758 U）；本阶段唯一压平季度内老化落差的是 `p30_mlp_film_ctx`（0.858 → 0.119），代价是种子组极差 0.099 → 0.512，而 FiLM 调制本身几乎不出力（γ 均值 -0.019）。不提名。
+- **留研发团队裁定**：统一 P0 执行基线四开关是否设为代码默认；融合运行继承的 `summary.time_decay` 登记口径；`configs/indep_ai/README.md` 既有 26 行未转义竖线是否回修；链条脚本 DSR 跳过条件写错一事已手工纠正、脚本不在仓库里；Debt-4 / Debt-5 / Debt-1-2 三条线在开发窗上的证伪结论如何回写研究纲领 v3.0。
