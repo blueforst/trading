@@ -222,6 +222,21 @@ ASYMMETRIC_EXEC_RULE = (
     "加仓的一侧沿用 resize_fraction；平仓、反手、退池与必要减仓保持 1.0，不减速"
 )
 RESIZE_ADD_COUNT, RESIZE_REDUCE_COUNT = "resize_add", "resize_reduce"  # 开关打开时 counts 里多出的计数：发出的同向调仓指令按加仓 / 减仓分列
+# ---- 阶段三十二 Track 1：多批分时组合账户 × Regime / 部分调仓兼容（Track 1A）与因果暴跌防线（Track 1B；docs/PHASE32_REGISTER.md 口径 K32-1 ~ K32-3；默认关闭 = 阶段三十一及以前的原行为）----
+PHASE32_TRADING_KEYS: tuple[str, ...] = ("phase_budget_allow_regime_resize", "selloff_open_fraction", "selloff_btc_7d_thresh")
+SELLOFF_WINDOW_HOURS = 168  # 暴跌防线的回看窗口：决策时点 i 只读 close[i − 169] 与 close[i − 1]（相隔 168 小时）
+SELLOFF_DEFAULT_THRESH = -0.05  # selloff_btc_7d_thresh 的缺省值（开关关闭时的取值，不进指纹 / 快照）
+SELLOFF_RULE = (
+    "因果暴跌防线：决策时点 BTC 的 168h 收益 close[i−1]/close[i−169] − 1 < selloff_btc_7d_thresh（只读 ≤ i−1 的 K 线）时，"
+    "状态机的空仓新开（open，账面权重恰为 0）目标权重乘 selloff_open_fraction；0.0 即拦截并撤销未成交的开仓指令；"
+    "平仓、反手、同向调仓、退池与必要减仓恒为 1.0，非触发日不变"
+)
+SELLOFF_STAY, SELLOFF_SCALE = "selloff_stay", "selloff_scale"  # 只读追踪：因果暴跌防线把空仓新开拦截 / 乘比例（逐笔事件与决策追踪的 filter_action）
+SELLOFF_BLOCKED_COUNT, SELLOFF_SCALED_COUNT = "n_selloff_open_blocked", "n_selloff_open_scaled"  # 开关打开时 counts 里多出的计数
+SELLOFF_SCHEMA: dict[str, pl.DataType] = {  # 阶段三十二 Track 1B 暴跌防线开启时，每一条被拦截 / 乘比例的空仓新开一行
+    "hour_idx": pl.Int64, "symbol": pl.String, "action": pl.String, "state_kind": pl.String, "direction": pl.Int8,
+    "weight_before": pl.Float64, "weight_after": pl.Float64, "notional": pl.Float64, "score": pl.Float64, "btc_168h_ret": pl.Float64,
+}
 PRED_EMA_RESET_GAP_DAYS = 7.0  # 距上一次有效决策点超过 7 天（按 > 比较）的合约以当期原始预测重新初始化，不跨月沿用陈旧值
 PRED_EMA_RULE = (
     "按合约维护原始有效预测的指数移动平均：α = 1 − 2^(−Δd / H)，Δd 为距上一次有效决策点的天数、H 为半衰期（天）；首期取原始预测，"
@@ -343,6 +358,10 @@ class TradingRules:
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    # ---- 阶段三十二 Track 1（默认关闭；排在全部新键之前——从 resize_reduce_fraction 起的旧键相对位置被测试锁定；docs/PHASE32_REGISTER.md 口径 K32-1 ~ K32-3）----
+    phase_budget_allow_regime_resize: bool = False  # Track 1A：多批分时组合账户同时兼容 regime_scale_mode 与 resize_fraction（默认 False = 原互斥报错）
+    selloff_open_fraction: float | None = None  # Track 1B：BTC 168h 收益低于阈值时空仓新开的目标权重乘这一比例（0.0 = 拦截）；None = 关闭
+    selloff_btc_7d_thresh: float = SELLOFF_DEFAULT_THRESH  # Track 1B 的触发阈值（只在 selloff_open_fraction 打开时允许非缺省值；须 < 0）
     # ---- 阶段三十 Track 1：慢入快出的不对称执行（默认 None = 关闭；排在全部新键之前——从 macro_gate_min_z 起的旧键相对位置被测试锁定）----
     resize_reduce_fraction: float | None = None  # D：同向减仓只执行目标差额的这一比例（加仓沿用 resize_fraction）；None = 关闭
     open_fraction: float | None = None  # 空仓新开的目标权重乘这一比例；None = 关闭
@@ -495,7 +514,7 @@ class TradingRules:
                 raise ValueError("phase_budget 必须是 0 ~ 23 互不相同的整数（升序）")
             if not self.phase10:
                 raise ValueError("phase_budget（六时点组合账户）只与阶段十交易映射同时使用")
-            if self.resize_fraction is not None:
+            if self.resize_fraction is not None and not self.phase_budget_allow_regime_resize:  # 阶段三十二 Track 1A：开关打开时放行（口径 K32-2）
                 raise ValueError("phase_budget 不与 resize_fraction 同时使用（B 与 D 各自只相对 A 改一项）")
             if self.crash_guard is not None or self.calibration is not None or self.no_reversal or self.decision_stride_days > 1 or self.phase20:
                 raise ValueError("phase_budget（六时点组合账户）不支持崩盘防线、D1 校准、弱信号滤网、不反手与主动调仓日历")
@@ -527,10 +546,26 @@ class TradingRules:
         if self.regime_scale_mode != REGIME_OFF:
             if not (self.phase10 and self.deadband_post_scale):
                 raise ValueError("regime_scale_mode（阶段二十三 Track 0）只与阶段十交易映射 + deadband_post_scale 同时使用（统一 P0 执行基线）")
-            if self.phase_budget is not None:
+            if self.phase_budget is not None and not self.phase_budget_allow_regime_resize:  # 阶段三十二 Track 1A：开关打开时放行（口径 K32-2）
                 raise ValueError("regime_scale_mode 不与 phase_budget（B 路径的六时点组合账户）同时使用（阶段二十三只登记 A / D 两条路径）")
         elif self.regime_defillama_lag != 1:
             raise ValueError("regime_defillama_lag 只与 regime_scale_mode 同时使用（模式为 off 时保持缺省 1）")
+        if self.phase_budget_allow_regime_resize:  # 阶段三十二 Track 1A（docs/PHASE32_REGISTER.md 口径 K32-2）：只对多批组合账户有意义
+            if not self.phase_budget:
+                raise ValueError("phase_budget_allow_regime_resize（阶段三十二 Track 1A）要求 phase_budget 已给出（它放行的是多批组合账户与 regime_scale_mode / resize_fraction 的组合）")
+        if self.selloff_open_fraction is not None:  # 阶段三十二 Track 1B：因果暴跌防线（口径 K32-3）
+            fraction = self.selloff_open_fraction
+            if isinstance(fraction, bool) or not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+                raise ValueError("selloff_open_fraction 必须落在 [0, 1] 内或为 null（0 = 拦截空仓新开）")
+            if not self.phase10:
+                raise ValueError("selloff_open_fraction（阶段三十二 Track 1B 因果暴跌防线）只与阶段十交易映射同时使用")
+            if self.open_fraction is not None or self.phase_budget is not None:
+                raise ValueError("selloff_open_fraction 不与 open_fraction / phase_budget 同时使用")
+            thresh = self.selloff_btc_7d_thresh
+            if isinstance(thresh, bool) or not math.isfinite(thresh) or thresh >= 0.0:
+                raise ValueError("selloff_btc_7d_thresh 必须是负的有限数（本轮全部实验锁定 -0.05）")
+        elif self.selloff_btc_7d_thresh != SELLOFF_DEFAULT_THRESH:
+            raise ValueError("selloff_btc_7d_thresh 只与 selloff_open_fraction 同时使用（开关关闭时保持缺省 -0.05）")
 
     @property
     def phase10(self) -> bool:
@@ -614,6 +649,30 @@ class TradingRules:
     def phase30(self) -> bool:
         """阶段三十 Track 1 的慢入快出开启（``resize_reduce_fraction`` / ``open_fraction`` 任一给出）。"""
         return self.resize_reduce_fraction is not None or self.open_fraction is not None
+
+    @property
+    def selloff(self) -> bool:
+        """阶段三十二 Track 1B 的因果暴跌防线开启（``selloff_open_fraction`` 给出）。"""
+        return self.selloff_open_fraction is not None
+
+
+def causal_btc_168h_returns(dense: DensePanel, btc_symbol: str) -> np.ndarray:
+    """阶段三十二 Track 1B 的纯因果 BTC 168h 收益序列（docs/PHASE32_REGISTER.md 口径 K32-3）：``[n_hours]``，小时下标 ``i >= 169`` 处为
+    ``close[i − 1] / close[i − 169] − 1``（两根 K 线都有效、都有限且分母 ``> 0``，否则 NaN）；``i < 169`` 恒 NaN。严格只读 ``≤ i − 1`` 的 K 线——
+    篡改任何 ``>= i`` 的未来 K 线，``i`` 处及之前的取值不变。"""
+    j = dense.index_of(btc_symbol)
+    close = np.asarray(dense.close[j], dtype=np.float64)
+    valid = np.asarray(dense.valid[j], dtype=bool)
+    n = close.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    reach = SELLOFF_WINDOW_HOURS + 1
+    if n >= reach:
+        first = close[: n - reach + 1]  # close[i − 169]，i = 169 … n − 1
+        last = close[SELLOFF_WINDOW_HOURS : n - 1]  # close[i − 1]
+        ok = valid[: n - reach + 1] & valid[SELLOFF_WINDOW_HOURS : n - 1] & np.isfinite(first) & np.isfinite(last) & (first > 0.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[reach:] = np.where(ok, last / first - 1.0, np.nan)
+    return out
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1260,6 +1319,7 @@ class BacktestResult:
     budget: dict[str, Any] | None = None  # 阶段二十二 P0-C 的 B：六时点组合账户的分子策略统计（逐子策略成交 / 持仓归因、净额与内部抵消、数量守恒误差），否则 None
     watch_rows: list[dict[str, Any]] | None = None  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测行（trading.execution_watch 打开时才有；离散路径的行在 execution["watch"]）
     watch_coverage: dict[str, int] | None = None  # 观测覆盖：窗口内小时数 / 实际量过的小时数 / 因权益不为正没量的小时数（开关打开时才有）
+    selloff: dict[str, Any] | None = None  # 阶段三十二 Track 1B：因果暴跌防线开启时 {fraction, thresh, window_hours, rule, n_active_hours, events, counts}，否则 None
 
 
 @dataclass(frozen=True)
@@ -1422,7 +1482,9 @@ def _partial_resize(rules: TradingRules, weight: float, held: float) -> float:
     return weight if rules.resize_fraction is None else held + rules.resize_fraction * (weight - held)
 
 
-def _adjust_order_weight(rules: TradingRules, label: str, weight: float, held: float) -> float:
+def _adjust_order_weight(
+    rules: TradingRules, label: str, weight: float, held: float, *, selloff_active: bool = False,
+) -> float:
     """阶段三十 Track 1 的慢入快出（``trading.open_fraction`` / ``trading.resize_reduce_fraction``，docs/PHASE30_REGISTER.md 第 3.4 节 / 口径 K30-4）：
 
     - ``open``：只在 ``held == 0.0``（账面权重恰为 0 的空仓新开）且 ``weight != 0.0`` 时目标乘 ``open_fraction``；
@@ -1430,10 +1492,14 @@ def _adjust_order_weight(rules: TradingRules, label: str, weight: float, held: f
       在 ``resize_reduce_fraction`` 给出时用它的比例（比例为 1.0 时直接取目标权重，不做 ``held + 1 × (weight − held)`` 的舍入），加仓一侧沿用 ``resize_fraction``；
     - 其余动作（``exit`` / ``exit_flip`` / ``reverse`` / ``exit_pool`` / ``risk_reduce`` …）原样返回——平仓与反手绝不减速。
 
-    ``_decision_plan``（订单复核的核算）与 :func:`_phase10_decision`（正式发单）共用这一个纯函数，两处对同一笔指令给出同一个权重。
-    两个开关都关闭时逐位等于 :func:`_partial_resize` 的原行为（D 自己的算式不变）。"""
+    阶段三十二 Track 1B（``selloff_active`` 给出，即 ``rules.selloff_open_fraction`` 打开且这个决策时点触发；docs/PHASE32_REGISTER.md 口径 K32-3）：
+    ``open`` 且 ``held == 0.0`` 且 ``weight != 0.0`` 时目标再乘 ``selloff_open_fraction``（与 ``open_fraction`` 互斥；比例 0.0 的拦截在状态机之后改记 ``stay``，
+    不经这里）。``_decision_plan``（订单复核的核算）与 :func:`_phase10_decision`（正式发单）共用这一个纯函数，两处对同一笔指令给出同一个权重。
+    全部开关都关闭时逐位等于 :func:`_partial_resize` 的原行为（D 自己的算式不变）。"""
     if label == OPEN and rules.open_fraction is not None and held == 0.0 and weight != 0.0:
         return rules.open_fraction * weight
+    if label == OPEN and selloff_active and rules.selloff_open_fraction is not None and held == 0.0 and weight != 0.0:
+        return rules.selloff_open_fraction * weight
     if label == RESIZE and rules.resize_fraction is not None:
         if rules.resize_reduce_fraction is not None and held != 0.0 and weight * held > 0.0 and abs(weight) < abs(held):
             return weight if rules.resize_reduce_fraction == 1.0 else held + rules.resize_reduce_fraction * (weight - held)
@@ -1443,11 +1509,11 @@ def _adjust_order_weight(rules: TradingRules, label: str, weight: float, held: f
 
 def _decision_plan(
     final: Mapping[int, float], kinds: Mapping[int, str], book: Mapping[int, float], positions: Mapping[int, _Pos], pending: Mapping[int, _Order],
-    equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool],
+    equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool], *, selloff_active: bool = False,
 ) -> _DecisionPlan:
     """把 :func:`_phase10_decision` 的发单规则在一个决策点上原样推演一遍（不发指令、不改状态）。与下面的正式发单逐步同一套判断：
     ``stay`` 撤销未成交的开仓指令；缩放后死区抑制的 ``resize`` 不发、顺延的旧调仓指令一并撤销；其余按动作必发，``hold`` / ``kept``
-    只在出了防抖死区时发 ``resize``。"""
+    只在出了防抖死区时发 ``resize``。``selloff_active``（阶段三十二 Track 1B）与正式发单取同一个值：暴跌防线乘过比例的开仓权重在这里同样乘。"""
     orders: dict[int, tuple[str, float]] = {}
     carry: dict[int, tuple[str, float]] = {}
     for j in sorted(final):
@@ -1458,7 +1524,7 @@ def _decision_plan(
         if kind not in (HOLD, STAY, KEPT) or resize:
             if not suppressed:
                 label_ = RESIZE if resize and kind != RESIZE else kind
-                orders[j] = (label_, _adjust_order_weight(rules, label_, weight, held))  # 阶段二十二 P0-C 的 D 与阶段三十 Track 1 的慢入快出：与正式发单同一个纯函数
+                orders[j] = (label_, _adjust_order_weight(rules, label_, weight, held, selloff_active=selloff_active))  # 阶段二十二 P0-C 的 D、阶段三十 Track 1 的慢入快出与阶段三十二 Track 1B 的暴跌防线：与正式发单同一个纯函数
             elif j in pending and pending[j].kind == RESIZE:
                 continue  # 顺延未成交的旧调仓指令一并撤销
         stale = pending.get(j)
@@ -1483,7 +1549,8 @@ def _phase10_decision(
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Collection[int] = (), weak: _WeakFilter | None = None,
     regime: float | None = None, adv_cap: Mapping[int, float] | None = None, ema: _PredEMA | None = None,
     entry_gate: Mapping[int, float] | None = None, macro_events: list[tuple] | None = None,
-    fit_bases: dict[float, float] | None = None,
+    fit_bases: dict[float, float] | None = None, selloff_active: bool = False, selloff_rows: list[tuple] | None = None,
+    selloff_ret: float = math.nan,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1604,6 +1671,18 @@ def _phase10_decision(
                     )
                     filter_action[j] = action
                     initial[j], kinds[j] = 0.0, STAY if action == MACRO_STAY else EXIT
+        if selloff_active and rules.selloff_open_fraction == 0.0:  # 阶段三十二 Track 1B：暴跌防线比例 0.0 → 拦截空仓新开（保持空仓、撤销未成交的开仓指令；开关关闭时这一段不存在）
+            for j in sorted(initial):
+                if kinds[j] == OPEN and book.get(j, 0.0) == 0.0 and initial[j] != 0.0:
+                    if selloff_rows is not None:
+                        score = raw[j][0] if j in raw else math.nan
+                        selloff_rows.append(
+                            (i, dense.symbols[j], SELLOFF_STAY, OPEN, 1 if initial[j] > 0.0 else -1, abs(initial[j]), 0.0, abs(initial[j]) * equity_dec, score, selloff_ret)
+                        )
+                    filter_action[j] = SELLOFF_STAY
+                    initial[j], kinds[j] = 0.0, STAY
+                    counts[SELLOFF_BLOCKED_COUNT] = counts.get(SELLOFF_BLOCKED_COUNT, 0) + 1
+                    counts[SELLOFF_SCALED_COUNT] = counts.get(SELLOFF_SCALED_COUNT, 0) + 1
     if weak is not None:  # 当日决策做完之后才把这一天的候选（拒绝之前的全部候选）追加进历史：只用严格早于本决策日的信息
         weak.history.append([(kind, abs(score)) for _, _, kind, score in weak.day])
         weak.day = []
@@ -1635,7 +1714,7 @@ def _phase10_decision(
                 kinds[j] = STAY if held_qty == 0.0 else EXIT
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
     final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages, regime=regime)  # 阶段二十三 Track 0：regime=None 时是原分支
-    plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i])) if rules.order_risk_review or exposure is not None else None
+    plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i]), selloff_active=selloff_active) if rules.order_risk_review or exposure is not None else None
     reviewed: dict[int, Any] | None = None
     review: dict[str, Any] | None = None
     if plan is not None and rules.order_risk_review:  # 阶段十八 P0：对最后一版订单做复核（开关关闭时不存在这一段）
@@ -1681,6 +1760,17 @@ def _phase10_decision(
             if (label == RESIZE and rules.resize_fraction is not None) or (label == OPEN and rules.open_fraction is not None):
                 weight = _adjust_order_weight(rules, label, weight, book.get(j, 0.0))
                 pos.w_cur = weight
+            elif label == OPEN and selloff_active and rules.selloff_open_fraction is not None:  # 阶段三十二 Track 1B：暴跌防线的比例 > 0（与 open_fraction 互斥；比例 0.0 的拦截在上面已改记 stay）
+                before = weight
+                weight = _adjust_order_weight(rules, label, weight, book.get(j, 0.0), selloff_active=True)
+                if weight != before:
+                    pos.w_cur = weight
+                    counts[SELLOFF_SCALED_COUNT] = counts.get(SELLOFF_SCALED_COUNT, 0) + 1
+                    if selloff_rows is not None:
+                        selloff_rows.append(
+                            (i, dense.symbols[j], SELLOFF_SCALE, OPEN, 1 if before > 0.0 else -1, abs(before), abs(weight), abs(weight) * equity_dec,
+                             raw[j][0] if j in raw else math.nan, selloff_ret)
+                        )
         carried = False
         if reviewed is not None:
             # 阶段十八 P0：以复核结论改写这一笔（压缩 / 撤销 / 降级 / 追加必要减仓）。顺延的旧单没被改写就原样留着（追踪里仍记这道继续
@@ -1918,7 +2008,7 @@ def run_backtest(
     reward_probe: list[dict[str, Any]] | None = None, reward_reject: Mapping[int, Collection[int]] | None = None,
     decision_hook: Callable[..., None] | None = None, regime_scale: RegimeScale | None = None,
     entry_gate: Mapping[int, Mapping[int, float]] | None = None,
-    _fit_valid_index: np.ndarray | None = None,
+    _fit_valid_index: np.ndarray | None = None, selloff_returns: np.ndarray | None = None,
 ) -> BacktestResult:
     """在 ``[start, end]`` 的 1H 整点网格上逐小时回放（事件顺序见模块文档）。
 
@@ -1948,6 +2038,9 @@ def run_backtest(
         entry_gate: 阶段二十八 Track 1 的大周期方向门控分数（缺省 ``None`` = 关闭、逐位不变）：``trading.macro_gate_min_z`` 打开时必给，
             ``{小时下标: {合约下标: z_slow}}``（:func:`src.indep_ai.multi_horizon.gate_scores`）；每个决策点把自己那个小时的映射交给
             :func:`_phase10_decision`，只拦逆大周期的 ``open`` / ``reverse`` 新腿。关闭时给出、或打开时没给，都直接报错。
+        selloff_returns: 阶段三十二 Track 1B 的因果 BTC 168h 收益序列（缺省 ``None`` = 关闭、逐位不变）：``trading.selloff_open_fraction`` 打开时
+            必给，:func:`causal_btc_168h_returns` 的 ``[n_hours]`` 输出（与 ``dense`` 同一小时轴）；每个决策点只读自己那个小时的取值判定是否触发，
+            触发时只缩放 / 拦截状态机的空仓新开。关闭时给出、或打开时没给，都直接报错。
     """
     if rules.crash_guard is not None and aux is None:
         raise ValueError("rules.crash_guard 开启时必须给出扩展面板 aux（标记价 / 指数价）")
@@ -1956,6 +2049,20 @@ def run_backtest(
             raise ValueError("trading.macro_gate_min_z 打开时必须给出门控分数 entry_gate（multi_horizon.gate_scores）")
     elif rules.macro_gate_min_z is None:
         raise ValueError("entry_gate 只在 trading.macro_gate_min_z 打开时传入（关闭 = 原路径，逐位不变）")
+    selloff_on: np.ndarray | None = None  # 阶段三十二 Track 1B：因果暴跌防线的触发序列（开关关闭时 None、这一段不存在）
+    if selloff_returns is None:
+        if rules.selloff:
+            raise ValueError(
+                "trading.selloff_open_fraction 打开时必须给出因果 BTC 168h 收益序列 selloff_returns（backtester.causal_btc_168h_returns(dense, btc_symbol)）"
+            )
+    elif not rules.selloff:
+        raise ValueError("selloff_returns 只在 trading.selloff_open_fraction 打开时传入（关闭 = 原路径，逐位不变）")
+    else:
+        values = np.asarray(selloff_returns, dtype=np.float64)
+        if values.shape != (dense.n_hours,):
+            raise ValueError(f"selloff_returns 必须是与稠密面板同一小时轴的 [n_hours] 序列，得到 {values.shape}（面板 {dense.n_hours} 小时）")
+        selloff_on = np.isfinite(values) & (values < rules.selloff_btc_7d_thresh)
+    selloff_rows: list[tuple] = []  # 阶段三十二 Track 1B：每一条被拦截 / 乘比例的空仓新开一行（开关关闭时始终为空、不进结果）
     if regime_scale is None:
         if rules.phase23:
             raise ValueError(
@@ -1975,7 +2082,7 @@ def run_backtest(
         return ex.run_budget(
             dense, pools, preds, rules, cost, phases=rules.phase_budget, start=start, end=end, init_state=init_state, return_state=return_state,
             decision_trace=decision_trace, exposure_trace=exposure_trace, reward_probe=reward_probe, reward_reject=reward_reject,
-            decision_hook=decision_hook, flat_windows=flat_windows,
+            decision_hook=decision_hook, flat_windows=flat_windows, regime_scale=regime_scale,  # 阶段三十二 Track 1A：R0_DEF 透传进多批组合账户（口径 K32-2；None 时逐位不变）
         )
     if exposure_trace is not None and not rules.phase10:
         raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
@@ -2146,6 +2253,7 @@ def run_backtest(
                     adv_cap=adv_caps, ema=ema,
                     entry_gate=None if entry_gate is None else entry_gate.get(i), macro_events=macro_rows if entry_gate is not None else None,
                     fit_bases=fit_bases,
+                    **({} if selloff_on is None else {"selloff_active": bool(selloff_on[i]), "selloff_rows": selloff_rows, "selloff_ret": float(selloff_returns[i])}),  # 阶段三十二 Track 1B：只读本小时的触发状态（开关关闭时不出现）
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -2436,6 +2544,12 @@ def run_backtest(
         exposure=exposure, review=review, calendar=calendar, weak_filter=weak_filter, execution=execution, macro_gate=macro_gate,
         watch_rows=None if watch is None or discrete is not None else list(watch.watch),  # 阶段二十二-FIX 返工 08（开关关闭时两项都是 None）
         watch_coverage=None if watch is None or not rules.execution_watch else dict(watch.coverage),
+        selloff=None if selloff_on is None else {  # 阶段三十二 Track 1B：因果暴跌防线的登记（开关关闭时没有这个键）
+            "fraction": rules.selloff_open_fraction, "thresh": rules.selloff_btc_7d_thresh, "window_hours": SELLOFF_WINDOW_HOURS, "rule": SELLOFF_RULE,
+            "n_active_hours": int(selloff_on.sum()),
+            "events": pl.DataFrame(selloff_rows, schema=SELLOFF_SCHEMA, orient="row"),
+            "counts": {key: int(counts.get(key, 0)) for key in (SELLOFF_BLOCKED_COUNT, SELLOFF_SCALED_COUNT)},
+        },
     )
 
 
@@ -2729,6 +2843,8 @@ def evaluate(
         }
     if result.macro_gate is not None:  # 阶段二十八 Track 1：大周期方向门控的触发计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
         out["macro_gate"] = {"min_z": result.macro_gate["min_z"], **result.macro_gate["counts"]}
+    if result.selloff is not None:  # 阶段三十二 Track 1B：因果暴跌防线的触发计数（逐笔事件表另存，不进汇总；开关关闭时没有这个键）
+        out["selloff"] = {key: result.selloff[key] for key in ("fraction", "thresh", "window_hours", "n_active_hours")} | result.selloff["counts"]
     if result.execution is not None:  # 阶段二十二 P0-B：离散数量成交的计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
         out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts", "watch")} | result.execution["counts"]
     if result.watch_coverage is not None:  # 阶段二十二-FIX 返工 08：事后敞口观测的覆盖（trading.execution_watch 打开时才有）
@@ -2745,13 +2861,15 @@ def replay(
     shock_top_quantile: float = 0.05, aux: AuxPanel | None = None,
     calibration_betas: Mapping[tuple[int, int], float] | None = None, folds: Sequence[Any] | None = None,
     regime_scale: RegimeScale | None = None, entry_gate: Mapping[int, Mapping[int, float]] | None = None,
+    selloff_returns: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """5 档成本各做一次完整独立重放，另在基准档上做 ``phases`` 个相位的日频敏感性重放（预测不变，只限制决策时点）。
 
     日收益序列缺省只随基准档落盘；阶段十映射开启后每档都带（组合波动缩放让各档账本各有自己的路径，对比报告要在基准档与
     压力档上分别做区块重采样）。``aux`` 是阶段十三-A 的扩展面板（崩盘防线开启时必给）。``regime_scale`` 是阶段二十三 Track 0
     的 Regime 缩放序列（``trading.regime_scale_mode`` 打开时必给；关闭时不传 = 原路径），每档与每个相位的重放都用同一条序列
-    （各相位的系数只在与其相同 UTC 小时的历史上取样，因果性对每个相位各自成立）。
+    （各相位的系数只在与其相同 UTC 小时的历史上取样，因果性对每个相位各自成立）。``selloff_returns``（阶段三十二 Track 1B）同理：
+    ``trading.selloff_open_fraction`` 打开时必给，每档与每个相位都用同一条因果 BTC 168h 收益序列。
     """
     out: dict[str, Any] = {"levels": {}, "phases": {}}
     if regime_scale is not None:  # 阶段二十三 Track 0：序列在回放窗口上的只读描述（开关关闭时没有这个键）
@@ -2764,7 +2882,7 @@ def replay(
     for tag, cost in levels.items():
         result = run_backtest(
             dense, pools, preds, rules, cost, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds,
-            regime_scale=regime_scale, entry_gate=entry_gate,
+            regime_scale=regime_scale, entry_gate=entry_gate, selloff_returns=selloff_returns,
         )
         out["levels"][tag] = evaluate(
             result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=tag == base_tag or rules.phase10
@@ -2784,6 +2902,9 @@ def replay(
                 out["weak_entry_filter_events"] = result.weak_filter["events"]
             if result.macro_gate is not None:  # 阶段二十八 Track 1：基准档的逐笔大周期方向门控事件（只读对账用；开关关闭时没有这个键）
                 out["macro_gate_events"] = result.macro_gate["events"]
+            if result.selloff is not None:  # 阶段三十二 Track 1B：基准档的逐笔暴跌防线事件（只读账单用；开关关闭时没有这个键）
+                out["selloff_events"] = result.selloff["events"]
+                out["selloff"] = {key: value for key, value in result.selloff.items() if key != "events"}
             if result.execution is not None:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（拒单 / 舍入 / 部分成交 / 成交之后复核；开关关闭时没有这个键）
                 out["execution_events"] = result.execution["events"]
                 out["execution_watch"] = result.execution["watch"]  # 阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（只观测，只在有超限小时时有行）
@@ -2801,7 +2922,7 @@ def replay(
     for hour in hours:
         result = run_backtest(
             dense, pools, preds, rules, base, start=start, end=end, phase_hours=(hour,), aux=aux,
-            calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale, entry_gate=entry_gate,
+            calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale, entry_gate=entry_gate, selloff_returns=selloff_returns,
         )
         out["phases"][str(hour)] = evaluate(result, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
     if rules.decision_stride_days > 1:  # 阶段十八：主动调仓日历的相位敏感性——基准档上其余全部相位各一条完整逐小时重放（主相位就是上面那条）
@@ -2811,7 +2932,10 @@ def replay(
                 out["day_phase_sensitivity"][str(phase)] = {key: out["levels"][base_tag][key] for key in PHASE_SENSITIVITY_KEYS if key in out["levels"][base_tag]}
                 continue
             shifted = dataclasses.replace(rules, decision_day_phase=phase)
-            other = run_backtest(dense, pools, preds, shifted, base, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale)
+            other = run_backtest(
+                dense, pools, preds, shifted, base, start=start, end=end, aux=aux, calibration_betas=calibration_betas, folds=folds, regime_scale=regime_scale,
+                selloff_returns=selloff_returns,
+            )
             evaluated = evaluate(other, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=True)
             out["day_phase_sensitivity"][str(phase)] = {key: value for key, value in evaluated.items() if key in PHASE_SENSITIVITY_KEYS}
     return out
@@ -3061,4 +3185,6 @@ __all__ = [
     "BacktestState", "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
     "yearly_multiples", "zscore_scores", "weak_entry_reject",
     "PHASE30_TRADING_KEYS", "ASYMMETRIC_EXEC_RULE", "RESIZE_ADD_COUNT", "RESIZE_REDUCE_COUNT",  # 阶段三十 Track 1：慢入快出
+    "PHASE32_TRADING_KEYS", "SELLOFF_WINDOW_HOURS", "SELLOFF_DEFAULT_THRESH", "SELLOFF_RULE", "SELLOFF_STAY", "SELLOFF_SCALE",  # 阶段三十二 Track 1：多批 × Regime 兼容键与因果暴跌防线
+    "SELLOFF_BLOCKED_COUNT", "SELLOFF_SCALED_COUNT", "SELLOFF_SCHEMA", "causal_btc_168h_returns",
 ]

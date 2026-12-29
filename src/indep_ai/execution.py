@@ -587,14 +587,16 @@ def _budget_decision(
     others_pending: Mapping[int, list[tuple[int, Any]]], n: int, current: Sequence[int], lookup: Mapping, i: int, now: Any, equity_dec: float, rules: Any,
     rules_view: Any, day_equity: list[float], exits: dict[int, tuple[float, str]], counts: dict[str, int], dense: Any, filter_rows: list[tuple],
     filter_fallback: list[int], exposure: Any, review_scenarios: dict[str, Any] | None, account_orders: dict[int, Any], budget: dict[str, Any], k: int,
-    subs: Sequence[_Sub],
+    subs: Sequence[_Sub], regime: float | None = None,
 ) -> tuple[float, tuple]:
     """到期子策略 k 的一个决策点（``backtester._phase10_decision`` 的子账户版）：状态机读 k 自己的持仓与指令（视图里数量 × n），自己的目标
-    走与 A 同一次 :func:`backtester.map_targets`（净敞口上限 → 波动缩放 → 总名义上限，都按它自己那份预算），再把「自己的指令 + 其余子策略的
-    保留仓位与未成交建腿」的合并账本交给订单复核（上限在视图里乘 n，只压各道指令超出受保护基线的新增，必要减仓记成账户级指令
-    ``account_orders``）。``others`` / ``others_qty`` 是其余子策略在合约上的账面权重（子账户单位）与数量（账户单位），``others_pending`` 是其余
-    子策略在空仓合约上未成交的建腿 ``{合约: [(子策略, 指令), …]}``。复核结论按同一比例拆回各道子指令。只给一个相位时（``others`` 为空、
-    n = 1）每一步都与 A 相同。返回合并账本在账户单位下的 ``Σ|目标|`` 与一行诊断（诊断里的总名义 / 净敞口同样是账户单位）。"""
+    走与 A 同一次 :func:`backtester.map_targets`（净敞口上限 → 波动缩放 → 总名义上限，都按它自己那份预算；阶段三十二 Track 1A 的 ``regime``
+    给出时另乘该小时的 Regime 系数，与 A 同一步），再把「自己的指令 + 其余子策略的保留仓位与未成交建腿」的合并账本交给订单复核（上限在视图里乘 n，
+    只压各道指令超出受保护基线的新增，必要减仓记成账户级指令 ``account_orders``）。``others`` / ``others_qty`` 是其余子策略在合约上的账面权重
+    （子账户单位）与数量（账户单位），``others_pending`` 是其余子策略在空仓合约上未成交的建腿 ``{合约: [(子策略, 指令), …]}``。复核结论按同一比例
+    拆回各道子指令。只给一个相位时（``others`` 为空、n = 1）每一步都与 A 相同。返回合并账本在账户单位下的 ``Σ|目标|`` 与一行诊断（诊断里的
+    总名义 / 净敞口同样是账户单位）。阶段三十二 Track 1A：``rules.resize_fraction`` 给出时同向调仓（``resize``）的目标经与 A 同一个纯函数
+    ``bt._adjust_order_weight`` 只执行差额的这一比例（``close`` / ``flip`` 保持 1.0；docs/PHASE32_REGISTER.md 口径 K32-2）。"""
     book, state = bt._book_weights(own, own_pending, equity_dec, rules)
     scores = bt._decision_scores(lookup, current, i, rules)
     initial: dict[int, float] = dict.fromkeys(exits, 0.0)
@@ -631,7 +633,7 @@ def _budget_decision(
     for j, weight in book.items():  # 本期没有有效预测也没有退池的持仓：权重照账面值进入流水线
         if j not in initial:
             initial[j], kinds[j] = weight, bt.KEPT
-    own_final, info = bt.map_targets(initial, rules=rules, day_equity=day_equity, stages=None)
+    own_final, info = bt.map_targets(initial, rules=rules, day_equity=day_equity, stages=None, regime=regime)  # 阶段三十二 Track 1A：regime=None 时是原分支
     adds = {j: math.fsum(order.weight for _, order in entries) for j, entries in others_pending.items()}  # 其余子策略未成交建腿的目标权重之和
 
     def merged(weight: float, j: int) -> float:  # 合并账本上的目标 = 自己这道指令 + 其余子策略的保留仓位与未成交建腿；没有其余时就是它自己（与 A 相同）
@@ -662,6 +664,8 @@ def _budget_decision(
         stale = own_pending.get(j)
         if issued is not None:
             target, order_kind = weight, issued
+            if order_kind == bt.RESIZE and rules.resize_fraction is not None:  # 阶段三十二 Track 1A：与 A 的 _decision_plan 同一个纯函数（口径 K32-2；resize_fraction 关闭时不存在）
+                target = bt._adjust_order_weight(rules, bt.RESIZE, target, book.get(j, 0.0))
         elif stale is not None and kind != bt.STAY:
             target, order_kind = stale.target_notional * n / equity_dec, stale.kind
         else:
@@ -735,6 +739,9 @@ def _budget_decision(
             counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1
         elif kind not in (bt.HOLD, bt.STAY, bt.KEPT) or resize:
             label = bt.RESIZE if resize and kind != bt.RESIZE else kind
+            if label == bt.RESIZE and rules.resize_fraction is not None:  # 阶段三十二 Track 1A：部分调仓（与 A 的正式发单同一个纯函数；口径 K32-2）
+                weight = bt._adjust_order_weight(rules, bt.RESIZE, weight, book.get(j, 0.0))
+                pos.w_cur = weight
         issued_label = label
         carried = False
         if reviewed is not None:
@@ -829,6 +836,7 @@ def run_budget(
     dense: Any, pools: dict, preds: Any, rules: Any, cost: Any, *, phases: Sequence[int], start: Any, end: Any,
     init_state: Any = None, return_state: bool = False, decision_trace: list | None = None, exposure_trace: Any = None,
     reward_probe: list | None = None, reward_reject: Any = None, decision_hook: Any = None, flat_windows: Sequence = (),
+    regime_scale: Any = None,
 ) -> Any:
     """B 路径的逐小时回放（``trading.phase_budget`` 打开时由 :func:`src.indep_ai.backtester.run_backtest` 分发到这里；``phases`` 是各子策略的
     UTC 决策小时，等权风险预算）。
@@ -836,7 +844,10 @@ def run_budget(
     事件顺序与 A 相同：月初刷新币池 → 到期子策略决策（状态机读自己的子持仓，限仓与复核在合并的有效账本上）→ 开盘成交（同一合约上各
     子策略的指令先在内部净额，净额非零才有外部成交；离散数量下净额订单过交易所过滤器，成交数量回分给各子策略）→ 资金费结算（按子持仓
     等比分摊）→ 盯市与缺线强平（一个合约上的全部子持仓一起强平，外部成交只记净额）→ 记一行账本并断言数量守恒。只给一个相位时与 A 的
-    单相位重放逐字节相同。不支持分块续跑、决策追踪与阶段十六 ~ 二十二 P0-A 的只读探针（给出即报错）。"""
+    单相位重放逐字节相同。不支持分块续跑、决策追踪与阶段十六 ~ 二十二 P0-A 的只读探针（给出即报错）。
+    阶段三十二 Track 1A（docs/PHASE32_REGISTER.md 口径 K32-2）：``regime_scale``（因果 Regime 缩放序列）给出时每个到期子策略的决策把自己那个
+    小时的系数交给 :func:`backtester.map_targets`（与 A 同一步；模式 / 滞后 / 小时轴的一致性由分发方 :func:`backtester.run_backtest` 校验）；
+    ``None`` 时逐位不变。"""
     from . import backtester as bt
 
     unsupported = [
@@ -995,6 +1006,7 @@ def run_budget(
             gross, row = _budget_decision(
                 bt, own, sub.pending, positions, others, others_qty, others_pending, n, current, lookup, i, now, equity_dec, rules, rules_view,
                 day_equity, exits, counts, dense, filter_rows, filter_fallback, exposure, scenario_stats, account_orders, budget, k, subs,
+                regime=None if regime_scale is None else float(regime_scale.multipliers[i]),  # 阶段三十二 Track 1A：该小时的 Regime 系数（与 A 同一步）
             )
             for j, view in own.items():
                 sub.w_cur[j] = view.w_cur

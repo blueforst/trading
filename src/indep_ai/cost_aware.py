@@ -51,9 +51,11 @@ import polars as pl
 
 from . import backtester as bt
 from . import cs_loss as csl
+from . import models_asym_ls as als
 from . import models_multiscale as msm
+from . import models_tcn_ca as tca
 from . import train_schedule as ts
-from .dataset import FoldFit, forward_aux_labels, forward_labels, residual_labels
+from .dataset import FoldFit, forward_aux_labels, forward_labels, residual_labels, seq_statistics, standardize_seq
 from .models_mlp import AUX_NAMES, _aux_picks, _predict, _scale_target, _segment_curve
 from .models_tcn import device_info, huber_loss, peak_rss_mb, pick_device
 from .universe import DensePanel
@@ -148,6 +150,15 @@ class _CsFoldFit(FoldFit):
     """带并行选轮对照测试预测的 FoldFit（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade；结构仍是 FrozenInstanceError 的冻结 dataclass）。"""
 
     pred_test_alt: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class _P32FoldFit(_CsFoldFit):
+    """阶段三十二 Track 2 ``mlp_asym_ls`` 的 FoldFit：另带测试段每一行的挤空概率 ``sigmoid(z_sq)``（主检查点 / 并行检查点各一份，与 ``pred_test``
+    同行序；零重训的 M3 / CTRL 门控与挤空头 AUROC 审计读它）。"""
+
+    squeeze_prob: np.ndarray | None = None
+    squeeze_prob_alt: np.ndarray | None = None
 
 
 def weighted_smooth_l1(pred: Any, target: Any, weights: Any, beta: float) -> Any:
@@ -933,6 +944,39 @@ def _training_switches_off(params: Any) -> bool:
     return schedule is None or (schedule.sample_order == ts.SAMPLE_SHUFFLE and schedule.label_horizon_hours is None and not schedule.shuffle_chunks)
 
 
+def _shared_layer(model: Any, kind: str) -> Any:
+    """阶段十九 P0 只读梯度诊断取梯度的「共享层最后一层」：``mlp_multitask`` / ``mlp_film_ctx`` 是 ``trunk.fc2``，``mlp_cs_attn`` 是它的
+    :func:`last_shared_layer`，阶段三十二的 ``mlp_asym_ls`` 是共享层 ``shared_fc``、``tcn_ca`` 是读出 ``fc``（只是诊断的取点，不改任何数值）。"""
+    if kind == csa_kind():
+        from . import models_cs_attn as csa
+
+        return csa.last_shared_layer(model)
+    if kind == als.MLP_ASYM_LS:
+        return model.shared_fc
+    if kind == tca.TCN_CA:
+        return model.fc
+    return model.trunk.fc2
+
+
+def csa_kind() -> str:
+    from . import models_cs_attn as csa
+
+    return csa.CS_ATTN
+
+
+def _asym_fold_state(predict_part: Any, std_main: float, mu_main: float, spec: Any) -> tuple[np.ndarray, dict[str, float]]:
+    """阶段三十二 Track 2：当前权重下（eval 模式）测试段每一行的挤空概率 ``sigmoid(z_sq)`` 与只用拟合段估计的两个因果常数
+    （:func:`src.indep_ai.models_asym_ls.fit_constants`：``τ_fit,80`` 与 ``c_fit``；口径 K32-5）。"""
+    out_test = predict_part("test")
+    p_sq_test = 1.0 / (1.0 + np.exp(-np.asarray(out_test[:, als.SQ_COL], dtype=np.float64)))
+    out_fit = predict_part("fit")
+    p_sq_fit = 1.0 / (1.0 + np.exp(-np.asarray(out_fit[:, als.SQ_COL], dtype=np.float64)))
+    consts = als.fit_constants(
+        out_fit[:, 0] * std_main + mu_main, p_sq_fit, quantile=spec.gate_fit_quantile, kappa=spec.gate_kappa
+    )
+    return p_sq_test, consts
+
+
 def fit_predict_cost_aware(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None,
     trade_phases: TradePhases | None = None, decay: np.ndarray | None = None, aux_labels: dict[str, np.ndarray] | None = None,
@@ -970,10 +1014,24 @@ def fit_predict_cost_aware(
     rules, spec = params.rules, params.model_params
     cs_attn = params.model_kind == csa.CS_ATTN  # 阶段二十四 Track 1B：横截面注意力多任务网络（口径 K11：只定义在单时点、28 维、交易项打开的时间块路径上）
     film = params.model_kind == fc.MLP_FILM_CTX  # 阶段三十 Track 3：体制内化 FiLM × 截面上下文 MLP（只定义在 28 维、交易项打开的时间块路径上）
-    if params.model_kind != mlp.MLP_MULTITASK and not cs_attn and not film:
+    asym = params.model_kind == als.MLP_ASYM_LS  # 阶段三十二 Track 2：多空解耦 + 路径 / 终点双挤空头网络（口径 K32-4 / K32-5）
+    tcn_ca = params.model_kind == tca.TCN_CA  # 阶段三十二 Track 3：滚动 4H 因果序列 TCN（口径 K32-6；输入是序列，不是 28 维表格）
+    if params.model_kind != mlp.MLP_MULTITASK and not cs_attn and not film and not asym and not tcn_ca:
         raise ValueError(
-            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四 Track 1B）或 mlp_film_ctx（阶段三十 Track 3），得到 {params.model_kind!r}"
+            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四 Track 1B）、mlp_film_ctx（阶段三十 Track 3）、"
+            f"mlp_asym_ls（阶段三十二 Track 2）或 tcn_ca（阶段三十二 Track 3），得到 {params.model_kind!r}"
         )
+    if asym or tcn_ca:  # 阶段三十二：两个新架构只定义在交易项打开的时间块路径上（多时点 / 并行选轮 / 曲线登记可用）；其余组合声明即报错
+        unsupported = [
+            name for name, given in (
+                ("cs_loss（横截面损失）", cs_loss is not None), ("folds.time_decay_half_life_days（时间衰减）", decay is not None),
+                ("训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）", not _training_switches_off(params)),
+                ("弱信号滤网", rules.phase20), ("主动调仓日历", rules.decision_stride_days > 1),
+                ("因果暴跌防线", rules.selloff), ("λ_f = λ_g = 0 的纯监督路径", not ca.enabled),
+            ) if given
+        ]
+        if unsupported:
+            raise ValueError(f"{params.model_kind} 不支持：{'、'.join(unsupported)}")
     if film:
         unsupported = [
             name for name, given in (
@@ -1049,15 +1107,14 @@ def fit_predict_cost_aware(
         raise ValueError(
             f"表格特征必须是 [n, d] 且与主任务标签同行，得到 {tab.shape} 与 {np.asarray(target).shape}"
         )
-    in_features = int(tab.shape[1])
     names = (
         list(params.table_feature_names)
         if getattr(params, "table_feature_names", None) is not None
         else None
     )
-    if names is not None and len(names) != in_features:
+    if names is not None and len(names) != tab.shape[1]:
         raise ValueError(
-            f"feature_names 有 {len(names)} 个名字，与表格特征的 {in_features} 列对不上"
+            f"feature_names 有 {len(names)} 个名字，与表格特征的 {tab.shape[1]} 列对不上"
         )
     device = pick_device(spec.device)
     torch.manual_seed(seed)
@@ -1069,17 +1126,26 @@ def fit_predict_cost_aware(
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cuda.matmul.allow_tf32 = False
 
-    scaler = mlp.TableScaler.fit(
-        tab, fit, params.window.table_clip, zero_unestimatable=True
-    )  # 折内只用拟合段估计填补与标准化
-    all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
     rows = np.concatenate([fit, val, test])
-    x_all = scaler.transform(tab[rows]).astype(np.float32)
+    n_fit, n_val = int(fit.size), int(val.size)
+    seq_stats: dict[str, list[float]] | None = None
+    if tcn_ca:  # 阶段三十二 Track 3：输入是 table.seq 聚合的滚动 4H 因果柱 [R, 6, 42]（零 28 维表格列）；标准化统计量只用拟合段（口径 K32-6）
+        seq4 = tca.aggregate_4h_bars(np.asarray(table.seq)[rows])
+        mu_seq, sigma_seq = seq_statistics(seq4, np.arange(n_fit))
+        x_all = standardize_seq(seq4, mu_seq, sigma_seq, params.window)
+        scaler, all_nan, in_features = None, [], tca.IN_CHANNELS * tca.SEQ_BARS
+        seq_stats = {"mu": [float(v) for v in mu_seq], "sigma": [float(v) for v in sigma_seq], "valid_bar_share_fit": float(seq4[:n_fit, tca.IN_CHANNELS - 1, :].mean())}
+    else:
+        in_features = int(tab.shape[1])
+        scaler = mlp.TableScaler.fit(
+            tab, fit, params.window.table_clip, zero_unestimatable=True
+        )  # 折内只用拟合段估计填补与标准化
+        all_nan = [int(column) for column in np.flatnonzero(scaler.all_nan)]
+        x_all = scaler.transform(tab[rows]).astype(np.float32)
     main_raw, mu_main, std_main = _scale_target(
         target, fit, (mlp.MAIN_CLIP_FLOOR, mlp.MAIN_CLIP_CEIL)
     )
     main_norm = (main_raw[rows] - mu_main) / (std_main + 1e-8)
-    n_fit, n_val = int(fit.size), int(val.size)
     y_main = torch.from_numpy(
         np.where(np.isfinite(main_norm), main_norm, 0.0).astype(np.float32)
     )
@@ -1097,6 +1163,22 @@ def fit_predict_cost_aware(
         x[n_fit + n_val :].to(device),
     )
     y_fit_main, y_val_main = y_main[:n_fit].to(device), y_main[n_fit : n_fit + n_val]
+    sq_state: dict[str, Any] | None = None  # 阶段三十二 Track 2：挤空事件标签 / pos_weight（只在 mlp_asym_ls 上存在；其余模型 None、这一段不存在）
+    if asym:
+        if table.y_residual is None:
+            raise ValueError("mlp_asym_ls 需要 cs_residual 标签（table.y_residual）：挤空事件标签的终点条件读原始残差标签 y_res_raw")
+        mup = als.forward_mup_24h(world.dense, table.symbol_idx[rows], table.hour_idx[rows], window=params.window.hold_hours)
+        e_sq_all = als.squeeze_labels(
+            np.asarray(table.y_residual)[rows], mup, endpoint_gt=spec.endpoint_gt, path_mup_gt=spec.path_mup_gt
+        )  # 1[(y_res_raw > 0.08) or (mup_24h > 0.12)]，任一缺失记 NaN（只屏蔽 BCE 项）
+        pos_w, n_pos, n_neg = als.pos_weight(e_sq_all[:n_fit], spec.squeeze_pos_weight_cap)  # 只在拟合段估计（口径 K32-5）
+        sq_state = {
+            "labels": torch.from_numpy(np.nan_to_num(e_sq_all[:n_fit], nan=0.0).astype(np.float32)).to(device),
+            "valid": torch.from_numpy(np.isfinite(e_sq_all[:n_fit])).to(device),
+            "pos_weight": torch.tensor(float(pos_w), dtype=torch.float32, device=device),
+            "pos_weight_fit": float(pos_w), "n_pos_fit": int(n_pos), "n_neg_fit": int(n_neg),
+            "e_sq_test": e_sq_all[n_fit + n_val :],  # 测试段的实现标签：只供样本外 AUROC / Brier 的只读诊断
+        }
     y_fit_aux = y_aux[:n_fit].to(device)
     mask_fit = np.isfinite(matrix)
     if curves:
@@ -1113,6 +1195,12 @@ def fit_predict_cost_aware(
         n_params = mlp.trainable_params(model)
     elif cs_attn:  # 阶段二十四 Track 1B：构网时断言实际参数量与闭式一致；每行记下自己所在的截面号（同一个决策时点的入池合约是一个截面）
         model = csa.build_cs_attn(spec, in_features=in_features).to(device)
+        n_params = mlp.trainable_params(model)
+    elif asym:  # 阶段三十二 Track 2：多空解耦 + 挤空头网络（构网时断言恰 13,015；口径 K32-4）
+        model = als.build_asym_ls(spec, in_features=in_features).to(device)
+        n_params = mlp.trainable_params(model)
+    elif tcn_ca:  # 阶段三十二 Track 3：滚动 4H 因果序列 TCN（构网时断言恰 16,365；口径 K32-6）
+        model = tca.build_tcn_ca(spec).to(device)
         n_params = mlp.trainable_params(model)
     else:
         model = mlp.build_mlp(mlp.MLP_MULTITASK, spec, in_features=in_features).to(device)
@@ -1275,6 +1363,30 @@ def fit_predict_cost_aware(
             total = total + cs.lambda_ic * csl.torch_ic_loss(pred_ret, extra["ic"])
         return total
 
+    def asym_loss_of(out: "torch.Tensor", index: "torch.Tensor", picks: tuple) -> "torch.Tensor":
+        """阶段三十二 Track 2（口径 K32-5）一块的监督项：``mean(w_asym · SmoothL1(ŷ_dir, y_main)) + aux_weight × 各辅助头
+        + squeeze_loss_weight × BCEWithLogits(z_sq, e_sq, pos_weight_fit)``；``w_asym = 1 + (right_weight − 1) · e_sq · 1[ŷ_dir.detach() < y_main]``
+        （挤空事件只做多任务监督、不反向篡改 ŷ_dir）；块内没有有效挤空标签时 BCE 项为 0。"""
+        padded, counts = picks
+        labels, valid = sq_state["labels"][index], sq_state["valid"][index]
+        under = (out[:, 0].detach() < y_fit_main[index]).to(torch.float32) * labels
+        weights = 1.0 + (spec.asym_right_weight - 1.0) * under
+        total = (weights * F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta, reduction="none")).mean()
+        yb_aux, used = None, False
+        for h in range(n_aux):
+            count = int(counts[0, h])
+            if count:
+                if not used:
+                    yb_aux, used = y_fit_aux[index], True
+                total = total + spec.aux_weight * F.smooth_l1_loss(
+                    out[padded[0, h, :count], h + 1], yb_aux[padded[0, h, :count], h], beta=spec.smooth_l1_beta,
+                )
+        if bool(valid.any()):
+            total = total + spec.squeeze_loss_weight * F.binary_cross_entropy_with_logits(
+                out[valid, als.SQ_COL], labels[valid], pos_weight=sq_state["pos_weight"]
+            )
+        return total
+
     fit_index = last_valid_index(dense) if ca.enabled and fast_fit_enabled() else None
     val_inputs, val_window = _validation_inputs(world, table, val, device, trade, fold)  # 阶段二十二 P1：select_by_trade 的验证窗相位输入（其余为空）
     order_rng = np.random.default_rng(seed) if shuffle else None  # 打乱块序用独立的生成器：不动 torch / numpy 的全局随机数流（关闭时逐位不变）
@@ -1303,7 +1415,9 @@ def fit_predict_cost_aware(
             model.train()
             index = item.index
             out = forward_rows("fit", index)
-            if cs is None:
+            if asym:  # 阶段三十二 Track 2：非对称右尾主损失 + 挤空 BCE（口径 K32-5）
+                pred_loss = loss = asym_loss_of(out, index, item.picks)
+            elif cs is None:
                 pred_loss = loss = loss_of(out, index, item.picks)
             else:
                 pred_loss = loss = cs_loss_of(out, chunk_i, index)
@@ -1382,7 +1496,7 @@ def fit_predict_cost_aware(
                     sums["phases"] = _merge_phase_sums(sums.get("phases"), phase_sums)
             optimizer.zero_grad(set_to_none=True)
             if slope_fixed:  # 阶段十九 P0 只读梯度诊断：裁剪前，三项对共享层最后一层（trunk.fc2 的权重与偏置）的梯度
-                shared = list((csa.last_shared_layer(model) if cs_attn else model.trunk.fc2).parameters())
+                shared = list(_shared_layer(model, params.model_kind).parameters())
 
                 def _flat(loss_term, _shared=shared, _device=device):
                     if loss_term is None:
@@ -1510,6 +1624,29 @@ def fit_predict_cost_aware(
         }
     model.load_state_dict(best_state)
     pred_test = predict_part("test")[:, 0] * std_main + mu_main
+    asym_info: dict[str, Any] | None = None  # 阶段三十二 Track 2：拟合段因果常数 τ_fit,80 / c_fit（R1 与并行检查点 R2 各一份）与样本外 AUROC / Brier（只读诊断）
+    squeeze_prob: np.ndarray | None = None
+    if asym:
+        assert sq_state is not None
+        squeeze_prob, r1 = _asym_fold_state(predict_part, std_main, mu_main, spec)
+        asym_info = {
+            "pos_weight_fit": sq_state["pos_weight_fit"], "n_pos_fit": sq_state["n_pos_fit"], "n_neg_fit": sq_state["n_neg_fit"],
+            "endpoint_gt": spec.endpoint_gt, "path_mup_gt": spec.path_mup_gt, "kappa": spec.gate_kappa, "fit_quantile": spec.gate_fit_quantile,
+            "r1": r1, "r2": None,
+            "oos": {
+                "auroc": als.auroc(squeeze_prob, sq_state["e_sq_test"]), "brier": als.brier(squeeze_prob, sq_state["e_sq_test"]),
+                "n_valid": int(np.isfinite(sq_state["e_sq_test"]).sum()), "n_pos": int((sq_state["e_sq_test"] == 1.0).sum()),
+                "mean_p_sq": float(np.mean(squeeze_prob)),
+            },
+        }
+    tcn_info: dict[str, Any] | None = None
+    if tcn_ca:  # 阶段三十二 Track 3 只读诊断：聚合与标准化的逐折登记
+        assert seq_stats is not None
+        tcn_info = {
+            "n_bars": tca.SEQ_BARS, "bar_hours": tca.BAR_HOURS, "receptive_field_bars": tca.RECEPTIVE_FIELD_BARS, "channels": tca.CHANNELS,
+            "dilations": list(tca.DILATIONS), "kernel": tca.KERNEL, "clip_r_4h": tca.CLIP_R_4H, "clip_funding_4h": tca.CLIP_FUNDING_4H,
+            "min_valid_1h_per_bar": tca.MIN_VALID_PER_BAR, "seq_stats": seq_stats, "rule": tca.RULE_TEXT,
+        }
     film_info: dict[str, Any] | None = None
     if film:  # 阶段三十 Track 3 只读诊断（口径 K30-12）：abs(tanh(cs_alpha)) 的均值 / 最大；测试段的 FiLM 调制量按原始市场上下文分组
         model.eval()
@@ -1527,13 +1664,18 @@ def fit_predict_cost_aware(
     cs_alt_pred: np.ndarray | None = None
     cs_info: dict[str, Any] | None = None
     trade_info: dict[str, Any] | None = None
+    squeeze_prob_alt: np.ndarray | None = None
     if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：并行检查点（交易项选轮）的测试预测——主选轮权重先还原，再还原对照权重；两种方式不拼接
         visited = [item for item in history if "trade_select" in item]
         if alt_best_state is not None:
             model.load_state_dict(alt_best_state)
             cs_alt_pred = predict_part("test")[:, 0] * std_main + mu_main  # 阶段三十 Track 3：predict_part 对其余模型就是 _predict（逐位不变）
+            if asym:  # 阶段三十二 Track 2：并行检查点的挤空概率与它自己的拟合段常数（R2 附表用）
+                assert asym_info is not None
+                squeeze_prob_alt, asym_info["r2"] = _asym_fold_state(predict_part, std_main, mu_main, spec)
         else:
             cs_alt_pred = pred_test.copy()
+            squeeze_prob_alt = None if squeeze_prob is None else squeeze_prob.copy()
         model.load_state_dict(best_state)
         best_visit = visited[alt_best_epoch - 1] if visited and 1 <= alt_best_epoch <= len(visited) else None
         trade_info = {
@@ -1592,6 +1734,8 @@ def fit_predict_cost_aware(
         "resident_mb": (x_fit.nbytes + y_fit_main.nbytes + y_fit_aux.nbytes) / 2**20,
         **({"cs_loss": cs_info} if cs_info is not None else {}),
         **({"film_ctx": film_info} if film_info is not None else {}),  # 阶段三十 Track 3：体制内化 FiLM 的只读诊断（其余模型没有这个键）
+        **({"asym_ls": asym_info} if asym_info is not None else {}),  # 阶段三十二 Track 2：拟合段常数与样本外挤空头诊断（其余模型没有这个键）
+        **({"tcn_ca": tcn_info} if tcn_info is not None else {}),  # 阶段三十二 Track 3：聚合 / 标准化的逐折登记（其余模型没有这个键）
         "cost_aware": {
             **({"short_slope_fixed": True} if slope_fixed else {}),
             **({"time_decay": {"half_life_days": float(params.folds.time_decay_half_life_days), "w_min": float(decay.min()), "w_max": float(decay.max()),
@@ -1621,6 +1765,12 @@ def fit_predict_cost_aware(
             None
             if not history or not 1 <= best_epoch <= len(history)
             else {"epoch": best_epoch, **history[best_epoch - 1]}
+        )
+    if asym:  # 阶段三十二 Track 2：主检查点 / 并行检查点的测试段挤空概率随 FoldFit 一起交给流水线（落盘 squeeze_probs_<组>.parquet）
+        return _P32FoldFit(
+            pred_test=pred_test.astype(np.float64), info=info, model=None, pred_test_alt=None if cs_alt_pred is None else cs_alt_pred.astype(np.float64),
+            squeeze_prob=None if squeeze_prob is None else squeeze_prob.astype(np.float64),
+            squeeze_prob_alt=None if squeeze_prob_alt is None else squeeze_prob_alt.astype(np.float64),
         )
     if cs is not None or (trade is not None and trade.select_by_trade):  # 并行选轮对照的测试预测（阶段十九 P1-B / 阶段二十二 P1；子类字段，不改 dataset.py 的冻结 FoldFit）
         return _CsFoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None, pred_test_alt=cs_alt_pred.astype(np.float64))
