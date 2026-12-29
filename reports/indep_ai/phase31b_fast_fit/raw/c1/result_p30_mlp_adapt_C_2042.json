@@ -1,0 +1,54 @@
+{
+ "model": "p30_mlp_adapt",
+ "mode": "C",
+ "seed": 2042,
+ "tree": "E:\\E_workspace\\trading",
+ "epochs": 2,
+ "folds": [
+  0,
+  10,
+  20
+ ],
+ "world_seconds": 16.068978309631348,
+ "t0": 1798545784.8891695,
+ "t1": 1798545864.8770545,
+ "train_seconds": 79.98788499832153,
+ "fold_rows": [
+  {
+   "fold": 0,
+   "seconds": 7.68109393119812,
+   "rows": "7318d27d8ad5da1a11264be6aa407ce458f11a22aef8f9ef3e9d4cb546ff2690",
+   "pred": "ed4db4767b39888369829c4916a886deab2b6359ae01109e28f76b6265464019",
+   "alt": "ed4db4767b39888369829c4916a886deab2b6359ae01109e28f76b6265464019",
+   "diag": "93b14bec0daa62165deb2f1229f4f1bbdf1da5b710bc1b67059423a772c29bc4",
+   "params": "582a27a0903161404cb0c4a44d92ce5f19b5d7ca9738a2a9e2a3cad07e859df5",
+   "n_params_tensors": 18,
+   "n_test_rows": 11040
+  },
+  {
+   "fold": 10,
+   "seconds": 26.004923343658447,
+   "rows": "12db8f49cafefa40599876924e818cf8cc0833c15ae767a3eb04913398e93f2a",
+   "pred": "2e6058ad0faee6b99d042bc407c3753f2a426e234d7892434982d35cae3c9eb2",
+   "alt": "2e6058ad0faee6b99d042bc407c3753f2a426e234d7892434982d35cae3c9eb2",
+   "diag": "0c389a411e62b913fe201a7f0030f0e8760188f135fd4f9a8e5ac8619f7abfd4",
+   "params": "8d7c952934a648c6db07807067dbaaf68d77324c2e3a76a037428da0330e76ce",
+   "n_params_tensors": 18,
+   "n_test_rows": 10920
+  },
+  {
+   "fold": 20,
+   "seconds": 46.29564189910889,
+   "rows": "f382ddb48e37363d99c3067ca8252dbf599ca0ee5a60995c582f37f2c2818b07",
+   "pred": "0c5cda09f29db1fc3faf83737f35262ebac94c84bca4e90bab148e2b584eed42",
+   "alt": "0c5cda09f29db1fc3faf83737f35262ebac94c84bca4e90bab148e2b584eed42",
+   "diag": "a8252cd9e3092c117a1d22f1862c6736e0b824643ea8e9af89c9747655682c77",
+   "params": "761cff2dd68ec3ac7d7f6c49edd24fbed585f4953a6519f5d6ea68deb11bbe85",
+   "n_params_tensors": 18,
+   "n_test_rows": 11040
+  }
+ ],
+ "peak_gpu_mb": 121.2548828125,
+ "torch_threads": 8,
+ "pid": 39152
+}

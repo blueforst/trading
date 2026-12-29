@@ -1,0 +1,54 @@
+{
+ "model": "p30_mlp_film_ctx",
+ "mode": "A",
+ "seed": 1042,
+ "tree": "E:\\E_workspace\\trading_wt_p31b_base",
+ "epochs": 2,
+ "folds": [
+  0,
+  10,
+  20
+ ],
+ "world_seconds": 15.965835332870483,
+ "t0": 1798544879.750968,
+ "t1": 1798545015.648907,
+ "train_seconds": 135.8979389667511,
+ "fold_rows": [
+  {
+   "fold": 0,
+   "seconds": 9.06472373008728,
+   "rows": "7318d27d8ad5da1a11264be6aa407ce458f11a22aef8f9ef3e9d4cb546ff2690",
+   "pred": "37ae56a56318df2fac731f8cdc62539f5198a7a4d8c1bbe9eb355f2ece175e98",
+   "alt": "37ae56a56318df2fac731f8cdc62539f5198a7a4d8c1bbe9eb355f2ece175e98",
+   "diag": "e2c74b4f2c9b3bf90e723a12f5d1b5106feb72badb64ededa2141a57e54dcc75",
+   "params": "d66a2bacb1f91ab5aedd5da942a4d3a432c2ef55971febaab6d5f90409044d00",
+   "n_params_tensors": 21,
+   "n_test_rows": 11040
+  },
+  {
+   "fold": 10,
+   "seconds": 42.261239767074585,
+   "rows": "12db8f49cafefa40599876924e818cf8cc0833c15ae767a3eb04913398e93f2a",
+   "pred": "0e86d98f9f5543d5459141d5fd14c412538c2fdfc69333a927bb3b0f7f727df8",
+   "alt": "0e86d98f9f5543d5459141d5fd14c412538c2fdfc69333a927bb3b0f7f727df8",
+   "diag": "4f224ac36153689e21a5bebb480c1814c4d771065eb63f9820a8e732e9327a29",
+   "params": "28d044da5a55f8297fa2c8ed60833fedd2162194ede73897be6dcda7369d5ac3",
+   "n_params_tensors": 21,
+   "n_test_rows": 10920
+  },
+  {
+   "fold": 20,
+   "seconds": 84.54210805892944,
+   "rows": "f382ddb48e37363d99c3067ca8252dbf599ca0ee5a60995c582f37f2c2818b07",
+   "pred": "0fa6b7fc055d53882c6b5a6f16c5d813f8630be37b85d22f330f5b46c81e70ff",
+   "alt": "139efa0e71460a767bf01702899996869ea3014281f0029182b19c59303a747c",
+   "diag": "f1f362c1651f7743b4634fe6aa669f999b0bd5d392c9c0550b349379c5aa2cef",
+   "params": "7bb3811ecd1fc264e338206fa8e8290aed076647586e101507c6e0dc0171a9a3",
+   "n_params_tensors": 21,
+   "n_test_rows": 11040
+  }
+ ],
+ "peak_gpu_mb": 270.5615234375,
+ "torch_threads": 8,
+ "pid": 28432
+}
