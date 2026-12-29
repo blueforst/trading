@@ -444,7 +444,7 @@ def test_landed_track4_plan_matches_the_three_triggers_and_every_landed_run_pass
         assert block["budget"] == "1.00x" and block["regime"] == "defensive" and block["resize"] == 0.5
         assert block["barbell"] == {"cta_inverse_r_scale": True, "oi_dvol_gate_min_pct": 0.33, "tradfi_guard": False}
         assert block["maker"] == (qp.MAKER_IDEAL if run_id in state["classic"] else qp.BAR_TOUCH) and block["grid"]["n_folds"] in (10, 21, 30, 63)
-    assert len(seals) == len(state["landed"]) and {item["n_series"] for item in seals} == {15}
+    assert len(seals) == len(state["landed"]) and {item["n_series"] for item in seals} <= {15}  # 零触发（本轮的实际结果）时没有联合运行的封存记录；有则每场 15 条
     baselines = cp.baseline_specs30(REPO_ROOT)
     assert set(baselines) == {cp.BASELINE_RECENT, cp.BASELINE_RECENT_MK, cp.BASELINE_5Y}
     for run_id, spec in baselines.items():
