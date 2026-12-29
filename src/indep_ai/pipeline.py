@@ -1460,7 +1460,7 @@ def fit_fold(
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
         result = ca.fit_predict_cost_aware(
             world, params, fold, seed, curves=getattr(params, "training_curves", False), cs_loss=getattr(params, "cs_loss", None),
-            trade_phases=getattr(params, "trade_phases", None), decay=decay,
+            trade_phases=getattr(params, "trade_phases", None), decay=decay, aux_labels=aux_labels,
         )
     elif params.model_kind in MLP_KINDS:
         aux_targets = None

@@ -935,7 +935,7 @@ def _training_switches_off(params: Any) -> bool:
 
 def fit_predict_cost_aware(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None,
-    trade_phases: TradePhases | None = None, decay: np.ndarray | None = None,
+    trade_phases: TradePhases | None = None, decay: np.ndarray | None = None, aux_labels: dict[str, np.ndarray] | None = None,
 ) -> FoldFit:
     """在一折上按时间块训练 ``M0`` 骨架的多任务 MLP 并预测测试段（模块文档；数据准备、初始化、优化器、早停与
     :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。
@@ -1039,9 +1039,10 @@ def fit_predict_cost_aware(
     fit, val, test = ts.split_rows(table, world.codes, world.folds[fold], schedule, params.window.hold_hours)  # 阶段二十二-FIX P0-1：带版本的边界切分
     decay = checked_decay(decay, int(fit.size))
     target = table.y_fit
-    aux_labels = forward_aux_labels(
-        world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours
-    )
+    if aux_labels is None:  # 阶段三十一-B：调用方（pipeline.fit_fold）已经算好同一份辅助标签时直接复用（同一函数、同一输入，逐位相同）
+        aux_labels = forward_aux_labels(
+            world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours
+        )
     aux_targets = {name: aux_labels[name] for name in AUX_NAMES}
     tab = np.asarray(table.tab)
     if tab.ndim != 2 or tab.shape[0] != np.asarray(target).shape[0]:
