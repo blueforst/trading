@@ -57,6 +57,9 @@ def _run(args, phase, start, end, state, fast):
 
 
 TRAIN_ONLY_SUMMARIES = ("symbols", "trace", "exposure", "review")  # 阶段三十一-B C1：训练内快速路径不构造的四个只读汇总（训练项不读）
+PARTIAL_IN_FAST_PATH = ("max_mtm_leverage",)  # 阶段三十一-B C2：稀疏账本只在事件小时上取最大（训练项不读），必须 ≤ 逐小时路径的值
+EQUITY_COLUMNS = ("equity", "cash", "unrealized", "gross_notional", "n_long", "n_short")
+FLOW_COLUMNS = ("price_pnl", "funding_pnl", "fees", "traded")
 
 
 def _same(a, b):
@@ -64,6 +67,25 @@ def _same(a, b):
         x, y = getattr(a, f.name), getattr(b, f.name)
         if f.name in TRAIN_ONLY_SUMMARIES:
             assert y is None, f.name  # 快速路径：不构造；原路径的值由其余字段（账本 / 成交 / 决策追踪 / counts / 状态）逐位对账
+            continue
+        if isinstance(y, bt._TrainLedger):
+            assert y.height == x.height and y.events[0] and y.events[-1]
+            for column in EQUITY_COLUMNS + FLOW_COLUMNS:
+                xv, yv, keep = x[column].to_numpy(), y[column].to_numpy(), y.events
+                assert np.array_equal(xv[keep], yv[keep]), column  # 事件小时逐位相同
+                if column in FLOW_COLUMNS:
+                    assert np.all(xv[~keep] == 0.0) and np.all(yv[~keep] == 0.0), column  # 非事件小时两边都没有成交 / 结算 / 费用
+                else:
+                    assert np.isnan(yv[~keep]).all(), column
+            continue
+        if isinstance(y, bt._LazyColumn):
+            assert f.name == "timestamps" and list(y.to_numpy()) == (x.to_list() if isinstance(x, pl.Series) else list(x.to_numpy())), f.name  # 稀疏账本的时间列按需生成，与逐小时账本同一根时间轴
+            continue
+        if f.name in PARTIAL_IN_FAST_PATH:
+            assert y <= x, f.name
+            continue
+        if isinstance(y, np.ndarray) and np.isnan(y).any() and isinstance(b.ledger, bt._TrainLedger):
+            assert f.name == "equity" and np.array_equal(x[b.ledger.events], y[b.ledger.events]) and np.isnan(y[~b.ledger.events]).all(), f.name
             continue
         if isinstance(x, (pl.DataFrame, pl.Series)):
             assert x.equals(y), f.name
@@ -148,9 +170,12 @@ def test_chunk_cost_values_and_derivatives(phase):
         keys = {(int(i), dense.index_of(s)): k for k, (i, s) in enumerate(trace.select("hour_idx", "symbol").iter_rows())}
         checks = []
         for mode in (False, True):
+            res = _run(args, phase, start, end, state, mode)  # 阶段三十一-B C2：快速路径的账本是稀疏账本，chunk_cost 必须读到同样的值
+            if mode:
+                _same(ref, res)
             scores = torch.tensor(trace["score"].to_list(), dtype=torch.float64, requires_grad=True)
             c = ca.chunk_cost(
-                dense, ref, ref.decision_trace, keys, scores, rules, spec,
+                dense, res, res.decision_trace, keys, scores, rules, spec,
                 entry_equity=equity, entry_unrealized=unrealized, carried=quantities,
                 phase=phase, short_slope_fixed=True, fast_fit=mode,
             )

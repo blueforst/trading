@@ -821,7 +821,11 @@ def vol_scale(day_equity: Sequence[float], rules: TradingRules) -> tuple[float, 
     target = rules.portfolio_vol_target_ann
     if target is None:
         return 1.0, 0, None
-    points = np.asarray([rules.initial_equity, *day_equity][-(rules.portfolio_vol_lookback_days + 1):], dtype=np.float64)
+    lookback = rules.portfolio_vol_lookback_days
+    if lookback > 0 and len(day_equity) > lookback:  # 阶段三十一-B：已闭合的日子足够多时用不到初始权益，直接取尾部（与整条拼接后切片逐位相同，省掉每次决策复制整条日权益）
+        points = np.asarray(day_equity[-(lookback + 1):], dtype=np.float64)
+    else:
+        points = np.asarray([rules.initial_equity, *day_equity][-(lookback + 1):], dtype=np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):  # 权益为 0 或非有限值时留给下面的检查按最保守取值
         returns = points[1:] / points[:-1] - 1.0
     n_days = int(returns.size)
@@ -1760,6 +1764,150 @@ def _restore_flat_marks(
             pos.stale = last - seen
 
 
+class _LazyColumn:
+    """``_TrainLedger[column]``：``to_numpy()``（``chunk_cost`` 对账本列的读法）与按行迭代（账本尾部对流量列求 ``math.fsum``）。"""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, values: np.ndarray) -> None:
+        self._values = values
+
+    def to_numpy(self) -> np.ndarray:
+        return self._values
+
+    def __iter__(self):
+        return iter(self._values.tolist())
+
+    def __len__(self) -> int:
+        return int(self._values.size)
+
+
+class _TrainLedger:
+    """阶段三十一-B C2：训练内快速路径的稀疏账本（``_fit_valid_index`` 给出时代替逐小时 ``pl.DataFrame``）。
+
+    只在事件小时（``_train_events``）记行。其余小时与「什么都不发生」等价：四个流量列（``price_pnl`` / ``funding_pnl`` / ``fees`` / ``traded``）
+    恰为 0.0——与逐小时账本在这些小时上的值逐位相同（没有成交与结算的小时流量本来就是 0.0），权益类列留 NaN。``chunk_cost`` 只在日界
+    （该相位每日决策前的权益）与块末读权益类列，这些小时都在事件集合里。接口与 ``BacktestResult.ledger[column].to_numpy()`` / ``height`` 相同；
+    ``to_frame()`` 只给测试与诊断用（非事件小时的权益类列为 NaN）。"""
+
+    __slots__ = ("_dense", "_h0", "n", "_cols", "events")
+    _ORDER: tuple[str, ...] = ("equity", "cash", "unrealized", "gross_notional", "n_long", "n_short", "price_pnl", "funding_pnl", "fees", "traded")
+    _FLOWS: tuple[str, ...] = ("price_pnl", "funding_pnl", "fees", "traded")
+
+    def __init__(self, dense: DensePanel, h0: int, h1: int) -> None:
+        self._dense, self._h0, self.n = dense, int(h0), int(h1) - int(h0) + 1
+        self._cols = {name: (np.zeros(self.n) if name in self._FLOWS else np.full(self.n, np.nan)) for name in self._ORDER}
+        self.events = np.zeros(self.n, dtype=bool)
+
+    def row(self, k: int, values: tuple[float, ...]) -> None:
+        for name, value in zip(self._ORDER, values, strict=True):
+            self._cols[name][k] = value
+        self.events[k] = True
+
+    @property
+    def height(self) -> int:
+        return self.n
+
+    def __getitem__(self, column: str) -> _LazyColumn:
+        if column == "timestamp":
+            return _LazyColumn(np.array([self._dense.time_of(self._h0 + k) for k in range(self.n)], dtype=object))
+        return _LazyColumn(self._cols[column])
+
+    def to_frame(self) -> pl.DataFrame:
+        stamps = pl.Series("timestamp", list(self["timestamp"].to_numpy()), dtype=pl.Datetime("ms", "UTC"))
+        frame = pl.DataFrame({name: pl.Series(name, self._cols[name], dtype=pl.Float64) for name in self._ORDER})
+        return frame.with_columns(pl.col("n_long").fill_nan(0).cast(pl.UInt32), pl.col("n_short").fill_nan(0).cast(pl.UInt32)).insert_column(0, stamps)  # 非事件小时 n_long / n_short 记 0
+
+
+def _train_static_events(
+    dense: DensePanel, stamps: Sequence[datetime], pointer: int, lo: int, hi: int, phases: tuple[int, ...] | None, rules: TradingRules,
+) -> set[int]:
+    """训练内快速路径里与持仓无关的事件小时（每块算一次）：决策小时 ∪ 23 点（``day_equity``）∪ ``chunk_cost`` 的日界（该相位每日决策前的权益，
+    也就是前一日块的最后一小时）∪ 块内月初刷新 ∪ 两端。"""
+    hours = np.arange(lo, hi + 1)
+    stale_hours = int(rules.stale_hours)
+    if hours.size == 0:
+        return set()
+    if stale_hours <= 0:  # 任何一根缺线都触发保护：退回逐小时
+        return set(hours.tolist())
+    hod = (dense.start.hour + hours) % 24
+    phase_hours_arr = np.asarray(tuple(phases), dtype=np.int64) if phases is not None else None  # run_backtest 传入的是 frozenset：np.isin 不接受集合
+    if rules.decision_hours == 24:
+        mask = np.isin(hod, phase_hours_arr) if phases is not None else hod == 0
+    else:
+        mask = hours % rules.decision_hours == 0
+        if phases is not None:
+            mask &= np.isin(hod, phase_hours_arr)
+    events = set(hours[mask].tolist())
+    events.update(hours[hod == 23].tolist())
+    for phase in phases if phases is not None else (0,):
+        for day in np.unique((hours - phase) // 24):
+            boundary = 24 * int(day) + phase - 1
+            if lo <= boundary <= hi:
+                events.add(boundary)
+    end_time = dense.time_of(hi)
+    for stamp in stamps[pointer:]:
+        if stamp > end_time:
+            break
+        if stamp >= dense.start:
+            k = dense.hour_index(stamp)
+            if k >= lo:
+                events.add(k)
+    events.add(lo)
+    events.add(hi)
+    return events
+
+
+def _next_decision_hour(dense: DensePanel, lo: int, hi: int, phases: tuple[int, ...] | None, rules: TradingRules) -> int:
+    """``[lo, hi]`` 内的第一个决策小时（``decision_hours == 24`` 的相位口径；没有决策小时或其它口径时返回 ``hi``）。"""
+    if rules.decision_hours == 24:
+        base = dense.start.hour + lo
+        first = min(lo + ((p - base) % 24) for p in (tuple(phases) if phases is not None else (0,)))
+        return first if first <= hi else hi
+    return hi
+
+
+def _train_events(
+    dense: DensePanel, positions: Mapping[int, _Pos], pending: Mapping[int, _Order], lo: int, hi: int,
+    phases: tuple[int, ...] | None, rules: TradingRules, static: set[int],
+) -> set[int]:
+    """训练内快速路径的事件小时集合：只有这些小时可能改变账本、跨块状态或 ``chunk_cost`` 读取的日界权益。
+
+    = ``static``（本块一次算好的 :func:`_train_static_events`）∪ 持仓合约的非零结算小时 ∪ 持仓 / 挂单合约的缺线强平候选小时（某根有效 K 线之后
+    连续 ``stale_hours`` 根缺线，或块首已带缺线计数）∪ 挂单之后第一根有效 K 线。与持仓有关的这一部分只看到下一次决策小时为止：每次决策之后
+    调用方都会重算（决策必改挂单 / 成交集合），跨过决策小时的缺线候选届时由「已带缺线计数」那一条覆盖。"""
+    stale_hours = int(rules.stale_hours)
+    if stale_hours <= 0:  # 任何一根缺线都触发保护：退回逐小时
+        return set(range(lo, hi + 1))
+    events = set(static)
+    events.add(lo)  # 决策 / 成交之后的第一个小时总在集合里：顺延指令可能在它开盘成交
+    limit = min(hi, _next_decision_hour(dense, lo, hi, phases, rules))
+    rows = [j for j, pos in positions.items() if pos.qty != 0.0 or j in pending]
+    if rows:
+        rows_arr = np.asarray(rows, dtype=np.int64)
+        held = [j for j, pos in positions.items() if pos.qty != 0.0]
+        if held:
+            rates = dense.funding_rate[np.asarray(held, dtype=np.int64), lo : limit + 1]  # 行下标与列切片一起给：只物化这一块，不复制整行历史
+            hit = (rates == rates) & (rates != 0.0)
+            events.update((lo + np.flatnonzero(hit.any(axis=0))).tolist())
+        valid = dense.valid[rows_arr, lo : limit + 1]
+        n = valid.shape[1]
+        if n > stale_hours:
+            # 第 k 列有效且 (k, k + stale_hours] 全缺线  ⟺  累计有效根数在 k 与 k + stale_hours 上相同（cum_valid 按面板缓存，不必再累加）
+            cum = dense.cum_valid[rows_arr, lo : limit + 1]
+            candidate = valid[:, : n - stale_hours] & (cum[:, stale_hours:] == cum[:, : n - stale_hours])
+            events.update((lo + stale_hours + np.flatnonzero(candidate.any(axis=0))).tolist())
+        for j in rows:  # 已带缺线计数的合约：若继续缺线，stale 在这一小时达到 stale_hours
+            h = lo + stale_hours - 1 - int(positions[j].stale)
+            if lo <= h <= hi:
+                events.add(h)
+    for j in pending:
+        ahead = np.flatnonzero(dense.valid[j, lo + 1 : limit + 1])
+        if ahead.size:
+            events.add(lo + 1 + int(ahead[0]))
+    return events
+
+
 def run_backtest(
     dense: DensePanel, pools: dict[datetime, list[str]], preds: Predictions, rules: TradingRules, cost: CostSpec, *,
     start: datetime, end: datetime, phase_hours: tuple[int, ...] | None = None,
@@ -1931,7 +2079,20 @@ def run_backtest(
     marking = positions
     idle: list[tuple[int, _Pos]] = []
     idle_start = start_index
-    for i in range(dense.hour_index(start), dense.hour_index(end) + 1):
+    # 阶段三十一-B C2：训练内快速路径的稀疏账本——只在事件小时（_train_events）处理并记行，持仓 / 挂单合约的标记在每个事件小时一次追平；
+    # 离散成交、事后敞口观测、敞口追踪任一在场时不启用（它们逐小时读状态）。
+    end_index = dense.hour_index(end)
+    lazy = _fit_valid_index is not None and discrete is None and watch is None and exposure_trace is None
+    marking_items = list(marking.items())
+    events: set[int] = set()
+    train_ledger = _TrainLedger(dense, start_index, end_index) if lazy else None
+    prev_event = start_index - 1
+    if lazy:
+        static_events = _train_static_events(dense, stamps, pointer, start_index, end_index, phases, rules)  # 与持仓无关的事件：本块一次
+        events = _train_events(dense, positions, pending, start_index, end_index, phases, rules, static_events)
+    for i in range(dense.hour_index(start), end_index + 1):
+        if lazy and i not in events:
+            continue
         now = dense.time_of(i)
         while pointer < len(stamps) and stamps[pointer] <= now:  # 0) 月初刷新当月币池
             current = [index_of[s] for s in pools[stamps[pointer]] if s in index_of]
@@ -1943,10 +2104,18 @@ def run_backtest(
                 # 末原样接力的、已经按当时的币池清理过——再按旧池清理会误删（单测核对分块续跑与连续回放逐位相同）
                 ema.retire(current_set)
             pointer += 1
+        if lazy:
+            # 事件小时：持仓 / 挂单合约的标记一次追平到 i − 1（与逐小时循环在第 i 小时之前的状态逐位相同）；
+            # 中间小时因缺线顺延的挂单照记（挂单集合只在本小时处理时才变）
+            _restore_flat_marks(marking_items, dense, _fit_valid_index, prev_event + 1, i - 1)
+            if pending and i - prev_event > 1:
+                counts["n_deferred"] += int((~dense.valid[np.fromiter(sorted(pending), dtype=np.int64), prev_event + 1 : i]).sum())
+            prev_event = i
         flows = [0.0, 0.0, 0.0, 0.0]  # [现金收支, 价格损益, 费用, 成交名义]
         funding_flow = 0.0
         filled_before = len(fill_rows)
         decided = None
+        n_decisions_before = counts["n_decisions"]
         # 1) 决策点：缺省每个 decision_hours 小时一次；decision_hours = 24 时每天只在 00:00 UTC 一次（相位重放按固定小时）
         if ((now.hour in phases if phases is not None else now.hour == 0) if rules.decision_hours == 24
                 else i % rules.decision_hours == 0 and (phases is None or now.hour in phases)):
@@ -2089,6 +2258,7 @@ def run_backtest(
         if _fit_valid_index is not None and i == idle_start:
             marking = {j: pos for j, pos in positions.items() if pos.qty != 0.0 or j in pending}
             idle = [(j, pos) for j, pos in positions.items() if j not in marking]
+            marking_items = list(marking.items())  # 阶段三十一-B C2：事件小时追平用的快照（同一批对象，顺序不变）
         # 3) 资金费结算：结算小时结束时仍持仓的合约（结算小时 K 线无效则没有结算）
         for j, pos in marking.items():
             rate = dense.funding_rate[j, i]
@@ -2120,10 +2290,11 @@ def run_backtest(
         gross = math.fsum(abs(pos.qty) * pos.last_price for pos in marking.values() if pos.qty != 0.0)
         if equity > 0.0:
             max_mtm = max(max_mtm, gross / equity)
-        rows.append(
-            (now, equity, cash, unrealized, gross, sum(1 for p in marking.values() if p.qty > 0.0), sum(1 for p in marking.values() if p.qty < 0.0),
-             flows[1], funding_flow, flows[2], flows[3])
-        )
+        counts_row = (sum(1 for p in marking.values() if p.qty > 0.0), sum(1 for p in marking.values() if p.qty < 0.0))
+        if lazy:  # 阶段三十一-B C2：稀疏账本只在事件小时记行（其余小时的流量恰为 0.0、权益类列留 NaN）
+            train_ledger.row(i - start_index, (equity, cash, unrealized, gross, *counts_row, flows[1], funding_flow, flows[2], flows[3]))
+        else:
+            rows.append((now, equity, cash, unrealized, gross, *counts_row, flows[1], funding_flow, flows[2], flows[3]))
         if now.hour == 23:
             day_equity.append(equity)  # 该自然日 23:00 的权益已闭合，之后的决策点才可以用它
         if exposure_trace is not None:  # 阶段十八 P0：小时末盯市组合与逐小时敞口
@@ -2133,9 +2304,12 @@ def run_backtest(
             exposure_trace.hours.append((i, net_w, gross_w, sum(1 for j in held if not dense.valid[j, i])))
             if decided is not None:
                 exposure_trace.decisions[decided].update(mtm_net=net_w, mtm_gross=gross_w, mtm_equity=equity)
+        if lazy and i < end_index and (counts["n_decisions"] != n_decisions_before or len(fill_rows) > filled_before):
+            events = _train_events(dense, positions, pending, i + 1, end_index, phases, rules, static_events)  # 持仓 / 挂单集合变了：之后的事件小时重算
     if _fit_valid_index is not None:
         _restore_flat_marks(idle, dense, _fit_valid_index, idle_start, dense.hour_index(end))
-    ledger = pl.DataFrame(rows, schema=LEDGER_SCHEMA, orient="row")
+    # 阶段三十一-B C2：训练内快速路径用稀疏账本（_TrainLedger，训练项只经 chunk_cost 读）；评估路径照常构造逐小时 DataFrame
+    ledger = train_ledger if lazy else pl.DataFrame(rows, schema=LEDGER_SCHEMA, orient="row")
     equity = ledger["equity"].to_numpy()
     symbol_rows = [
         (
