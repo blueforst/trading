@@ -472,6 +472,7 @@ def test_older_configs_keep_their_snapshots_free_of_the_new_keys(name: str) -> N
     assert "十三-A2" not in document["note"] and not params.phase13a2 and not ai.is_phase13a2(params)
     bare = dataclasses.asdict(params.folds)
     assert "rolling_fit_months" in bare and bare.pop("rolling_fit_months") is None  # 解析后的参数带默认值 None，快照里不写
+    assert bare.pop("time_decay_half_life_days", None) is None  # 阶段三十 Track 2 的 folds 键同理（缺省 None，快照里不写）
     assert ai.fold_section(cfg, params.folds) == bare
 
 

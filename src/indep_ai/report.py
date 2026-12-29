@@ -312,6 +312,7 @@ def summary_sections(summary: dict[str, Any]) -> tuple[Section, ...]:
     ))
     sections.extend(_phase11_sections(summary, unit, count))
     sections.extend(_phase15_sections(summary))
+    sections.extend(_phase30_sections(summary))  # 阶段三十：FiLM 诊断 / 时间衰减权重登记（汇总里没有对应键时不出）
     sections.extend(_phase16_sections(summary))
     sections.extend(_phase18_sections(summary))
     sections.extend(_phase20_sections(summary))
@@ -343,6 +344,38 @@ def _phase20_sections(summary: dict[str, Any]) -> list[Section]:
         "五档成本与六个相位各自独立积累。被拒的空仓新开连同它待成交的开仓指令一并撤销；逐笔事件（时点、合约、动作、方向、分数、阈值）"
         "随明细落盘（`weak_entry_filter_events_<重复单元>.csv`）。",
     )]
+
+
+def _phase30_sections(summary: dict[str, Any]) -> list[Section]:
+    """阶段三十的小节（汇总里没有对应键时不出）：Track 3 体制内化 FiLM 的只读诊断（跨种子 × 折），Track 2 树模型的拟合段时间衰减权重登记。"""
+    sections: list[Section] = []
+    if block := summary.get("film_ctx"):
+        groups = block.get("test", {}).get("groups", {})
+        labels = {"vol_ratio_ge_1": "高波动突变（原始 mkt_vol_ratio ≥ 1.0）", "vol_ratio_lt_1": "低波动（< 1.0）", "breadth_gt_0_7": "V 反广度 > 0.7",
+                  "breadth_lt_0_3": "广度 < 0.3", "all": "全部截面"}
+        alpha_mean, alpha_max = block["cs_alpha_abs_mean"], block["cs_alpha_abs_max"]
+        sections.append(Section(
+            "体制内化 FiLM 的只读诊断（阶段三十 Track 3；测试段；跨种子 × 折）",
+            ("分组", "截面数", "γ 截面均值（中位）", "γ 时序 std（中位）", "β 截面均值（中位）", "β 时序 std（中位）", "同截面 std"),
+            tuple(
+                (labels.get(name, name), fmt(item.get("n_sections"), 0), fmt(item.get("gamma_mean"), 4), fmt(item.get("gamma_time_std"), 4),
+                 fmt(item.get("beta_mean"), 4), fmt(item.get("beta_time_std"), 4), fmt(item.get("cross_sectional_std"), 1))
+                for name, item in groups.items()
+            ),
+            note=f"abs(tanh(cs_alpha))：重复单元中位 {alpha_mean['median']:.4f}（全部折 [min, max] = [{alpha_mean['min']:.4f}, {alpha_mean['max']:.4f}]），"
+                 f"最大 {alpha_max['median']:.4f}（[{alpha_max['min']:.4f}, {alpha_max['max']:.4f}]）；新增参数 {block['n_params_added']}（cs_alpha[96] + Linear(5 → 128)，全零初始化）。"
+                 + block.get("note", "") + "。只描述、不参与任何裁决。",
+        ))
+    if block := summary.get("time_decay"):
+        sections.append(Section(
+            f"拟合段指数时间衰减权重（阶段三十 Track 2；半衰期 {block['half_life_days']:g} 天；跨种子 × 折）",
+            ("项目", "中位", "min", "max"), tuple(
+                (label, fmt(block[key]["median"], 4), fmt(block[key]["min"], 4), fmt(block[key]["max"], 4))
+                for key, label in (("w_min", "拟合段最小权重"), ("w_max", "拟合段最大权重"), ("w_mean", "拟合段均值权重"))
+            ),
+            note="w = 2^(−Δt / H)，Δt = fold.fit_end − 样本决策时刻；按拟合段均值归一为 1.0；只给拟合段的 sample_weight，早停的验证段不加权。只描述。",
+        ))
+    return sections
 
 
 def _phase18_sections(summary: dict[str, Any]) -> list[Section]:
@@ -462,6 +495,7 @@ def _phase15_sections(summary: dict[str, Any]) -> list[Section]:
     sections: list[Section] = []
     curves = summary.get("training_curves")
     if curves:
+        early = curves.get("early_stopping")  # 阶段三十 D01：文案只在新渲染的 scale_gate 汇总上切换（阶段二十八已入库的汇总没有这个键，旧文案逐字节复现）
         rows = []
         for fold, block in curves["by_fold"].items():
             fit_mid = (block["fit_main"] or {}).get("median")
@@ -470,17 +504,29 @@ def _phase15_sections(summary: dict[str, Any]) -> list[Section]:
                 str(fold), span(block["fit_main"], lambda value: fmt(value, 6)), span(block["val_main"], lambda value: fmt(value, 6)),
                 fmt(None if fit_mid is None or val_mid is None else val_mid - fit_mid, 6), span(block["best_epoch"], lambda value: fmt(value, 1)),
                 fmt((block["n_epochs"] or {}).get("median"), 1), str(block["n"]),
+                *((span(block.get("fit_mix"), lambda value: fmt(value, 6)), span(block.get("val_mix"), lambda value: fmt(value, 6))) if early else ()),
             ))
         gap = curves.get("median_gap_val_minus_fit") or {}
+        header = ("折", "拟合段主任务损失（跨种子中位 [min, max]）", "验证段主任务损失（跨种子中位 [min, max]）", "中位之差（验证 − 拟合）",
+                  "最佳轮（中位 [min, max]）", "跑过轮数（中位）", "种子数")
+        if early:
+            header = ("折", "拟合段 24H 主头损失（跨种子中位 [min, max]）", "验证段 24H 主头损失（跨种子中位 [min, max]）", "中位之差（验证 − 拟合）",
+                      "最佳轮（中位 [min, max]）", "跑过轮数（中位）", "种子数", "拟合段 mix_huber（跨种子中位 [min, max]）",
+                      "验证段 mix_huber（跨种子中位 [min, max]）")
+        tail = (
+            "损失与早停盯的是同一份 float32 目标；拟合段损失是训练结束后在同一轮权重、关闭 Dropout 时回算的，不是训练态的逐批平均。"
+            if not early else
+            f"{early['text']}；表中「24H 主头损失」= {early['main_loss_column']}；mix_huber = {early['mix_huber_column']}，跨全部拟合的中位：拟合段 "
+            f"{fmt((curves.get('median_fit_mix') or {}).get('median'), 6)}、验证段 {fmt((curves.get('median_val_mix') or {}).get('median'), 6)}；"
+            "拟合段损失是训练结束后在同一轮权重、关闭 Dropout 时回算的，不是训练态的逐批平均。"
+        )
         sections.append(Section(
-            "同口径训练曲线（阶段十五-B；eval 模式、同一轮权重，最佳轮上的主任务 SmoothL1）",
-            ("折", "拟合段主任务损失（跨种子中位 [min, max]）", "验证段主任务损失（跨种子中位 [min, max]）", "中位之差（验证 − 拟合）",
-             "最佳轮（中位 [min, max]）", "跑过轮数（中位）", "种子数"), tuple(rows),
+            "同口径训练曲线（阶段十五-B；eval 模式、同一轮权重，" + ("最佳轮上的 24H 主头 SmoothL1 与融合输出 mix_huber）" if early else "最佳轮上的主任务 SmoothL1）"),
+            header, tuple(rows),
             note=f"跨全部种子 × 折（{curves['n_runs']} 次拟合）：拟合段中位 {fmt((curves.get('median_fit_main') or {}).get('median'), 6)}、"
             f"验证段中位 {fmt((curves.get('median_val_main') or {}).get('median'), 6)}、逐个「验证 − 拟合」的中位 {fmt(gap.get('median'), 6)} "
             f"[{fmt(gap.get('min'), 6)}, {fmt(gap.get('max'), 6)}]；最佳轮 = 第 1 轮的 {curves.get('n_first_epoch_best')} / {curves['n_runs']}，"
-            f"早停（未跑满 {curves.get('max_epochs')} 轮）的 {curves.get('n_early_stopped')} / {curves['n_runs']}。"
-            "损失与早停盯的是同一份 float32 目标；拟合段损失是训练结束后在同一轮权重、关闭 Dropout 时回算的，不是训练态的逐批平均。",
+            f"早停（未跑满 {curves.get('max_epochs')} 轮）的 {curves.get('n_early_stopped')} / {curves['n_runs']}。" + tail,
         ))
     unestimatable = summary.get("unestimatable_columns")
     if unestimatable is not None:

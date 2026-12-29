@@ -149,6 +149,26 @@ class _CsFoldFit(FoldFit):
     pred_test_alt: np.ndarray | None = None
 
 
+def weighted_smooth_l1(pred: Any, target: Any, weights: Any, beta: float) -> Any:
+    """阶段三十 Track 2：按样本权重加权的 SmoothL1——``Σ(w × loss) / Σw``（逐元素 ``reduction="none"`` 后加权平均；权重全为 1 时等于算术平均）。"""
+    import torch.nn.functional as F
+
+    return (F.smooth_l1_loss(pred, target, beta=beta, reduction="none") * weights).sum() / weights.sum()
+
+
+def checked_decay(decay: Any, n_fit: int | None = None) -> np.ndarray | None:
+    """阶段三十 Track 2 的拟合段样本权重（``folds.time_decay_half_life_days``）：``None`` 原样返回（关闭）；给出时必须是与拟合段等长的一维有限正数、
+    均值恰为 1.0（1e-12；规格书 4.1 的归一化）。"""
+    if decay is None:
+        return None
+    decay = np.asarray(decay, dtype=np.float64)
+    if decay.ndim != 1 or not np.isfinite(decay).all() or (decay <= 0.0).any() or (n_fit is not None and decay.size != n_fit):
+        raise ValueError("folds.time_decay_half_life_days 的拟合段样本权重必须是有限正数的一维数组（与拟合段等长）")
+    if abs(float(decay.mean()) - 1.0) > 1e-12:
+        raise ValueError(f"时间衰减权重的均值必须恰为 1.0（得到 {float(decay.mean())!r}）")
+    return decay
+
+
 def _sigmoid(z: float) -> float:
     if z < -709.0:  # exp(-z) 超出 double 的范围（math.exp 抛 OverflowError）：σ(z) 取渐近值 exp(z)（下溢为 0）。阶段二十八：55k 参数的网络在
         return math.exp(z)  # 未训练的头几轮会给出 |z| 上千的分数；|z| ≤ 709 时仍是原式，既有路径逐位不变
@@ -817,17 +837,22 @@ def _validation_inputs(
 
 def _validation_trade_terms(
     rules: bt.TradingRules, ca: CostAwareParams, model: Any, x_val: Any, std_main: float, mu_main: float, device: str,
-    dense: DensePanel, pools: dict[datetime, list[str]], cost: Any, val_inputs: tuple[PhaseInput, ...], val_window: tuple[int, int]
+    dense: DensePanel, pools: dict[datetime, list[str]], cost: Any, val_inputs: tuple[PhaseInput, ...], val_window: tuple[int, int],
+    rows_forward: Any = None,
 ) -> tuple[list[float], list[float], list[int]]:
     """阶段二十二 P1：验证窗上逐相位的实际交易项（只读、不带梯度）——从空仓起、只用验证窗、eval 模式，日界与缩放与训练项同一函数
-    （:func:`chunk_cost`）；返回各相位的 ``f``、``g`` 与成交笔数。"""
+    （:func:`chunk_cost`）；返回各相位的 ``f``、``g`` 与成交笔数。``rows_forward``（阶段三十 Track 3 的 ``mlp_film_ctx``）给出时，验证段的
+    行经它前向（连同截面号与上下文）；缺省 ``_predict(model, …)``（逐位不变）。"""
     import torch
 
     start, end = val_window
     fees, gross, fills = [], [], []
     with torch.no_grad():
         for inp in val_inputs:
-            raw = _predict(model, x_val[inp.decisions], device)[:, 0] * std_main + mu_main
+            if rows_forward is not None:  # 阶段三十 Track 3：训练交易项同一算式（张量上 double 乘尺度）再搬回主存
+                raw = (rows_forward(inp.decisions)[:, 0].double() * std_main + mu_main).detach().cpu().numpy()
+            else:
+                raw = _predict(model, x_val[inp.decisions], device)[:, 0] * std_main + mu_main
             group, counts = inp.group.cpu().numpy(), inp.counts.cpu().numpy()
             means = np.bincount(group, weights=raw, minlength=counts.size) / counts
             trace: list[tuple] = []
@@ -877,7 +902,7 @@ def _training_switches_off(params: Any) -> bool:
 
 def fit_predict_cost_aware(
     world: Any, params: Any, fold: int, seed: int, *, curves: bool = False, cs_loss: "csl.CsLossParams | None" = None,
-    trade_phases: TradePhases | None = None,
+    trade_phases: TradePhases | None = None, decay: np.ndarray | None = None,
 ) -> FoldFit:
     """在一折上按时间块训练 ``M0`` 骨架的多任务 MLP 并预测测试段（模块文档；数据准备、初始化、优化器、早停与
     :func:`src.indep_ai.models_mlp.fit_predict_mlp` 逐项相同，只把一轮的打乱小批量换成「按时间顺序、一块一步」）。
@@ -888,11 +913,20 @@ def fit_predict_cost_aware(
 
     阶段二十二 P1（``trade_phases``）：训练交易项改成各相位独立账本的等权平均（模块文档）；``select_by_trade`` 时每轮另在验证窗上
     逐相位做一次实际回放（eval 模式、不带梯度、从空仓起），取「验证主任务 Huber + 同尺度交易项」最小的已访问轮次为并行检查点。
-    ``trade_phases`` 为 None / 全关时与阶段十九逐位相同。"""
+    ``trade_phases`` 为 None / 全关时与阶段十九逐位相同。
+
+    阶段三十 Track 2（``decay`` 给出时，``folds.time_decay_half_life_days``）：拟合段样本权重（与 ``fit`` 等长、均值 1）——一块的监督项
+    主头与每个辅助头各按自己的有效样本加权（``Σ(w × loss) / Σw``），交易项 ``λ_f f − λ_g g`` 乘以该块拟合样本的平均权重
+    ``w_chunk_mean``（规格书 4.1 节）；验证损失不加权。``decay`` 为 None 时算式逐位不变。
+
+    阶段三十 Track 3（``model.kind: mlp_film_ctx``，docs/PHASE30_REGISTER.md 第 3.6 节 / 口径 K30-12）：``M0`` 骨架 + 跨币种截面上下文残差
+    + FiLM 体制条件调制（:mod:`src.indep_ai.models_film_ctx`）。每一行连同自己所在的截面号与 5 维标准化市场上下文一起交给模型；
+    多时点 / 并行选轮 / 训练曲线都支持，``cs_loss`` 与训练安排三个开关不配。"""
     import torch
     import torch.nn.functional as F
 
     from . import models_cs_attn as csa
+    from . import models_film_ctx as fc
     from . import models_mlp as mlp
 
     ca = params.cost_aware
@@ -902,10 +936,23 @@ def fit_predict_cost_aware(
         )
     rules, spec = params.rules, params.model_params
     cs_attn = params.model_kind == csa.CS_ATTN  # 阶段二十四 Track 1B：横截面注意力多任务网络（口径 K11：只定义在单时点、28 维、交易项打开的时间块路径上）
-    if params.model_kind != mlp.MLP_MULTITASK and not cs_attn:
+    film = params.model_kind == fc.MLP_FILM_CTX  # 阶段三十 Track 3：体制内化 FiLM × 截面上下文 MLP（只定义在 28 维、交易项打开的时间块路径上）
+    if params.model_kind != mlp.MLP_MULTITASK and not cs_attn and not film:
         raise ValueError(
-            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架）或 mlp_cs_attn（阶段二十四 Track 1B），得到 {params.model_kind!r}"
+            f"交易成本感知训练只配 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四 Track 1B）或 mlp_film_ctx（阶段三十 Track 3），得到 {params.model_kind!r}"
         )
+    if film:
+        unsupported = [
+            name for name, given in (
+                ("cs_loss（横截面损失）", cs_loss is not None),
+                ("训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）", not _training_switches_off(params)),
+                ("弱信号滤网", rules.phase20), ("主动调仓日历", rules.decision_stride_days > 1),
+                ("λ_f = λ_g = 0 的纯监督路径", not ca.enabled),
+            ) if given
+        ]
+        if unsupported:
+            raise ValueError(f"mlp_film_ctx 不支持：{'、'.join(unsupported)}")
+    decay = checked_decay(decay)  # 阶段三十 Track 2：拟合段样本权重（None = 关闭）；与拟合段等长在拿到 fit 之后再核对一次
     if cs_attn:
         unsupported = [
             name for name, given in (
@@ -949,12 +996,15 @@ def fit_predict_cost_aware(
     cs = cs_loss if (cs_loss is not None and cs_loss.enabled) else None  # 阶段十九 P1-B：横截面损失（None / 关闭 = 阶段十六原路径）
     if cs is not None and ca.enabled:
         raise ValueError("model.params.cs_loss 只配 cost_aware 的纯监督路径（λ_f = λ_g = 0）：交易项的可导账本不接受截面损失")
+    if decay is not None and cs is not None:  # 阶段三十 Track 2：时间衰减与截面损失是两种拟合段加权，没有合成的口径
+        raise ValueError("folds.time_decay_half_life_days 不与 model.params.cs_loss 同时使用")
     trade = trade_phases if (trade_phases is not None and trade_phases.enabled) else None  # 阶段二十二 P1：None / 全关 = 阶段十六原路径
     if trade is not None and not ca.enabled:
         raise ValueError("model.params.trade_phases / select_by_trade 只配交易项打开的 cost_aware 训练（λ_f / λ_g > 0）")
     started = time.perf_counter()
     table = world.table
     fit, val, test = ts.split_rows(table, world.codes, world.folds[fold], schedule, params.window.hold_hours)  # 阶段二十二-FIX P0-1：带版本的边界切分
+    decay = checked_decay(decay, int(fit.size))
     target = table.y_fit
     aux_labels = forward_aux_labels(
         world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours
@@ -1024,7 +1074,10 @@ def fit_predict_cost_aware(
             (y_aux[:n_fit].numpy(), mask_fit[:n_fit]),
             (y_aux[n_fit : n_fit + n_val].numpy(), mask_fit[n_fit : n_fit + n_val]),
         )
-    if cs_attn:  # 阶段二十四 Track 1B：构网时断言实际参数量与闭式一致；每行记下自己所在的截面号（同一个决策时点的入池合约是一个截面）
+    if film:  # 阶段三十 Track 3：构网时断言实际参数量与闭式一致（恰 10,501）
+        model = fc.build_film_ctx(spec, in_features=in_features).to(device)
+        n_params = mlp.trainable_params(model)
+    elif cs_attn:  # 阶段二十四 Track 1B：构网时断言实际参数量与闭式一致；每行记下自己所在的截面号（同一个决策时点的入池合约是一个截面）
         model = csa.build_cs_attn(spec, in_features=in_features).to(device)
         n_params = mlp.trainable_params(model)
     else:
@@ -1037,22 +1090,40 @@ def fit_predict_cost_aware(
     splits: dict[str, tuple[Any, np.ndarray]] = {"fit": (x_fit, fit), "val": (x_val, val), "test": (x_test, test)}
 
     def forward_rows(part: str, selector: "torch.Tensor") -> "torch.Tensor":
-        """按行组织的一次前向（``selector`` 在 ``part`` 这一段里选行）：``mlp_cs_attn`` 连同每行的截面号一起交给模型（它自己补零拼成 [T, N, D]）。"""
+        """按行组织的一次前向（``selector`` 在 ``part`` 这一段里选行）：``mlp_cs_attn`` 连同每行的截面号一起交给模型（它自己补零拼成 [T, N, D]）；
+        ``mlp_film_ctx`` 另带本行的标准化市场上下文。"""
         x_part = splits[part][0]
+        if film:
+            return model(x_part[selector], sections[part][selector], ctx[part][selector])
         return model(x_part[selector], sections[part][selector]) if cs_attn else model(x_part[selector])
 
     def predict_part(part: str) -> np.ndarray:
-        """``eval`` 模式、不带梯度地预测一整段：``mlp_cs_attn`` 按截面补零拼批（一个截面永不拆开；结果与批的切法无关）。"""
+        """``eval`` 模式、不带梯度地预测一整段：``mlp_cs_attn`` 按截面补零拼批、``mlp_film_ctx`` 带上下文按截面切批（一个截面永不拆开；结果与批的切法无关）。"""
         x_part = splits[part][0]
+        if film:
+            return fc.predict_sections(model, x_part, section_ids[part], ctx[part], device)
         if not cs_attn:
             return _predict(model, x_part, device)
         return csa.predict_sections(model, x_part, section_ids[part], device)
 
     section_ids: dict[str, np.ndarray] = {}
     sections: dict[str, Any] = {}
+    ctx: dict[str, Any] = {}
     if cs_attn:
         section_ids = {name: csa.section_ids(table.hour_idx[rows_of]) for name, (_, rows_of) in splits.items()}
         sections = {name: torch.from_numpy(values).to(device) for name, values in section_ids.items()}
+    raw_ctx: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    ctx_stats: tuple[np.ndarray, np.ndarray] | None = None
+    if film:  # 阶段三十 Track 3：每行的截面号 + 5 维市场上下文（同一决策时点的原始未标准化特征上算；标准化统计量只用拟合段的行，口径 K30-12）
+        columns = fc.context_columns(names)
+        raw_ctx = {name: fc.raw_section_context(tab[rows_of], table.hour_idx[rows_of], columns) for name, (_, rows_of) in splits.items()}
+        ctx_stats = fc.fit_standardization(raw_ctx["fit"][1][raw_ctx["fit"][0]])
+        section_ids = {name: pair[0] for name, pair in raw_ctx.items()}
+        sections = {name: torch.from_numpy(values).to(device) for name, values in section_ids.items()}
+        ctx = {
+            name: torch.from_numpy(fc.standardize_context(pair[1], *ctx_stats)[pair[0]].astype(np.float32)).to(device)
+            for name, pair in raw_ctx.items()
+        }
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=spec.lr, weight_decay=spec.weight_decay
     )
@@ -1089,6 +1160,10 @@ def fit_predict_cost_aware(
             f"时间块回放读到了验证 / 测试段的小时（最后一块到 {chunks[-1].chunk.end}，验证段从 {seal} 起）"
         )
     n_aux = len(AUX_NAMES)
+    decay_t = None if decay is None else torch.from_numpy(decay.astype(np.float32)).to(device)  # 阶段三十 Track 2：拟合段样本权重（float32，与目标同精度）
+    chunk_w = (
+        {} if decay is None else {id(item): float(decay[np.asarray(item.chunk.positions)].mean()) for item in chunks}
+    )  # 每块拟合样本的平均权重 w_chunk_mean：交易项按它同比例缩放（规格书 4.1 节；块序打乱时按键取，不依赖枚举下标）
     history: list[dict[str, Any]] = []
     best_loss, best_epoch, best_state, stale, best_cost = float("inf"), 0, None, 0, None
     identity_max = 0.0
@@ -1118,20 +1193,29 @@ def fit_predict_cost_aware(
     def loss_of(
         out: "torch.Tensor", index: "torch.Tensor", picks: tuple
     ) -> "torch.Tensor":
-        """一块的监督项：与 :func:`src.indep_ai.models_mlp.fit_predict_mlp` 的 ``loss_of`` 同一算式（整块作一个批）。"""
-        total = F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta)
+        """一块的监督项：与 :func:`src.indep_ai.models_mlp.fit_predict_mlp` 的 ``loss_of`` 同一算式（整块作一个批）。
+
+        阶段三十 Track 2（``decay`` 给出时）：主头与每个辅助头各按自己的有效样本加权（``Σ(w × loss) / Σw``）；不给时算式逐位不变。"""
         padded, counts = picks
+        if decay_t is None:
+            total = F.smooth_l1_loss(out[:, 0], y_fit_main[index], beta=spec.smooth_l1_beta)
+        else:
+            total = weighted_smooth_l1(out[:, 0], y_fit_main[index], decay_t[index], spec.smooth_l1_beta)
         yb_aux, used = None, False
         for h in range(n_aux):
             count = int(counts[0, h])
             if count:
                 if not used:
                     yb_aux, used = y_fit_aux[index], True
-                total = total + spec.aux_weight * F.smooth_l1_loss(
-                    out[padded[0, h, :count], h + 1],
-                    yb_aux[padded[0, h, :count], h],
-                    beta=spec.smooth_l1_beta,
-                )
+                if decay_t is None:
+                    total = total + spec.aux_weight * F.smooth_l1_loss(
+                        out[padded[0, h, :count], h + 1],
+                        yb_aux[padded[0, h, :count], h],
+                        beta=spec.smooth_l1_beta,
+                    )
+                else:
+                    rows_h = padded[0, h, :count]
+                    total = total + spec.aux_weight * weighted_smooth_l1(out[rows_h, h + 1], yb_aux[rows_h, h], decay_t[rows_h], spec.smooth_l1_beta)
         return total
 
     def cs_loss_of(out: "torch.Tensor", chunk_i: int, index: "torch.Tensor") -> "torch.Tensor":
@@ -1255,7 +1339,10 @@ def fit_predict_cost_aware(
                         phase_sums[str(ph.hour)] = {"g": exact["g"] * exact["n_days"], "f": exact["f"] * exact["n_days"], "n_days": exact["n_days"],
                                                    "n_fills": exact["n_fills"], "n_decision_fills": exact["n_decision_fills"]}
                 fee_term, gross_term = _sum(fee_terms) / len(fee_terms), _sum(gross_terms) / len(gross_terms)  # 六路等权（单时点时除以 1，逐位不变）
-                loss = loss + fee_term + gross_term
+                if decay is None:
+                    loss = loss + fee_term + gross_term
+                else:  # 阶段三十 Track 2：交易项乘以该块拟合样本的平均权重（与 L_pred 同量纲、同比例缩放）
+                    loss = loss + chunk_w[id(item)] * (fee_term + gross_term)
                 if phase_sums:
                     sums["phases"] = _merge_phase_sums(sums.get("phases"), phase_sums)
             optimizer.zero_grad(set_to_none=True)
@@ -1304,7 +1391,8 @@ def fit_predict_cost_aware(
             entry["cs"] = {"val_main": val_main_w, "val_ic": val_ic, "alt": alt_criterion, "alt_best": bool(improved)}
         if trade is not None and trade.select_by_trade:  # 阶段二十二 P1：验证窗上逐相位实际回放（eval 模式、不带梯度、从空仓起）
             val_fees, val_gross, val_fills = _validation_trade_terms(
-                train_rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window
+                train_rules, ca, model, x_val, std_main, mu_main, device, dense, pools, cost, val_inputs, val_window,
+                rows_forward=(lambda selector: forward_rows("val", selector)) if film else None,  # 阶段三十 Track 3：截面号 + 上下文一起交给模型
             )
             trade_criterion = val_loss + float(np.mean([ca.lambda_fee * f - ca.lambda_gross * g for f, g in zip(val_fees, val_gross, strict=True)]))
             improved = trade_criterion < alt_best_criterion  # 平局取最早（NaN 永远不会更小）
@@ -1347,7 +1435,7 @@ def fit_predict_cost_aware(
             }
         if curves:
             entry["fit"] = _segment_curve(
-                _predict(model, x_fit, device),
+                predict_part("fit") if film else _predict(model, x_fit, device),  # 阶段三十 Track 3：带截面号与上下文预测（其余模型逐位不变）
                 y_fit_np,
                 aux_fit[0],
                 aux_fit[1],
@@ -1387,6 +1475,20 @@ def fit_predict_cost_aware(
         }
     model.load_state_dict(best_state)
     pred_test = predict_part("test")[:, 0] * std_main + mu_main
+    film_info: dict[str, Any] | None = None
+    if film:  # 阶段三十 Track 3 只读诊断（口径 K30-12）：abs(tanh(cs_alpha)) 的均值 / 最大；测试段的 FiLM 调制量按原始市场上下文分组
+        model.eval()
+        with torch.no_grad():
+            _, gamma, beta = model(x_test, sections["test"], ctx["test"], return_modulation=True)
+        alpha = model.cs_alpha.detach()
+        film_info = {
+            "cs_alpha_abs_mean": float(torch.tanh(alpha).abs().mean()), "cs_alpha_abs_max": float(torch.tanh(alpha).abs().max()),
+            "n_params_added": int(n_params - mlp.param_count(mlp.MLP_MULTITASK, in_features, spec)),
+            "ctx_names": list(fc.CTX_NAMES), "standardization": {"mean": [float(v) for v in ctx_stats[0]], "std": [float(v) for v in ctx_stats[1]]},
+            "test": fc.modulation_groups(
+                section_ids["test"], (fc.MOD_SCALE * torch.tanh(gamma)).cpu().numpy(), (fc.MOD_SCALE * torch.tanh(beta)).cpu().numpy(), raw_ctx["test"][1]
+            ),
+        }
     cs_alt_pred: np.ndarray | None = None
     cs_info: dict[str, Any] | None = None
     trade_info: dict[str, Any] | None = None
@@ -1394,7 +1496,7 @@ def fit_predict_cost_aware(
         visited = [item for item in history if "trade_select" in item]
         if alt_best_state is not None:
             model.load_state_dict(alt_best_state)
-            cs_alt_pred = _predict(model, x_test, device)[:, 0] * std_main + mu_main
+            cs_alt_pred = predict_part("test")[:, 0] * std_main + mu_main  # 阶段三十 Track 3：predict_part 对其余模型就是 _predict（逐位不变）
         else:
             cs_alt_pred = pred_test.copy()
         model.load_state_dict(best_state)
@@ -1454,8 +1556,12 @@ def fit_predict_cost_aware(
         "feature_names": names,
         "resident_mb": (x_fit.nbytes + y_fit_main.nbytes + y_fit_aux.nbytes) / 2**20,
         **({"cs_loss": cs_info} if cs_info is not None else {}),
+        **({"film_ctx": film_info} if film_info is not None else {}),  # 阶段三十 Track 3：体制内化 FiLM 的只读诊断（其余模型没有这个键）
         "cost_aware": {
             **({"short_slope_fixed": True} if slope_fixed else {}),
+            **({"time_decay": {"half_life_days": float(params.folds.time_decay_half_life_days), "w_min": float(decay.min()), "w_max": float(decay.max()),
+                               "chunk_mean_min": float(min(chunk_w.values())), "chunk_mean_max": float(max(chunk_w.values()))}}
+               if decay is not None else {}),  # 阶段三十 Track 2：拟合段样本权重的逐折登记（只描述；关闭时没有这个键，旧登记逐字节不变）
             "lambda_fee": ca.lambda_fee,
             "lambda_gross": ca.lambda_gross,
             "chunk_days": ca.chunk_days,
@@ -1484,6 +1590,51 @@ def fit_predict_cost_aware(
     if cs is not None or (trade is not None and trade.select_by_trade):  # 并行选轮对照的测试预测（阶段十九 P1-B / 阶段二十二 P1；子类字段，不改 dataset.py 的冻结 FoldFit）
         return _CsFoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None, pred_test_alt=cs_alt_pred.astype(np.float64))
     return FoldFit(pred_test=pred_test.astype(np.float64), info=info, model=None)
+
+
+GATE_STD_NOTE = (
+    "std = 该折全部测试样本（时间 × 币种）的总体标准差（时间离散与币间离散混在一起）；cross_sectional_std_mean = 先在每个决策时点上跨"
+    "有效币种算权重的总体标准差（单币截面记 NaN、不计入平均），再对有效时点取算术平均；temporal_mean_std = 先算每个决策时点上的截面均值，"
+    "再算该均值序列跨时间的总体标准差（全部时点）"
+)
+
+
+def multiscale_early_stopping_loss(hubers: Sequence[float], gate: bool) -> float:
+    """``mlp_multiscale`` 的早停量（口径 K28-9；阶段三十 D01 抽成纯函数、算式逐位不变）：``head_24h`` = 验证段 24H 头的 Huber；
+    ``scale_gate``（``gate`` 为真）= 24H / 72H / 168H 三头验证 Huber 的算术平均——与训练曲线小节里的「24H 主头损失」不是同一个量。"""
+    return float(hubers[0]) if not gate else float(np.mean(hubers))
+
+
+def gate_weight_dispersion(weights: Any, hour_idx: Any) -> dict[str, Any]:
+    """阶段三十 Step 0 的外审缺陷 D02（docs/PHASE30_TASK_SPEC.md 2.1 节）：把 ``mlp_multiscale`` 测试段门控权重 ``[n, H]`` 的离散度拆成
+    「同截面币间」与「时序」两个口径。``hour_idx`` 是每一行的决策时点（相同时点 = 同一个截面）。逐列返回：
+
+    * ``cross_sectional_std_mean``：每个截面上（成员数 >= 2）权重的总体标准差，再对有效截面取算术平均；没有有效截面记 NaN；
+    * ``temporal_mean_std``：每个截面（成员数 >= 1）的权重均值序列的总体标准差；
+    * ``n_sections`` / ``n_single_member_sections``：截面数与单币截面数。纯函数、只描述，不改任何预测。"""
+    w = np.asarray(weights, dtype=np.float64)
+    if w.ndim != 2:
+        raise ValueError(f"gate_weight_dispersion 需要 [n, H] 的权重，得到 {w.shape}")
+    hours = np.asarray(hour_idx, dtype=np.int64)
+    if hours.ndim != 1 or hours.size != w.shape[0]:
+        raise ValueError(f"gate_weight_dispersion 的决策时点个数 {hours.size} 与权重行数 {w.shape[0]} 不一致")
+    unique, inverse = np.unique(hours, return_inverse=True)
+    sec = inverse.astype(np.int64)
+    n_sections = int(unique.size)
+    counts = np.bincount(sec, minlength=n_sections).astype(np.float64)
+    cross, temporal = [], []
+    for k in range(w.shape[1]):
+        column = w[:, k]
+        means = np.bincount(sec, weights=column, minlength=n_sections) / np.maximum(counts, 1.0)
+        squares = np.bincount(sec, weights=(column - means[sec]) ** 2, minlength=n_sections)
+        std = np.sqrt(squares / np.maximum(counts, 1.0))
+        multi = counts >= 2.0
+        cross.append(float(np.mean(std[multi])) if multi.any() else math.nan)
+        temporal.append(float(np.std(means)) if n_sections else math.nan)
+    return {
+        "cross_sectional_std_mean": cross, "temporal_mean_std": temporal, "n_sections": n_sections,
+        "n_single_member_sections": int((counts < 2.0).sum()), "std_note": GATE_STD_NOTE,
+    }
 
 
 def fit_predict_multiscale(
@@ -1790,7 +1941,7 @@ def fit_predict_multiscale(
         for k in range(len(horizons)):  # 各头只看标签有效的行；验证行已经 strict_v2 清洗
             valid = m_val_h[k]
             hubers.append(float(huber_loss(val_out[valid, msm.HORIZON_COL + k], y_val_h[k][valid], spec.smooth_l1_beta)) if valid.any() else math.nan)
-        val_loss = hubers[0] if not gate else float(np.mean(hubers))  # 早停量（口径 K28-9）
+        val_loss = multiscale_early_stopping_loss(hubers, gate)  # 早停量（口径 K28-9；阶段三十 D01 抽成纯函数，算式不变）
         entry: dict[str, Any] = {
             "epoch": epoch,
             "train_loss": sums["lpred"] / max(int(sums["rows"]), 1),
@@ -1889,7 +2040,10 @@ def fit_predict_multiscale(
         "resident_mb": (x_fit.nbytes + y_fit_h[0].nbytes + y_fit_aux.nbytes) / 2**20,
         "multiscale": {  # 口径 K28-10：门控诊断（只描述）
             "fusion_mode": spec.fusion_mode,
-            "gate_weights": {"mean": [float(v) for v in weights.mean(axis=0)], "std": [float(v) for v in weights.std(axis=0)]},
+            "gate_weights": {  # 阶段三十 D02：std = 该折全部测试样本（时间 × 币种）的总体标准差；另拆出同截面币间与时序两个口径（只描述）
+                "mean": [float(v) for v in weights.mean(axis=0)], "std": [float(v) for v in weights.std(axis=0)],
+                **gate_weight_dispersion(weights, table.hour_idx[test]),
+            },
             "val_horizon_huber": None if best_entry is None else [float(v) for v in best_entry["val_horizon"]],
             "fit_horizon_huber": None if not with_curves else [None if v is None else float(v) for v in best_entry["fit"]["horizons"]["losses"].values()],  # 同口径曲线里最佳轮的拟合段读数
             "mix_huber": None if (not gate or not with_curves) else {side: best_entry[side]["mix_loss"] for side in ("fit", "val")},  # scale_gate 的交易预测对 24H 标签的 Huber
@@ -1945,6 +2099,9 @@ def multiscale_targets(
 __all__ = [
     "COST_VARIANTS",
     "DECISION_KINDS",
+    "GATE_STD_NOTE",
+    "checked_decay",
+    "weighted_smooth_l1",
     "RETURN_SCALE",
     "Chunk",
     "ChunkCost",
@@ -1956,6 +2113,8 @@ __all__ = [
     "chunk_cost",
     "fit_predict_cost_aware",
     "fit_predict_multiscale",
+    "gate_weight_dispersion",
+    "multiscale_early_stopping_loss",
     "panel_start_day",
     "multiscale_targets",
     "parse_trade_phases",

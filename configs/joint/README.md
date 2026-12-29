@@ -104,3 +104,11 @@
 启动（各只跑一次；`--no-stress`；串行，一个联合进程建世界时十几 GB）：`uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`。只读入口：`scripts/run_phase29_track4.py --plan`（触发清单与每一场的落盘状态）；`scripts/compare_phase29.py`（横向对比 → `reports/joint/phase29_cross_market_orthogonal/comparison.{md,json}`，第七项观察门槛、五条晋级门禁与容量审计都在这里判定）。
 
 五条晋级门禁与容量审计（对象 = 五条全过的 `Q_v3` 里近期 0.08% 档净夏普最高的一场，没有则回落 `p24_q_regd_10_net`）只在横向对比里判定：`reports/joint/phase29_cross_market_orthogonal/comparison.{md,json}` 与 `capacity_audit.{md,json}`（`scripts/compare_phase29.py --gate-1 passed --test-record outputs/_gate1/p29.json --capacity-audit`）。只描述，不触发盲测解封。
+
+## 阶段三十 Track 4：以 `Q_v3` 为基准的条件双窗联合大考 `Q_v4`（AI 腿换用触发器胜出者；条件触发、串行、各只跑一次）
+
+登记在 `docs/PHASE30_REGISTER.md`（第 3.7 节、口径 K30-14 / K30-18）与 `docs/phase30_matrix.yaml` 的 `track4_joint_qv4`。条件触发只看三份 `trigger.json` 的机械结果：`K_EXEC30` 0 / 4（`Exec_best` 无）、`K_ADAPT30` 0 / 1（`Adapt_best` 无）、`K_FILM30` 0 / 2（`Film_best` 无）→ 六个条件场（`p30_q4_exec` / `p30_q4_adapt` / `p30_q4_film` / `p30_q4_combo` 与派生的 `p30_q4_best_mk` / `p30_q4_best_5y`）一个都不触发、不补跑、不落配置，`configs/joint/` 里没有阶段三十的配置；容量审计按登记回落到 `Q_v3` 旗舰 `p29_q3_barbell`。
+
+触发时的机械路径（本轮没有走到）：`scripts/run_phase30_track4.py --plan` 列出触发清单与每一场的落盘状态；`--make-configs` 以 `p29_q3_barbell.yaml`（近期窗）/ `p26_q_v2_5y.yaml`（5 年窗）为模板，把 AI 腿的 `reuse_preds` 换成胜者格的预测源、`folds` 换成该源的折网格（63 折月度源 → 近期窗 30 折 / 5 年窗 63 折；21 折季度源 → 10 / 21），只给胜出的 Regime / 路径 D / 慢入快出键；启动 `uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`（串行，一个联合进程建世界时十几 GB）。
+
+横向对比与容量审计：`scripts/compare_phase30.py --gate-1 passed --test-record outputs/_gate1/p30.json --capacity-audit` → `reports/joint/phase30_arch_v3_adaptation_exec/comparison.{md,json}` 与 `capacity_audit.{md,json}`（五条晋级门禁只在有触发的近期窗候选时判定；容量对象 = 近期窗 0.08% 档净夏普最高的 `Q_v4`，没有则回落 `p29_q3_barbell`）。只描述，不触发盲测解封。

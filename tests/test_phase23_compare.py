@@ -98,7 +98,7 @@ def test_compare_p23_is_registered_and_stays_inside_the_ai_line() -> None:
     assert cp.REPORT == "comparison" and cp.DECAY_REPORT == "regime_decay_audit" and cp.STAGE.startswith("阶段二十三")
     assert len(QUESTIONS) == len(LABELS) == 4 and QUESTIONS == ("regime", "features", "blend", "review")
     assert tuple(cp.p23_answers.__code__.co_varnames[:1]) == ("data",) and tuple(cp.p23_decisions.__code__.co_varnames[:1]) == ("data",)
-    assert dsr.phase_of("p23_lgbm_base_v2") == "阶段二十三" and ("p23_", "阶段二十三") in dsr.PHASES and dsr.PHASES[dsr.PHASES.index(("p23_", "阶段二十三")) + 1 :] == (("p24_", "阶段二十四"), ("p25_", "阶段二十五"), ("p26_", "阶段二十六"), ("p27_", "阶段二十七"), ("p28_", "阶段二十八"), ("p29_", "阶段二十九")) and cp.POOL_UNTIL == "阶段二十三"  # 阶段二十九 Step 0 在尾部追加了 p29_
+    assert dsr.phase_of("p23_lgbm_base_v2") == "阶段二十三" and ("p23_", "阶段二十三") in dsr.PHASES and dsr.PHASES[dsr.PHASES.index(("p23_", "阶段二十三")) + 1 :] == (("p24_", "阶段二十四"), ("p25_", "阶段二十五"), ("p26_", "阶段二十六"), ("p27_", "阶段二十七"), ("p28_", "阶段二十八"), ("p29_", "阶段二十九"), ("p30_", "阶段三十")) and cp.POOL_UNTIL == "阶段二十三"  # 阶段二十九 Step 0 在尾部追加了 p29_；阶段三十 Step 0 追加 p30_
 
 
 def test_module_registers_the_runs_the_blends_and_the_gates_verbatim() -> None:

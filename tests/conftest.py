@@ -148,6 +148,14 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
     "test_phase28_multiscale.py": frozenset({  # 阶段二十八 Track 3：三场 mlp_multiscale 冒烟（device auto）与三场融合
         "test_smoke_runs_carry_mlp_multiscale_and_the_blends_end_to_end",
     }),
+    "test_phase30_adapt.py": frozenset({  # 阶段三十 Track 2：带时间衰减的 LightGBM（CPU）与六时点成本感知 MLP（device auto）冒烟
+        "test_smoke_registers_the_decay_for_lgbm_and_the_six_phase_cost_aware_mlp",
+    }),
+    "test_phase30_film_ctx.py": frozenset({  # 阶段三十 Track 3：FiLM × 截面上下文网络在显卡上的等价性 / 不变性与正式配置冒烟（device auto）
+        "test_zero_initialised_film_ctx_reproduces_m0_bitwise_on_cuda",
+        "test_section_context_and_batching_invariances_on_cuda",
+        "test_the_formal_config_smoke_runs_through_the_six_phase_cost_aware_path",
+    }),
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"

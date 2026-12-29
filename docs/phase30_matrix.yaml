@@ -1,0 +1,294 @@
+version: "1.0-15h-arch-v3"
+phase: "phase30"
+charter: "docs/RESEARCH_CHARTER_V3.md"
+branch: "feat/p30-arch-v3-adaptation-exec"
+merge_prerequisite:
+  source_branch: "origin/feat/p29-cross-market-orthogonal"
+  expected_tip: "e897bae"
+  strategy: "--no-ff"
+budget_hours: 15.0
+planned_wall_hours: 12.0
+
+seal_boundary:
+  dev_end: "2026-05-31 23:00:00"
+  blind_sealed_from: "2026-06-01 00:00:00"
+  forward_sealed_from: "2026-12-01 00:00:00"
+  new_external_data_allowed: false  # 纲领 v3.0 封顶 Batch 3，严禁新增 Batch 4
+
+incumbent_references:
+  joint_recent:
+    run_id: "p29_q3_barbell"
+    window: ["2023-12-01", "2026-05-31"]
+    sharpe_08: 2.4431
+    ann_return_08: 0.4337
+    max_drawdown_08: -0.1157
+    calmar_08: 3.747
+    sharpe_15: 2.2354
+    touch_maker_run_id: "p29_q3_best_mk"
+    touch_maker_sharpe: 2.5170
+    min_margin_ratio_median_group: 0.3763
+    deleverage_triggers: 3
+    capacity_usd: 668758
+  joint_5y:
+    run_id: "p29_q3_best_5y"
+    window: ["2021-03-01", "2026-05-31"]
+    sharpe_08: 2.0910
+    early_sharpe_08: 1.5866
+    recent_sharpe_08: 2.6025
+    cum_return_08: 4.4495
+    max_drawdown_08: -0.1267
+  ai_24h_regime_d:
+    run_id: "p23_blend_best_regime_d"
+    sharpe_08_utc00: 1.6438
+    sharpe_15_utc00: 1.4618
+    six_phase_median_08: 1.176
+    six_phase_min_08: 0.959
+    m1_m2_m3_sharpe: [2.376, 1.503, 1.200]
+  ai_mh_7030:
+    run_id: "p28_mh_24_168_7030"
+    sharpe_08_utc00: 1.7081
+    sharpe_15_utc00: 1.5317
+    six_phase_median_08: 1.295
+    six_phase_min_08: 1.013
+    m1_m2_m3_sharpe: [2.844, 1.653, 1.004]
+  ai_single_legs_28d:
+    lgbm_21f: "p23_lgbm_base_v2"
+    mlp_21f: "p23_mlp_base_v2"
+    blend_21f: "p23_blend_base_v2_r1"
+  rule_corr_ref: "p23_ref_t3_dev"
+
+physical_diagnostics:
+  bootstrap:
+    block_days: 10
+    n_resamples: 10000
+    seed: 20261215
+    ci_level: 0.90
+  aging_buckets:
+    M1_months: [3, 6, 9, 12]
+    M2_months: [4, 7, 10, 1]
+    M3_months: [5, 8, 11, 2]
+  reversal_windows:
+    TOP_69K: ["2021-11-10", "2021-12-20"]
+    CRASH_LUNA: ["2022-05-05", "2022-06-18"]
+    VSQ_2301: ["2023-01-01", "2023-02-15"]
+    VSQ_2310: ["2023-10-15", "2023-12-05"]
+    VSQ_2408: ["2024-08-05", "2024-09-20"]
+  mandatory_report_columns:
+    - "sharpe_08_utc00"
+    - "six_phase_median_08"
+    - "six_phase_min_08"
+    - "rank_ic_3group_median"
+
+step0_defects:
+  D01:
+    target: "src/indep_ai/report.py"
+    rule: "按模型与早停模式分列早停分数(三头均值 vs 24H主头)、24H头损失与融合输出损失；不改历史选轮逻辑"
+  D02:
+    target: ["src/indep_ai/cost_aware.py", "src/indep_ai/pipeline.py"]
+    rule: "保留既有全样本 std 并准确标注，新增 cross_sectional_std_mean 与 temporal_mean_std"
+  D03:
+    target: ["src/joint/compare_p30.py", "PROGRESS.md"]
+    rule: "主表强制标注 3 集成组中位 RankIC，并强制并列 UTC 00:00 与全 6 时点中位/最差时点"
+
+track0b_p28_cross_diag:
+  reports_dir: "reports/indep_ai/phase30_diag/runs"
+  enters_dsr_pool: false
+  blend_weights: [0.5, 0.5]
+  execution_base: "p23_blend_best_regime_d"
+  cells:
+    - id: "p30_diag_lgbm28_mlp42_reg_d"
+      left_run: "p28_base_lgbm_p168"
+      right_run: "p28_ms_mlp_gate"
+    - id: "p30_diag_lgbm42_mlp28_reg_d"
+      left_run: "p28_ms_lgbm_24h"
+      right_run: "p28_ms_mlp_28d_ablation"
+  diagonal_checks:
+    d28_28: {run_id: "p28_ms_blend_28d_reg_d", expected_sr08: 1.5607}
+    d42_42: {run_id: "p28_ms_blend_gate_reg_d", expected_sr08: 1.2826}
+
+track1_debt5_asymmetric_exec:
+  reports_dir: "reports/indep_ai/phase30_exec/runs"
+  trigger_path: "reports/indep_ai/phase30_exec/trigger"
+  enters_dsr_pool: false
+  new_default_off_keys:
+    trading.resize_reduce_fraction: null
+    trading.open_fraction: null
+  cells:
+    - id: "p30_exec_asym_resize_24h"
+      family: "24h"
+      anchor_run: "p23_blend_best_regime_d"
+      prediction_source: "p23_blend_base_v2_r1"
+      open_fraction: null
+      resize_fraction: 0.50
+      resize_reduce_fraction: 1.00
+      regime_scale_mode: "defensive"
+    - id: "p30_exec_sifo_24h"
+      family: "24h"
+      anchor_run: "p23_blend_best_regime_d"
+      prediction_source: "p23_blend_base_v2_r1"
+      open_fraction: 0.50
+      resize_fraction: 0.50
+      resize_reduce_fraction: 1.00
+      regime_scale_mode: "defensive"
+    - id: "p30_exec_asym_resize_mh"
+      family: "mh"
+      anchor_run: "p28_mh_24_168_7030"
+      prediction_source: "p28_mh_24_168_7030"
+      open_fraction: null
+      resize_fraction: 0.50
+      resize_reduce_fraction: 1.00
+      regime_scale_mode: "defensive"
+    - id: "p30_exec_sifo_mh"
+      family: "mh"
+      anchor_run: "p28_mh_24_168_7030"
+      prediction_source: "p28_mh_24_168_7030"
+      open_fraction: 0.50
+      resize_fraction: 0.50
+      resize_reduce_fraction: 1.00
+      regime_scale_mode: "defensive"
+  gate_K_EXEC30:
+    reversal_sum_strictly_better_than_anchor: true
+    max_drawdown_worse_tol: 0.0050
+    sharpe_rule: "utc00 >= anchor OR (six_ph_med >= anchor_six_ph_med + 0.03 AND utc00 >= anchor - 0.02)"
+    stress_15_tol: -0.01
+    max_turnover: 60.0
+    max_seed_range: 0.25
+
+track2_debt4_adaptation:
+  new_default_off_keys:
+    folds.time_decay_half_life_days: null
+  stage2a_lgbm_runs:
+    base_template: "configs/indep_ai/p23_lgbm_base_v2.yaml"
+    enters_dsr_pool: true
+    runs:
+      - id: "p30_lgbm_m63_eq"
+        test_months: 1
+        n_folds: 63
+        time_decay_half_life_days: null
+      - id: "p30_lgbm_q21_hl540"
+        test_months: 3
+        n_folds: 21
+        time_decay_half_life_days: 540.0
+      - id: "p30_lgbm_m63_hl540"
+        test_months: 1
+        n_folds: 63
+        time_decay_half_life_days: 540.0
+  stage2b_selection_rule:
+    metric: "six_phase_median_08"
+    tie_tol_m63_eq_prefer: 0.01
+    record_path: "reports/indep_ai/phase30_adapt/stage2a_select.json"
+  stage2b_mlp_run:
+    id: "p30_mlp_adapt"
+    base_template: "configs/indep_ai/p23_mlp_base_v2.yaml"
+    workers: 3
+    fold_cache: true
+    enters_dsr_pool: true
+  stage2b_fusion_and_cells:
+    blend_id: "p30_blend_adapt_r1"
+    reports_dir: "reports/indep_ai/phase30_adapt/runs"
+    trigger_path: "reports/indep_ai/phase30_adapt/trigger"
+    cells:
+      - id: "p30_adapt_reg_d"
+        resize_fraction: 0.50
+        regime_scale_mode: "defensive"
+      - id: "p30_adapt_exec_reg_d"
+        conditional_on: "K_EXEC30_24h_passed"
+  gate_K_ADAPT30:
+    anchor: "p23_blend_best_regime_d"
+    m3_gain_min: 0.15
+    or_aging_gap_reduction_min: 0.25
+    reversal_sum_strictly_better: true
+    six_phase_median_gt: 1.176
+    six_phase_min_ge: 0.95
+    utc00_08_ge: 1.644
+    utc00_15_ge: 1.46
+    max_turnover: 65.0
+    max_seed_range: 0.25
+    max_abs_rho_t3: 0.15
+
+track3_debt12_film_ctx:
+  model_kind: "mlp_film_ctx"
+  module: "src/indep_ai/models_film_ctx.py"
+  exact_trainable_params: 10501
+  context_features_5d:
+    - "mkt_ret_24h_mean"
+    - "mkt_ret_168h_mean"
+    - "mkt_vol_ratio"
+    - "mkt_breadth_24h"
+    - "mkt_cs_disp_24h"
+  zero_init_guarantee_tol: 1.0e-6
+  run:
+    id: "p30_mlp_film_ctx"
+    base_template: "configs/indep_ai/p23_mlp_base_v2.yaml"
+    test_months: 3
+    n_folds: 21
+    workers: 3
+    fold_cache: true
+    enters_dsr_pool: true
+  fusion_and_cells:
+    left_run: "p23_lgbm_base_v2"
+    right_run: "p30_mlp_film_ctx"
+    blend_id: "p30_blend_film_raw"
+    reports_dir: "reports/indep_ai/phase30_film/runs"
+    trigger_path: "reports/indep_ai/phase30_film/trigger"
+    cells:
+      - id: "p30_blend_film_d_only"
+        resize_fraction: 0.50
+        regime_scale_mode: null
+      - id: "p30_blend_film_reg_d"
+        resize_fraction: 0.50
+        regime_scale_mode: "defensive"
+  gate_K_FILM30:
+    single_mlp_rule: "six_ph_med > 1.191 OR reversal_sum > p23_mlp_base_v2_reversal_sum"
+    cell_utc00_08_ge: 1.644
+    cell_six_ph_med_ge: 1.20
+    cell_utc00_15_ge: 1.46
+    max_turnover: 60.0
+    max_seed_range: 0.25
+    max_abs_rho_t3: 0.15
+
+track4_joint_qv4:
+  base_joint_config: "configs/joint/p29_q3_barbell.yaml"
+  spot_collateral_ratio: 0.0
+  rule_barbell_switches:
+    cta_inverse_r_scale: true
+    oi_dvol_gate_min_pct: 0.33
+    tradfi_guard: false
+  conditional_runs:
+    - id: "p30_q4_exec"
+      trigger: "K_EXEC30_24h_passed"
+    - id: "p30_q4_adapt"
+      trigger: "K_ADAPT30_passed"
+    - id: "p30_q4_film"
+      trigger: "K_FILM30_passed"
+    - id: "p30_q4_combo"
+      trigger: "n_passed_tracks >= 2"
+    - id: "p30_q4_best_mk"
+      trigger: "any_recent_q4_run"
+    - id: "p30_q4_best_5y"
+      trigger: "any_recent_q4_run"
+  promotion_gates_Q_v4:
+    gate1_recent_sharpe_gt: 2.4431
+    gate1_recent_ann_ret_ge: 0.4337
+    gate2_recent_mdd_better_than: -0.1157
+    gate2_alt_calmar_gain_ge: 0.25
+    gate2_alt_mdd_max: -0.1200
+    gate3_recent_stress15_ge: 2.2354
+    gate3_touch_maker_ge: 2.5170
+    gate4_5y_sharpe_ge: 2.0910
+    gate4_early_min: 1.5366
+    gate4_reversal_sum_better_than_qv3: true
+    gate5_min_margin_ge: 0.35
+    gate5_max_deleverage: 6
+    gate5_gate1_v4_passed: true
+    gate5_seal_zero_leak: true
+  capacity_fallback: "p29_q3_barbell"
+
+gate1_and_reporting:
+  gate1_record_path: "outputs/_gate1/p30.json"
+  mandatory_test_globs:
+    - "tests/test_phase30_*.py"
+  comparison_report_dir: "reports/joint/phase30_arch_v3_adaptation_exec"
+  gfm_table_audit: "assert_gfm_tables"
+  auto_merge_main: false
+

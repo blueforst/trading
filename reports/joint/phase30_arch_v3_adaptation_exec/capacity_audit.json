@@ -1,0 +1,171 @@
+{
+ "stage": "阶段三十 研究纲领 v3.0 架构重构第一弹：外审缺陷清零、慢入快出、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行 · 横向对比",
+ "run_id": "p29_q3_barbell",
+ "group": "g3",
+ "base_tag": "0.0800%",
+ "window": {
+  "start": "2023-12-01",
+  "end": "2026-05-31",
+  "n_days": 913
+ },
+ "initial_equity": 1.0,
+ "base_sharpe": 2.44313864975503,
+ "sqrt_impact_coef": 0.5,
+ "max_sharpe_decay": 0.15,
+ "sigma_window_hours": 24,
+ "fills": {
+  "ai": {
+   "n_fills": 2269,
+   "notional": 91.19751890678361,
+   "label": "AI 腿"
+  },
+  "cta": {
+   "n_fills": 1106,
+   "notional": 73.6814261625447,
+   "label": "CTA"
+  },
+  "carry_perp": {
+   "n_fills": 45,
+   "notional": 2.9838024163960775,
+   "label": "Carry 永续腿"
+  },
+  "carry_spot": {
+   "n_fills": 45,
+   "notional": 2.9822921704509566,
+   "label": "Carry 现货腿"
+  },
+  "oi": {
+   "n_fills": 300,
+   "notional": 36.243858261852296,
+   "label": "OI_Rev"
+  }
+ },
+ "n_fills": 3765,
+ "sum_notional": 207.08889791802764,
+ "coverage": {
+  "n_with_volume": 3763,
+  "n_without_volume": 2,
+  "n_with_sigma": 3763,
+  "n_without_sigma": 2,
+  "n_with_both": 3763,
+  "n_without_both": 2,
+  "notional_share_with_both": 0.999680955244261,
+  "notional_share_without_both": 0.0003190447557389981
+ },
+ "tiers": [
+  {
+   "capital_usd": 1000,
+   "n_fills": 3765,
+   "n_with_market_data": 3763,
+   "notional_share_without_market_data": 0.0003190447557389981,
+   "participation": {
+    "p50": 1.0049873249443095e-06,
+    "p95": 1.9454610244338745e-05,
+    "p99": 7.130713671321368e-05,
+    "max": 0.0013734653660280103
+   },
+   "share_p_gt_1pct": 0.0,
+   "share_p_gt_5pct": 0.0,
+   "impact_cost_total": 0.002190951524550896,
+   "impact_cost_annual": 0.0008759006642509058,
+   "sharpe_net": 2.437438624795768,
+   "sharpe_decay": 0.005700024959262251,
+   "within_decay_limit": true
+  },
+  {
+   "capital_usd": 10000,
+   "n_fills": 3765,
+   "n_with_market_data": 3763,
+   "notional_share_without_market_data": 0.0003190447557389981,
+   "participation": {
+    "p50": 1.0049873249443095e-05,
+    "p95": 0.0001945461024433875,
+    "p99": 0.0007130713671321368,
+    "max": 0.013734653660280101
+   },
+   "share_p_gt_1pct": 0.00026574541589157585,
+   "share_p_gt_5pct": 0.0,
+   "impact_cost_total": 0.00692839706059915,
+   "impact_cost_annual": 0.0027698411030872834,
+   "sharpe_net": 2.4251094660453774,
+   "sharpe_decay": 0.018029183709652674,
+   "within_decay_limit": true
+  },
+  {
+   "capital_usd": 100000,
+   "n_fills": 3765,
+   "n_with_market_data": 3763,
+   "notional_share_without_market_data": 0.0003190447557389981,
+   "participation": {
+    "p50": 0.00010049873249443095,
+    "p95": 0.0019454610244338747,
+    "p99": 0.007130713671321368,
+    "max": 0.13734653660280102
+   },
+   "share_p_gt_1pct": 0.008503853308530427,
+   "share_p_gt_5pct": 0.0013287270794578793,
+   "impact_cost_total": 0.021909515245508954,
+   "impact_cost_annual": 0.008759006642509056,
+   "sharpe_net": 2.3860848185012826,
+   "sharpe_decay": 0.05705383125374741,
+   "within_decay_limit": true
+  },
+  {
+   "capital_usd": 500000,
+   "n_fills": 3765,
+   "n_with_market_data": 3763,
+   "notional_share_without_market_data": 0.0003190447557389981,
+   "participation": {
+    "p50": 0.0005024936624721547,
+    "p95": 0.009727305122169374,
+    "p99": 0.03565356835660684,
+    "max": 0.6867326830140051
+   },
+   "share_p_gt_1pct": 0.048631411108158384,
+   "share_p_gt_5pct": 0.008503853308530427,
+   "impact_cost_total": 0.048991165443026015,
+   "impact_cost_annual": 0.01958573426802245,
+   "sharpe_net": 2.3154043505860518,
+   "sharpe_decay": 0.12773429916897827,
+   "within_decay_limit": true
+  },
+  {
+   "capital_usd": 1000000,
+   "n_fills": 3765,
+   "n_with_market_data": 3763,
+   "notional_share_without_market_data": 0.0003190447557389981,
+   "participation": {
+    "p50": 0.0010049873249443095,
+    "p95": 0.019454610244338748,
+    "p99": 0.07130713671321368,
+    "max": 1.3734653660280103
+   },
+   "share_p_gt_1pct": 0.10071751262290725,
+   "share_p_gt_5pct": 0.014350252458145097,
+   "impact_cost_total": 0.0692839706059915,
+   "impact_cost_annual": 0.02769841103087283,
+   "sharpe_net": 2.2623345891778857,
+   "sharpe_decay": 0.18080406057714438,
+   "within_decay_limit": false
+  }
+ ],
+ "capacity_cap": {
+  "capital_usd": 668757.6162226564,
+  "bracket": [
+   500000,
+   1000000
+  ],
+  "note": "最大一档 500,000 U 的净夏普衰减 0.128 不超过 0.15、相邻的 1,000,000 U 档为 0.181；两档之间按资金的常用对数线性插值给出连续估计"
+ },
+ "conventions": {
+  "ledger": "集成组 g3（0.08% 档净夏普居中，并列取代号居中）的基准档日收益；四条腿的成交全部计入（Carry 的现货腿一并计入）",
+  "size": "各档单量（USDT）= 落盘成交名义（初始净值单位）× 资金档 ÷ 初始权益",
+  "volume": "V = 成交所在小时的 1H 成交额（永续腿读 5 年面板 outputs/p25_dev_carry_5y_panels/panel，现货腿读现货面板同一小时）",
+  "sigma": "σ_1h = 成交小时之前 24 根已闭合 1H 对数收益的样本标准差（无效小时跳过，不足 2 笔收益记缺失并如实计数）",
+  "impact": "单笔冲击成本（占该笔名义）= 0.50 × σ_1h × sqrt(单量 / V)；扣冲击日收益 = 基准日收益 − 当日全部成交的冲击成本（初始净值单位）",
+  "decay": "衰减 = 零冲击净夏普 − 扣冲击净夏普；容量上限 = 五档里衰减 ≤ 0.15 的最大一档，另在相邻两档之间按资金的常用对数线性插值",
+  "missing": "面板里找不到成交小时 / 标的或 σ 缺失的成交不计冲击成本，笔数与名义占比如实登记（不填零）"
+ },
+ "basis": "没有触发的近期窗 Q_v4：按登记回落到 Q_v3 旗舰 `p29_q3_barbell`",
+ "passed_all": []
+}

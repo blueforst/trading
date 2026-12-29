@@ -211,6 +211,7 @@ class FoldParams:
     val_days: int = 30
     purge_hours: int = 24
     rolling_fit_months: int | None = None  # 阶段十三-A2：滑动训练窗的月数（None = 从 fit_start 起的扩张窗，原行为）
+    time_decay_half_life_days: float | None = None  # 阶段三十 Track 2：拟合段样本权重的指数时间衰减半衰期（天；None = 等权，原行为）
 
     def __post_init__(self) -> None:
         if min(self.test_months, self.n_folds, self.val_days, self.purge_hours) < 1:
@@ -218,6 +219,9 @@ class FoldParams:
         months = self.rolling_fit_months
         if months is not None and (isinstance(months, bool) or not isinstance(months, int) or months < 1):
             raise ValueError("rolling_fit_months 必须是 >= 1 的整数或 null（不滑动）")
+        half_life = self.time_decay_half_life_days
+        if half_life is not None and (isinstance(half_life, bool) or not math.isfinite(half_life) or half_life <= 0.0):
+            raise ValueError("time_decay_half_life_days 必须 > 0 且有限，或为 null（等权）")
 
 
 @dataclass(frozen=True)

@@ -86,6 +86,7 @@ STAGE_P26 = ai.STAGE_P26  # run_id 形如 p26_* 的运行记阶段二十六（do
 STAGE_P27 = ai.STAGE_P27  # run_id 形如 p27_* 的运行记阶段二十七（docs/PHASE27_REGISTER.md 口径 K27-14：前缀优先于开关标签）
 STAGE_P28 = ai.STAGE_P28  # run_id 形如 p28_* 的运行记阶段二十八（docs/PHASE28_REGISTER.md 口径 K28-16：前缀优先于开关标签）
 STAGE_P29 = ai.STAGE_P29  # run_id 形如 p29_* 的运行记阶段二十九（docs/PHASE29_REGISTER.md 口径 K29-22：前缀优先于开关标签）
+STAGE_P30 = ai.STAGE_P30  # run_id 形如 p30_* 的运行记阶段三十（docs/PHASE30_REGISTER.md 口径 K30-14：前缀优先于开关标签）
 GROUP_MODE_SMOKE = "in_process_smoke"  # 冒烟模式没有可核对的本地预测源：组级模式在冒烟里退回进程内训练（闸门由单测直接核对）
 EARLY_BLIND_WINDOW_KIND: dict[str, str] = {  # 阶段十二-B 的早期历史盲测窗（2021-02-01 ~ 2022-10-31）在报告抬头用的窗口性质（阶段十四的纯规则同风控对照沿用）
     "label": "早期历史盲测窗（阶段十二-B 主计分窗，已检视）",
@@ -167,6 +168,8 @@ class QuadParams:
         """汇总里的阶段名：``p25_*`` 的运行记阶段二十五（前缀优先于开关标签）；开了阶段二十四 Track 3 任一开关（组级预测尾部子窗闸 /
         跨支柱轧差 / 触价撮合模型）的运行记阶段二十四（看开关不看运行名——老配置换任何运行名重跑，阶段标注都不变）；``p12b_*`` 的运行记
         阶段十二-B，``p14_*`` 记阶段十四-G2，其余与阶段十二-A 相同。"""
+        if str(self.run_id).startswith("p30_"):
+            return STAGE_P30
         if str(self.run_id).startswith("p29_"):
             return STAGE_P29
         if str(self.run_id).startswith("p28_"):
@@ -1589,7 +1592,7 @@ def run_phase12a_quad(
 
 __all__ = [
     "ACCOUNT_AI_KEYS", "AI_BUDGET_KEYS", "GUARD_KEYS", "GATE_METRICS", "LEVEL_METRICS", "REPORT_FILES", "RULE_ONLY", "SCENARIO_LABELS", "STAGE",
-    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
+    "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "STAGE_P30", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
     "AiInputs", "Markets", "QuadParams", "XaiUnit", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
     "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
     "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",

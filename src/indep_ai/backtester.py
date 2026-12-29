@@ -215,6 +215,13 @@ RESIZE_FRACTION_RULE = (
 # ---- 阶段二十七 Track 1：因果预测平滑（docs/PHASE27_REGISTER.md 第 3.2 节 / 口径 K27-2；默认 None = 关闭 = 阶段二十六及以前的原行为）----
 PHASE27_TRADING_KEYS: tuple[str, ...] = ("pred_ema_halflife_days",)
 PHASE28_TRADING_KEYS: tuple[str, ...] = ("macro_gate_min_z",)  # 阶段二十八 Track 1 新增的 trading 键（默认 None = 关闭）
+# ---- 阶段三十 Track 1：慢入快出的不对称执行（docs/PHASE30_REGISTER.md 第 3.4 节 / 口径 K30-4；默认 None = 关闭 = 阶段二十九及以前的原行为）----
+PHASE30_TRADING_KEYS: tuple[str, ...] = ("resize_reduce_fraction", "open_fraction")
+ASYMMETRIC_EXEC_RULE = (
+    "慢入快出：空仓新开（open）的目标权重乘 open_fraction；同向调仓（resize）里减仓的一侧（|目标| < |当前|）按 resize_reduce_fraction 执行差额、"
+    "加仓的一侧沿用 resize_fraction；平仓、反手、退池与必要减仓保持 1.0，不减速"
+)
+RESIZE_ADD_COUNT, RESIZE_REDUCE_COUNT = "resize_add", "resize_reduce"  # 开关打开时 counts 里多出的计数：发出的同向调仓指令按加仓 / 减仓分列
 PRED_EMA_RESET_GAP_DAYS = 7.0  # 距上一次有效决策点超过 7 天（按 > 比较）的合约以当期原始预测重新初始化，不跨月沿用陈旧值
 PRED_EMA_RULE = (
     "按合约维护原始有效预测的指数移动平均：α = 1 − 2^(−Δd / H)，Δd 为距上一次有效决策点的天数、H 为半衰期（天）；首期取原始预测，"
@@ -336,6 +343,9 @@ class TradingRules:
     periods_per_year: int = 365
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
+    # ---- 阶段三十 Track 1：慢入快出的不对称执行（默认 None = 关闭；排在全部新键之前——从 macro_gate_min_z 起的旧键相对位置被测试锁定）----
+    resize_reduce_fraction: float | None = None  # D：同向减仓只执行目标差额的这一比例（加仓沿用 resize_fraction）；None = 关闭
+    open_fraction: float | None = None  # 空仓新开的目标权重乘这一比例；None = 关闭
     # ---- 阶段二十八 Track 1：非对称大周期方向门控（默认 None = 关闭；排在全部新键之前——从 pred_ema_halflife_days 起的旧键相对位置被测试锁定）----
     macro_gate_min_z: float | None = None  # 慢周期截面 Z-score 的门控下限：sign(s) × z_slow < 它时空仓新开保持空仓、反手降级为只平旧仓；None = 关闭
     # ---- 阶段二十七 Track 1：因果预测平滑（默认 None = 关闭；排在全部新键之前——从 max_adv_participation 起的旧键相对位置被测试锁定）----
@@ -496,6 +506,18 @@ class TradingRules:
                 raise ValueError("resize_fraction 必须在 (0, 1] 内")
             if not self.phase10:
                 raise ValueError("resize_fraction（部分调仓）只与阶段十交易映射同时使用")
+        for key in PHASE30_TRADING_KEYS:  # 阶段三十 Track 1：慢入快出的两个键（默认 None = 关闭）
+            value = getattr(self, key)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not math.isfinite(value) or not 0.0 < value <= 1.0:
+                raise ValueError(f"{key} 必须落在 (0, 1] 内或为 null")
+            if not self.phase10:
+                raise ValueError(f"{key}（阶段三十 Track 1 慢入快出）只与阶段十交易映射同时使用")
+            if self.phase_budget is not None:
+                raise ValueError(f"{key} 不与 phase_budget（六时点组合账户引擎）同时使用")
+        if self.resize_reduce_fraction is not None and self.resize_fraction is None:
+            raise ValueError("resize_reduce_fraction（同向减仓比例）要求 trading.resize_fraction 给出（它细分 D 路径的减仓一侧）")
         if self.regime_scale_mode not in (REGIME_OFF, *REGIME_MODES):
             raise ValueError(
                 f"regime_scale_mode 只能是 {REGIME_OFF!r} / {REGIME_DEFENSIVE!r} / {REGIME_SYMMETRIC!r} / {REGIME_B3!r}，得到 {self.regime_scale_mode!r}"
@@ -587,6 +609,11 @@ class TradingRules:
     def phase28(self) -> bool:
         """阶段二十八 Track 1 的大周期方向门控开启（``macro_gate_min_z`` 给出）。"""
         return self.macro_gate_min_z is not None
+
+    @property
+    def phase30(self) -> bool:
+        """阶段三十 Track 1 的慢入快出开启（``resize_reduce_fraction`` / ``open_fraction`` 任一给出）。"""
+        return self.resize_reduce_fraction is not None or self.open_fraction is not None
 
 
 def signal_day(now: datetime, rules: TradingRules) -> bool:
@@ -1391,6 +1418,25 @@ def _partial_resize(rules: TradingRules, weight: float, held: float) -> float:
     return weight if rules.resize_fraction is None else held + rules.resize_fraction * (weight - held)
 
 
+def _adjust_order_weight(rules: TradingRules, label: str, weight: float, held: float) -> float:
+    """阶段三十 Track 1 的慢入快出（``trading.open_fraction`` / ``trading.resize_reduce_fraction``，docs/PHASE30_REGISTER.md 第 3.4 节 / 口径 K30-4）：
+
+    - ``open``：只在 ``held == 0.0``（账面权重恰为 0 的空仓新开）且 ``weight != 0.0`` 时目标乘 ``open_fraction``；
+    - ``resize``：``resize_fraction`` 给出时目标 = ``held + 比例 × (weight − held)``，其中减仓一侧（``held != 0``、同号且 ``|weight| < |held|``）
+      在 ``resize_reduce_fraction`` 给出时用它的比例（比例为 1.0 时直接取目标权重，不做 ``held + 1 × (weight − held)`` 的舍入），加仓一侧沿用 ``resize_fraction``；
+    - 其余动作（``exit`` / ``exit_flip`` / ``reverse`` / ``exit_pool`` / ``risk_reduce`` …）原样返回——平仓与反手绝不减速。
+
+    ``_decision_plan``（订单复核的核算）与 :func:`_phase10_decision`（正式发单）共用这一个纯函数，两处对同一笔指令给出同一个权重。
+    两个开关都关闭时逐位等于 :func:`_partial_resize` 的原行为（D 自己的算式不变）。"""
+    if label == OPEN and rules.open_fraction is not None and held == 0.0 and weight != 0.0:
+        return rules.open_fraction * weight
+    if label == RESIZE and rules.resize_fraction is not None:
+        if rules.resize_reduce_fraction is not None and held != 0.0 and weight * held > 0.0 and abs(weight) < abs(held):
+            return weight if rules.resize_reduce_fraction == 1.0 else held + rules.resize_reduce_fraction * (weight - held)
+        return held + rules.resize_fraction * (weight - held)
+    return weight
+
+
 def _decision_plan(
     final: Mapping[int, float], kinds: Mapping[int, str], book: Mapping[int, float], positions: Mapping[int, _Pos], pending: Mapping[int, _Order],
     equity_dec: float, rules: TradingRules, tradable: Callable[[int], bool],
@@ -1408,7 +1454,7 @@ def _decision_plan(
         if kind not in (HOLD, STAY, KEPT) or resize:
             if not suppressed:
                 label_ = RESIZE if resize and kind != RESIZE else kind
-                orders[j] = (label_, _partial_resize(rules, weight, held) if label_ == RESIZE else weight)
+                orders[j] = (label_, _adjust_order_weight(rules, label_, weight, held))  # 阶段二十二 P0-C 的 D 与阶段三十 Track 1 的慢入快出：与正式发单同一个纯函数
             elif j in pending and pending[j].kind == RESIZE:
                 continue  # 顺延未成交的旧调仓指令一并撤销
         stale = pending.get(j)
@@ -1626,8 +1672,9 @@ def _phase10_decision(
             counts["n_suppressed_resize"] = counts.get("n_suppressed_resize", 0) + 1  # 只在开关打开时出现这个计数键
         elif kind not in (HOLD, STAY, KEPT) or resize:
             label = RESIZE if resize and kind != RESIZE else kind
-            if rules.resize_fraction is not None and label == RESIZE:  # 阶段二十二 P0-C 的 D：部分调仓（开关关闭时这一段不存在）
-                weight = _partial_resize(rules, weight, book.get(j, 0.0))
+            # 阶段二十二 P0-C 的 D（部分调仓）与阶段三十 Track 1（慢入快出）：与 _decision_plan 共用同一个纯函数；两个开关都关闭时这一段不存在
+            if (label == RESIZE and rules.resize_fraction is not None) or (label == OPEN and rules.open_fraction is not None):
+                weight = _adjust_order_weight(rules, label, weight, book.get(j, 0.0))
                 pos.w_cur = weight
         carried = False
         if reviewed is not None:
@@ -1650,6 +1697,10 @@ def _phase10_decision(
                 n_orders += 1
                 if label == EXIT_POOL:
                     counts["n_exit_pool"] += 1
+                if rules.phase30 and label == RESIZE:  # 阶段三十 Track 1：发出的同向调仓指令按加仓 / 减仓分列（只在开关打开时出现这两个计数键）
+                    held_now = book.get(j, 0.0)
+                    reducing = held_now != 0.0 and weight * held_now > 0.0 and abs(weight) < abs(held_now)
+                    counts[RESIZE_REDUCE_COUNT if reducing else RESIZE_ADD_COUNT] = counts.get(RESIZE_REDUCE_COUNT if reducing else RESIZE_ADD_COUNT, 0) + 1
         if decision_trace is not None:  # 阶段十六只读追踪：这一刻这个合约的来龙去脉（不改任何数值）
             score, sigma, base, raw_weight, raw_kind = raw.get(j, (None, None, None, None, None))
             decision_trace.append((
@@ -2430,6 +2481,13 @@ def evaluate(
             **({"phase_budget": {"phases": [int(hour) for hour in result.rules.phase_budget], **(result.budget or {})}}
                if result.rules.phase_budget is not None else {}),
         }
+    if result.rules.phase30:  # 阶段三十 Track 1：慢入快出的开关登记与指令计数（开关关闭时没有这个键）
+        out["phase30_exec"] = {
+            **({"open_fraction": result.rules.open_fraction} if result.rules.open_fraction is not None else {}),
+            **({"resize_reduce_fraction": result.rules.resize_reduce_fraction} if result.rules.resize_reduce_fraction is not None else {}),
+            "n_resize_add": int(result.counts.get(RESIZE_ADD_COUNT, 0)), "n_resize_reduce": int(result.counts.get(RESIZE_REDUCE_COUNT, 0)),
+            "rule": ASYMMETRIC_EXEC_RULE,
+        }
     if result.trace is not None:  # 阶段十映射：组合波动缩放的分布与约束后的净敞口
         scaled = result.trace["s_vol"].to_numpy()
         out["vol_scale"] = {
@@ -2785,4 +2843,5 @@ __all__ = [
     "map_targets",
     "BacktestState", "pending_entry_blocks", "performance", "position_episodes", "replay", "run_backtest", "sharpe_of", "shock_days", "vol_scale",
     "yearly_multiples", "zscore_scores", "weak_entry_reject",
+    "PHASE30_TRADING_KEYS", "ASYMMETRIC_EXEC_RULE", "RESIZE_ADD_COUNT", "RESIZE_REDUCE_COUNT",  # 阶段三十 Track 1：慢入快出
 ]
