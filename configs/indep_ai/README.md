@@ -292,3 +292,13 @@ P1-B 三份配置（`p19_b*`）在 `p18_or_c0_seq` 上显式带着 `trading.dead
 - Track 0B 的诊断格 `p30_diag_lgbm28_mlp42_reg_d` / `p30_diag_lgbm42_mlp28_reg_d`（`reports/indep_ai/phase30_diag/runs/`，纯诊断、不进 DSR 试验池、不构成提名）。
 
 触发判定只写一次：`reports/indep_ai/phase30_{exec,adapt,film}/trigger.{json,md}`（`--track` 的最后一步；Stage 2A 的机械选型在 `reports/indep_ai/phase30_adapt/stage2a_select.json`，`Adapt_mode` = `q21_hl540`）。两场 63 折月度 LightGBM（`m63_eq` / `m63_hl540`）与零重训格按既有规则不进 DSR 试验池。横向对比 `scripts/compare_phase30.py` → `reports/joint/phase30_arch_v3_adaptation_exec/comparison.{md,json}`；联合层的条件运行见 `configs/joint/README.md` 的阶段三十节。
+
+## 阶段三十一-B：训练内快速路径（环境开关 `TRADING_FAST_FIT`，默认关闭；零新配置）
+
+本阶段没有新增任何 `configs/indep_ai/*.yaml`。研发团队补丁（`docs/PHASE31B_FAST_FIT_PATCH.md`）加阶段三十一-B 的逐位等价优化落在训练路径上，由**环境变量** `TRADING_FAST_FIT=1` 打开（未设 = 原路径；其它取值 `ValueError`），只经 `fit_predict_cost_aware` 与训练内选轮传入，独立评估仍用原回放。
+
+- 打开后训练内回放走快速路径：空仓且无挂单的合约在下一次决策前与块末按截至当时的最后有效 K 线追平价格与缺线计数；训练项不读的只读汇总（敞口追踪 / 四场景统计 / 逐合约汇总表 / 映射追踪表）不建；账本是稀疏的 `_TrainLedger`（只在事件小时记行，`chunk_cost` 只在日界与块末读权益类列）；`fit_fold` 已算好的辅助标签直接复用。评估路径（`TRADING_FAST_FIT` 关闭或未给 `_fit_valid_index`）逐字节不变。
+- **折缓存不混用**：`world_fingerprint` 带上 `fast_fit: True` 标记；`cost_aware.py` / `backtester.py` 的源码在折缓存指纹里，改动后旧标记再次启动时按设计退役。切换开关前结束当次工作。
+- 只验证了 `p30_mlp_adapt`（六时点成本感知 M0 多任务 MLP）与 `p30_mlp_film_ctx`（FiLM）两个模型；对 `a8e96d6` 的 36 项指纹逐字节相同（每一版候选 + 最终四对配对每对 9 项）。原机四对配对加权提速 MLP 1.695× / FiLM 1.646×（`reports/indep_ai/phase31b_fast_fit/benchmark.{md,json}`）。
+- 用法（PowerShell，只在验收后的独立训练进程里）：`$env:TRADING_FAST_FIT = "1"`（Windows 派生的子进程会继承；恢复用 `Remove-Item Env:TRADING_FAST_FIT`）。是否设为正式训练默认留研发团队裁定（`docs/PHASE31B_REGISTER.md` 追加 1）。
+- 入口：`scripts/report_phase31b_fast_fit.py`（由 `reports/indep_ai/phase31b_fast_fit/raw/` 重建三份报告）；`scripts/compare_phase31b.py --record-tests outputs/_gate1/p31b.json -- -m "not historical" -n 3 --dist loadgroup -q`（Gate 1 v4 记录）、`--rebuild-reports`（逐字节核对）；归因线 `scripts/run_phase31b_attrib.py` → `reports/alpha_lab/phase31b_attrib/`。

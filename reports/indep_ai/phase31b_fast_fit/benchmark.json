@@ -1,0 +1,547 @@
+{
+ "protocol": {
+  "control": "A = 对照树 a8e96d6（阶段三十收工、无补丁）；B = 分支 + TRADING_FAST_FIT=0（逐小时路径）；C = 分支 + TRADING_FAST_FIT=1（冻结候选）",
+  "benchmark": "真实开发面板折 0 / 10 / 20，种子 42 / 1042 / 2042 各一个 spawn 子进程（三进程共同起跑，torch_threads = 8），各 2 轮；主计时 = 最后一进程完成验证 / 预测 / CUDA 同步（wall = max t1 − max t0）；每折耗时 = 各进程该折拟合计时",
+  "final": "每个模型先各跑一次预热（A、C），再 4 对配对（奇数对 A 先、偶数对 C 先），同一次只有一条路径在跑，两模型串行",
+  "weights": {
+   "p30_mlp_adapt": {
+    "early": 0.15186029404382564,
+    "mid": 0.340688435979157,
+    "late": 0.5074512699770174
+   },
+   "p30_mlp_film_ctx": {
+    "early": 0.12391603877354683,
+    "mid": 0.32146242898485783,
+    "late": 0.5546215322415954
+   }
+  },
+  "fingerprint": "scripts/benchmark_fast_fit.fingerprint: test row indices, out-of-sample predictions, alt (select_by_trade) predictions, training diag minus seconds/peak_rss_mb/peak_gpu_mb, state_dict tensor bytes"
+ },
+ "fingerprint_checks": [
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== B（TRADING_FAST_FIT=0，逐小时路径）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== B（TRADING_FAST_FIT=0，逐小时路径）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==B seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_adapt",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C（冻结候选 dc25526）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_adapt",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C（冻结候选 dc25526）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_film_ctx",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "final pairs",
+   "model": "p30_mlp_adapt",
+   "against": "A == C，四对配对每对一次（每次 3 种子 × 3 折 = 9 项）",
+   "n": 36,
+   "result": "ALL IDENTICAL",
+   "detail": "4 pair verdict(s): ['ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL']"
+  },
+  {
+   "candidate": "final pairs",
+   "model": "p30_mlp_film_ctx",
+   "against": "A == C，四对配对每对一次（每次 3 种子 × 3 折 = 9 项）",
+   "n": 36,
+   "result": "ALL IDENTICAL",
+   "detail": "4 pair verdict(s): ['ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL']"
+  }
+ ],
+ "fingerprint_tool": "compare_fp.py (byte-level pickle comparison)",
+ "candidates": {
+  "p30_mlp_adapt": [
+   {
+    "candidate": "C0",
+    "a_per_seed": {
+     "0": 22.898473024368286,
+     "10": 40.503339211146034,
+     "20": 83.1307966709137
+    },
+    "c_per_seed": {
+     "0": 8.053206443786621,
+     "10": 29.970875183741253,
+     "20": 53.31078298886617
+    },
+    "ratio": {
+     "0": 0.3516918545274392,
+     "10": 0.7399605999767452,
+     "20": 0.6412880078595333
+    },
+    "weighted_ratio_excl_fold0_cold": 0.6309264619429829,
+    "peak_gpu_mb_max_c": 121.255859375
+   },
+   {
+    "candidate": "C1",
+    "a_per_seed": {
+     "0": 22.898473024368286,
+     "10": 40.503339211146034,
+     "20": 83.1307966709137
+    },
+    "c_per_seed": {
+     "0": 7.71651291847229,
+     "10": 26.37698523203532,
+     "20": 46.822678089141846
+    },
+    "ratio": {
+     "0": 0.3369881000475651,
+     "10": 0.6512298922943294,
+     "20": 0.5632410606444296
+    },
+    "weighted_ratio_excl_fold0_cold": 0.5588589969583414,
+    "peak_gpu_mb_max_c": 121.255859375
+   },
+   {
+    "candidate": "C2",
+    "a_per_seed": {
+     "0": 22.898473024368286,
+     "10": 40.503339211146034,
+     "20": 83.1307966709137
+    },
+    "c_per_seed": {
+     "0": 6.576374928156535,
+     "10": 23.543474038441975,
+     "20": 43.240700562795006
+    },
+    "ratio": {
+     "0": 0.28719709480881256,
+     "10": 0.5812724209159301,
+     "20": 0.5201526064277971
+    },
+    "weighted_ratio_excl_fold0_cold": 0.5055987279395066,
+    "peak_gpu_mb_max_c": 121.255859375
+   }
+  ],
+  "p30_mlp_film_ctx": [
+   {
+    "candidate": "C0",
+    "a_per_seed": {
+     "0": 9.005558331807455,
+     "10": 42.057470162709556,
+     "20": 84.30251415570577
+    },
+    "c_per_seed": {
+     "0": 8.643590211868286,
+     "10": 32.78336238861084,
+     "20": 58.07575877507528
+    },
+    "ratio": {
+     "0": 0.9598061434280311,
+     "10": 0.779489642667056,
+     "20": 0.6888971148334915
+    },
+    "weighted_ratio_excl_fold0_cold": 0.7515891825701724,
+    "peak_gpu_mb_max_c": 270.5615234375
+   },
+   {
+    "candidate": "C1",
+    "a_per_seed": {
+     "0": 9.005558331807455,
+     "10": 42.057470162709556,
+     "20": 84.30251415570577
+    },
+    "c_per_seed": {
+     "0": 8.223496119181315,
+     "10": 28.96379280090332,
+     "20": 51.42887298266093
+    },
+    "ratio": {
+     "0": 0.9131578316622622,
+     "10": 0.6886717790882295,
+     "20": 0.6100514735263102
+    },
+    "weighted_ratio_excl_fold0_cold": 0.6728846871470597,
+    "peak_gpu_mb_max_c": 270.5615234375
+   },
+   {
+    "candidate": "C2",
+    "a_per_seed": {
+     "0": 9.005558331807455,
+     "10": 42.057470162709556,
+     "20": 84.30251415570577
+    },
+    "c_per_seed": {
+     "0": 7.321912527084351,
+     "10": 25.910743713378906,
+     "20": 47.61639904975891
+    },
+    "ratio": {
+     "0": 0.8130437067098327,
+     "10": 0.616079464911629,
+     "20": 0.5648277459651082
+    },
+    "weighted_ratio_excl_fold0_cold": 0.6120611866431624,
+    "peak_gpu_mb_max_c": 270.5615234375
+   }
+  ]
+ },
+ "final": {
+  "p30_mlp_adapt": {
+   "warmup": {
+    "A": {
+     "per_seed": {
+      "0": 8.660709222157797,
+      "10": 40.04402391115824,
+      "20": 82.91170414288838
+     },
+     "wall": 132.3641002178192,
+     "peak_gpu_mb_max": 121.255859375
+    },
+    "C": {
+     "per_seed": {
+      "0": 6.780914227167766,
+      "10": 23.36638069152832,
+      "20": 43.19733953475952
+     },
+     "wall": 74.02573251724243,
+     "peak_gpu_mb_max": 121.255859375
+    }
+   },
+   "pairs": [
+    {
+     "pair": 1,
+     "order": "A 先",
+     "a_per_seed": {
+      "0": 8.544759511947632,
+      "10": 39.4404022693634,
+      "20": 81.29769738515218
+     },
+     "c_per_seed": {
+      "0": 6.792076667149861,
+      "10": 23.283613363901775,
+      "20": 42.76000992457072
+     },
+     "ratio": {
+      "0": 0.7948821330375538,
+      "10": 0.5903492871315886,
+      "20": 0.5259682783141186
+     },
+     "weighted_ratio": 0.5887394805656623,
+     "speedup": 1.6985441489998219,
+     "wall_a": 130.13798093795776,
+     "wall_c": 73.27302050590515,
+     "peak_gpu_mb_max_a": 121.255859375,
+     "peak_gpu_mb_max_c": 121.255859375
+    },
+    {
+     "pair": 2,
+     "order": "C 先",
+     "a_per_seed": {
+      "0": 8.561948458353678,
+      "10": 40.05219872792562,
+      "20": 80.627432346344
+     },
+     "c_per_seed": {
+      "0": 6.7589147090911865,
+      "10": 23.669577678044636,
+      "20": 43.41709049542745
+     },
+     "ratio": {
+      "0": 0.7894131507526985,
+      "10": 0.590968247182432,
+      "20": 0.5384903032621028
+     },
+     "weighted_ratio": 0.5944741493019575,
+     "speedup": 1.6821589318462684,
+     "wall_a": 129.68532133102417,
+     "wall_c": 74.22737884521484,
+     "peak_gpu_mb_max_a": 121.255859375,
+     "peak_gpu_mb_max_c": 121.255859375
+    },
+    {
+     "pair": 3,
+     "order": "A 先",
+     "a_per_seed": {
+      "0": 8.415225346883139,
+      "10": 39.51733994483948,
+      "20": 81.83692828814189
+     },
+     "c_per_seed": {
+      "0": 6.5940671761830645,
+      "10": 23.249826590220135,
+      "20": 42.86740104357401
+     },
+     "ratio": {
+      "0": 0.7835877120777757,
+      "10": 0.5883449296605882,
+      "20": 0.5238148833328764
+     },
+     "weighted_ratio": 0.5852487020477238,
+     "speedup": 1.7086752973583792,
+     "wall_a": 130.75595545768738,
+     "wall_c": 72.83786606788635,
+     "peak_gpu_mb_max_a": 121.255859375,
+     "peak_gpu_mb_max_c": 121.255859375
+    },
+    {
+     "pair": 4,
+     "order": "C 先",
+     "a_per_seed": {
+      "0": 8.59843897819519,
+      "10": 39.9550948937734,
+      "20": 81.68726126352946
+     },
+     "c_per_seed": {
+      "0": 6.675875743230184,
+      "10": 23.790102243423462,
+      "20": 43.52784649531046
+     },
+     "ratio": {
+      "0": 0.7764055499096474,
+      "10": 0.5954209921581468,
+      "20": 0.5328596628412628
+     },
+     "weighted_ratio": 0.5911585343023782,
+     "speedup": 1.6915936114837495,
+     "wall_a": 131.79814410209656,
+     "wall_c": 74.44171524047852,
+     "peak_gpu_mb_max_a": 121.255859375,
+     "peak_gpu_mb_max_c": 121.255859375
+    }
+   ],
+   "median_speedup": 1.6950688802417857,
+   "speedups": [
+    1.6985441489998219,
+    1.6821589318462684,
+    1.7086752973583792,
+    1.6915936114837495
+   ],
+   "median_fold_ratio": {
+    "0": 0.7865004314152371,
+    "10": 0.5906587671570103,
+    "20": 0.5294139705776908
+   },
+   "median_wall_a": 130.44696819782257,
+   "median_wall_c": 73.75019967556,
+   "gates": {
+    "pass_1_25": true,
+    "challenge_1_50": true,
+    "long_folds_improved": true,
+    "no_fold_worse_than_5pct": true,
+    "gpu_within_110pct": true,
+    "all_pass": true
+   }
+  },
+  "p30_mlp_film_ctx": {
+   "warmup": {
+    "A": {
+     "per_seed": {
+      "0": 9.054056564966837,
+      "10": 41.170554399490356,
+      "20": 83.98668058713277
+     },
+     "wall": 135.6148703098297,
+     "peak_gpu_mb_max": 270.5615234375
+    },
+    "C": {
+     "per_seed": {
+      "0": 7.204578558603923,
+      "10": 25.736991087595623,
+      "20": 47.342130502065025
+     },
+     "wall": 80.89483189582825,
+     "peak_gpu_mb_max": 270.5615234375
+    }
+   },
+   "pairs": [
+    {
+     "pair": 1,
+     "order": "A 先",
+     "a_per_seed": {
+      "0": 9.052769740422567,
+      "10": 41.64978051185608,
+      "20": 84.29896211624146
+     },
+     "c_per_seed": {
+      "0": 7.226987600326538,
+      "10": 25.745524326960247,
+      "20": 47.19100491205851
+     },
+     "ratio": {
+      "0": 0.7983178416718677,
+      "10": 0.6181430972879075,
+      "20": 0.5598052897375644
+     },
+     "weighted_ratio": 0.6081142336878176,
+     "speedup": 1.6444278798337773,
+     "wall_a": 136.77040243148804,
+     "wall_c": 80.62109375,
+     "peak_gpu_mb_max_a": 270.5615234375,
+     "peak_gpu_mb_max_c": 270.5615234375
+    },
+    {
+     "pair": 2,
+     "order": "C 先",
+     "a_per_seed": {
+      "0": 9.268110354741415,
+      "10": 42.33953825632731,
+      "20": 86.0674680074056
+     },
+     "c_per_seed": {
+      "0": 7.335844198862712,
+      "10": 26.306706190109253,
+      "20": 47.953715801239014
+     },
+     "ratio": {
+      "0": 0.7915145502243414,
+      "10": 0.6213271866794137,
+      "20": 0.5571642446494752
+     },
+     "weighted_ratio": 0.6068299813974416,
+     "speedup": 1.6479080313354735,
+     "wall_a": 138.27116465568542,
+     "wall_c": 81.83327054977417,
+     "peak_gpu_mb_max_a": 270.5615234375,
+     "peak_gpu_mb_max_c": 270.5615234375
+    },
+    {
+     "pair": 3,
+     "order": "A 先",
+     "a_per_seed": {
+      "0": 9.338147560755411,
+      "10": 42.10637187957764,
+      "20": 85.46780848503113
+     },
+     "c_per_seed": {
+      "0": 7.338671127955119,
+      "10": 25.961021582285564,
+      "20": 47.50121100743612
+     },
+     "ratio": {
+      "0": 0.7858808270279096,
+      "10": 0.6165580272870087,
+      "20": 0.5557789751419157
+     },
+     "weighted_ratio": 0.6038304668760444,
+     "speedup": 1.6560939781219788,
+     "wall_a": 137.4627571105957,
+     "wall_c": 81.26386666297913,
+     "peak_gpu_mb_max_a": 270.5615234375,
+     "peak_gpu_mb_max_c": 270.5615234375
+    },
+    {
+     "pair": 4,
+     "order": "C 先",
+     "a_per_seed": {
+      "0": 9.138296047846476,
+      "10": 41.63283093770345,
+      "20": 84.34038845698039
+     },
+     "c_per_seed": {
+      "0": 7.420358578364055,
+      "10": 26.367987871170044,
+      "20": 47.63358108202616
+     },
+     "ratio": {
+      "0": 0.812006805154089,
+      "10": 0.6333460222924863,
+      "20": 0.5647778241657339
+     },
+     "weighted_ratio": 0.6174555596807723,
+     "speedup": 1.6195497543450823,
+     "wall_a": 135.798987865448,
+     "wall_c": 81.85378813743591,
+     "peak_gpu_mb_max_a": 270.5615234375,
+     "peak_gpu_mb_max_c": 270.5615234375
+    }
+   ],
+   "median_speedup": 1.6461679555846254,
+   "speedups": [
+    1.6444278798337773,
+    1.6479080313354735,
+    1.6560939781219788,
+    1.6195497543450823
+   ],
+   "median_fold_ratio": {
+    "0": 0.7949161959481046,
+    "10": 0.6197351419836605,
+    "20": 0.5584847671935198
+   },
+   "median_wall_a": 137.11657977104187,
+   "median_wall_c": 81.54856860637665,
+   "gates": {
+    "pass_1_25": true,
+    "challenge_1_50": true,
+    "long_folds_improved": true,
+    "no_fold_worse_than_5pct": true,
+    "gpu_within_110pct": true,
+    "all_pass": true
+   }
+  }
+ }
+}

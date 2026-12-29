@@ -1,0 +1,53 @@
+{
+ "main_probe": "xlag_corr_btc_168h",
+ "gate": {
+  "direction": "positive (pre-registered)",
+  "early_median": 0.05093865555103377,
+  "recent_median": 0.00014193597259527183,
+  "full_median": 0.026432308875880273,
+  "n_cells": 18,
+  "per_group_recent": {
+   "g1": {
+    "n_phases": 6,
+    "n_positive": 2,
+    "phases_positive": [
+     8,
+     20
+    ]
+   },
+   "g2": {
+    "n_phases": 6,
+    "n_positive": 4,
+    "phases_positive": [
+     0,
+     8,
+     12,
+     20
+    ]
+   },
+   "g3": {
+    "n_phases": 6,
+    "n_positive": 3,
+    "phases_positive": [
+     8,
+     12,
+     20
+    ]
+   }
+  },
+  "n_groups_with_four_positive_phases": 1,
+  "checks": {
+   "early_median_positive": true,
+   "recent_median_positive": true,
+   "recent_min_two_groups_with_four_positive_phases": false
+  },
+  "passed": false
+ },
+ "rule": "预先固定正方向；早、近期 18 格偏秩相关中位数均为正，且近期至少 2 个种子组各有 ≥ 4 个时点为正 → 列入 Phase 32 单变量架构对照候选",
+ "appendix_probes": [
+  "xlag_btc_beta_resid_24h",
+  "path_lower_wick_24h",
+  "oi_price_div_24h"
+ ],
+ "appendix_participates_in_decision": false
+}

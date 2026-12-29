@@ -1,0 +1,2909 @@
+{
+ "B_fold10": {
+  "path": "adapt_B_p30_mlp_adapt_B_42_fold10.prof",
+  "total_tt": 34.68558699999986,
+  "n_calls": 54667553,
+  "top": [
+   {
+    "rank": 1,
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 5.4839133,
+    "cumtime": 23.2887449,
+    "share": 0.1581035171755929
+   },
+   {
+    "rank": 2,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.3229396,
+    "cumtime": 3.3229396,
+    "share": 0.09580174035976423
+   },
+   {
+    "rank": 3,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 197135,
+    "tottime": 2.5086778,
+    "cumtime": 4.8795712,
+    "share": 0.07232623164197884
+   },
+   {
+    "rank": 4,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 20560738,
+    "tottime": 1.553428,
+    "cumtime": 1.553428,
+    "share": 0.04478597983652421
+   },
+   {
+    "rank": 5,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 1.2504599,
+    "cumtime": 3.4734608000000002,
+    "share": 0.036051282626412086
+   },
+   {
+    "rank": 6,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 712620,
+    "tottime": 1.1213619000000001,
+    "cumtime": 3.1016249,
+    "share": 0.03232933321843463
+   },
+   {
+    "rank": 7,
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 1.0036909,
+    "cumtime": 11.7699464,
+    "share": 0.028936829006238354
+   },
+   {
+    "rank": 8,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9289168000000001,
+    "cumtime": 1.4209664000000002,
+    "share": 0.026781060386840326
+   },
+   {
+    "rank": 9,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.8183838000000001,
+    "cumtime": 0.8183838000000001,
+    "share": 0.02359434770413438
+   },
+   {
+    "rank": 10,
+    "file": "order_review.py",
+    "line": 297,
+    "name": "weight",
+    "ncalls": 3925149,
+    "tottime": 0.7825859000000001,
+    "cumtime": 1.0564045,
+    "share": 0.02256227925449274
+   },
+   {
+    "rank": 11,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 4456006,
+    "tottime": 0.6846583,
+    "cumtime": 0.7015044,
+    "share": 0.019738985533097733
+   },
+   {
+    "rank": 12,
+    "file": "backtester.py",
+    "line": 2118,
+    "name": "<genexpr>",
+    "ncalls": 2173099,
+    "tottime": 0.6595992,
+    "cumtime": 0.8189739,
+    "share": 0.019016521185009863
+   },
+   {
+    "rank": 13,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 2401,
+    "tottime": 0.6515957,
+    "cumtime": 0.6515957,
+    "share": 0.018785776928036495
+   },
+   {
+    "rank": 14,
+    "file": "backtester.py",
+    "line": 1300,
+    "name": "<genexpr>",
+    "ncalls": 2272631,
+    "tottime": 0.5584316,
+    "cumtime": 0.5584316,
+    "share": 0.016099816906659306
+   },
+   {
+    "rank": 15,
+    "file": "backtester.py",
+    "line": 666,
+    "name": "base_weight",
+    "ncalls": 123910,
+    "tottime": 0.5537163,
+    "cumtime": 1.3444574,
+    "share": 0.015963872832828293
+   },
+   {
+    "rank": 16,
+    "file": "order_review.py",
+    "line": 344,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.4545078,
+    "cumtime": 6.383343600000001,
+    "share": 0.013103650227975147
+   },
+   {
+    "rank": 17,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 3302423,
+    "tottime": 0.44307830000000004,
+    "cumtime": 0.44307830000000004,
+    "share": 0.012774132956146938
+   },
+   {
+    "rank": 18,
+    "file": "order_review.py",
+    "line": 692,
+    "name": "scenario_audit",
+    "ncalls": 348,
+    "tottime": 0.3609894,
+    "cumtime": 0.7326612,
+    "share": 0.010407475589212355
+   },
+   {
+    "rank": 19,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.34880880000000003,
+    "cumtime": 0.34880880000000003,
+    "share": 0.010056303789813372
+   },
+   {
+    "rank": 20,
+    "file": "backtester.py",
+    "line": 2122,
+    "name": "<genexpr>",
+    "ncalls": 1206117,
+    "tottime": 0.33596200000000004,
+    "cumtime": 0.33596200000000004,
+    "share": 0.009685925165400873
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.sum>",
+    "ncalls": 334294,
+    "tottime": 0.30933330000000003,
+    "cumtime": 0.9935115000000001,
+    "share": 0.008918208591943427
+   },
+   {
+    "rank": 22,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 3094,
+    "tottime": 0.2839469,
+    "cumtime": 0.2839469,
+    "share": 0.008186308047777919
+   },
+   {
+    "rank": 23,
+    "file": "_methods.py",
+    "line": 96,
+    "name": "_clip",
+    "ncalls": 130672,
+    "tottime": 0.25451680000000004,
+    "cumtime": 0.25451680000000004,
+    "share": 0.007337825939056504
+   },
+   {
+    "rank": 24,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+    "ncalls": 397,
+    "tottime": 0.24565230000000002,
+    "cumtime": 0.24565230000000002,
+    "share": 0.007082258691484765
+   },
+   {
+    "rank": 25,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.22542140000000002,
+    "cumtime": 0.1979738,
+    "share": 0.006498993371511946
+   },
+   {
+    "rank": 26,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'append' of 'list' objects>",
+    "ncalls": 1557955,
+    "tottime": 0.2150322,
+    "cumtime": 0.2150322,
+    "share": 0.006199468384375356
+   },
+   {
+    "rank": 27,
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21373730000000002,
+    "cumtime": 0.4436005,
+    "share": 0.006162135875053833
+   },
+   {
+    "rank": 28,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 696,
+    "tottime": 0.19548130000000002,
+    "cumtime": 0.19548130000000002,
+    "share": 0.005635807749195676
+   },
+   {
+    "rank": 29,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 82933,
+    "tottime": 0.1913513,
+    "cumtime": 0.1913513,
+    "share": 0.005516738119496168
+   },
+   {
+    "rank": 30,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 342,
+    "tottime": 0.1826645,
+    "cumtime": 0.1826645,
+    "share": 0.005266294037347579
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 5.4839133,
+    "cumtime": 23.2887449,
+    "share": 0.6714242691063609
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 1.0036909,
+    "cumtime": 11.7699464,
+    "share": 0.3393324841237384
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 344,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.4545078,
+    "cumtime": 6.383343600000001,
+    "share": 0.18403446941809073
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 197135,
+    "tottime": 2.5086778,
+    "cumtime": 4.8795712,
+    "share": 0.14068008132599916
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 1.2504599,
+    "cumtime": 3.4734608000000002,
+    "share": 0.10014132959606577
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9289168000000001,
+    "cumtime": 1.4209664000000002,
+    "share": 0.04096705643182587
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.3229396,
+    "cumtime": 3.3229396,
+    "share": 0.09580174035976423
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 2401,
+    "tottime": 0.6515957,
+    "cumtime": 0.6515957,
+    "share": 0.018785776928036495
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.1510698,
+    "cumtime": 0.5020995,
+    "share": 0.014475738871018733
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.8183838000000001,
+    "cumtime": 0.8183838000000001,
+    "share": 0.02359434770413438
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21373730000000002,
+    "cumtime": 0.4436005,
+    "share": 0.012789188200851315
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1386,
+    "name": "_flat",
+    "ncalls": 171,
+    "tottime": 0.0047719,
+    "cumtime": 1.8935708000000002,
+    "share": 0.05459243921690032
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.17021950000000002,
+    "cumtime": 0.28596530000000003,
+    "share": 0.008244499365110966
+   },
+   "scenario_audit": {
+    "file": "order_review.py",
+    "line": 692,
+    "name": "scenario_audit",
+    "ncalls": 348,
+    "tottime": 0.3609894,
+    "cumtime": 0.7326612,
+    "share": 0.0211229292443574
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.15839050000000002,
+    "cumtime": 0.36777150000000003,
+    "share": 0.010603006372646986
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1299,
+    "name": "_unrealized",
+    "ncalls": 174066,
+    "tottime": 0.10813320000000001,
+    "cumtime": 1.0098357,
+    "share": 0.029113986163763178
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.1730076,
+    "cumtime": 0.20169640000000003,
+    "share": 0.005814991685163085
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1133,
+    "name": "predict_part",
+    "ncalls": 3,
+    "tottime": 0.0001327,
+    "cumtime": 0.0198784,
+    "share": 0.0005731025973410823
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2265,
+    "name": "fill_quantities",
+    "ncalls": 348,
+    "tottime": 0.07343970000000001,
+    "cumtime": 0.1160661,
+    "share": 0.0033462342730425886
+   }
+  }
+ },
+ "C0_fold10": {
+  "path": "adapt_C_p30_mlp_adapt_C_42_fold10.prof",
+  "total_tt": 29.27542569999979,
+  "n_calls": 52810782,
+  "top": [
+   {
+    "rank": 1,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.1149636000000003,
+    "cumtime": 3.1149636000000003,
+    "share": 0.10640199161988693
+   },
+   {
+    "rank": 2,
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 2.6566561,
+    "cumtime": 18.4483022,
+    "share": 0.09074696734469755
+   },
+   {
+    "rank": 3,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 197135,
+    "tottime": 2.5070679,
+    "cumtime": 4.8870697000000005,
+    "share": 0.08563728246657121
+   },
+   {
+    "rank": 4,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 20560738,
+    "tottime": 1.5598704,
+    "cumtime": 1.5598704,
+    "share": 0.053282586425378996
+   },
+   {
+    "rank": 5,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 712620,
+    "tottime": 1.1021125,
+    "cumtime": 2.6697818,
+    "share": 0.03764633557489167
+   },
+   {
+    "rank": 6,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9631351,
+    "cumtime": 2.814476,
+    "share": 0.032899098030878746
+   },
+   {
+    "rank": 7,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9408287000000001,
+    "cumtime": 1.4357010000000001,
+    "share": 0.03213714839337099
+   },
+   {
+    "rank": 8,
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.9255042000000001,
+    "cumtime": 10.327883400000001,
+    "share": 0.03161368888309647
+   },
+   {
+    "rank": 9,
+    "file": "order_review.py",
+    "line": 297,
+    "name": "weight",
+    "ncalls": 3925149,
+    "tottime": 0.7789314,
+    "cumtime": 1.0584951,
+    "share": 0.026607005069101543
+   },
+   {
+    "rank": 10,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.7265329,
+    "cumtime": 0.7265329,
+    "share": 0.02481715919164261
+   },
+   {
+    "rank": 11,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 4456006,
+    "tottime": 0.6840483,
+    "cumtime": 0.7006875,
+    "share": 0.02336595569983479
+   },
+   {
+    "rank": 12,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 2401,
+    "tottime": 0.6584663000000001,
+    "cumtime": 0.6584663000000001,
+    "share": 0.02249211699763617
+   },
+   {
+    "rank": 13,
+    "file": "backtester.py",
+    "line": 2118,
+    "name": "<genexpr>",
+    "ncalls": 2173099,
+    "tottime": 0.4604863,
+    "cumtime": 0.6171455,
+    "share": 0.01572944847049665
+   },
+   {
+    "rank": 14,
+    "file": "order_review.py",
+    "line": 344,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.4455888,
+    "cumtime": 6.3755552,
+    "share": 0.015220574572208635
+   },
+   {
+    "rank": 15,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 3302971,
+    "tottime": 0.43553660000000005,
+    "cumtime": 0.43553660000000005,
+    "share": 0.014877208087874301
+   },
+   {
+    "rank": 16,
+    "file": "order_review.py",
+    "line": 692,
+    "name": "scenario_audit",
+    "ncalls": 348,
+    "tottime": 0.3637618,
+    "cumtime": 0.7357336000000001,
+    "share": 0.01242549993047591
+   },
+   {
+    "rank": 17,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.36239190000000004,
+    "cumtime": 0.36239190000000004,
+    "share": 0.012378706417922478
+   },
+   {
+    "rank": 18,
+    "file": "backtester.py",
+    "line": 1300,
+    "name": "<genexpr>",
+    "ncalls": 2272631,
+    "tottime": 0.3529413,
+    "cumtime": 0.3529413,
+    "share": 0.012055889592068427
+   },
+   {
+    "rank": 19,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.sum>",
+    "ncalls": 334294,
+    "tottime": 0.30652690000000005,
+    "cumtime": 0.6492302000000001,
+    "share": 0.010470450648306106
+   },
+   {
+    "rank": 20,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 3094,
+    "tottime": 0.2861918,
+    "cumtime": 0.2861918,
+    "share": 0.009775837350163692
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 342,
+    "tottime": 0.2308317,
+    "cumtime": 0.2308317,
+    "share": 0.007884828127366962
+   },
+   {
+    "rank": 22,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.2161144,
+    "cumtime": 0.18809330000000002,
+    "share": 0.0073821095622873065
+   },
+   {
+    "rank": 23,
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21452110000000002,
+    "cumtime": 0.4463069,
+    "share": 0.007327685076155923
+   },
+   {
+    "rank": 24,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'append' of 'list' objects>",
+    "ncalls": 1549672,
+    "tottime": 0.20869040000000003,
+    "cumtime": 0.20869040000000003,
+    "share": 0.007128518032105047
+   },
+   {
+    "rank": 25,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+    "ncalls": 397,
+    "tottime": 0.1941689,
+    "cumtime": 0.1941689,
+    "share": 0.006632487670367212
+   },
+   {
+    "rank": 26,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 696,
+    "tottime": 0.1938196,
+    "cumtime": 0.1938196,
+    "share": 0.006620556161545463
+   },
+   {
+    "rank": 27,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 82933,
+    "tottime": 0.18818040000000003,
+    "cumtime": 0.18818040000000003,
+    "share": 0.006427930439966288
+   },
+   {
+    "rank": 28,
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.17264200000000002,
+    "cumtime": 0.3809968,
+    "share": 0.005897164460361758
+   },
+   {
+    "rank": 29,
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.17168350000000002,
+    "cumtime": 0.200189,
+    "share": 0.0058644236896613685
+   },
+   {
+    "rank": 30,
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.1691841,
+    "cumtime": 0.28302950000000004,
+    "share": 0.005779048329944566
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 2.6566561,
+    "cumtime": 18.4483022,
+    "share": 0.6301634138150255
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.9255042000000001,
+    "cumtime": 10.327883400000001,
+    "share": 0.3527833721645959
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 344,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.4455888,
+    "cumtime": 6.3755552,
+    "share": 0.21777839425235226
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 197135,
+    "tottime": 2.5070679,
+    "cumtime": 4.8870697000000005,
+    "share": 0.16693419764686926
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9631351,
+    "cumtime": 2.814476,
+    "share": 0.09613783344574969
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9408287000000001,
+    "cumtime": 1.4357010000000001,
+    "share": 0.049041165608055035
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.1149636000000003,
+    "cumtime": 3.1149636000000003,
+    "share": 0.10640199161988693
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 2401,
+    "tottime": 0.6584663000000001,
+    "cumtime": 0.6584663000000001,
+    "share": 0.02249211699763617
+   },
+   "_restore_flat_marks": {
+    "file": "backtester.py",
+    "line": 1748,
+    "name": "_restore_flat_marks",
+    "ncalls": 7284,
+    "tottime": 0.1662366,
+    "cumtime": 0.1662366,
+    "share": 0.005678366617227404
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.15539740000000002,
+    "cumtime": 0.5200108,
+    "share": 0.01776270669225499
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.7265329,
+    "cumtime": 0.7265329,
+    "share": 0.02481715919164261
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21452110000000002,
+    "cumtime": 0.4463069,
+    "share": 0.015245103677518964
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1386,
+    "name": "_flat",
+    "ncalls": 171,
+    "tottime": 0.004676700000000001,
+    "cumtime": 1.7321003000000001,
+    "share": 0.05916567423304839
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.1691841,
+    "cumtime": 0.28302950000000004,
+    "share": 0.009667818425608822
+   },
+   "scenario_audit": {
+    "file": "order_review.py",
+    "line": 692,
+    "name": "scenario_audit",
+    "ncalls": 348,
+    "tottime": 0.3637618,
+    "cumtime": 0.7357336000000001,
+    "share": 0.025131439847858657
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.17264200000000002,
+    "cumtime": 0.3809968,
+    "share": 0.013014218952928933
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1299,
+    "name": "_unrealized",
+    "ncalls": 174066,
+    "tottime": 0.1038812,
+    "cumtime": 0.7883186000000001,
+    "share": 0.026927656256079846
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.17168350000000002,
+    "cumtime": 0.200189,
+    "share": 0.006838124304371821
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1133,
+    "name": "predict_part",
+    "ncalls": 3,
+    "tottime": 0.0001271,
+    "cumtime": 0.014746500000000001,
+    "share": 0.000503715988662809
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2265,
+    "name": "fill_quantities",
+    "ncalls": 348,
+    "tottime": 0.0742202,
+    "cumtime": 0.1166548,
+    "share": 0.0039847345413665785
+   }
+  }
+ },
+ "C1_fold10": {
+  "path": "adapt_c1_p30_mlp_adapt_C_42_fold10.prof",
+  "total_tt": 23.06981720000004,
+  "n_calls": 30531275,
+  "top": [
+   {
+    "rank": 1,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.0411978000000004,
+    "cumtime": 3.0411978000000004,
+    "share": 0.13182582998533665
+   },
+   {
+    "rank": 2,
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 2.4835582,
+    "cumtime": 12.4451858,
+    "share": 0.10765400429787524
+   },
+   {
+    "rank": 3,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 95956,
+    "tottime": 1.1329157,
+    "cumtime": 1.8323507,
+    "share": 0.0491081351091069
+   },
+   {
+    "rank": 4,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9665288000000001,
+    "cumtime": 2.7463685,
+    "share": 0.04189581528196931
+   },
+   {
+    "rank": 5,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9441898000000001,
+    "cumtime": 1.4371891,
+    "share": 0.040927493781788546
+   },
+   {
+    "rank": 6,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 538524,
+    "tottime": 0.8675563000000001,
+    "cumtime": 2.0946637000000004,
+    "share": 0.03760568592628461
+   },
+   {
+    "rank": 7,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 9360790,
+    "tottime": 0.7479162,
+    "cumtime": 0.7479162,
+    "share": 0.03241968471254288
+   },
+   {
+    "rank": 8,
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.6673356,
+    "cumtime": 5.9236132,
+    "share": 0.028926783173643826
+   },
+   {
+    "rank": 9,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.6302705000000001,
+    "cumtime": 0.6302705000000001,
+    "share": 0.027320134118791327
+   },
+   {
+    "rank": 10,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1357,
+    "tottime": 0.5103402,
+    "cumtime": 0.5103402,
+    "share": 0.02212155369831015
+   },
+   {
+    "rank": 11,
+    "file": "backtester.py",
+    "line": 2120,
+    "name": "<genexpr>",
+    "ncalls": 2173099,
+    "tottime": 0.46061680000000005,
+    "cumtime": 0.6182609,
+    "share": 0.01996620935513955
+   },
+   {
+    "rank": 12,
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.43651120000000004,
+    "cumtime": 3.0054979000000004,
+    "share": 0.01892131160883231
+   },
+   {
+    "rank": 13,
+    "file": "backtester.py",
+    "line": 1300,
+    "name": "<genexpr>",
+    "ncalls": 2272631,
+    "tottime": 0.35621630000000004,
+    "cumtime": 0.35621630000000004,
+    "share": 0.015440794216609547
+   },
+   {
+    "rank": 14,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.35113170000000005,
+    "cumtime": 0.35113170000000005,
+    "share": 0.015220393683916986
+   },
+   {
+    "rank": 15,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 2148653,
+    "tottime": 0.3354209,
+    "cumtime": 0.3470567,
+    "share": 0.014539382652758925
+   },
+   {
+    "rank": 16,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.sum>",
+    "ncalls": 333598,
+    "tottime": 0.3028481,
+    "cumtime": 0.6383764000000001,
+    "share": 0.013127459891619753
+   },
+   {
+    "rank": 17,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 3094,
+    "tottime": 0.29433000000000004,
+    "cumtime": 0.29433000000000004,
+    "share": 0.012758228530740138
+   },
+   {
+    "rank": 18,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 1908336,
+    "tottime": 0.2611701,
+    "cumtime": 0.2611701,
+    "share": 0.011320856933361378
+   },
+   {
+    "rank": 19,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.2286774,
+    "cumtime": 0.1991657,
+    "share": 0.00991240624134636
+   },
+   {
+    "rank": 20,
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21369100000000002,
+    "cumtime": 0.4430489,
+    "share": 0.009262795545688141
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 696,
+    "tottime": 0.19218210000000002,
+    "cumtime": 0.19218210000000002,
+    "share": 0.00833045612515732
+   },
+   {
+    "rank": 22,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 342,
+    "tottime": 0.18634610000000001,
+    "cumtime": 0.18634610000000001,
+    "share": 0.00807748489658599
+   },
+   {
+    "rank": 23,
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.18032530000000002,
+    "cumtime": 0.20897090000000001,
+    "share": 0.007816503201421108
+   },
+   {
+    "rank": 24,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 82933,
+    "tottime": 0.1787272,
+    "cumtime": 0.1787272,
+    "share": 0.007747230870992758
+   },
+   {
+    "rank": 25,
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.16613440000000002,
+    "cumtime": 0.2788147,
+    "share": 0.007201374790260572
+   },
+   {
+    "rank": 26,
+    "file": "backtester.py",
+    "line": 1748,
+    "name": "_restore_flat_marks",
+    "ncalls": 7284,
+    "tottime": 0.16415400000000002,
+    "cumtime": 0.16415400000000002,
+    "share": 0.007115531023800212
+   },
+   {
+    "rank": 27,
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.16163360000000002,
+    "cumtime": 0.357532,
+    "share": 0.007006280049761285
+   },
+   {
+    "rank": 28,
+    "file": "backtester.py",
+    "line": 2124,
+    "name": "<genexpr>",
+    "ncalls": 1206117,
+    "tottime": 0.16135390000000002,
+    "cumtime": 0.16135390000000002,
+    "share": 0.006994155983169202
+   },
+   {
+    "rank": 29,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+    "ncalls": 397,
+    "tottime": 0.157834,
+    "cumtime": 0.157834,
+    "share": 0.006841580001769574
+   },
+   {
+    "rank": 30,
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.1404968,
+    "cumtime": 0.4795264,
+    "share": 0.006090069929119324
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 2.4835582,
+    "cumtime": 12.4451858,
+    "share": 0.5394574951378454
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.6673356,
+    "cumtime": 5.9236132,
+    "share": 0.25676896997692683
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.43651120000000004,
+    "cumtime": 3.0054979000000004,
+    "share": 0.13027835781897723
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 95956,
+    "tottime": 1.1329157,
+    "cumtime": 1.8323507,
+    "share": 0.07942632072524602
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9665288000000001,
+    "cumtime": 2.7463685,
+    "share": 0.11904595845692247
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9441898000000001,
+    "cumtime": 1.4371891,
+    "share": 0.06229737702472986
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 3.0411978000000004,
+    "cumtime": 3.0411978000000004,
+    "share": 0.13182582998533665
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1357,
+    "tottime": 0.5103402,
+    "cumtime": 0.5103402,
+    "share": 0.02212155369831015
+   },
+   "_restore_flat_marks": {
+    "file": "backtester.py",
+    "line": 1748,
+    "name": "_restore_flat_marks",
+    "ncalls": 7284,
+    "tottime": 0.16415400000000002,
+    "cumtime": 0.16415400000000002,
+    "share": 0.007115531023800212
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.1404968,
+    "cumtime": 0.4795264,
+    "share": 0.02078587774852413
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.6302705000000001,
+    "cumtime": 0.6302705000000001,
+    "share": 0.027320134118791327
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21369100000000002,
+    "cumtime": 0.4430489,
+    "share": 0.019204699203251567
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1386,
+    "name": "_flat",
+    "ncalls": 171,
+    "tottime": 0.004687,
+    "cumtime": 1.6925892,
+    "share": 0.07336812361044617
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.16613440000000002,
+    "cumtime": 0.2788147,
+    "share": 0.012085691775659132
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.16163360000000002,
+    "cumtime": 0.357532,
+    "share": 0.015497825444407918
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1299,
+    "name": "_unrealized",
+    "ncalls": 174066,
+    "tottime": 0.10586430000000001,
+    "cumtime": 0.7933457,
+    "share": 0.034388902743451244
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.18032530000000002,
+    "cumtime": 0.20897090000000001,
+    "share": 0.009058194878111114
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1133,
+    "name": "predict_part",
+    "ncalls": 3,
+    "tottime": 0.00012910000000000002,
+    "cumtime": 0.0088144,
+    "share": 0.0003820749823713378
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2268,
+    "name": "fill_quantities",
+    "ncalls": 348,
+    "tottime": 0.0730132,
+    "cumtime": 0.11553440000000001,
+    "share": 0.005008032746787426
+   }
+  }
+ },
+ "C1_fold0": {
+  "path": "adapt_c1_p30_mlp_adapt_C_42_fold0.prof",
+  "total_tt": 9.324084499999996,
+  "n_calls": 8908374,
+  "top": [
+   {
+    "rank": 1,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 88,
+    "tottime": 1.0244217,
+    "cumtime": 1.0244217,
+    "share": 0.10986834149776317
+   },
+   {
+    "rank": 2,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9556598000000001,
+    "cumtime": 1.4472813,
+    "share": 0.10249368718183544
+   },
+   {
+    "rank": 3,
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 144,
+    "tottime": 0.7152654,
+    "cumtime": 3.2950158000000003,
+    "share": 0.07671159565317114
+   },
+   {
+    "rank": 4,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.3750274,
+    "cumtime": 0.3750274,
+    "share": 0.040221364360222195
+   },
+   {
+    "rank": 5,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 144,
+    "tottime": 0.3055503,
+    "cumtime": 0.8238779,
+    "share": 0.032770005462734716
+   },
+   {
+    "rank": 6,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 249426,
+    "tottime": 0.28132870000000004,
+    "cumtime": 0.5811362,
+    "share": 0.030172259807383788
+   },
+   {
+    "rank": 7,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.22872150000000002,
+    "cumtime": 0.20013060000000002,
+    "share": 0.024530183097332518
+   },
+   {
+    "rank": 8,
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21256440000000001,
+    "cumtime": 0.441215,
+    "share": 0.022797348093531337
+   },
+   {
+    "rank": 9,
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 2904,
+    "tottime": 0.1829096,
+    "cumtime": 1.4318611,
+    "share": 0.019616896436320377
+   },
+   {
+    "rank": 10,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 24431,
+    "tottime": 0.173038,
+    "cumtime": 0.2742754,
+    "share": 0.018558175872387263
+   },
+   {
+    "rank": 11,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 564,
+    "tottime": 0.17087850000000002,
+    "cumtime": 0.17087850000000002,
+    "share": 0.01832657136472756
+   },
+   {
+    "rank": 12,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 1260,
+    "tottime": 0.1504943,
+    "cumtime": 0.1504943,
+    "share": 0.016140383541140158
+   },
+   {
+    "rank": 13,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 2012,
+    "tottime": 0.1436967,
+    "cumtime": 0.1436967,
+    "share": 0.01541134681908986
+   },
+   {
+    "rank": 14,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 1645683,
+    "tottime": 0.1381703,
+    "cumtime": 0.1381703,
+    "share": 0.014818645197820767
+   },
+   {
+    "rank": 15,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method marshal.loads>",
+    "ncalls": 787,
+    "tottime": 0.1274449,
+    "cumtime": 0.1274449,
+    "share": 0.013668355322176676
+   },
+   {
+    "rank": 16,
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 2904,
+    "tottime": 0.12409,
+    "cumtime": 0.575553,
+    "share": 0.013308545198190778
+   },
+   {
+    "rank": 17,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 132,
+    "tottime": 0.11341870000000001,
+    "cumtime": 0.11341870000000001,
+    "share": 0.0121640575007659
+   },
+   {
+    "rank": 18,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method nt._getfinalpathname>",
+    "ncalls": 2323,
+    "tottime": 0.11222230000000001,
+    "cumtime": 0.11222230000000001,
+    "share": 0.012035744635304416
+   },
+   {
+    "rank": 19,
+    "file": "backtester.py",
+    "line": 2120,
+    "name": "<genexpr>",
+    "ncalls": 508876,
+    "tottime": 0.108905,
+    "cumtime": 0.14580990000000002,
+    "share": 0.011679967078805436
+   },
+   {
+    "rank": 20,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.exec>",
+    "ncalls": 2195,
+    "tottime": 0.10569410000000001,
+    "cumtime": 0.0102938,
+    "share": 0.011335600830301362
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.sum>",
+    "ncalls": 139618,
+    "tottime": 0.08638900000000001,
+    "cumtime": 0.16731680000000002,
+    "share": 0.009265145548605877
+   },
+   {
+    "rank": 22,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 31459,
+    "tottime": 0.0840903,
+    "cumtime": 0.0840903,
+    "share": 0.00901861196131374
+   },
+   {
+    "rank": 23,
+    "file": "backtester.py",
+    "line": 1300,
+    "name": "<genexpr>",
+    "ncalls": 531946,
+    "tottime": 0.08395580000000001,
+    "cumtime": 0.08395580000000001,
+    "share": 0.009004186952617177
+   },
+   {
+    "rank": 24,
+    "file": "pgo.py",
+    "line": 127,
+    "name": "CodeId",
+    "ncalls": 1,
+    "tottime": 0.07688940000000001,
+    "cumtime": 0.07688940000000001,
+    "share": 0.008246321663000806
+   },
+   {
+    "rank": 25,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 288,
+    "tottime": 0.0738511,
+    "cumtime": 0.0738511,
+    "share": 0.00792046661524786
+   },
+   {
+    "rank": 26,
+    "file": "<frozen importlib._bootstrap_external>",
+    "line": 755,
+    "name": "_compile_bytecode",
+    "ncalls": 787,
+    "tottime": 0.07128340000000001,
+    "cumtime": 0.199465,
+    "share": 0.007645083010562596
+   },
+   {
+    "rank": 27,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 491351,
+    "tottime": 0.0704327,
+    "cumtime": 0.0704327,
+    "share": 0.007553846171171018
+   },
+   {
+    "rank": 28,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'accumulate' of 'numpy.ufunc' objects>",
+    "ncalls": 1,
+    "tottime": 0.0686143,
+    "cumtime": 0.0686143,
+    "share": 0.00735882434355888
+   },
+   {
+    "rank": 29,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 385708,
+    "tottime": 0.06515370000000001,
+    "cumtime": 0.0685676,
+    "share": 0.006987677985972782
+   },
+   {
+    "rank": 30,
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 10314,
+    "tottime": 0.057551500000000005,
+    "cumtime": 0.12873690000000002,
+    "share": 0.006172348609667794
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1763,
+    "name": "run_backtest",
+    "ncalls": 144,
+    "tottime": 0.7152654,
+    "cumtime": 3.2950158000000003,
+    "share": 0.35338759531833946
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1473,
+    "name": "_phase10_decision",
+    "ncalls": 2904,
+    "tottime": 0.1829096,
+    "cumtime": 1.4318611,
+    "share": 0.15356586483101914
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 2904,
+    "tottime": 0.12409,
+    "cumtime": 0.575553,
+    "share": 0.06172756156381897
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 24431,
+    "tottime": 0.173038,
+    "cumtime": 0.2742754,
+    "share": 0.029415799481439717
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 144,
+    "tottime": 0.3055503,
+    "cumtime": 0.8238779,
+    "share": 0.08836019235990411
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 2,
+    "tottime": 0.9556598000000001,
+    "cumtime": 1.4472813,
+    "share": 0.15521966794702477
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 88,
+    "tottime": 1.0244217,
+    "cumtime": 1.0244217,
+    "share": 0.10986834149776317
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 564,
+    "tottime": 0.17087850000000002,
+    "cumtime": 0.17087850000000002,
+    "share": 0.01832657136472756
+   },
+   "_restore_flat_marks": {
+    "file": "backtester.py",
+    "line": 1748,
+    "name": "_restore_flat_marks",
+    "ncalls": 3048,
+    "tottime": 0.014529700000000001,
+    "cumtime": 0.014529700000000001,
+    "share": 0.0015582977610295152
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 2904,
+    "tottime": 0.0444526,
+    "cumtime": 0.16499760000000002,
+    "share": 0.01769584992499801
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 2012,
+    "tottime": 0.1436967,
+    "cumtime": 0.1436967,
+    "share": 0.01541134681908986
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 4,
+    "tottime": 0.21256440000000001,
+    "cumtime": 0.441215,
+    "share": 0.047319927227171765
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1386,
+    "name": "_flat",
+    "ncalls": 66,
+    "tottime": 0.0018664,
+    "cumtime": 0.5678604,
+    "share": 0.06090253686568373
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1440,
+    "name": "_decision_plan",
+    "ncalls": 2904,
+    "tottime": 0.0449236,
+    "cumtime": 0.07464190000000001,
+    "share": 0.008005279231435541
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 879,
+    "name": "funding_burden",
+    "ncalls": 10314,
+    "tottime": 0.057551500000000005,
+    "cumtime": 0.12873690000000002,
+    "share": 0.013806921204971926
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1299,
+    "name": "_unrealized",
+    "ncalls": 72828,
+    "tottime": 0.0421696,
+    "cumtime": 0.2150304,
+    "share": 0.023061824461157565
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.0161508,
+    "cumtime": 0.0188075,
+    "share": 0.002017088111974962
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1133,
+    "name": "predict_part",
+    "ncalls": 4,
+    "tottime": 3.4200000000000005e-05,
+    "cumtime": 0.0162191,
+    "share": 0.0017394844501891855
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2268,
+    "name": "fill_quantities",
+    "ncalls": 144,
+    "tottime": 0.0205539,
+    "cumtime": 0.033074200000000005,
+    "share": 0.0035471793504230917
+   }
+  }
+ },
+ "C2_fold10": {
+  "path": "adapt_c2final_p30_mlp_adapt_C_42_fold10.prof",
+  "total_tt": 19.572514700000006,
+  "n_calls": 22545856,
+  "top": [
+   {
+    "rank": 1,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 2.9149487,
+    "cumtime": 2.9149487,
+    "share": 0.1489307196688425
+   },
+   {
+    "rank": 2,
+    "file": "backtester.py",
+    "line": 1911,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 1.2094033000000002,
+    "cumtime": 9.888490800000001,
+    "share": 0.06179090007274332
+   },
+   {
+    "rank": 3,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 95956,
+    "tottime": 1.1504439,
+    "cumtime": 1.8802001000000002,
+    "share": 0.05877854315776805
+   },
+   {
+    "rank": 4,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9306826,
+    "cumtime": 2.5723742,
+    "share": 0.047550486703683496
+   },
+   {
+    "rank": 5,
+    "file": "backtester.py",
+    "line": 1477,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.6729601000000001,
+    "cumtime": 5.953201300000001,
+    "share": 0.0343829145265631
+   },
+   {
+    "rank": 6,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 7887269,
+    "tottime": 0.6393025,
+    "cumtime": 0.6393025,
+    "share": 0.03266327857196601
+   },
+   {
+    "rank": 7,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.5374433000000001,
+    "cumtime": 0.5374433000000001,
+    "share": 0.02745908271051138
+   },
+   {
+    "rank": 8,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 1,
+    "tottime": 0.49033550000000004,
+    "cumtime": 0.7363082000000001,
+    "share": 0.025052248396063275
+   },
+   {
+    "rank": 9,
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.43928670000000003,
+    "cumtime": 3.0698059,
+    "share": 0.02244406029236498
+   },
+   {
+    "rank": 10,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 267996,
+    "tottime": 0.39271900000000004,
+    "cumtime": 0.8966114000000001,
+    "share": 0.02006482079689024
+   },
+   {
+    "rank": 11,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.35603660000000004,
+    "cumtime": 0.35603660000000004,
+    "share": 0.018190641593949085
+   },
+   {
+    "rank": 12,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1009,
+    "tottime": 0.3460574,
+    "cumtime": 0.3460574,
+    "share": 0.017680783757439197
+   },
+   {
+    "rank": 13,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 2026351,
+    "tottime": 0.3420243,
+    "cumtime": 0.3537426,
+    "share": 0.017474724389911937
+   },
+   {
+    "rank": 14,
+    "file": "backtester.py",
+    "line": 1752,
+    "name": "_restore_flat_marks",
+    "ncalls": 51428,
+    "tottime": 0.3102693,
+    "cumtime": 0.3102693,
+    "share": 0.015852296179396912
+   },
+   {
+    "rank": 15,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 3094,
+    "tottime": 0.2852617,
+    "cumtime": 0.2852617,
+    "share": 0.014574606501636701
+   },
+   {
+    "rank": 16,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 1900744,
+    "tottime": 0.2632756,
+    "cumtime": 0.2632756,
+    "share": 0.013451291468438643
+   },
+   {
+    "rank": 17,
+    "file": "backtester.py",
+    "line": 1870,
+    "name": "_train_events",
+    "ncalls": 7293,
+    "tottime": 0.24541390000000002,
+    "cumtime": 0.4057564,
+    "share": 0.012538700507400816
+   },
+   {
+    "rank": 18,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.2292896,
+    "cumtime": 0.20118570000000002,
+    "share": 0.011714876882938294
+   },
+   {
+    "rank": 19,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 696,
+    "tottime": 0.1913261,
+    "cumtime": 0.1913261,
+    "share": 0.00977524364817567
+   },
+   {
+    "rank": 20,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 342,
+    "tottime": 0.1911006,
+    "cumtime": 0.1911006,
+    "share": 0.009763722389744836
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 90785,
+    "tottime": 0.1851545,
+    "cumtime": 0.1851545,
+    "share": 0.009459923920762208
+   },
+   {
+    "rank": 22,
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.17720080000000002,
+    "cumtime": 0.2053396,
+    "share": 0.009053553041909324
+   },
+   {
+    "rank": 23,
+    "file": "backtester.py",
+    "line": 1444,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.1675677,
+    "cumtime": 0.28092300000000003,
+    "share": 0.008561378165678422
+   },
+   {
+    "rank": 24,
+    "file": "backtester.py",
+    "line": 883,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.1506207,
+    "cumtime": 0.34198310000000004,
+    "share": 0.007695521107464027
+   },
+   {
+    "rank": 25,
+    "file": "backtester.py",
+    "line": 2290,
+    "name": "<genexpr>",
+    "ncalls": 577276,
+    "tottime": 0.13067,
+    "cumtime": 0.1738609,
+    "share": 0.006676198843268717
+   },
+   {
+    "rank": 26,
+    "file": "backtester.py",
+    "line": 1304,
+    "name": "<genexpr>",
+    "ncalls": 676808,
+    "tottime": 0.12293530000000001,
+    "cumtime": 0.12293530000000001,
+    "share": 0.006281017124488351
+   },
+   {
+    "rank": 27,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method marshal.loads>",
+    "ncalls": 787,
+    "tottime": 0.11929400000000001,
+    "cumtime": 0.11929400000000001,
+    "share": 0.0060949756241593205
+   },
+   {
+    "rank": 28,
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.1157567,
+    "cumtime": 0.449967,
+    "share": 0.005914247697563357
+   },
+   {
+    "rank": 29,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method nt._getfinalpathname>",
+    "ncalls": 2323,
+    "tottime": 0.11376960000000001,
+    "cumtime": 0.11376960000000001,
+    "share": 0.0058127226748231784
+   },
+   {
+    "rank": 30,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+    "ncalls": 397,
+    "tottime": 0.10890760000000001,
+    "cumtime": 0.10890760000000001,
+    "share": 0.005564313102802266
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1911,
+    "name": "run_backtest",
+    "ncalls": 348,
+    "tottime": 1.2094033000000002,
+    "cumtime": 9.888490800000001,
+    "share": 0.5052233170630853
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1477,
+    "name": "_phase10_decision",
+    "ncalls": 6936,
+    "tottime": 0.6729601000000001,
+    "cumtime": 5.953201300000001,
+    "share": 0.3041612889936927
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 6936,
+    "tottime": 0.43928670000000003,
+    "cumtime": 3.0698059,
+    "share": 0.15684269226784633
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 95956,
+    "tottime": 1.1504439,
+    "cumtime": 1.8802001000000002,
+    "share": 0.0960632871564531
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 348,
+    "tottime": 0.9306826,
+    "cumtime": 2.5723742,
+    "share": 0.13142788443020043
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 1,
+    "tottime": 0.49033550000000004,
+    "cumtime": 0.7363082000000001,
+    "share": 0.03761949914386831
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 228,
+    "tottime": 2.9149487,
+    "cumtime": 2.9149487,
+    "share": 0.1489307196688425
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1009,
+    "tottime": 0.3460574,
+    "cumtime": 0.3460574,
+    "share": 0.017680783757439197
+   },
+   "_train_events": {
+    "file": "backtester.py",
+    "line": 1870,
+    "name": "_train_events",
+    "ncalls": 7293,
+    "tottime": 0.24541390000000002,
+    "cumtime": 0.4057564,
+    "share": 0.02073092835638539
+   },
+   "_restore_flat_marks": {
+    "file": "backtester.py",
+    "line": 1752,
+    "name": "_restore_flat_marks",
+    "ncalls": 51428,
+    "tottime": 0.3102693,
+    "cumtime": 0.3102693,
+    "share": 0.015852296179396912
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 6936,
+    "tottime": 0.1157567,
+    "cumtime": 0.449967,
+    "share": 0.022989738768723463
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 4929,
+    "tottime": 0.5374433000000001,
+    "cumtime": 0.5374433000000001,
+    "share": 0.02745908271051138
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 2,
+    "tottime": 0.10566500000000001,
+    "cumtime": 0.22093210000000002,
+    "share": 0.011287875032225673
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1387,
+    "name": "_flat",
+    "ncalls": 171,
+    "tottime": 0.004676400000000001,
+    "cumtime": 1.6014732,
+    "share": 0.08182255701665149
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1444,
+    "name": "_decision_plan",
+    "ncalls": 6936,
+    "tottime": 0.1675677,
+    "cumtime": 0.28092300000000003,
+    "share": 0.014352933402063044
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 883,
+    "name": "funding_burden",
+    "ncalls": 27267,
+    "tottime": 0.1506207,
+    "cumtime": 0.34198310000000004,
+    "share": 0.01747261939724076
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1303,
+    "name": "_unrealized",
+    "ncalls": 51764,
+    "tottime": 0.037764700000000005,
+    "cumtime": 0.2697366,
+    "share": 0.013781397236605469
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.17720080000000002,
+    "cumtime": 0.2053396,
+    "share": 0.01049122216267897
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1134,
+    "name": "predict_part",
+    "ncalls": 3,
+    "tottime": 0.0001297,
+    "cumtime": 0.009187200000000001,
+    "share": 0.00046939292885037396
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2442,
+    "name": "fill_quantities",
+    "ncalls": 348,
+    "tottime": 0.0740652,
+    "cumtime": 0.11893790000000001,
+    "share": 0.006076781743329076
+   }
+  }
+ },
+ "C2_fold20": {
+  "path": "adapt_c2final_p30_mlp_adapt_C_42_fold20.prof",
+  "total_tt": 34.06738869999994,
+  "n_calls": 39594368,
+  "top": [
+   {
+    "rank": 1,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 412,
+    "tottime": 5.448884700000001,
+    "cumtime": 5.448884700000001,
+    "share": 0.1599443018067308
+   },
+   {
+    "rank": 2,
+    "file": "backtester.py",
+    "line": 1911,
+    "name": "run_backtest",
+    "ncalls": 624,
+    "tottime": 2.5727708000000002,
+    "cumtime": 18.6714121,
+    "share": 0.07552004712354149
+   },
+   {
+    "rank": 3,
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 158188,
+    "tottime": 1.9515739,
+    "cumtime": 3.1906835,
+    "share": 0.05728569093409862
+   },
+   {
+    "rank": 4,
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 624,
+    "tottime": 1.6638734000000002,
+    "cumtime": 4.7824534000000005,
+    "share": 0.04884064976779401
+   },
+   {
+    "rank": 5,
+    "file": "backtester.py",
+    "line": 1477,
+    "name": "_phase10_decision",
+    "ncalls": 12408,
+    "tottime": 1.2157626000000001,
+    "cumtime": 10.5192613,
+    "share": 0.03568699117816454
+   },
+   {
+    "rank": 6,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 8835,
+    "tottime": 1.1865598000000002,
+    "cumtime": 1.1865598000000002,
+    "share": 0.03482978429749746
+   },
+   {
+    "rank": 7,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.abs>",
+    "ncalls": 13816148,
+    "tottime": 1.1181146000000002,
+    "cumtime": 1.1181146000000002,
+    "share": 0.03282067228123071
+   },
+   {
+    "rank": 8,
+    "file": "backtester.py",
+    "line": 1752,
+    "name": "_restore_flat_marks",
+    "ncalls": 108864,
+    "tottime": 0.8415042,
+    "cumtime": 0.8415042,
+    "share": 0.024701165311211585
+   },
+   {
+    "rank": 9,
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 12408,
+    "tottime": 0.7938620000000001,
+    "cumtime": 5.3518919,
+    "share": 0.02330269592984688
+   },
+   {
+    "rank": 10,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method math.fsum>",
+    "ncalls": 494148,
+    "tottime": 0.7408830000000001,
+    "cumtime": 1.7420267,
+    "share": 0.021747572334477206
+   },
+   {
+    "rank": 11,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1781,
+    "tottime": 0.5910708,
+    "cumtime": 0.5910708,
+    "share": 0.017350047143472463
+   },
+   {
+    "rank": 12,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method builtins.max>",
+    "ncalls": 3465657,
+    "tottime": 0.5895872000000001,
+    "cumtime": 0.6093542000000001,
+    "share": 0.01730649816432808
+   },
+   {
+    "rank": 13,
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 1,
+    "tottime": 0.48964250000000004,
+    "cumtime": 0.7412342000000001,
+    "share": 0.014372762888046096
+   },
+   {
+    "rank": 14,
+    "file": "backtester.py",
+    "line": 1870,
+    "name": "_train_events",
+    "ncalls": 13056,
+    "tottime": 0.48917600000000006,
+    "cumtime": 0.7782885,
+    "share": 0.01435906944050575
+   },
+   {
+    "rank": 15,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'get' of 'dict' objects>",
+    "ncalls": 3483575,
+    "tottime": 0.47693620000000003,
+    "cumtime": 0.47693620000000003,
+    "share": 0.013999787427206034
+   },
+   {
+    "rank": 16,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch._C._nn.linear>",
+    "ncalls": 5537,
+    "tottime": 0.45677840000000003,
+    "cumtime": 0.45677840000000003,
+    "share": 0.01340808372553664
+   },
+   {
+    "rank": 17,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_put' of 'torch._C.TensorBase' objects>",
+    "ncalls": 1247,
+    "tottime": 0.3696257,
+    "cumtime": 0.3696257,
+    "share": 0.010849839512354542
+   },
+   {
+    "rank": 18,
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method _io.open_code>",
+    "ncalls": 787,
+    "tottime": 0.3636766,
+    "cumtime": 0.3636766,
+    "share": 0.010675212098073154
+   },
+   {
+    "rank": 19,
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.3335248,
+    "cumtime": 0.38697010000000004,
+    "share": 0.009790148664960653
+   },
+   {
+    "rank": 20,
+    "file": "backtester.py",
+    "line": 1444,
+    "name": "_decision_plan",
+    "ncalls": 12408,
+    "tottime": 0.3012811,
+    "cumtime": 0.5076239,
+    "share": 0.00884368046676852
+   },
+   {
+    "rank": 21,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'reduce' of 'numpy.ufunc' objects>",
+    "ncalls": 144401,
+    "tottime": 0.3001471,
+    "cumtime": 0.3001471,
+    "share": 0.008810393501043434
+   },
+   {
+    "rank": 22,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'index_add_' of 'torch._C.TensorBase' objects>",
+    "ncalls": 618,
+    "tottime": 0.2799586,
+    "cumtime": 0.2799586,
+    "share": 0.00821778864430547
+   },
+   {
+    "rank": 23,
+    "file": "backtester.py",
+    "line": 2290,
+    "name": "<genexpr>",
+    "ncalls": 1234726,
+    "tottime": 0.27173240000000004,
+    "cumtime": 0.36242860000000005,
+    "share": 0.007976320180947726
+   },
+   {
+    "rank": 24,
+    "file": "backtester.py",
+    "line": 1304,
+    "name": "<genexpr>",
+    "ncalls": 1408000,
+    "tottime": 0.2596427,
+    "cumtime": 0.2596427,
+    "share": 0.007621444140800861
+   },
+   {
+    "rank": 25,
+    "file": "~",
+    "line": 0,
+    "name": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+    "ncalls": 700,
+    "tottime": 0.23669700000000002,
+    "cumtime": 0.23669700000000002,
+    "share": 0.006947905578686178
+   },
+   {
+    "rank": 26,
+    "file": "backtester.py",
+    "line": 883,
+    "name": "funding_burden",
+    "ncalls": 39540,
+    "tottime": 0.2270404,
+    "cumtime": 0.5147119,
+    "share": 0.006664449746921765
+   },
+   {
+    "rank": 27,
+    "file": "custom_ops.py",
+    "line": 607,
+    "name": "_register_to_dispatcher",
+    "ncalls": 9,
+    "tottime": 0.2150768,
+    "cumtime": 0.18811380000000003,
+    "share": 0.0063132751938806625
+   },
+   {
+    "rank": 28,
+    "file": "backtester.py",
+    "line": 1802,
+    "name": "row",
+    "ncalls": 95832,
+    "tottime": 0.2074899,
+    "cumtime": 0.2074899,
+    "share": 0.006090572477602323
+   },
+   {
+    "rank": 29,
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 12408,
+    "tottime": 0.2072796,
+    "cumtime": 0.8162402000000001,
+    "share": 0.006084399418614682
+   },
+   {
+    "rank": 30,
+    "file": "universe.py",
+    "line": 192,
+    "name": "time_of",
+    "ncalls": 395478,
+    "tottime": 0.2066288,
+    "cumtime": 0.2066288,
+    "share": 0.006065296105304378
+   }
+  ],
+  "selected": {
+   "run_backtest": {
+    "file": "backtester.py",
+    "line": 1911,
+    "name": "run_backtest",
+    "ncalls": 624,
+    "tottime": 2.5727708000000002,
+    "cumtime": 18.6714121,
+    "share": 0.548072887664561
+   },
+   "_phase10_decision": {
+    "file": "backtester.py",
+    "line": 1477,
+    "name": "_phase10_decision",
+    "ncalls": 12408,
+    "tottime": 1.2157626000000001,
+    "cumtime": 10.5192613,
+    "share": 0.3087780338150784
+   },
+   "_review_orders_conservative": {
+    "file": "order_review.py",
+    "line": 346,
+    "name": "_review_orders_conservative",
+    "ncalls": 12408,
+    "tottime": 0.7938620000000001,
+    "cumtime": 5.3518919,
+    "share": 0.15709721537888255
+   },
+   "_worst_case": {
+    "file": "order_review.py",
+    "line": 306,
+    "name": "_worst_case",
+    "ncalls": 158188,
+    "tottime": 1.9515739,
+    "cumtime": 3.1906835,
+    "share": 0.09365800026815692
+   },
+   "chunk_cost": {
+    "file": "cost_aware.py",
+    "line": 342,
+    "name": "chunk_cost",
+    "ncalls": 624,
+    "tottime": 1.6638734000000002,
+    "cumtime": 4.7824534000000005,
+    "share": 0.1403821537985977
+   },
+   "forward_aux_labels": {
+    "file": "dataset.py",
+    "line": 558,
+    "name": "forward_aux_labels",
+    "ncalls": 1,
+    "tottime": 0.48964250000000004,
+    "cumtime": 0.7412342000000001,
+    "share": 0.02175788131363298
+   },
+   "run_backward": {
+    "file": "~",
+    "line": 0,
+    "name": "<method 'run_backward' of 'torch._C._EngineBase' objects>",
+    "ncalls": 412,
+    "tottime": 5.448884700000001,
+    "cumtime": 5.448884700000001,
+    "share": 0.1599443018067308
+   },
+   "from_rows": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method from_rows>",
+    "ncalls": 1781,
+    "tottime": 0.5910708,
+    "cumtime": 0.5910708,
+    "share": 0.017350047143472463
+   },
+   "_train_events": {
+    "file": "backtester.py",
+    "line": 1870,
+    "name": "_train_events",
+    "ncalls": 13056,
+    "tottime": 0.48917600000000006,
+    "cumtime": 0.7782885,
+    "share": 0.02284555786924759
+   },
+   "_restore_flat_marks": {
+    "file": "backtester.py",
+    "line": 1752,
+    "name": "_restore_flat_marks",
+    "ncalls": 108864,
+    "tottime": 0.8415042,
+    "cumtime": 0.8415042,
+    "share": 0.024701165311211585
+   },
+   "vol_scale": {
+    "file": "backtester.py",
+    "line": 814,
+    "name": "vol_scale",
+    "ncalls": 12408,
+    "tottime": 0.2072796,
+    "cumtime": 0.8162402000000001,
+    "share": 0.023959576332306373
+   },
+   "torch.tensor": {
+    "file": "~",
+    "line": 0,
+    "name": "<built-in method torch.tensor>",
+    "ncalls": 8835,
+    "tottime": 1.1865598000000002,
+    "cumtime": 1.1865598000000002,
+    "share": 0.03482978429749746
+   },
+   "residual_labels": {
+    "file": "dataset.py",
+    "line": 475,
+    "name": "residual_labels",
+    "ncalls": 2,
+    "tottime": 0.10673460000000001,
+    "cumtime": 0.2227173,
+    "share": 0.00653755126233084
+   },
+   "_flat": {
+    "file": "cost_aware.py",
+    "line": 1387,
+    "name": "_flat",
+    "ncalls": 309,
+    "tottime": 0.0085777,
+    "cumtime": 3.0287073,
+    "share": 0.08890341806561786
+   },
+   "_decision_plan": {
+    "file": "backtester.py",
+    "line": 1444,
+    "name": "_decision_plan",
+    "ncalls": 12408,
+    "tottime": 0.3012811,
+    "cumtime": 0.5076239,
+    "share": 0.014900581446678387
+   },
+   "funding_burden": {
+    "file": "backtester.py",
+    "line": 883,
+    "name": "funding_burden",
+    "ncalls": 39540,
+    "tottime": 0.2270404,
+    "cumtime": 0.5147119,
+    "share": 0.015108639659252807
+   },
+   "_unrealized": {
+    "file": "backtester.py",
+    "line": 1303,
+    "name": "_unrealized",
+    "ncalls": 109476,
+    "tottime": 0.07870590000000001,
+    "cumtime": 0.5636826,
+    "share": 0.016546105278682572
+   },
+   "time_decay_weights": {
+    "file": "pipeline.py",
+    "line": 1395,
+    "name": "time_decay_weights",
+    "ncalls": 1,
+    "tottime": 0.3335248,
+    "cumtime": 0.38697010000000004,
+    "share": 0.01135895983715361
+   },
+   "predict_part": {
+    "file": "cost_aware.py",
+    "line": 1134,
+    "name": "predict_part",
+    "ncalls": 3,
+    "tottime": 0.0001276,
+    "cumtime": 0.010827300000000002,
+    "share": 0.00031782007406983974
+   },
+   "fill_quantities": {
+    "file": "backtester.py",
+    "line": 2442,
+    "name": "fill_quantities",
+    "ncalls": 624,
+    "tottime": 0.1239568,
+    "cumtime": 0.1998636,
+    "share": 0.005866713230063341
+   }
+  }
+ }
+}

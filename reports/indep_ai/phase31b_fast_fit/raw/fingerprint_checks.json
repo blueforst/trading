@@ -1,0 +1,110 @@
+{
+ "definition": "scripts/benchmark_fast_fit.fingerprint: test row indices, out-of-sample predictions, alt (select_by_trade) predictions, training diag minus seconds/peak_rss_mb/peak_gpu_mb, state_dict tensor bytes",
+ "tool": "compare_fp.py (byte-level pickle comparison)",
+ "checks": [
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== B（TRADING_FAST_FIT=0，逐小时路径）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C0",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== B（TRADING_FAST_FIT=0，逐小时路径）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==B seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C1",
+   "model": "p30_mlp_adapt",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_adapt",
+   "against": "A（a8e96d6）== C（冻结候选 dc25526）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_adapt",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_adapt A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_film_ctx",
+   "against": "A（a8e96d6）== C（冻结候选 dc25526）",
+   "n": 9,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==C seed=2042 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "C2",
+   "model": "p30_mlp_film_ctx",
+   "against": "A == B（种子 42）",
+   "n": 3,
+   "result": "ALL IDENTICAL",
+   "detail": "PASS p30_mlp_film_ctx A==B seed=42 fold=20 pred=(11040,) bitwise identical"
+  },
+  {
+   "candidate": "final pairs",
+   "model": "p30_mlp_adapt",
+   "against": "A == C，四对配对每对一次（每次 3 种子 × 3 折 = 9 项）",
+   "n": 36,
+   "result": "ALL IDENTICAL",
+   "detail": "4 pair verdict(s): ['ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL']"
+  },
+  {
+   "candidate": "final pairs",
+   "model": "p30_mlp_film_ctx",
+   "against": "A == C，四对配对每对一次（每次 3 种子 × 3 折 = 9 项）",
+   "n": 36,
+   "result": "ALL IDENTICAL",
+   "detail": "4 pair verdict(s): ['ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL', 'ALL IDENTICAL']"
+  }
+ ]
+}
