@@ -1,0 +1,15 @@
+run_id: p31a_n2_settle_pre_drift
+phase: phase31a
+track: track2_new_pillars
+family: N2_funding_settlement
+strategy: N2_funding_settlement
+variant: pre_drift
+description: "N2 8H 资金费结算微结构（pre_drift：T_settle - 4h 开盘用 [T-28h, T-4h] 已闭合均值 f_prev 与溢价同号确认，做空极端正费率 / 做多极端负费率，持有 3H 至 T_settle - 1h）"
+settle_hours_utc: [0, 8, 16]
+entry_offset_hours: -4
+hold_hours: 3
+min_abs_prev_funding_8h: 0.0004
+top_k_per_side: 3
+target_vol_ann: 0.10
+max_gross_leverage: 0.80
+universe: "月度 Top-20"
