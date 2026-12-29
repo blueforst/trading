@@ -1831,7 +1831,6 @@ def run_backtest(
         )
     if exposure_trace is not None and not rules.phase10:
         raise ValueError("exposure_trace 只在阶段十交易映射下有定义（约束后目标 / 有效订单组合都是映射流水线的量）")
-    exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review else None)
     lookup = preds.lookup()
     fit_bases = None
     if _fit_valid_index is not None:
@@ -1842,6 +1841,9 @@ def run_backtest(
             # 用同一公式一次计算所有有效波动率的基础权重，不改变打分、截面或交易顺序。
             sigmas = list(dict.fromkeys(pair[1] for pair in lookup.values()))
             fit_bases = dict(zip(sigmas, base_weight(np.asarray(sigmas), rules).tolist(), strict=True))
+    # 阶段三十一-B：训练内快速路径（_fit_valid_index 给出）不建只读的敞口追踪——它的全部读者（账本级复核汇总、四场景审计、成交后的小时末更新）
+    # 在训练里都被跳过；训练项读的账本 / 成交 / 决策追踪 / 跨块状态与评估路径逐位相同（tests/test_fast_fit_replay.py 逐字段比对）
+    exposure = exposure_trace if exposure_trace is not None else (ExposureTrace() if rules.order_risk_review and _fit_valid_index is None else None)
     index_of = {symbol: j for j, symbol in enumerate(dense.symbols)}
     stamps = sorted(pools)
     fold_of: dict[int, int] = {}
@@ -1878,7 +1880,7 @@ def run_backtest(
     crash_rows: list[tuple] = []  # 阶段十三-A 崩盘防线开启时每一条被拦截的开仓 / 反手 / 撤销的做多指令一行
     filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
-    scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
+    scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative and _fit_valid_index is None else None  # 阶段十九 P0：四个保守场景的只读统计（训练内快速路径不登记：没有读者）
     weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
     macro_rows: list[tuple] = []  # 阶段二十八 Track 1：大周期方向门控的逐笔事件（开关关闭时始终为空、不进结果）
     ema = _PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（开关关闭时不存在）
@@ -2143,7 +2145,8 @@ def run_backtest(
         for j, pos in sorted(positions.items())
         if pos.qty != 0.0 or pos.realized or pos.funding or pos.fees  # 有过成交、资金费或期末仍持仓的合约
     ]
-    symbols = pl.DataFrame(
+    # 阶段三十一-B：训练内快速路径不建逐合约汇总表、映射追踪表与账本级复核汇总（训练项都不读；评估路径原样构造）
+    symbols = None if _fit_valid_index is not None else pl.DataFrame(
         [(symbol, a, b, c, d, a + b - c + d) for symbol, a, b, c, d in symbol_rows], schema=SYMBOL_SCHEMA, orient="row"
     )
     pnl = {
@@ -2248,7 +2251,7 @@ def run_backtest(
         symbols=symbols, equity=equity, timestamps=ledger["timestamp"], counts=dict(counts), pnl=pnl,
         identity_error=abs(float(equity[-1]) - rules.initial_equity - pnl["net"]), max_target_leverage=max_target,
         max_mtm_leverage=max_mtm,
-        trace=pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, orient="row") if rules.phase10 else None,
+        trace=pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, orient="row") if rules.phase10 and _fit_valid_index is None else None,
         funding_filter=funding_filter,
         crash_guard=crash_guard,
         decision_trace=None if decision_trace is None else pl.DataFrame(decision_trace, schema=DECISION_TRACE_SCHEMA, orient="row"),

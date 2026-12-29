@@ -56,9 +56,15 @@ def _run(args, phase, start, end, state, fast):
     )
 
 
+TRAIN_ONLY_SUMMARIES = ("symbols", "trace", "exposure", "review")  # 阶段三十一-B C1：训练内快速路径不构造的四个只读汇总（训练项不读）
+
+
 def _same(a, b):
     for f in dataclasses.fields(a):
         x, y = getattr(a, f.name), getattr(b, f.name)
+        if f.name in TRAIN_ONLY_SUMMARIES:
+            assert y is None, f.name  # 快速路径：不构造；原路径的值由其余字段（账本 / 成交 / 决策追踪 / counts / 状态）逐位对账
+            continue
         if isinstance(x, (pl.DataFrame, pl.Series)):
             assert x.equals(y), f.name
         elif isinstance(x, bt.ExposureTrace):

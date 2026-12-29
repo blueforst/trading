@@ -315,7 +315,9 @@ def _worst_case(states: Mapping[int, _ConservativeOrder], *, shifts: Mapping[int
         if shifts is not None and j in shifts:
             retained, target = shifts[j]
         else:
-            retained, target = item.retained, item.weight()
+            retained = item.retained
+            value = item.base + item.lam * item.add  # 阶段三十一-B：item.weight() 内联（同一算式，省掉每次 worst() 里的方法调用）
+            target = 0.0 if -DUST < value < DUST else value
         r_sum += retained
         baseline += abs(retained)
         delta = target - retained
@@ -444,6 +446,8 @@ def _review_orders_conservative(
             return
         for _ in range(200):
             mid = (low + high) / 2.0
+            if mid == low or mid == high:  # 阶段三十一-B：区间端点已相邻、中点不再移动，之后的迭代不再改变 low（逐位等价的提前退出）
+                break
             set_scale(mid)
             if worst()[2] <= gross_cap:
                 low = mid
@@ -559,6 +563,8 @@ def _review_orders_conservative(
                     if chosen is None:
                         for _ in range(200):
                             mid = (lo_f + hi_f) / 2.0
+                            if mid == lo_f or mid == hi_f:  # 阶段三十一-B：中点不再移动，之后的迭代不再改变 chosen（逐位等价的提前退出）
+                                break
                             if feasible(mid):
                                 chosen, lo_f = mid, mid
                             else:
@@ -567,6 +573,8 @@ def _review_orders_conservative(
                         lo_f = low
                         for _ in range(200):
                             mid = (lo_f + hi_f) / 2.0
+                            if mid == lo_f or mid == hi_f:  # 阶段三十一-B：中点不再移动，之后的迭代不再改变 chosen（逐位等价的提前退出）
+                                break
                             if feasible(mid):
                                 chosen, lo_f = mid, mid
                             else:
