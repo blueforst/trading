@@ -1,0 +1,192 @@
+version: "1.0-cpu-parallel-scout"
+phase: "phase31a"
+charter: "RESEARCH_CHARTER_V3.md"
+base_ref: "origin/main"
+branch: "feat/p31a-alpha-attrib-and-new-pillars"
+worktree_mode: "sibling_isolated"
+planned_wall_hours: 3.5
+
+parallel_safety:
+  cuda_visible_devices: ""
+  polars_max_threads: 4
+  omp_num_threads: 4
+  mkl_num_threads: 4
+  touch_existing_src_files: false
+  touch_existing_docs_files: false  # AGENTS.md / PROGRESS.md 待合入 main 后统一补录
+  output_prefix: "p31a_"
+  forbidden_output_prefixes: ["p30_", "_gate1/p30"]
+
+seal_boundary:
+  dev_start: "2021-03-01 00:00:00"
+  dev_end: "2026-05-31 23:00:00"
+  n_days: 1918
+  early_window: ["2021-03-01", "2023-11-30"]
+  recent_window: ["2023-12-01", "2026-05-31"]
+  blind_sealed_from: "2026-06-01 00:00:00"
+  forward_sealed_from: "2026-12-01 00:00:00"
+  new_external_data_allowed: false
+
+readonly_local_panels:
+  indep_ai_panel: "outputs/p13a_dev_panels/panel"
+  indep_ai_aux: "outputs/p13a_dev_panels/aux_panel"
+  five_year_panel: "outputs/p25_dev_carry_5y_panels/panel"
+  five_year_metrics: "outputs/p25_dev_carry_5y_panels/metrics_panel"
+  batch2_market: "outputs/p23_dev_batch2_panel"
+  batch3_macro: "outputs/p29_dev_batch3_panel/macro_1h.parquet"
+
+track1_ai_attribution_and_residuals:
+  target_runs:
+    - "p23_lgbm_base_v2"
+    - "p23_mlp_base_v2"
+    - "p23_blend_base_v2_r1"
+    - "p23_blend_best_regime_d"
+    - "p28_mh_24_168_7030"
+  ledger_audit_runs:
+    - "p23_blend_base_v2_r1"
+    - "p23_blend_best_regime_d"
+    - "p28_mh_24_168_7030"
+  feature_behavior_groups:
+    F_MOM_REV: ["ret_4h", "ret_12h", "ret_24h", "ret_72h", "ret_168h", "pos_in_168h"]
+    F_VOL_RANGE: ["vol_12h", "vol_24h", "vol_72h", "vol_168h", "mom_vol_24h", "mom_vol_72h", "mom_vol_168h", "hl_mean_12h", "hl_mean_24h", "hl_mean_168h"]
+    F_FUNDING: ["fund_sum_24h", "fund_sum_72h", "fund_sum_168h", "fund_last_nonzero"]
+    F_VOLUME: ["qvol_rel_4h", "qvol_rel_24h", "qvol_rel_24h_std"]
+    F_ORDERFLOW: ["taker_imb_4h", "taker_imb_12h", "taker_imb_24h", "taker_imb_72h", "taker_imb_168h"]
+  holding_horizon_buckets_days: [[1, 1], [2, 3], [4, 7], [8, 9999]]
+  adv_tier_buckets_rank: [[1, 5], [6, 12], [13, 20]]
+  worst_days_quantile: 0.10
+  residual_probes_16:
+    G1_path_dynamics:
+      - "path_efficiency_24h"
+      - "path_upper_wick_24h"
+      - "path_lower_wick_24h"
+      - "path_skew_24h"
+      - "path_vol_accel_24h"
+    G2_cross_asset_leadlag:
+      - "xlag_btc_beta_resid_24h"
+      - "xlag_btc_lead4h_gap"
+      - "xlag_eth_lead4h_gap"
+      - "xlag_corr_btc_168h"
+    G3_oi_and_positioning:
+      - "oi_chg_24h"
+      - "oi_chg_168h"
+      - "oi_price_div_24h"
+      - "ls_top_pos_chg_24h"
+    G4_basis_and_vol_interaction:
+      - "basis_24h_mean"
+      - "basis_72h_z"
+      - "beta_x_dvol_chg_24h"
+
+track2_orthogonal_pillars:
+  reports_dir: "reports/alpha_lab/phase31a_pillars/runs"
+  trigger_path: "reports/alpha_lab/phase31a_pillars/trigger"
+  cost_tiers_taker: [0.0005, 0.0008, 0.0010, 0.0015]
+  maker_touch_one_way: 0.0003
+  maker_fallback_taker: 0.0008
+  stale_hours: 24
+  candidates:
+    - id: "p31a_n1_leadlag_catchup"
+      family: "N1_leadlag"
+      clock_hours: 4
+      shock_sigma_mult: 1.5
+      beta_lookback_hours: 168
+      beta_clip: [0.2, 2.5]
+      top_k: 3
+      hold_hours: 8
+      direction: "catchup"
+      target_vol_ann: 0.10
+      max_gross_leverage: 0.80
+    - id: "p31a_n1_leadlag_overreact"
+      family: "N1_leadlag"
+      clock_hours: 4
+      shock_sigma_mult: 1.5
+      beta_lookback_hours: 168
+      beta_clip: [0.2, 2.5]
+      top_k: 3
+      hold_hours: 8
+      direction: "overreact"
+      target_vol_ann: 0.10
+      max_gross_leverage: 0.80
+    - id: "p31a_n2_settle_post_rev"
+      family: "N2_funding_settlement"
+      settle_hours_utc: [0, 8, 16]
+      entry_offset_hours: 1
+      hold_hours: 4
+      min_abs_funding_8h: 0.0005
+      top_k_per_side: 3
+      target_vol_ann: 0.10
+      max_gross_leverage: 0.80
+    - id: "p31a_n2_settle_pre_drift"
+      family: "N2_funding_settlement"
+      settle_hours_utc: [0, 8, 16]
+      entry_offset_hours: -4
+      hold_hours: 3
+      min_abs_prev_funding_8h: 0.0004
+      top_k_per_side: 3
+      target_vol_ann: 0.10
+      max_gross_leverage: 0.80
+    - id: "p31a_n3_vol_squeeze_bo"
+      family: "N3_vol_regime"
+      symbols: ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+      clock_hours: 24
+      rv_window_days: 7
+      pct_lookback_days: 365
+      squeeze_max_pct: 0.25
+      breakout_days: 20
+      atr_stop_mult: 2.5
+      target_vol_ann: 0.12
+      max_single_weight: 0.50
+    - id: "p31a_n3_iv_rv_prem"
+      family: "N3_vol_regime"
+      symbols: ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+      clock_hours: 24
+      pct_lookback_days: 365
+      full_min_pct: 0.60
+      flat_max_pct: 0.30
+      hysteresis_band: 0.05
+      trend_ma_days: 30
+      target_vol_ann: 0.12
+    - id: "p31a_n4_btc_alt_dvol"
+      family: "N4_btc_vs_alt"
+      clock_hours: 24
+      alt_basket_n: 10
+      beta_lookback_days: 30
+      beta_clip: [0.50, 2.00]
+      pct_lookback_days: 365
+      high_thresh: 0.65
+      low_thresh: 0.35
+      exit_mid: 0.50
+      target_vol_ann: 0.12
+      max_gross_leverage: 1.50
+    - id: "p31a_n4_btc_alt_mom"
+      family: "N4_btc_vs_alt"
+      clock_hours: 24
+      alt_basket_n: 10
+      beta_lookback_days: 30
+      beta_clip: [0.50, 2.00]
+      mom_days: 21
+      entry_z: 0.50
+      exit_z: 0.00
+      target_vol_ann: 0.12
+      max_gross_leverage: 1.50
+  gate_K_NEW_PILLAR31A:
+    sharpe_5y_08_ge: 0.85
+    sharpe_5y_15_ge: 0.65
+    sharpe_5y_touch_maker_ge: 0.90
+    sharpe_early_08_ge: 0.50
+    sharpe_recent_08_ge: 0.70
+    max_drawdown_le: 0.18
+    max_turnover: 60.0
+    max_abs_rho_qv3: 0.25
+    max_abs_rho_regime_d: 0.25
+    max_abs_rho_t3_5y: 0.25
+    max_identity_err: 1.0e-13
+
+correlation_references:
+  qv3_5y: "reports/joint/p29_q3_best_5y/summary.json"
+  regime_d: "reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json"
+  t3_5y_nav_or_summary: "reports/portfolio/p26_t3_5y/summary.json"
+
+reporting_and_checks:
+  main_report_dir: "reports/alpha_lab/phase31a_scout"
+  gfm_table_audit: "assert_gfm_tables"
+  auto_merge_main: false
