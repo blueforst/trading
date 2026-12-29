@@ -5450,7 +5450,7 @@ def p32_leg_table(dense: bt.DensePanel, fills: pl.DataFrame) -> list[dict[str, A
     return out
 
 
-def p32_trigger_days(dense: bt.DensePanel, pools: Mapping[datetime, Sequence[str]], selloff_returns: np.ndarray, start_hour: int, end_hour: int, btc_symbol: str,
+def p32_trigger_days(dense: bt.DensePanel, pools: Mapping[dt.datetime, Sequence[str]], selloff_returns: np.ndarray, start_hour: int, end_hour: int, btc_symbol: str,
                      thresh: float = bt.SELLOFF_DEFAULT_THRESH) -> dict[str, Any]:
     """评估窗内每个 UTC 决策日的因果暴跌触发状态（``btc_168h_ret < thresh``）、V 日标记（事后：当日 Top-20 上涨占比 ≥ ``P32_V_BREADTH``）与 BTC 当日收益。
     V 日与 BTC 当日收益只用于分组描述，不进任何交易规则。"""

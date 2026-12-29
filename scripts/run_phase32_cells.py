@@ -27,7 +27,6 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-import yaml
 
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -91,7 +90,7 @@ def _diff(a: Any, b: Any, path: str, out: list[str]) -> None:
         if len(a) != len(b):
             out.append(f"{path}: 长度 {len(a)} ≠ {len(b)}")
         else:
-            for i, (x, y) in enumerate(zip(a, b)):
+            for i, (x, y) in enumerate(zip(a, b, strict=True)):
                 _diff(x, y, f"{path}[{i}]", out)
     elif isinstance(a, float) and isinstance(b, float):
         if not (a == b or (np.isnan(a) and np.isnan(b))):

@@ -31,8 +31,6 @@ from . import compare_p24 as c24
 from ..indep_ai import dsr
 from ..indep_ai import eval_common as ec
 from ..indep_ai import pipeline as ai
-from . import compare_p26 as c26
-from . import compare_p30 as c30
 
 STAGE = "阶段三十二 纯架构突破旗舰轮：多批分时与暴跌防线、多空解耦与挤空风控、原始序列 TCN 第三家族 · 横向对比"
 OUT_DIR = "reports/joint/phase32_arch_breakthrough"
@@ -477,7 +475,7 @@ def squeeze_diagnostics(world: Any, run: str, root: Path, *, alt: bool = False) 
     （``e_sq = (y_res_raw > 0.08) | (mup_24h > 0.12)``，两者都有限的样本）。按集成组与跨组中位。"""
     from ..indep_ai import models_asym_ls as als
 
-    dense, table = world.dense, world.table
+    dense = world.dense
     out: dict[str, Any] = {"groups": {}}
     for group in ("g1", "g2", "g3"):
         frame_path = root / ce.LOCAL_ROOT / run / f"squeeze_probs{'_alt' if alt else ''}_{group}.parquet"
@@ -630,7 +628,6 @@ def partial_rank_18(root: Path, probe_run: str, control_runs: Sequence[str], *, 
         stamps = probe["timestamp"].to_list()
         # 时点块按「日期 + 小时」切（每个决策时点一块；31A 的 scan_cells 同样按逐时点块算），早期 / 近期再按块的日期分
         days = [s.strftime("%Y-%m-%d %H") for s in stamps]
-        hours = np.asarray([int(s.strftime("%H")) for s in stamps], dtype=np.int64)
         label = np.asarray(probe["y_true"].to_list(), dtype=np.float64)
         xp = np.asarray(probe["y_hat"].to_list(), dtype=np.float64)
         xs = [np.asarray(c["y_hat"].to_list(), dtype=np.float64) for c in controls]
@@ -720,8 +717,11 @@ def _seal_check(summaries: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     right: dict[str, str] = {}
     for code, summary in summaries.items():
         window = summary.get("window") or {}
-        end = str(window.get("end") or "")[:10]
+        end = str(window.get("end") or window.get("oos_end") or "")[:10]  # 格汇总记 end，训练场汇总记 oos_end / panel_end
         right[code] = end
+        panel_end = str(window.get("panel_end") or "")[:10]
+        if panel_end and panel_end > DEV_END:
+            problems.append(f"{code} 面板右边界 {panel_end} > {DEV_END}")
         if end and end > DEV_END:
             problems.append(f"{code} 评估窗右边界 {end} > {DEV_END}")
         for group, block in ce._p25_units(summary).items():
@@ -740,7 +740,6 @@ def _p32_world(root: Path) -> Any:
 
 def _trigger_day_delta(daily_cell: Mapping[str, tuple[Sequence[str], Sequence[float]]], daily_ref: Mapping[str, tuple[Sequence[str], Sequence[float]]], days: Mapping[str, Any]) -> dict[str, float]:
     """触发日上（含当日）账本 − 参照的累计净收益差（日收益直接相加，初始净值单位），逐组。"""
-    index = {day: i for i, day in enumerate(days["dates"])}
     flags = np.zeros(len(days["dates"]), dtype=bool)
     for i, on in enumerate(days["trigger"]):
         flags[i] = bool(on)
@@ -914,7 +913,6 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     """首页四问 × 四轨 + Track 4：每轨一行结论、一行证据、一行建议（机械文案；区间跨零如实标「方向尚不确定」）。"""
     objects, tranche, selloff, asym, tcn = data["objects"], data["tranche"]["gate"], data["selloff"]["gate"], data["asym"], data["tcn"]
     out: list[dict[str, str]] = []
-    ref = objects["REGIME_D"]["facts"]
 
     def ci(block: Mapping[str, Any]) -> str:
         if not block:
@@ -928,7 +926,6 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
         f = objects[code]["facts"]
         p95 = tranche["candidates"][code].get("p95")
         rows.append(f"`{code}` {f['utc00_08']:.4f} / 0.15% {f['utc00_15']:.4f} / MDD {f['mdd']:.2%} / P95 参与率 {('—' if p95 is None else f'{p95:.2e}')}（REGIME_D {tranche['reference_p95']:.2e}）")
-    best = max(TRANCHE_GATE_CELLS, key=lambda c: objects[c]["facts"]["utc00_08"])
     corr6 = data["tranche"]["correlation"].get("p32_tranche6_regd", {}).get("median", {})
     out.append({"track": "Track 1A · 多批分时 × REGIME_D", "q1": f"物理变化：多批账户把决策摊到多个 UTC 时点并保留 Regime 与部分调仓（退化核对 `p32_tranche1_check` 与 REGIME_D 逐位相同）；对照 `p32_tranche3_raw` 排除「关掉 Regime / D 凑基线」。EW6 理论合成 {corr6.get('ew6_sharpe', float('nan')):.3f} 对共享 6 批账户 {objects['p32_tranche6_regd']['facts']['utc00_08']:.3f}，6×6 平均相关 {corr6.get('mean_offdiag_pearson', float('nan')):.3f}。",
                 "q2": "；".join(rows), "q3": f"K_TRANCHE32 {'过线' if tranche['passed'] else '不过线'}（{tranche['n_passed']} / 2）；小资金 1k / 2k / 3k U 离散格见 Track 1A 表。",
@@ -992,7 +989,6 @@ def root_of(data: Mapping[str, Any]) -> Path:
 
 
 def render_p32(data: Mapping[str, Any]) -> str:
-    objects = data["objects"]
     _RUN_SUMMARIES.clear()
     for code, obj in OBJECTS.items():
         if obj["kind"] == "run" and (root_of(data) / obj["folder"] / obj["id"] / "summary.json").is_file():
@@ -1159,7 +1155,7 @@ def _section_selloff(data: Mapping[str, Any]) -> list[str]:
     rows = []
     for code, item in s["cells"].items():
         groups = item["bill"]["groups"]
-        med = lambda split, key: float(np.median([groups[g][split][key] for g in groups]))  # noqa: E731
+        med = lambda split, key, _groups=groups: float(np.median([_groups[g][split][key] for g in _groups]))  # noqa: E731
         b = item["bootstrap"]
         c = item["counts"]
         rows.append((LABELS.get(code, code), LABELS.get(item["reference"], item["reference"]), _fmt(med("all", "n_events"), 0), f"{med('all', 'avoided_loss'):+.0f} / {med('all', 'forgone_profit'):+.0f} / {med('all', 'reentry_pnl'):+.0f}",
