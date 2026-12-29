@@ -146,7 +146,8 @@ def test_every_new_json_stays_inside_the_dev_window():
     from src.alpha_lab import compare_p31a as cp
 
     root = REPORTS
-    files = sorted(root.rglob("*.json"))
+    # Phase 31B (2026-12-29): scan this phase's own report directories only (later phases land their own directories under reports/alpha_lab/)
+    files = sorted(p for d in cp.PHASE31A_DIRS for p in (root / d).rglob("*.json"))
     assert len(files) >= 12, len(files)
     for path in files:
         data = json.loads(path.read_text(encoding="utf-8"))

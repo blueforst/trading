@@ -183,13 +183,18 @@ def scan_dates(value: Any, *, key: str | None = None, skip_keys: Iterable[str] =
     return out
 
 
-def sealed_check(alpha_lab_root: str | Path) -> dict[str, Any]:
+PHASE31A_DIRS: tuple[str, ...] = ("phase31a_scout", "phase31a_pillars")  # Phase 31B (2026-12-29): the sealed scan is scoped to this phase's own report directories, so that
+# later phases landing under reports/alpha_lab/ cannot make the landed report.json stale (it embeds the scanned file list).
+
+
+def sealed_check(alpha_lab_root: str | Path, subdirs: Sequence[str] | None = PHASE31A_DIRS) -> dict[str, Any]:
     """全部新 JSON / MD 的日期扫描：除封存起点元数据外最晚日期 ≤ 2026-05-31。
 
     报告自身 ``phase31a_scout/report.json`` 是本次扫描的产物（含扫描结果的 ``max_date``），不纳入被扫描集合，避免自引用。"""
     root = Path(alpha_lab_root)
-    json_files = sorted(p for p in root.rglob("*.json") if p.name != "report.json")
-    md_files = sorted(root.rglob("*.md"))
+    scan_roots = [root / d for d in subdirs] if subdirs else [root]
+    json_files = sorted(p for r in scan_roots for p in r.rglob("*.json") if p.name != "report.json")
+    md_files = sorted(p for r in scan_roots for p in r.rglob("*.md"))
     latest: dict[str, str] = {}
     late: dict[str, list[str]] = {}
     for path in json_files:
@@ -214,13 +219,13 @@ def sealed_check(alpha_lab_root: str | Path) -> dict[str, Any]:
 # --------------------------------------------------------------------------------------
 # 组装
 # --------------------------------------------------------------------------------------
-def build_report(alpha_lab_root: str | Path) -> dict[str, Any]:
+def build_report(alpha_lab_root: str | Path, subdirs: Sequence[str] | None = PHASE31A_DIRS) -> dict[str, Any]:
     loaded = load_reports(alpha_lab_root)
     attrib, residuals, trigger, runs = loaded["attrib"], loaded["residuals"], loaded["trigger"], loaded["runs"]
     anat = anatomy_summary(attrib)
     resid = residual_summary(residuals)
     pills = pillar_summary(trigger, runs)
-    sealed = sealed_check(alpha_lab_root)
+    sealed = sealed_check(alpha_lab_root, subdirs)
     identity_max = max(float(s["identity_error_max"]) for s in runs.values())
     # 机械结论
     top_group = resid["decision_matrix"][0]["group"] if resid["decision_matrix"] else None
