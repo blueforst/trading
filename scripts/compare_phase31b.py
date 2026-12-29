@@ -12,9 +12,13 @@ import argparse
 import sys
 from pathlib import Path
 
-from scripts import compare_phase22 as gate
-from scripts import compare_phase30 as previous
-from scripts import report_phase31b_fast_fit as fast_fit
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts import compare_phase22 as gate  # noqa: E402
+from scripts import compare_phase30 as previous  # noqa: E402
+from scripts import report_phase31b_fast_fit as fast_fit  # noqa: E402
 
 RECORD_TOOL = "scripts/compare_phase31b.py --record-tests"
 CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase31b_*.py", "tests/test_fast_fit_replay.py")
