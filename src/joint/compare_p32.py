@@ -295,11 +295,12 @@ def gate_asym32(facts: Mapping[str, Mapping[str, Any]], auroc: float | None, wor
         out["standalone"][code] = {"landed": True, "mode": mode, "eligible": eligible, "checks": checks, "passed": passed, "n_passed": sum(1 for c in checks if c["ok"])}
     blend_passed: list[str] = []
     for mode, code in ASYM_BLEND.items():
+        single = next(c for c, m in ASYM_STANDALONE.items() if m == mode)  # 融合格对应的单腿（渲染「不判」的原因时要写出它的名字）
         if mode not in ASYM_ELIGIBLE:
-            out["blend"][code] = {"landed": facts.get(code) is not None, "skipped": True, "control": True}
+            out["blend"][code] = {"landed": facts.get(code) is not None, "skipped": True, "control": True, "mode": mode, "standalone": single}
             continue
         if mode not in standalone_pass:
-            out["blend"][code] = {"landed": facts.get(code) is not None, "skipped": True}
+            out["blend"][code] = {"landed": facts.get(code) is not None, "skipped": True, "mode": mode, "standalone": single}
             continue
         item = facts.get(code)
         if item is None:
@@ -1009,7 +1010,9 @@ def render_p32(data: Mapping[str, Any]) -> str:
     rows = [("K_TRANCHE32（对 REGIME_D）", f"{data['tranche']['gate']['n_passed']} / 2", "过线" if data['tranche']['gate']['passed'] else "不过线"), ("K_SELLOFF32（对 REGIME_D）", f"{data['selloff']['gate']['n_passed']} / 2", "过线" if data['selloff']['gate']['passed'] else "不过线")]
     if data["asym"].get("gate"):
         g = data["asym"]["gate"]
-        rows.append(("K_ASYM32", f"单腿 {len(g['standalone_passed'])} / 3、融合 {len(g['blend_passed'])} / 3", "过线" if g["passed"] else "不过线"))
+        n_single = sum(1 for item in g["standalone"].values() if item.get("eligible"))
+        n_blend = sum(1 for item in g["blend"].values() if not item.get("control"))
+        rows.append(("K_ASYM32", f"单腿 {len(g['standalone_passed'])} / {n_single}、融合 {len(g['blend_passed'])} / {n_blend}（另 1 个 CTRL 对照，不判）", "过线" if g["passed"] else "不过线"))
     if data["tcn"].get("gate"):
         g = data["tcn"]["gate"]
         rows.append(("K_BLEND3_32", f"单腿 {'✓' if g['single_passed'] else '✗'}、融合 {len(g['blend_passed'])} / 2", "过线" if g["passed"] else "不过线"))
@@ -1020,8 +1023,15 @@ def render_p32(data: Mapping[str, Any]) -> str:
         lines += [f"**{title}**", "", *_table(("候选", "通过项", "逐项", "判定"), _gate_rows(gate), align=[":---", ":---", ":---", ":---"]), ""]
     if data["asym"].get("gate"):
         g = data["asym"]["gate"]
+
+        def _asym_blend_row(code: str, item: dict[str, Any]) -> tuple[str, str, str, str]:
+            if item.get("skipped"):
+                why = "单腿 `" + str(item.get("standalone")) + "` 未过线，不判" + ("（CTRL 融合对照）" if item.get("control") else "")
+                return LABELS[code], "—", why, "—"
+            return LABELS[code], f"{item['n_passed']} / {len(item['checks'])}", _checks_rows(item["checks"]), "**过线**" if item["passed"] else "不过线"
+
         lines += ["**K_ASYM32**", "", *_table(("候选", "通过项", "逐项", "判定"), [([*[LABELS[c] for c in ASYM_STANDALONE if ASYM_STANDALONE[c] == item.get("mode")]][0] if item.get("mode") else c, f"{item['n_passed']} / {len(item['checks'])}", _checks_rows(item["checks"]), "**过线**" if item["passed"] else "不过线") for c, item in g["standalone"].items() if item.get("landed")]
-                                         + [(LABELS[c], "—", f"单腿 `{item.get('mode')}` 未过线，不判" if item.get("skipped") else _checks_rows(item["checks"]), "—" if item.get("skipped") else ("**过线**" if item["passed"] else "不过线")) for c, item in g["blend"].items() if item.get("landed")], align=[":---", ":---", ":---", ":---"]), ""]
+                                         + [_asym_blend_row(c, item) for c, item in g["blend"].items() if item.get("landed")], align=[":---", ":---", ":---", ":---"]), ""]
     if data["tcn"].get("gate"):
         g = data["tcn"]["gate"]
         lines += ["**K_BLEND3_32**", "", *_table(("候选", "通过项", "逐项", "判定"), [("p32_tcn_ca 单腿", f"{g['single']['n_passed']} / 4", _checks_rows(g["single"]["checks"]), "**过线**" if g["single_passed"] else "不过线")]
@@ -1158,7 +1168,7 @@ def _section_selloff(data: Mapping[str, Any]) -> list[str]:
             rows.append((title, b, _fmt(float(np.median([bucket[g][split][b]["n_legs"] for g in bucket])), 0), *[f"{float(np.median([bucket[g][split][b][f'{w}_net_pnl'] for g in bucket])):+.0f}" for w in ("same", "next", "full")],
                          f"{float(np.median([bucket[g][split][b]['same_price_pnl'] for g in bucket])):+.0f}", f"{float(np.median([bucket[g][split][b]['same_funding_pnl'] for g in bucket])):+.0f}", f"{float(np.median([bucket[g][split][b]['same_fees'] for g in bucket])):+.0f}"))
     lines += [*_table(("分组", "桶", "段数", "当日 24H", "次 24H", "完整持仓段", "当日价格损益", "当日资金费", "当日手续费"), rows), "", s["bucket_audit"]["note"], "",
-              f"- 与 31B 的 363 / 152 / 211 对账：本表按回测器的决策日向量（{s['days']['n_days']} 天，评估窗首日 2021-03-01 的 168h 收益用得到 2021-02 的面板历史）数出 {s['days']['n_trigger']} / {s['days']['n_v']} / {s['days']['n_non_v']}；V 日集合与 31B 落盘的 152 天逐日比对见 JSON。", "",
+              f"- 与 31B 的 363 / 152 / 211 对账：本表按回测器的决策日向量（{s['days']['n_days']} 天，评估窗首日 2021-03-01 的 168h 收益用到了 2021-02 的面板历史）数出 {s['days']['n_trigger']} / {s['days']['n_v']} / {s['days']['n_non_v']}；V 日集合与 31B 落盘的 152 天逐日比对见 JSON。", "",
               "### 363 日命中 / 误触账单（事件 = 被拦截 / 乘比例的空仓新开；参照账本同一持仓段按被压缩比例折算；三组中位，bp）与全窗配对", ""]
     rows = []
     for code, item in s["cells"].items():
@@ -1244,8 +1254,8 @@ def _section_tcn(data: Mapping[str, Any]) -> list[str]:
 def _section_fast_fit(data: Mapping[str, Any]) -> list[str]:
     ff = data.get("fast_fit") or {}
     lines = ["## TRADING_FAST_FIT=1 运行时、计时门推算与 0 vs 1 逐位指纹", ""]
-    rows = [(p.get("model"), _n(p.get("mode_b_seconds"), ".1f"), _n(p.get("mode_c_seconds"), ".1f"), p.get("verdict", "—"), _fmt(p.get("fold"), 0), _fmt(p.get("epochs"), 0), "已做" if p.get("pkl_compared") else "未做（带 tag 的重跑前只按汇总指纹判定）") for p in ff.get("parity", [])]
-    lines += [*_table(("模型", "FAST_FIT=0 秒", "FAST_FIT=1 秒", "指纹", "折", "轮", "权重 / 挤空概率的字节比较"), rows), ""]
+    rows = [(p.get("model"), p.get("path") or "—", _n(p.get("mode_b_seconds"), ".1f"), _n(p.get("mode_c_seconds"), ".1f"), p.get("verdict", "—"), _fmt(p.get("fold"), 0), _fmt(p.get("epochs"), 0), "已做" if p.get("pkl_compared") else "未做（带 tag 的重跑前只按汇总指纹判定）") for p in ff.get("parity", [])]
+    lines += [*_table(("模型", "路径", "FAST_FIT=0 秒", "FAST_FIT=1 秒", "指纹", "折", "轮", "权重 / 挤空概率的字节比较"), rows), ""]
     tg = ff.get("timing_gate", {})
     if tg:
         fs = tg.get("fold_seconds") or {}
@@ -1254,7 +1264,7 @@ def _section_fast_fit(data: Mapping[str, Any]) -> list[str]:
     if rt:
         def _hours(seconds: Any) -> str:
             return "—" if seconds is None else f"{seconds / 3600:.2f}h"
-        lines += ["- 正式训练耗时（汇总里的 ``elapsed``）：" + "；".join(f"`{k}` {_hours(v.get('elapsed_sec'))}（`--workers {v.get('workers')}`，训练项相位 {v.get('trade_phases')}）" for k, v in rt.items()) + "。", ""]
+        lines += ["- 正式训练耗时（汇总里的 `elapsed`）：" + "；".join(f"`{k}` {_hours(v.get('elapsed_sec'))}（`--workers {v.get('workers')}`，训练项相位 {v.get('trade_phases')}）" for k, v in rt.items()) + "。", ""]
     return lines
 
 
