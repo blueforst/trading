@@ -145,6 +145,12 @@ def notional_of(quantity: float, price: float) -> float:
     return abs(quantity) * price
 
 
+def _priced_by(leg: Mapping[str, Any]) -> str:
+    """一笔离散成交的计价口径标签：按 ``terms_of`` 的撮合结果——触价 Maker 成交记 ``open``，回退到收盘价记 ``close``（返工单 R4-2：
+    之前四处入账硬编码 ``open``，成交明细里的 ``priced_by`` 与实际成交价对不上；只改标签，不改任何数量或金额）。"""
+    return "open" if leg.get("at_open", True) else "close"
+
+
 def _sign(value: float) -> int:
     value = float(value)  # numpy 标量：布尔相减在 numpy 2.x 下会报错，先转 Python float
     return (value > 0.0) - (value < 0.0)
@@ -295,8 +301,8 @@ class DiscreteExecution:
         opened = []
         for leg in new_legs:  # 新增风险逐腿裁决：步长 / 最小名义 / 保证金，再看只减仓之后账户是否已经超限
             j = leg["j"]
-            if "close_qty" in leg and rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < rules.min_notional:
-                self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])  # 不豁免时反手的平旧部分下不了单：整张反手作废
+            if "close_qty" in leg and rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < float(leg.get("min_notional", rules.min_notional)):
+                self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])  # 不豁免时反手的平旧部分下不了单：整张反手作废（门槛取该合约的逐币值，返工单 R4-1）
                 continue
             admitted = self._admit_new(i, now, leg, positions, equity_dec)
             if admitted and self._worsens(leg, positions, equity_dec, mark_of):  # 账户已超限而这一腿会加重超限：阻止这一小时的新增风险并记录原因
@@ -423,7 +429,7 @@ class DiscreteExecution:
             self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])
             return 0
         after = positions[j].qty + leg["close_qty"]
-        book(positions[j], j, leg["order"].kind, leg["price"], leg["target"] if leg["close_qty"] == leg["close_req"] else after, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, leg["order"].kind, leg["price"], leg["target"] if leg["close_qty"] == leg["close_req"] else after, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["close_req"], None))
         self._sym(leg["symbol"])["n_filled"] += 1
         return 1
@@ -431,7 +437,7 @@ class DiscreteExecution:
     def _close_only(self, i: int, now: Any, leg: dict[str, Any], positions: Mapping[int, Any], book: Callable[..., None], fee_rate: float, flows: list[float]) -> int:
         """反手的新腿下不了单：只成交平旧部分（只减仓，``reduce_exempt`` 下不受最小名义约束；不豁免时整张反手已在之前作废）。"""
         j = leg["j"]
-        book(positions[j], j, EXIT_FLIP, leg["price"], 0.0, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, EXIT_FLIP, leg["price"], 0.0, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["close_req"], None))
         self._sym(leg["symbol"])["n_filled"] += 1
         return 1
@@ -440,7 +446,7 @@ class DiscreteExecution:
         """新增风险的一腿入账：反手（平旧 + 开新都成立）仍记一笔 ``reverse``，目标与连续数量账本相同。"""
         j, current = leg["j"], positions[leg["j"]].qty
         after = leg["target"] if leg["qty"] == leg["req"] else current + leg["qty"] + leg.get("close_qty", 0.0)
-        book(positions[j], j, leg["order"].kind, leg["price"], after, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, leg["order"].kind, leg["price"], after, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["req"] + leg.get("close_req", 0.0), None))
         self._sym(leg["symbol"])["n_filled"] += 1
         return 1
@@ -500,7 +506,7 @@ class DiscreteExecution:
                     continue
                 cut_qty = math.copysign(cut, -left[id(leg)])
                 j = leg["j"]
-                book(positions[j], j, RISK_REDUCE, leg["price"], positions[j].qty + cut_qty, leg.get("rate", fee_rate), "open", 0.0, flows)
+                book(positions[j], j, RISK_REDUCE, leg["price"], positions[j].qty + cut_qty, leg.get("rate", fee_rate), _priced_by(leg), 0.0, flows)
                 self.notes.append((cut_qty, "post_fill"))
                 left[id(leg)] += cut_qty
                 cut_notional += notional_of(cut_qty, leg["price"])

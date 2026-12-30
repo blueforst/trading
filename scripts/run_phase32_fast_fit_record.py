@@ -105,22 +105,29 @@ def build(bench: Path, root: Path) -> dict[str, Any]:
             "summary_hash_fields": sorted(hb), "summary_hash_differences": hash_diffs, "summary_hash_identical": bool(hb) and not hash_diffs,
             "pkl_fields": fields, "pkl_n_differences": len(diffs) if usable else None, "pkl_differences": diffs[:20] if usable else None,
             "pkl_note": None if usable else "pkl 指纹文件名不带 tag、无法确认两份都是这次对账的产物（后来的计时探针会覆盖同名文件）；权重 / 挤空概率的字节比较待带 tag 的重跑，先只按汇总指纹判定",
-            "verdict": "ALL IDENTICAL" if (hb and not hash_diffs and (not usable or not diffs)) else "DIFFERENT",
+            # 修订 01 Part B P0-2：只有 pkl 字节比较真做了、汇总指纹齐全且无差异才是 ALL IDENTICAL；pkl 没比 / 汇总指纹缺 / 有差异各有自己的判定
+            "verdict": "ALL IDENTICAL" if (usable and hb and not hash_diffs and not diffs) else ("PKL_NOT_COMPARED" if not usable else ("MISSING" if not hb else "DIFFERENT")),
             "pkl_compared": usable,
             "peak_gpu_mb_b": sb.get("peak_gpu_mb_max"), "peak_gpu_mb_c": sc.get("peak_gpu_mb_max"),
         })
     gate_path = next(iter(sorted(bench.glob("summary_*_tcn_warmup.json"))), None)
     branch_b = next(iter(sorted(bench.glob("summary_*_tcn_B1.json"))), None)
     gate = json.loads(gate_path.read_text(encoding="utf-8")) if gate_path else {}
-    per_fold = {fold: float(np.mean([part[str(fold)] for part in gate.get("fold_seconds", {}).values()])) for fold in GATE_FOLDS} if gate else {}
-    weighted = sum(GATE_WEIGHTS[f] * per_fold[f] for f in GATE_FOLDS) if per_fold else None
+    # 修订 01 Part B P0-2：计时门的种子完整性——每个登记种子 × 每个登记折都必须有有限的正秒数，缺一个计时门就不成立（缺的种子 / 折不参与均值，也不崩）
+    def _seconds(seed: int, fold: int) -> float | None:
+        value = (gate.get("fold_seconds", {}).get(str(seed)) or {}).get(str(fold))
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and np.isfinite(value) and value > 0 else None
+
+    timing_complete = bool(gate) and all(_seconds(seed, fold) is not None for seed in GATE_SEEDS for fold in GATE_FOLDS)
+    per_fold = {fold: float(np.mean([_seconds(seed, fold) for seed in GATE_SEEDS])) for fold in GATE_FOLDS} if timing_complete else {}
+    weighted = sum(GATE_WEIGHTS[f] * per_fold[f] for f in GATE_FOLDS) if timing_complete else None
     t_proj = 189 * weighted * (AVG_EPOCHS / 2) / 3 / 3600 if weighted else None
     single = json.loads(branch_b.read_text(encoding="utf-8")) if branch_b else {}
     timing = {
         "config": "tcn_ca，6 相位 trade_phases [0, 4, 8, 12, 16, 20]，TRADING_FAST_FIT=1，机器空闲，3 个进程各跑折 0 / 10 / 20 × 种子 42 / 1042 / 2042 × 2 轮",
         "seeds": list(GATE_SEEDS), "folds": list(GATE_FOLDS), "epochs": 2, "n_procs": gate.get("n_procs"), "fold_seconds": {str(f): round(v, 1) for f, v in per_fold.items()},
         "fold_weights": {str(k): v for k, v in GATE_WEIGHTS.items()}, "avg_epochs": AVG_EPOCHS, "weighted_two_epoch_seconds": weighted, "t_proj_6ph_hours": t_proj,
-        "branch_a_max_hours": BRANCH_A_MAX_HOURS, "branch": "Branch B（trade_phases: [0]）" if (t_proj or 0) > BRANCH_A_MAX_HOURS else "Branch A",
+        "branch_a_max_hours": BRANCH_A_MAX_HOURS, "branch": "Branch B（trade_phases: [0]）" if (t_proj or 0) > BRANCH_A_MAX_HOURS else "Branch A", "seeds_complete": timing_complete,
         "peak_gpu_mb_max": gate.get("peak_gpu_mb_max"), "gpu_note": "3 进程 6 相位时显存 5,810 / 6,144 MiB、GPU 利用率 72%（nvidia-smi 2026-12-30 03:22），单进程单折对照折 10 每 2 轮 40.4 秒",
         "branch_b_single_process_fold10_two_epoch_seconds": (single.get("fold_seconds", {}).get("42", {}) or {}).get("10"), "branch_b_peak_gpu_mb": single.get("peak_gpu_mb_max"),
     }
@@ -142,13 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     record = build(args.bench, args.root)
     out = args.root / OUT_PATH
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(out.as_posix())
     for item in record["parity"]:
-        seconds = "" if item["verdict"] == "MISSING" else f"；B {item['mode_b_seconds']:.1f} 秒 / C {item['mode_c_seconds']:.1f} 秒"
+        timed = [item.get(key) for key in ("mode_b_seconds", "mode_c_seconds")]
+        seconds = "" if not all(isinstance(value, (int, float)) and np.isfinite(value) for value in timed) else f"；B {timed[0]:.1f} 秒 / C {timed[1]:.1f} 秒"
         print(f"  {item['model']}（{item['path']}）: {item['verdict']}（汇总指纹差异 {len(item['summary_hash_differences'])} 项、pkl 字节比较 {'已做' if item['pkl_compared'] else '未做'}{seconds}）")
-    print(f"  T_proj_6ph = {record['timing_gate']['t_proj_6ph_hours']:.2f}h → {record['timing_gate']['branch']}")
+    t_proj = record["timing_gate"]["t_proj_6ph_hours"]
+    print("  T_proj_6ph = " + ("—" if t_proj is None else f"{t_proj:.2f}h") + f" → {record['timing_gate']['branch']}")
     # P0-2 fail-closed：pkl_compared 不是 True、任一对账不是 ALL IDENTICAL、字段缺失或计时种子不全 → 退出非零
     problems: list[str] = []
     if not record.get("parity"):
@@ -164,9 +170,14 @@ def main(argv: list[str] | None = None) -> int:
     timing = record.get("timing_gate") or {}
     if timing.get("t_proj_6ph_hours") is None or not timing.get("branch"):
         problems.append("计时门字段缺失")
-    if problems:
+    if timing.get("seeds_complete") is not True:
+        problems.append(f"计时门种子 / 折不全（{timing.get('seeds')} × {timing.get('folds')}）")
+    if problems:  # 不合格就不落盘：上一版正式记录原样保留（修订 01 Part B P0-2）
         print("FAIL-CLOSED: " + "; ".join(problems))
         return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(out.as_posix())
     return 0
 
 

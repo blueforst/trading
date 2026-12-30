@@ -28,7 +28,7 @@ from src.indep_ai import eval_common as ec  # noqa: E402
 from src.joint import compare_p33 as cp33  # noqa: E402
 
 RECORD_TOOL = "scripts/compare_phase33.py --record-tests"
-CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase33_smallcap.py")
+CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase33_smallcap.py", "tests/test_phase32_hardening.py")  # 返工 01：新测试文件进必测范围
 
 
 def summary_text(data: dict[str, Any]) -> list[str]:
@@ -36,7 +36,7 @@ def summary_text(data: dict[str, Any]) -> list[str]:
     jg = data["joint_gate"]
     return [
         f"K_SC_AI33 过线候选：{passed or '无'}（共 {len(data['gates'])} 格受检）；p33_tcn_zscore 0.08% 净夏普 {data['tcn_bar']['sharpe']:.4f} → {'过线' if data['tcn_bar']['passed'] else '不过线'}。",
-        f"K_SMALLCAP_JOINT33 必选门槛 1：{sum(c['ok'] for c in jg['criteria_1'])} / {len(jg['criteria_1'])}；封存核验{'零越界' if data['sealed'] else '未通过'}。",
+        f"K_SMALLCAP_JOINT33 五项标准：{jg['n_passed']} / {len(jg['criteria'])} 过线（{'PASS' if jg['passed'] else 'FAIL'}）；累计修正保守胜负 Q_v3_perp {jg['conservative']['wins']} 胜 / {jg['conservative']['losses']} 负；封存核验{'零越界' if data['sealed'] else '未通过'}。",
     ]
 
 

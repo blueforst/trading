@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     def _degradation_gate() -> dict[str, Any]:
         """P0-2 fail-closed：退化核对无条件阻断（不接受 --force 绕过；完整预期组集合 / 全部基线列 / 行数 / 数值任一不符即停）。"""
         report = check_tranche1(root, log=log if args.verbose else lambda _line: None)
+        (root / P32_CHECK_PATH).parent.mkdir(parents=True, exist_ok=True)  # 干净检出里可能还没有这个目录
         (root / P32_CHECK_PATH).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         if not report["identical"] or sorted(report.get("groups", {})) != ["g1", "g2", "g3"] or report.get("verdict") != "IDENTICAL":
             raise SystemExit(2)
@@ -170,10 +171,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_tranche1:
         _degradation_gate()
         return 0
-    if (root / P32_CHECK_PATH).is_file():  # 已落盘的退化核对也先核验，失败即拒绝跑任何格（缺证 / 基线变动 fail-closed）
-        prior = json.loads((root / P32_CHECK_PATH).read_text(encoding="utf-8"))
-        if prior.get("verdict") != "IDENTICAL" or not prior.get("identical") or sorted(prior.get("groups", {})) != ["g1", "g2", "g3"]:
-            raise SystemExit("已落盘的退化核对不是 IDENTICAL（fail-closed 拒绝运行任何格）")
+    if not (root / P32_CHECK_PATH).is_file():  # 修订 01 Part B P0-2：退化核对记录缺失同样是缺证——无条件退出 2，不靠「只在文件存在时才核验」放行
+        raise SystemExit(2)
+    prior = json.loads((root / P32_CHECK_PATH).read_text(encoding="utf-8"))  # 已落盘的退化核对也先核验，失败即拒绝跑任何格（缺证 / 基线变动 fail-closed）
+    if prior.get("verdict") != "IDENTICAL" or not prior.get("identical") or sorted(prior.get("groups", {})) != ["g1", "g2", "g3"]:
+        raise SystemExit(2)
     cells = select(matrix, args)
     pending = [cell for cell in cells if landed(root, cell) == ce.STATE_MISSING]
     blocked = [cell.id for cell in cells if landed(root, cell) not in (ce.STATE_MISSING, ce.STATE_COMPLETED)]

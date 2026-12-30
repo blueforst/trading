@@ -9,10 +9,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -561,39 +562,72 @@ def squeeze_diagnostics(world: Any, run: str, root: Path, *, alt: bool = False, 
     return out
 
 
+PREDICTION_KEYS: tuple[str, ...] = ("timestamp", "symbol", "fold")
+N_CELLS_18 = len(GROUPS) * len(HOURS)
+
+
+def _keyed_predictions(path: Path, run: str, group: str, *, with_label: bool = False) -> tuple[list[tuple[Any, ...]], np.ndarray, np.ndarray | None]:
+    """读一份组级预测：主键 ``(折号, 决策时点, 合约)`` 唯一、预测全部有限；返回 ``(主键列表, y_hat, y_true 或 None)``。
+    缺列、重键、非有限预测一律抛 :class:`ValueError`（修订 01 Part B P1-2）。"""
+    if not path.is_file():
+        raise FileNotFoundError(f"{run} 组 {group} 的组级预测不在：{path.as_posix()}")
+    frame = pl.read_parquet(path, columns=[*PREDICTION_KEYS, "y_hat", *(("y_true",) if with_label else ())])
+    keys = list(zip(frame["fold"].cast(pl.Int64).to_list(), frame["timestamp"].to_list(), frame["symbol"].to_list(), strict=True))
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"{run} 组 {group} 的预测主键 (折号, 时点, 合约) 有重复（{len(keys):,} 行里只有 {len(set(keys)):,} 个不同的键）")
+    y_hat = np.asarray(frame["y_hat"].to_numpy(), dtype=np.float64)
+    if not bool(np.isfinite(y_hat).all()):
+        raise ValueError(f"{run} 组 {group} 的预测里有 {int((~np.isfinite(y_hat)).sum())} 个非有限值，拒绝参与相关 / 偏秩相关")
+    y_true = None if not with_label else np.asarray(frame["y_true"].to_numpy(), dtype=np.float64)
+    return keys, y_hat, y_true
+
+
+def _aligned_order(probe: Sequence[tuple[Any, ...]], other: Sequence[tuple[Any, ...]], run: str, group: str) -> list[int]:
+    """把 ``other`` 的行按主键对齐到 ``probe`` 的行序（返回 ``other`` 的行下标）；任一侧缺键 / 多键即抛错，不做任何插补或丢弃。"""
+    lookup = {key: i for i, key in enumerate(other)}
+    try:
+        return [lookup[key] for key in probe]
+    except KeyError as error:
+        missing = len(set(probe) - set(other))
+        raise ValueError(f"{run} 组 {group} 的预测主键与探针不一致（缺 {missing:,} 条、多 {len(set(other) - set(probe)):,} 条；示例 {error.args[0]!r}）") from None
+
+
+def _require_18(cells: Mapping[str, Any], what: str) -> None:
+    if len(cells) != N_CELLS_18:
+        raise ValueError(f"{what} 只凑齐 {len(cells)} / {N_CELLS_18} 格（3 组 × 6 时点），缺证拒绝出判决")
+
+
 def prediction_corr_18(root: Path, runs: Mapping[str, str]) -> dict[str, Any]:
-    """四单腿在 3 组 × 6 时点（18 格）上的两两预测 Spearman：每个格内把该时点的全部行放在一起算秩相关。返回 ``{"pairs": {("A","B"): {"cells": {...}, "median": x, "median_abs": y}}, "order": [...]}``。"""
-    frames: dict[str, dict[str, Any]] = {}
+    """四单腿在 3 组 × 6 时点（18 格）上的两两预测 Spearman：每个格内把该时点的全部行放在一起算秩相关。各份预测严格按
+    ``(组, 折, 时点, 合约)`` 唯一主键对齐（拒绝缺键 / 重键 / 非有限值），行序无关；恰齐 18 格才出判决，否则抛错。
+    返回 ``{"pairs": {("A","B"): {"cells": {...}, "median": x, "median_abs": y}}, "order": [...]}``。"""
+    frames: dict[tuple[str, str], tuple[list[tuple[Any, ...]], np.ndarray]] = {}
     for code, run in runs.items():
         for group in GROUPS:
-            path = root / ce.LOCAL_ROOT / run / f"predictions_{group}.parquet"
-            if not path.is_file():
-                continue
-            frame = pl.read_parquet(path, columns=["timestamp", "y_hat"])
-            stamps = frame["timestamp"].to_list()
-            hours = np.asarray([int(s.strftime("%H")) for s in stamps], dtype=np.int64)
-            frames[(code, group)] = (hours, np.asarray(frame["y_hat"].to_list(), dtype=np.float64))
+            keys, values, _ = _keyed_predictions(root / ce.LOCAL_ROOT / run / f"predictions_{group}.parquet", run, group)
+            frames[(code, group)] = (keys, values)
     order = list(runs)
     pairs: dict[str, Any] = {}
     for a in range(len(order)):
         for b in range(a + 1, len(order)):
             cells: dict[str, float] = {}
             for group in GROUPS:
-                if (order[a], group) not in frames or (order[b], group) not in frames:
-                    continue
-                ha, xa = frames[(order[a], group)]
-                hb, xb = frames[(order[b], group)]
+                keys_a, xa = frames[(order[a], group)]
+                keys_b, xb_raw = frames[(order[b], group)]
+                xb = xb_raw[_aligned_order(keys_a, keys_b, runs[order[b]], group)]
+                hours = np.asarray([int(key[1].hour) for key in keys_a], dtype=np.int64)
                 for hour in HOURS:
-                    ma, mb = ha == hour, hb == hour
-                    if ma.sum() != mb.sum() or ma.sum() < 3:
+                    mask = hours == hour
+                    if mask.sum() < 3:
                         continue
-                    x, y = xa[ma], xb[mb]
+                    x, y = xa[mask], xb[mask]
                     if np.std(x) == 0 or np.std(y) == 0:
                         continue
                     cells[f"{group}@{hour:02d}"] = float(np.corrcoef(_rank(x), _rank(y))[0, 1])
+            _require_18(cells, f"{order[a]} 与 {order[b]} 的预测相关")
             values = list(cells.values())
-            pairs[f"{order[a]}|{order[b]}"] = {"a": order[a], "b": order[b], "cells": cells, "median": float(np.median(values)) if values else None,
-                                               "median_abs": float(np.median(np.abs(values))) if values else None, "n_cells": len(values)}
+            pairs[f"{order[a]}|{order[b]}"] = {"a": order[a], "b": order[b], "cells": cells, "median": float(np.median(values)),
+                                               "median_abs": float(np.median(np.abs(values))), "n_cells": len(values)}
     return {"order": order, "pairs": pairs}
 
 
@@ -660,54 +694,44 @@ def _day_blocks(days: Sequence[str]) -> list[tuple[int, int, str]]:
 
 def partial_rank_18(root: Path, probe_run: str, control_runs: Sequence[str], *, early_end: str = "2023-11-30") -> dict[str, Any]:
     """``probe_run`` 对未来 24H 残差收益、控制 ``control_runs`` 预测之后的偏秩相关（阶段三十一-A Track 3 同式），3 组 × 6 时点 = 18 格，
-    每格 = 逐时点偏秩相关的均值；分早期 / 近期 / 全窗报 18 格中位数与正格数。"""
+    每格 = 逐时点偏秩相关的均值；分早期 / 近期 / 全窗报 18 格中位数与正格数。各份预测严格按 ``(组, 折, 时点, 合约)`` 唯一主键对齐
+    （拒绝缺键 / 重键 / 非有限预测，行序无关）；恰齐 18 格才出判决，否则抛错。"""
     cells: dict[str, dict[str, Any]] = {}
     for group in GROUPS:
-        probe_path = root / ce.LOCAL_ROOT / probe_run / f"predictions_{group}.parquet"
-        if not probe_path.is_file():
-            continue
-        probe = pl.read_parquet(probe_path, columns=["timestamp", "y_true", "y_hat"])
+        keys, xp, label = _keyed_predictions(root / ce.LOCAL_ROOT / probe_run / f"predictions_{group}.parquet", probe_run, group, with_label=True)
+        order = sorted(range(len(keys)), key=keys.__getitem__)  # 按主键 (折, 时点, 合约) 排好探针的行序：下面的时点块按连续相同的「日期 + 小时」切，与文件行序无关
+        keys, xp, label = [keys[i] for i in order], xp[order], label[order]
         controls = []
         for run in control_runs:
-            path = root / ce.LOCAL_ROOT / run / f"predictions_{group}.parquet"
-            if not path.is_file():
-                break
-            controls.append(pl.read_parquet(path, columns=["timestamp", "y_hat"]))
-        if len(controls) != len(control_runs):
-            continue
-        stamps = probe["timestamp"].to_list()
+            other_keys, values, _ = _keyed_predictions(root / ce.LOCAL_ROOT / run / f"predictions_{group}.parquet", run, group)
+            controls.append(values[_aligned_order(keys, other_keys, run, group)])
+        stamps = [key[1] for key in keys]
         # 时点块按「日期 + 小时」切（每个决策时点一块；31A 的 scan_cells 同样按逐时点块算），早期 / 近期再按块的日期分
         days = [s.strftime("%Y-%m-%d %H") for s in stamps]
-        label = np.asarray(probe["y_true"].to_list(), dtype=np.float64)
-        xp = np.asarray(probe["y_hat"].to_list(), dtype=np.float64)
-        xs = [np.asarray(c["y_hat"].to_list(), dtype=np.float64) for c in controls]
-        for run, frame in zip(control_runs, controls, strict=True):
-            if frame["timestamp"].to_list() != stamps:
-                raise ValueError(f"{probe_run} 与 {run} 组 {group} 的预测时间戳不一致")
-        blocks = _day_blocks(list(days))
         for hour in HOURS:
             full, early, recent = [], [], []
-            for a, b, _ in blocks:
+            for a, b, _ in _day_blocks(list(days)):
                 if int(stamps[a].strftime("%H")) != hour:
                     continue
                 day = stamps[a].strftime("%Y-%m-%d")
-                keep = np.isfinite(xp[a:b]) & np.isfinite(label[a:b]) & np.all([np.isfinite(x[a:b]) for x in xs], axis=0)
+                keep = np.isfinite(xp[a:b]) & np.isfinite(label[a:b]) & np.all([np.isfinite(x[a:b]) for x in controls], axis=0)
                 n = int(keep.sum())
                 if n < PARTIAL_MIN_MEMBERS:
                     continue
-                value, raw = _partial_rank_corr(xp[a:b][keep], label[a:b][keep], tuple(x[a:b][keep] for x in xs))
+                value, raw = _partial_rank_corr(xp[a:b][keep], label[a:b][keep], tuple(x[a:b][keep] for x in controls))
                 if not np.isfinite(value):
                     continue
                 full.append(value)
                 (early if day <= early_end else recent).append(value)
-            if not full:
-                continue
-            cells[f"{group}@{hour:02d}"] = {"full": float(np.mean(full)), "early": float(np.mean(early)) if early else None, "recent": float(np.mean(recent)) if recent else None, "n_timestamps": len(full)}
+            if full:
+                cells[f"{group}@{hour:02d}"] = {"full": float(np.mean(full)), "early": float(np.mean(early)) if early else None, "recent": float(np.mean(recent)) if recent else None, "n_timestamps": len(full)}
+    _require_18(cells, f"{probe_run} 的 18 格偏秩相关")
+    return {"cells": cells, **{name: _cell_summary(cells, name) for name in ("full", "early", "recent")}, "probe": probe_run, "controls": list(control_runs)}
 
-    def summary(key: str) -> dict[str, Any]:
-        values = [cell[key] for cell in cells.values() if cell[key] is not None]
-        return {"median": float(np.median(values)) if values else None, "n_cells": len(values), "n_positive": sum(1 for v in values if v > 0)}
-    return {"cells": cells, "full": summary("full"), "early": summary("early"), "recent": summary("recent"), "probe": probe_run, "controls": list(control_runs)}
+
+def _cell_summary(cells: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, Any]:
+    values = [cell[key] for cell in cells.values() if cell[key] is not None]
+    return {"median": float(np.median(values)) if values else None, "n_cells": len(values), "n_positive": sum(1 for v in values if v > 0)}
 
 
 def worst_day_overlap(daily: Mapping[str, tuple[Sequence[str], Sequence[float]]], others: Mapping[str, Mapping[str, tuple[Sequence[str], Sequence[float]]]], *, quantile: float = 0.10) -> dict[str, Any]:
@@ -759,10 +783,59 @@ def feature_spearman(world: Any, members: Mapping[str, Mapping[str, Any]], featu
 # --------------------------------------------------------------------------------------
 FAST_FIT_RECORD = f"{OUT_DIR}/fast_fit_parity.json"  # 逐位对账与计时门的记录（scripts/run_phase32_fast_fit_record.py 从 bench 汇总生成）
 DEV_END = "2026-05-31"
+# 登记的开发日历（修订 01 Part B P1-2：完整日历核验）——名字 → (首日, 末日, 天数)。日收益序列必须与其中一份**逐日**相同
+DEV_WINDOWS: dict[str, tuple[str, str, int]] = {
+    "full": ("2021-03-01", "2026-05-31", 1918),  # 独立 AI 线 21 折开发验证窗
+    "recent": ("2023-12-01", "2026-05-31", 913),  # 联合层的近期窗
+}
+_CALENDARS: dict[str, list[str]] = {}
+
+
+def expected_calendar(window: str) -> list[str]:
+    """登记日历 ``window`` 的全部日期（ISO，升序、逐日连续）。"""
+    if window not in _CALENDARS:
+        first, last, n_days = DEV_WINDOWS[window]
+        start, stop = date.fromisoformat(first), date.fromisoformat(last)
+        days = [(start + timedelta(days=k)).isoformat() for k in range((stop - start).days + 1)]
+        if len(days) != n_days:
+            raise AssertionError(f"登记日历 {window} 的天数 {len(days)} ≠ {n_days}")
+        _CALENDARS[window] = days
+    return _CALENDARS[window]
+
+
+def window_of(summary: Mapping[str, Any]) -> str | None:
+    """一个汇总的评估窗对应哪份登记日历（格汇总记 ``start`` / ``end``，训练场汇总记 ``oos_start`` / ``oos_end``）；不是登记窗 → ``None``。"""
+    window = summary.get("window") or {}
+    start = str(window.get("start") or window.get("oos_start") or "")[:10]
+    end = str(window.get("end") or window.get("oos_end") or "")[:10]
+    return next((name for name, (first, last, _) in DEV_WINDOWS.items() if (start, end) == (first, last)), None)
+
+
+def calendar_problems(dates: Sequence[Any], window: str, label: str) -> list[str]:
+    """一份日收益日期向量的完整日历核验（任意位置越界都算，不只看末日）：非空、严格递增无重复、任意位置 ≤ ``DEV_END``、与登记日历
+    ``window`` 逐日相同（缺日 / 多日 / 截断都报）。返回问题描述（空列表 = 通过）。"""
+    days = [str(day)[:10] for day in dates]
+    if not days:
+        return [f"{label} 日收益日历为空"]
+    problems: list[str] = []
+    if days != sorted(days) or len(set(days)) != len(days):
+        problems.append(f"{label} 日收益日历无序或重复")
+    if any(day > DEV_END for day in days):
+        problems.append(f"{label} 日收益日历任意位置越界（≥ {SEAL_FROM}）")
+    expected = expected_calendar(window)
+    if days != expected:
+        missing, extra = sorted(set(expected) - set(days)), sorted(set(days) - set(expected))
+        problems.append(f"{label} 日收益日历与登记日历 {window} 不符（{len(days)} 天对 {len(expected)} 天；缺 {len(missing)} 天、多 {len(extra)} 天；首 {days[0]}、末 {days[-1]}）")
+    return problems
+
+
+SEAL_FROM = "2026-06-01"
 
 
 def _seal_check(summaries: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """封存核验：每个已读入汇总的评估窗右边界与全部日收益日期 ≤ 2026-05-31。"""
+    """封存核验（修订 01 Part B P1-2 升级为完整日历核验）：每个已读入汇总的评估窗必须是登记的开发窗之一、面板右边界与评估窗右边界
+    ≤ 2026-05-31，且**每一组、每一档**的日收益日期向量都与该窗的登记日历逐日相同（拒绝空序列、缺日、截断、重复、乱序，以及把
+    ``2026-06-01`` 藏在序列首部 / 中间的越界——不再只看末日）。"""
     problems: list[str] = []
     right: dict[str, str] = {}
     for code, summary in summaries.items():
@@ -774,12 +847,66 @@ def _seal_check(summaries: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             problems.append(f"{code} 面板右边界 {panel_end} > {DEV_END}")
         if end and end > DEV_END:
             problems.append(f"{code} 评估窗右边界 {end} > {DEV_END}")
+        name = window_of(summary)
+        if name is None:
+            problems.append(f"{code} 评估窗 {window.get('start') or window.get('oos_start')} ~ {end} 不是登记的开发窗 {sorted(DEV_WINDOWS)}")
+            continue
         for group, block in ce._p25_units(summary).items():
             for tag, level in block["levels"].items():
-                dates = level.get("daily_dates") or []
-                if dates and str(dates[-1])[:10] > DEV_END:
-                    problems.append(f"{code} 组 {group} 档 {tag} 日收益末日 {str(dates[-1])[:10]} > {DEV_END}")
+                problems.extend(calendar_problems(level.get("daily_dates") or [], name, f"{code} 组 {group} 档 {tag}"))
     return {"sealed": not problems, "problems": problems, "right_boundaries": right}
+
+
+def verify_landed_cell(root: Path, folder: str, cell_id: str, *, details: bool = True) -> Path:
+    """修订 01 Part B P0-2 fail-closed：消费一个格之前核验它的完成标记——目录在、状态机是 ``completed``、``_complete.json`` 在且登记的
+    三件套（``summary.json`` / ``summary.md`` / ``config_snapshot.yaml``）逐件 SHA-256 与大小相同；标记里另登记了逐单明细哈希的
+    （阶段三十三返工之后的写格器），明细文件同样逐件核对。任一缺失 / 损坏 / 未完成即抛 :class:`ValueError`，拒绝读取。"""
+    cell_dir = root / folder / cell_id
+    state = ce.cell_state(cell_dir)
+    if state["state"] != ce.STATE_COMPLETED:
+        raise ValueError(f"格 {cell_id} 的落盘状态是 {state['state']}（{state.get('marker')}），拒绝读取")
+    marker_path = cell_dir / ce.COMPLETE_MARK
+    if not marker_path.is_file():
+        raise ValueError(f"格 {cell_id} 没有完成标记 {ce.COMPLETE_MARK}（缺证），拒绝读取")
+    marker = _load_json(marker_path)
+    recorded = marker.get("artifacts")
+    if not isinstance(recorded, dict) or set(recorded) != set(ce.CELL_ARTIFACTS):
+        raise ValueError(f"格 {cell_id} 的完成标记产物清单不完整，拒绝读取")
+    for name, item in recorded.items():
+        path = cell_dir / name
+        if not path.is_file():
+            raise ValueError(f"格 {cell_id} 缺产物 {name}（完成标记登记过），拒绝读取")
+        if _sha256(path) != item.get("sha256") or path.stat().st_size != item.get("size"):
+            raise ValueError(f"格 {cell_id} 的 {name} 与完成标记的 SHA-256 / 大小不符（落盘后被改过），拒绝读取")
+    if details and isinstance(marker.get("details"), dict):
+        detail_dir = cell_dir if "detail_dir" not in marker else root / str(marker["detail_dir"])
+        for name, item in marker["details"].items():
+            path = detail_dir / name
+            if not path.is_file():
+                raise ValueError(f"格 {cell_id} 缺明细 {name}（完成标记登记过），拒绝读取")
+            if _sha256(path) != item.get("sha256") or path.stat().st_size != item.get("size"):
+                raise ValueError(f"格 {cell_id} 的明细 {name} 与完成标记的 SHA-256 / 大小不符，拒绝读取")
+    return cell_dir
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_tranche1_record(root: Path, path: str = "reports/indep_ai/phase32_tranche/tranche1_check.json") -> dict[str, Any]:
+    """修订 01 Part B P0-2：Track 1A 的退化核对记录必须在、 ``verdict`` 为 ``IDENTICAL``、``identical`` 为真且组集合恰为 g1 / g2 / g3，
+    否则抛 :class:`ValueError`（前置核对非 IDENTICAL 不得出正式判定）。"""
+    record_path = root / path
+    if not record_path.is_file():
+        raise ValueError(f"退化核对记录 {path} 不在（缺证），拒绝生成报告")
+    record = _load_json(record_path)
+    if record.get("verdict") != "IDENTICAL" or not record.get("identical") or sorted(record.get("groups") or {}) != ["g1", "g2", "g3"]:
+        raise ValueError(f"退化核对记录 {path} 不是 IDENTICAL（verdict={record.get('verdict')!r}，组 {sorted(record.get('groups') or {})}），拒绝生成报告")
+    return record
 
 
 def _p32_world(root: Path) -> Any:
@@ -825,6 +952,11 @@ def build_p32_report(
     missing = [code for code in mandatory if not landed(root, code)]
     if missing and strict:
         raise FileNotFoundError(f"阶段三十二的必跑产物还没落盘：{missing}")
+    if strict:  # 修订 01 Part B P0-2 fail-closed：前置核对必须 IDENTICAL，消费的每一个格都要过完成标记 + SHA-256 校验
+        check_tranche1_record(root)
+        for code, obj in OBJECTS.items():
+            if obj["kind"] == "cell" and landed(root, code):
+                verify_landed_cell(root, obj["folder"], obj["id"])
     optional = [code for code in OBJECTS if code not in mandatory]
     summaries = load_summaries(root)
     facts = {code: facts_of(summary, windows) for code, summary in summaries.items()}

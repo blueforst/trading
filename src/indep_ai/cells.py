@@ -24,7 +24,8 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -673,6 +674,59 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+class CellLockBusy(RuntimeError):
+    """目标正被另一个写者持有（独占 ``.lock`` 冲突）：立即拒绝、一个文件都不动（修订 01 Part B P0-3）。"""
+
+
+def _lock_byte(handle: int) -> None:
+    """在句柄当前位置上非阻塞地独占锁 1 个字节：Windows 用 ``msvcrt.locking``，其余平台用 ``fcntl.flock``；锁被别人持有时抛
+    :class:`OSError`（同进程的另一个句柄同样算「别人」——写格锁不做重入）。只在真的要拿锁时才导入平台模块。"""
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_byte(handle: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(handle, 0, os.SEEK_SET)  # Windows 的字节锁从文件指针位置起算，上锁之后指针已经后移
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@contextmanager
+def exclusive_lock(path: Path, *, who: str = "") -> Iterator[None]:
+    """``path`` 上的排他、非阻塞字节锁（修订 01 Part B P0-3 的写格单写者互斥；矩阵文件的读-合并-原子替换同样用它）：拿不到即抛
+    :class:`CellLockBusy`。锁文件第一次写操作时建好、之后留在盘上（空文件，内容不变）；锁随持有它的进程结束自动释放，掉电 / 被杀
+    不会留下死锁；不删除锁文件（删锁会让后来者锁到另一个 inode 上）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(str(path), os.O_RDWR | os.O_CREAT)
+    try:
+        _lock_byte(handle)
+    except OSError as error:
+        os.close(handle)
+        raise CellLockBusy(f"{path.as_posix()} 正被另一个写者持有（{who}）：拒绝双写，一个文件都不动") from error
+    try:
+        yield
+    finally:
+        try:
+            _unlock_byte(handle)
+        finally:
+            os.close(handle)
+
+
 def _legacy_registry() -> dict[str, dict[str, dict[str, Any]]]:
     """已入库 78 格的历史产物清单（``phase22_landed_cells.json``，随代码入库）：格 → 三件套的 SHA-256 与大小。"""
     path = Path(__file__).with_name("phase22_landed_cells.json")
@@ -775,19 +829,91 @@ def cell_state(runs: Path) -> dict[str, Any]:
     return {"state": STATE_COMPLETED, "missing": [], "marker": "legacy"}
 
 
-def _seal_cell(runs: Path) -> Path:
-    """三件套逐项校验之后原子写入完成标记（阶段二十二-FIX P1-3）：标记落盘才算 ``completed``。生成依据在的话，源结果必须仍与它一致。"""
+def _seal_cell(runs: Path, extra: Mapping[str, Any] | None = None) -> Path:
+    """三件套逐项校验之后原子写入完成标记（阶段二十二-FIX P1-3）：标记落盘才算 ``completed``。生成依据在的话，源结果必须仍与它一致。
+    ``extra``（修订 01 Part B P0-3）：另登记进标记的键——阶段三十二 / 三十三的写格器用它记全部明细文件的 SHA-256 与大小（``details``）和明细目录
+    （``detail_dir``），消费端 :func:`compare_p32.verify_landed_cell` 逐件核对；``artifacts`` 仍恰是三件套。"""
     problems = _artifact_problems(runs)
     if problems:
         raise ValueError(f"{runs.as_posix()} 的入库产物不成器，不写完成标记：" + "；".join(problems))
     source = _digest(runs / "summary.json")
     if (runs / SOURCE_MARK).exists() and _read_mark(runs / SOURCE_MARK, "source") != source:
         raise ValueError(f"{runs.as_posix()} 的源结果与生成依据对不上（落盘之后被改过）：不写完成标记")
-    _write_atomic(
-        runs / COMPLETE_MARK,
-        json.dumps({"artifacts": _digests(runs), "source": source, "sealed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1) + "\n",
-    )
+    marker: dict[str, Any] = {"artifacts": _digests(runs), "source": source, "sealed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    if extra:
+        marker.update(extra)
+    _write_atomic(runs / COMPLETE_MARK, json.dumps(marker, ensure_ascii=False, indent=1) + "\n")
     return runs
+
+
+# ---- 修订 01 Part B P0-3：写格单写者互斥 + 临时目录 + 原子切换 ----
+def cell_lock_path(root: Path, detail_dir: str, cell: str) -> Path:
+    """写格锁文件：``<root>/<detail_dir>/<格>.lock``——``detail_dir`` 是仓库相对的明细目录（含 ``outputs/`` 根，如 ``outputs/p32_asym_cells``）；锁文件与格的
+    明细目录并排、不入库、与目标同一文件系统（不放进明细目录里：整目录切换时锁文件要留在原地）；第一次写操作时建好、之后留在盘上、不删除。"""
+    return root / detail_dir / f"{cell}.lock"
+
+
+def _refuse_landed(runs: Path) -> None:
+    """已落盘或留下任何标记的格拒绝覆盖（与阶段二十二同一判定）。"""
+    state = cell_state(runs)
+    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
+        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
+
+
+def _switch_directory(tmp: Path, target: Path) -> None:
+    """目录原子切换：``tmp`` 整目录改名为 ``target``。``target`` 已存在（上一轮中途死掉的明细目录）时先改名为 ``<target>.retired-<时间戳>`` 挪开保留、不删除。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        os.replace(target, target.with_name(f"{target.name}.retired-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%f')}"))
+    os.replace(tmp, target)
+
+
+def _detail_digests(detail: Path) -> dict[str, dict[str, Any]]:
+    return {path.name: _digest(path) for path in sorted(detail.iterdir()) if path.is_file()}
+
+
+def write_cell_atomic(root: Path, runs: Path, detail: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], markdown: str, snapshot: str) -> Path:
+    """修订 01 Part B P0-3 的落盘器（阶段三十二 / 三十三的格共用）：
+
+    1. 先拿写格锁 :func:`cell_lock_path`（独占、非阻塞；冲突立即抛 :class:`CellLockBusy`，一个文件都不动）；
+    2. 已落盘或留下任何标记的格拒绝覆盖；
+    3. 全部产物先写**同文件系统**的临时目录 ``outputs/<明细目录>/<格>.landing-<pid>/``——明细 CSV 写 ``detail/``、三件套与 ``_source.json`` 写 ``<格>/``
+       （临时入库目录就叫格代号，三件套的成器校验要核对 ``summary.cell`` 与目录名），写完先过三件套的成器校验；
+    4. 明细目录原子切换 → 入库目录原子切换（目标已存在时挪开保留）→ 完成标记最后原子写入，标记里登记三件套**和全部明细文件**的 SHA-256 与大小；
+    5. 第 4 步之前任何一步抛错：临时目录改名 ``.failed-<时间戳>`` 留在 ``outputs/``（不入库，作现场），目标目录一个字节不动；入库目录切换之后、
+       完成标记之前死掉，状态机的 ``recoverable`` 照旧能补渲染与标记。"""
+    cell = str(summary["cell"])
+    detail_dir = detail.relative_to(root).as_posix()  # 登记进完成标记的是格自己的明细目录（含格代号）：消费端逐件核对时直接拼文件名
+    with exclusive_lock(cell_lock_path(root, detail.parent.relative_to(root).as_posix(), cell), who=f"write_cell[{cell}]"):
+        _refuse_landed(runs)
+        landing = detail.parent / f"{cell}.landing-{os.getpid()}"
+        tmp_detail, tmp_runs = landing / "detail", landing / cell  # 临时入库目录必须就叫格代号：三件套的成器校验核对 summary.cell 与目录名
+        if landing.exists():
+            raise FileExistsError(f"{landing.as_posix()} 已存在（同一进程号的上一轮落盘残留）：请先移走再重跑")
+        tmp_detail.mkdir(parents=True)
+        tmp_runs.mkdir(parents=True)
+        try:
+            for name, frame in details.items():
+                frame.write_csv(tmp_detail / f"{name}.csv")
+            _write_atomic(tmp_runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
+            _write_atomic(
+                tmp_runs / SOURCE_MARK,
+                json.dumps({"cell": cell, "source": _digest(tmp_runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
+                           ensure_ascii=False, indent=1) + "\n",
+            )
+            (tmp_runs / "summary.md").write_text(markdown, encoding="utf-8", newline="\n")
+            (tmp_runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
+            problems = _artifact_problems(tmp_runs)
+            if problems:
+                raise ValueError(f"{tmp_runs.as_posix()} 的入库产物不成器，不切换落盘：" + "；".join(problems))
+        except BaseException:
+            landing.rename(landing.with_name(f"{landing.name}.failed-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%f')}"))
+            raise
+        _switch_directory(tmp_detail, detail)
+        _switch_directory(tmp_runs, runs)
+        sealed = _seal_cell(runs, {"details": _detail_digests(detail), "detail_dir": detail_dir})
+        landing.rmdir()  # 两个子目录都已改名挪走，只剩空壳
+        return sealed
 
 
 def recover_cell(root: Path, matrix: Mapping[str, Any], runs: Path) -> Path:
@@ -813,6 +939,13 @@ def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.
     （完成标记）。渲染中途抛错时目录里有源结果与生成依据，状态是 ``recoverable``，:func:`recover_cell` 不重跑实验就能补齐；
     源结果落盘之后被改过的格，任何恢复与再写入都拒绝。"""
     runs = root / RUNS_DIR / str(summary["cell"])
+    # 修订 01 Part B P0-3：同样先拿写格锁（冲突立即 CellLockBusy，一个文件都不动）；分步落盘（源结果 → 生成依据 → 派生 → 完成标记）与
+    # 中断后 recoverable 的语义是阶段二十二-FIX 登记并锁定的行为，这里不改
+    with exclusive_lock(cell_lock_path(root, DETAIL_DIR, str(summary["cell"])), who=f"write_cell[{summary['cell']}]"):
+        return _write_cell_stepwise(root, runs, summary, details, snapshot)
+
+
+def _write_cell_stepwise(root: Path, runs: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
     state = cell_state(runs)
     if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
         raise FileExistsError(
@@ -5203,6 +5336,12 @@ def p32_run_cell(root: Path, cell: Cell32, worlds: P32Worlds, *, log: Callable[[
     world = worlds.world(params)
     rules = p32_rules(root, cell)
     members, registry = p32_members(root, cell, worlds, world)
+    if cell.groups:  # 修订 01 Part B P2：只跑、只写格声明的集成组（缺省空 = 全部三组）
+        missing = [group for group in cell.groups if group not in members]
+        if missing:
+            raise ValueError(f"{cell.id} 声明的集成组 {missing} 没有预测成员")
+        members = {group: members[group] for group in cell.groups}
+        registry["groups"] = {group: registry["groups"][group] for group in cell.groups}
     base_tag = params.cost.base_tag
     single = cell.constrained
     levels = {base_tag: params.cost.levels[base_tag]} if single else params.cost.levels
@@ -5329,25 +5468,11 @@ def p32_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
 
 
 def p32_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """Phase 32 格落盘（与阶段二十二同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``；已落盘的格拒绝覆写。"""
+    """Phase 32 格落盘（修订 01 Part B P0-3：写格锁 + 同文件系统临时目录 + 原子切换 + 明细哈希进完成标记，见 :func:`write_cell_atomic`）；
+    已落盘的格拒绝覆写。"""
     runs = root / P32_TRACK_DIRS[str(summary["track"])] / "runs" / str(summary["cell"])
-    state = cell_state(runs)
-    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
-        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
     detail = root / LOCAL_ROOT / P32_TRACK_DETAILS[str(summary["track"])] / str(summary["cell"])
-    detail.mkdir(parents=True, exist_ok=True)
-    for name, frame in details.items():
-        frame.write_csv(detail / f"{name}.csv")
-    runs.mkdir(parents=True, exist_ok=True)
-    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
-    _write_atomic(
-        runs / SOURCE_MARK,
-        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
-                   ensure_ascii=False, indent=1) + "\n",
-    )
-    (runs / "summary.md").write_text(p32_cell_markdown(summary), encoding="utf-8", newline="\n")
-    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
-    return _seal_cell(runs)
+    return write_cell_atomic(root, runs, detail, summary, details, p32_cell_markdown(summary), snapshot)
 
 
 def p32_land_cell(root: Path, cell: Cell32, worlds: P32Worlds, *, log: Callable[[str], None] = print) -> Path:
@@ -5579,6 +5704,9 @@ def p32_selloff_bill(dense: bt.DensePanel, days: Mapping[str, Any], events_by_gr
         acc: dict[str, dict[str, float]] = {split: {key: 0.0 for key in ("avoided_loss", "forgone_profit", "delta_same", "delta_next", "delta_full", "reentry_pnl", "notional_cut", *counters)}
                                             for split in ("all", "v", "non_v")}
         events = events_by_group.get(group)
+        # 返工单 R3-3：账本逐小时净值只在循环外建一次；决策时刻净值 = 前一小时末净值（i 是账本首小时或 0 时取 initial_equity），与回测器决策时刻逐位一致
+        equity_by_hour = {dense.hour_index(t): float(e) for t, e in zip(ledger_cell[group]["timestamp"].to_list(), ledger_cell[group]["equity"].to_list(), strict=True)}
+        first_ledger_hour = min(equity_by_hour) if equity_by_hour else None
         for row in (events.iter_rows(named=True) if events is not None and events.height else ()):
             i = int(row["hour_idx"])
             if i not in hours:
@@ -5603,8 +5731,7 @@ def p32_selloff_bill(dense: bt.DensePanel, days: Mapping[str, Any], events_by_gr
                     end = dense.n_hours if leg["exit_hour"] is None else leg["exit_hour"]
                     reentry = p32_leg_pnl(dense, leg["j"], leg["legs"], leg["first"], leg["last"], leg["entry_hour"], min(i + P32_REENTRY_HOURS, end), cache)["net_pnl"]
                     break
-            equity_by_hour = {dense.hour_index(t): float(e) for t, e in zip(ledger_cell[group]["timestamp"].to_list(), ledger_cell[group]["equity"].to_list(), strict=True)}
-            equity_dec = equity_by_hour.get(i, float(initial_equity))
+            equity_dec = float(initial_equity) if (i == 0 or first_ledger_hour is None or i - 1 < first_ledger_hour) else equity_by_hour[i - 1]
             notional_cut = abs(before - after) * equity_dec  # 修订 01 修复 2：调整前后名义之差（订单复核前的计划缩减）
             for split in ("all", split0):
                 cell = acc[split]
@@ -5854,6 +5981,7 @@ class Cell33:
     asym_gate: bool = False  # K33-6：去均值之后、只对空头目标权重做只减不增约束的正交化挤空门控
     blend: bool = False  # 50% LGBM + 50% 主侧（与 Phase 32 融合格同一算式）
     control_of: str | None = None  # 空头敞口匹配对照（short_weight_scale 逐组由被对照格的实际日均空头敞口反解）
+    groups: tuple[str, ...] = ()  # 修订 01 Part B P2：只跑、只写这些集成组（缺省空 = 全部三组 g1 / g2 / g3）
     label: str = ""
 
     @property
@@ -6117,7 +6245,10 @@ def p33_run_cell(root: Path, cell: Cell33, worlds: P32Worlds, *, log: Callable[[
     levels = p33_levels(tiers)
     start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
     regime_scale = None if cell.regime == REGIME_OFF else worlds.regime_of(cell.regime, world)
-    groups = P33_GROUPS
+    groups = cell.groups or P33_GROUPS  # 修订 01 Part B P2：循环遍历格声明的 groups（缺省全部三组）
+    unknown = [group for group in groups if group not in P33_GROUPS]
+    if unknown:
+        raise ValueError(f"{cell.id} 声明了未登记的集成组 {unknown}（登记的是 {P33_GROUPS}）")
     summary: dict[str, Any] = {
         "cell": cell.id, "stage": P33_STAGE, "track": cell.track, "label": cell.label or None, "prediction_run": cell.prediction_run,
         "rules_source": cell.rules_source, "primary_tag": base_tag,
@@ -6240,26 +6371,12 @@ def p33_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
 
 
 def p33_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
-    """阶段三十三格落盘（与阶段二十二 / 三十二同一状态机）：``summary.json`` → ``_source.json`` → 报告与快照 → ``_complete.json``。"""
+    """阶段三十三格落盘（修订 01 Part B P0-3：写格锁 + 同文件系统临时目录 + 原子切换 + 明细哈希进完成标记，见 :func:`write_cell_atomic`）；
+    已落盘的格拒绝覆写。"""
     cell = p33_find_cell(str(summary["cell"]))
     runs = root / cell.directory / str(summary["cell"])
-    state = cell_state(runs)
-    if state["state"] in (STATE_COMPLETED, STATE_RECOVERABLE) or any((runs / name).exists() for name in ("summary.json", COMPLETE_MARK, SOURCE_MARK)):
-        raise FileExistsError(f"{runs} 已经落盘（{state['state']}）：每格只跑一次")
     detail = root / cell.detail_dir / str(summary["cell"])
-    detail.mkdir(parents=True, exist_ok=True)
-    for name, frame in details.items():
-        frame.write_csv(detail / f"{name}.csv")
-    runs.mkdir(parents=True, exist_ok=True)
-    _write_atomic(runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
-    _write_atomic(
-        runs / SOURCE_MARK,
-        json.dumps({"cell": str(summary["cell"]), "source": _digest(runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
-                   ensure_ascii=False, indent=1) + "\n",
-    )
-    (runs / "summary.md").write_text(p33_cell_markdown(summary), encoding="utf-8", newline="\n")
-    (runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
-    return _seal_cell(runs)
+    return write_cell_atomic(root, runs, detail, summary, details, p33_cell_markdown(summary), snapshot)
 
 
 def p33_land_cell(root: Path, cell: Cell33, worlds: P32Worlds, *, log: Callable[[str], None] = print, control_scales: Mapping[str, float] | None = None) -> Path:

@@ -37,10 +37,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.carry.report import make_console  # noqa: E402
+from src.indep_ai.cells import CellLockBusy, exclusive_lock  # noqa: E402
 from src.joint.quad_pipeline import run_phase12a_quad  # noqa: E402
 
 OUT_ROOT = "outputs/p33_t1b"
 MATRIX_PATH = "reports/joint/phase33_smallcap_perp/filter_matrix.json"
+MATRIX_LOCK = "reports/joint/phase33_smallcap_perp/.filter_matrix.lock"  # update_matrix 的独占锁（--split 多进程并发写互斥）
 DEV_END = "2026-05-31"
 BASES = {  # (窗口, 策略) → 基准配置（p33_q3_perp_*: carry.enabled false；p33_q3_vip0_*: Q_v3 含 Carry + VIP0 读数）
     ("recent", "q3"): "configs/joint/p33_q3_vip0_recent.yaml",
@@ -105,7 +107,7 @@ def _digest_record(spec: dict[str, Any], summary: dict[str, Any]) -> dict[str, A
                 "attribution_error": level["pillars"].get("attribution_error"),
                 "ai_execution": None if level.get("ai_execution") is None else {k: v for k, v in level["ai_execution"].items() if k != "by_symbol"},
                 "filter_audit": level.get("filter_audit"),
-                "daily_dates": level["daily"]["dates"],
+                "daily_dates": level["daily"]["dates"], "daily_returns": level["daily"]["returns"],  # 日收益留给逐窗 LOYO（返工单 R2-4：双窗剔除最优单年）
             }
         groups[group] = {"levels": levels}
     vip0 = {}
@@ -115,10 +117,14 @@ def _digest_record(spec: dict[str, Any], summary: dict[str, Any]) -> dict[str, A
                 "metrics": block["metrics"], "account": {"min_margin_ratio": block["account"].get("min_margin_ratio"), "deleverage_n_triggers": block["account"].get("deleverage_n_triggers")},
                 "carry_pnl": block["pillars"].get("carry_pnl"), "attribution_error": block["pillars"].get("attribution_error"),
                 "ai_execution": None if block.get("ai_execution") is None else {k: v for k, v in block["ai_execution"].items() if k != "by_symbol"},
-                "daily_dates": block["daily"]["dates"],
+                "filter_audit": block.get("filter_audit"),  # 返工单 R1-4：VIP0 档同样摘录逐腿过滤审计与保守修正净值
+                "daily_dates": block["daily"]["dates"], "daily_returns": block["daily"]["returns"],
             }
         vip0["cost_perp_one_way"] = summary["vip0_maker"]["cost_perp_one_way"]
-    right = max(str(d)[:10] for group in groups.values() for level in group["levels"].values() for d in level["daily_dates"])
+    right = max(str(d)[:10] for d in (
+        *[day for group in groups.values() for level in group["levels"].values() for day in level["daily_dates"]],
+        *[day for name, block in vip0.items() if name != "cost_perp_one_way" for day in block["daily_dates"]],  # VIP0 档的日历同样进封存核验
+    ))
     if right > DEV_END:
         raise RuntimeError(f"{spec['id']}：日收益右边界 {right} > {DEV_END}（封存核验失败）")
     if float(summary.get("elapsed_sec", 0.0)) <= 0.0:
@@ -138,15 +144,25 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def update_matrix(root: Path, records: dict[str, Any]) -> Path:
+def update_matrix(root: Path, records: dict[str, Any], *, wait: float = 0.0, poll: float = 0.5) -> Path:
+    """把 ``records`` 合并进矩阵文件（返工单 R1-4）：在 ``.filter_matrix.lock`` 的独占锁内「读 → 合并 → 原子替换」，``--split`` 多进程
+    并发写不再互相静默覆盖。锁被别的进程持有：缺省立即抛 :class:`CellLockBusy`；``wait > 0`` 时最多等这么多秒（轮询 ``poll`` 秒）。"""
     path = root / MATRIX_PATH
-    current: dict[str, Any] = {"stage": "阶段三十三 Track 1B 千 U 逐币交易所过滤器矩阵", "dev_end": DEV_END, "runs": {}}
-    if path.is_file():
-        current = json.loads(path.read_text(encoding="utf-8"))
-    current["runs"].update(records)
-    current["n_runs"] = len(current["runs"])
-    _atomic_write(path, json.dumps(current, ensure_ascii=False, indent=1) + "\n")
-    return path
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        try:
+            with exclusive_lock(root / MATRIX_LOCK, who="update_matrix"):
+                current: dict[str, Any] = {"stage": "阶段三十三 Track 1B 千 U 逐币交易所过滤器矩阵", "dev_end": DEV_END, "runs": {}}
+                if path.is_file():
+                    current = json.loads(path.read_text(encoding="utf-8"))
+                current.setdefault("runs", {}).update(records)
+                current["n_runs"] = len(current["runs"])
+                _atomic_write(path, json.dumps(current, ensure_ascii=False, indent=1) + "\n")
+                return path
+        except CellLockBusy:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(poll)
 
 
 def _run_one(spec: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -188,21 +204,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if len(todo) == 1:
         record, name = _run_one(todo[0])
-        update_matrix(args.root, {name: record})
+        update_matrix(args.root, {name: record}, wait=120)
         print(f"[{name}] 完成：{record['elapsed_sec']:.1f}s → {path.as_posix()}", flush=True)
         return 0
     workers = int(os.environ.get("P33_WORKERS", "1"))
     if workers <= 1:
         for spec in todo:
             record, name = _run_one(spec)
-            update_matrix(args.root, {name: record})
+            update_matrix(args.root, {name: record}, wait=120)
             print(f"[{name}] 完成：{record['elapsed_sec']:.1f}s", flush=True)
         return 0
     with ProcessPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_run_one, spec) for spec in todo]
         for future in futures:
             record, name = future.result()
-            update_matrix(args.root, {name: record})
+            update_matrix(args.root, {name: record}, wait=120)
             print(f"[{name}] 完成：{record['elapsed_sec']:.1f}s", flush=True)
     return 0
 

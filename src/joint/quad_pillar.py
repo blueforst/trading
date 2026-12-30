@@ -797,22 +797,29 @@ class AiLeg:
 class _SmallcapFilterAudit:
     """阶段三十三 Track 1B（口径 K33-3）：规则腿交易所过滤器只读审计（零改 cta / carry / oi_rev 引擎）。
 
-    挂在 :meth:`QuadAccount.note_fill` 上，逐笔收集所有常规成交（SQL 腿标签 cta / oi / carry / ai）。账户在启用审计的配置里以
-    USDT 计价（``initial_equity`` = 资金档 $1,000 / $2,000 / $3,000），成交名义 ``|qty| × price`` 直接是 USDT。逐腿 × 逐币种统计：
+    挂在 :meth:`QuadAccount.note_fill` 上，逐笔收集三条规则腿（腿标签 cta / oi / carry）的常规成交。账户在启用审计的配置里以 USDT
+    计价（``initial_equity`` = 资金档 $1,000 / $2,000 / $3,000），成交名义 ``|qty| × price`` 直接是 USDT。返工单 R1 之后的口径：
 
-    * ``n_fills`` / ``notional``：常规成交笔数与名义；
-    * ``n_below_min`` / ``notional_below_min``：开仓（买入方向的新增名义）名义低于该币 ``min_notional`` 的笔数与名义——
-      真实离散下单下这些订单会被拒（只减仓享受 reduceOnly 豁免，不计入）；按腿的净方向用 ``side`` 与当前持仓符号判断规则太复杂，
-      这里保守按「成交名义 < min_notional」统计（任何腿任何一笔小于门槛的常规成交在该币的过滤器下都不可能成立，只减仓豁免另由
-      ``reduce_exempt`` 标注）；
-    * ``step_dev``：数量向 ``qty_step`` 取整的量化偏差 ``|qty − round(qty/step)×step| × price``（USDT）的中位 / P95 / 最大；
-    * ``residual_hours``：由 ``DiscreteExecution.symbol_stats`` 提供（规则腿无法在线观测，审计只记 0，AI 腿在离散引擎里量）。
+    * **规则腿逐币成交统计**（``legs``）：``n_fills`` / ``notional`` = 引擎成交探针报上来的常规成交；``n_all_fills_below_min`` /
+      ``all_notional_below_min`` = **全部**成交里名义低于该币 ``min_notional`` 的笔数与名义——它含只减仓的平仓成交（真实下单走
+      ``reduceOnly`` 豁免、不会被拦），且探针只报常规成交（止损 / 缺线强平这类紧急平仓与分批止盈不报），所以它只是描述量，
+      **不是**被拦笔数；``step_dev`` = 数量落到 ``qty_step`` 整数倍要舍掉的名义 ``|qty − round(qty/step)×step| × price``（USDT）
+      的中位 / P95 / 最大；
+    * **规则腿被拦开仓**（``blocked_entries``，:meth:`blocked_trades`）：**逐笔交易表**里开仓名义 ``0 < 名义 < min_notional`` 的交易
+      （CTA / OI_Rev 按 ``|qty| × entry_price``，Carry 按永续腿 ``perp_notional``）——真实离散下单下这些交易根本开不出来；逐币给
+      笔数、开仓名义合计与其中期末未平仓的笔数；
+    * **AI 腿**（``ai``）：唯一权威来源是 :class:`src.indep_ai.execution.DiscreteExecution` 的 ``symbol_stats()``——真实的
+      ``n_rejected_min_notional``（新增风险被拒）/ ``n_rejected_min_notional_reduce``（不豁免时只减仓被拒）/ 被拒名义 / 步长舍入差额 /
+      残仓小时。已经按步长取整的 AI 成交**不再**经 ``note_fill`` 混入逐币统计（取整后的数量再算 ``step_dev`` 恒为 0，只减仓的平仓
+      也不该被记成「低于最小名义」）。
 
-    ``conservative_equity``：把被 ``min_notional`` 拦下的规则腿开仓交易（``CTA`` / ``OI_Rev`` / ``Carry`` 逐笔交易表里开仓名义
-    < 该币 ``min_notional`` 的整笔交易）的完整净盈亏从账户日权益里剔除，重算保守实盘修正夏普 / 年化 / 最大回撤——与在线离散
-    AI 腿合在一起给出千 U 真实可执行区间。"""
+    ``conservative_equity``：把被 ``min_notional`` 拦下的规则腿开仓交易的完整净盈亏从账户日权益里**累计**剔除——已平仓的按离场日、
+    期末未平仓的按末日一次性计入，之后的每一天都带着这笔剔除（返工前只在离场当天减一次、次日弹回，是假的 1 ~ 2 日脉冲）——
+    再重算保守实盘修正夏普 / 年化 / 最大回撤；与在线离散 AI 腿合在一起给出千 U 真实可执行区间。"""
 
-    LEGS = ("cta", "carry", "oi", "ai")
+    LEGS = ("cta", "carry", "oi")  # 经 note_fill 审计的规则腿；AI 腿（ai / xai_*）的成交不走这里
+    FOCUS = ("BTC/USDT:USDT", "ETH/USDT:USDT")
+    IDENTITY_TOL = 1e-9  # 累计剔除之和与被拦交易净盈亏合计的恒等式容差（USDT）
 
     def __init__(self, profile: str, initial_equity: float) -> None:
         from . import exchange_filters as xf
@@ -820,22 +827,22 @@ class _SmallcapFilterAudit:
         self.profile = xf.check_profile(profile)
         self.initial_equity = float(initial_equity)
         self.by_leg: dict[str, dict[str, dict[str, Any]]] = {leg: {} for leg in self.LEGS}
-        self._entries: list[tuple[str, str, int, float]] = []  # (leg, symbol, side, usd_notional) 开仓方向成交（供保守修正）
-        self.fills: list[dict[str, Any]] = []
 
     def _cell(self, leg: str, symbol: str) -> dict[str, Any]:
         block = self.by_leg.setdefault(leg, {})
         if symbol not in block:
-            block[symbol] = {"n_fills": 0, "notional": 0.0, "n_below_min": 0, "notional_below_min": 0.0, "step_dev": []}
+            block[symbol] = {"n_fills": 0, "notional": 0.0, "n_all_fills_below_min": 0, "all_notional_below_min": 0.0, "step_dev": []}
         return block[symbol]
 
     def record(
         self, leg: str, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float,
         ideal_notional: float, rate_maker: float,
     ) -> None:
-        """一笔常规成交（与 :meth:`QuadAccount.note_fill` 同一参数）：按该币过滤器统计。"""
+        """一笔常规成交（与 :meth:`QuadAccount.note_fill` 同一参数）：规则腿按该币过滤器统计；AI 腿的成交不经这里（见类说明）。"""
         from . import exchange_filters as xf
 
+        if leg not in self.LEGS:
+            return  # AI 腿在线离散成交：逐币统计以 DiscreteExecution.symbol_stats() 为准，不用取整后的 note_fill 覆盖
         usd = abs(float(qty)) * float(price)
         if usd == 0.0:
             return
@@ -845,116 +852,182 @@ class _SmallcapFilterAudit:
         cell["n_fills"] += 1
         cell["notional"] += usd
         if usd < filt.min_notional:
-            cell["n_below_min"] += 1
-            cell["notional_below_min"] += usd
+            cell["n_all_fills_below_min"] += 1
+            cell["all_notional_below_min"] += usd
         if filt.qty_step is not None:
             step = float(filt.qty_step)
-            dev = abs(abs(qty) - round(abs(qty) / step) * step) * float(price)
-            cell["step_dev"].append(dev)
-        self.fills.append({"leg": leg, "symbol": sym, "side": int(side), "qty": float(qty), "price": float(price), "notional": usd})
-        self._entries.append((leg, sym, int(side), usd))
+            cell["step_dev"].append(abs(abs(qty) - round(abs(qty) / step) * step) * float(price))
 
     @staticmethod
     def _stats(cell: dict[str, Any]) -> dict[str, Any]:
         dev = np.asarray(cell["step_dev"], dtype=np.float64)
         return {
             "n_fills": int(cell["n_fills"]), "notional": float(cell["notional"]),
-            "n_below_min": int(cell["n_below_min"]), "notional_below_min": float(cell["notional_below_min"]),
+            "n_all_fills_below_min": int(cell["n_all_fills_below_min"]), "all_notional_below_min": float(cell["all_notional_below_min"]),
             "n_step_rounded": int(dev.size),
             "step_dev_median": float(np.median(dev)) if dev.size else None,
             "step_dev_p95": float(np.percentile(dev, 95)) if dev.size else None,
             "step_dev_max": float(dev.max()) if dev.size else None,
         }
 
-    def summary(self, *, ai_by_symbol: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """逐腿 × 逐币种的审计块：单列 BTC / ETH、其余汇总；另附 AI 腿的离散引擎逐币统计（若给出）。"""
-        out: dict[str, Any] = {"profile": self.profile, "initial_equity": self.initial_equity, "legs": {}}
-        for leg, block in self.by_leg.items():
-            per = {sym: self._stats(cell) for sym, cell in sorted(block.items())}
-            focus = {sym: per.get(sym) for sym in ("BTC/USDT:USDT", "ETH/USDT:USDT")}
-            others = [cell for sym, cell in block.items() if sym not in focus]
-            other = {
-                "n_fills": int(sum(c["n_fills"] for c in others)), "notional": float(sum(c["notional"] for c in others)),
-                "n_below_min": int(sum(c["n_below_min"] for c in others)),
-                "notional_below_min": float(sum(c["notional_below_min"] for c in others)),
-                "n_symbols": len(others),
-            }
-            total = {
-                "n_fills": int(sum(c["n_fills"] for c in block.values())),
-                "notional": float(sum(c["notional"] for c in block.values())),
-                "n_below_min": int(sum(c["n_below_min"] for c in block.values())),
-                "notional_below_min": float(sum(c["notional_below_min"] for c in block.values())),
-            }
-            total["below_min_share"] = total["notional_below_min"] / total["notional"] if total["notional"] > 0 else None
-            out["legs"][leg] = {"BTC": focus["BTC/USDT:USDT"], "ETH": focus["ETH/USDT:USDT"], "other": other, "total": total, "symbols": per}
-        if ai_by_symbol is not None:
-            out["ai_symbols"] = dict(ai_by_symbol)
+    @staticmethod
+    def _sum(cells: Sequence[Mapping[str, Any]], keys: Sequence[str]) -> dict[str, Any]:
+        """跨币种相加：计数键（``n_*`` / ``residual_hours``）按整数、名义键按 ``math.fsum``。"""
+        out: dict[str, Any] = {}
+        for key in keys:
+            values = [cell.get(key) or 0 for cell in cells]
+            out[key] = int(sum(int(value) for value in values)) if key.startswith("n_") or key == "residual_hours" else math.fsum(float(value) for value in values)
         return out
 
-    def conservative_equity(
-        self, ledger: pl.DataFrame, trades: Mapping[str, pl.DataFrame], *, initial_equity: float, btc_ret: Any = None,
-    ) -> dict[str, Any]:
-        """保守实盘修正（口径 K33-3）：规则腿（CTA / Carry / OI_Rev）逐笔交易里开仓名义低于该币 ``min_notional`` 的交易整笔剔除，
-        从账户日权益曲线里减掉它们已实现的净盈亏（按离场日计入；期末未平仓的按 mark 净值同时剔除）后重算夏普 / 年化 / 回撤。"""
+    @classmethod
+    def _focus(cls, per: Mapping[str, Mapping[str, Any]], *, additive: Sequence[str]) -> dict[str, Any]:
+        """单列 BTC / ETH、其余汇总：``additive`` 是可以跨币种相加的键（计数与名义）。"""
+        others = [cell for sym, cell in per.items() if sym not in cls.FOCUS]
+        everything = list(per.values())
+        return {
+            "BTC": per.get(cls.FOCUS[0]), "ETH": per.get(cls.FOCUS[1]),
+            "other": {**cls._sum(others, additive), "n_symbols": len(others)},
+            "total": {**cls._sum(everything, additive), "n_symbols": len(everything)},
+        }
+
+    AI_ADDITIVE: tuple[str, ...] = (
+        "n_orders", "n_filled", "n_rejected_min_notional", "n_rejected_min_notional_reduce", "rejected_notional", "rounded_notional_lost",
+        "n_step_rounded", "residual_hours",
+    )
+
+    def blocked_trades(self, trades: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """规则腿逐笔交易里开仓名义 ``0 < 名义 < 该币 min_notional`` 的交易（真实离散下单下开不出来的那些）：逐笔带完整净盈亏、
+        离场日与是否期末未平仓。``trades`` 是 ``{"cta": 表, "oi": 表, "carry": 表}``（缺的腿跳过）。"""
         from . import exchange_filters as xf
 
-        removed: list[dict[str, Any]] = []
-        removed_by_day: dict[Any, float] = {}
+        out: list[dict[str, Any]] = []
 
         def note(leg: str, symbol: str, entry_time: Any, exit_time: Any, entry_notional: float, net_pnl: float, is_open: bool) -> None:
             sym = xf.normalize_symbol(symbol)
             filt = xf.filter_for(self.profile, sym)
             if entry_notional <= 0.0 or entry_notional >= filt.min_notional:
                 return
-            removed.append({
-                "leg": leg, "symbol": sym, "entry_time": str(entry_time), "exit_time": str(exit_time),
-                "entry_notional": float(entry_notional), "net_pnl": float(net_pnl), "is_open": bool(is_open),
+            if not math.isfinite(net_pnl):
+                raise ValueError(f"{leg} {sym} 开仓 {entry_time} 的交易净盈亏不是有限数（{net_pnl!r}），保守修正拒绝继续")
+            out.append({
+                "leg": leg, "symbol": sym, "entry_time": entry_time, "exit_time": exit_time, "entry_notional": float(entry_notional),
+                "net_pnl": float(net_pnl), "is_open": bool(is_open),
             })
-            day = (exit_time.date() if hasattr(exit_time, "date") else exit_time)
-            removed_by_day[day] = removed_by_day.get(day, 0.0) + float(net_pnl)
 
-        cta = trades.get("cta")
-        if cta is not None and cta.height:
-            for row in cta.select("symbol", "entry_time", "exit_time", "qty", "entry_price", "price_pnl", "funding_pnl", "fee_open", "fee_exit", "is_open").iter_rows(named=True):
+        for leg in ("cta", "oi"):
+            table = trades.get(leg)
+            if table is None or not table.height:
+                continue
+            for row in table.select("symbol", "entry_time", "exit_time", "qty", "entry_price", "price_pnl", "funding_pnl", "fee_open", "fee_exit", "is_open").iter_rows(named=True):
                 net = float(row["price_pnl"] or 0.0) + float(row["funding_pnl"] or 0.0) - float(row["fee_open"] or 0.0) - float(row["fee_exit"] or 0.0)
-                note("cta", row["symbol"], row["entry_time"], row["exit_time"], abs(float(row["qty"])) * float(row["entry_price"]), net, bool(row["is_open"]))
-        oi = trades.get("oi")
-        if oi is not None and oi.height:
-            for row in oi.select("symbol", "entry_time", "exit_time", "qty", "entry_price", "price_pnl", "funding_pnl", "fee_open", "fee_exit", "is_open").iter_rows(named=True):
-                net = float(row["price_pnl"] or 0.0) + float(row["funding_pnl"] or 0.0) - float(row["fee_open"] or 0.0) - float(row["fee_exit"] or 0.0)
-                note("oi", row["symbol"], row["entry_time"], row["exit_time"], abs(float(row["qty"])) * float(row["entry_price"]), net, bool(row["is_open"]))
+                note(leg, row["symbol"], row["entry_time"], row["exit_time"], abs(float(row["qty"])) * float(row["entry_price"]), net, bool(row["is_open"]))
         carry = trades.get("carry")
         if carry is not None and carry.height:
             for row in carry.select("perp_symbol", "entry_time", "exit_time", "perp_notional", "net_pnl", "is_open").iter_rows(named=True):
                 note("carry", row["perp_symbol"], row["entry_time"], row["exit_time"], abs(float(row["perp_notional"])), float(row["net_pnl"]), bool(row["is_open"]))
+        return out
 
+    @classmethod
+    def _blocked_summary(cls, items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        def agg(part: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+            return {"n": len(part), "notional": float(math.fsum(float(item["entry_notional"]) for item in part)), "n_open": sum(1 for item in part if item["is_open"])}
+        others = [item for item in items if item["symbol"] not in cls.FOCUS]
+        return {"BTC": agg([item for item in items if item["symbol"] == cls.FOCUS[0]]), "ETH": agg([item for item in items if item["symbol"] == cls.FOCUS[1]]),
+                "other": {**agg(others), "n_symbols": len({item["symbol"] for item in others})}, "total": agg(items)}
+
+    def summary(self, *, ai_by_symbol: Mapping[str, Any] | None = None, trades: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """审计块：规则腿逐腿 × 逐币的成交统计与被拦开仓（``trades`` 给出逐笔交易表）；AI 腿另附离散引擎的逐币统计（若给出）。"""
+        out: dict[str, Any] = {"profile": self.profile, "initial_equity": self.initial_equity, "legs": {}, "ai": None}
+        blocked = self.blocked_trades(trades or {})
+        keys = ("n_fills", "notional", "n_all_fills_below_min", "all_notional_below_min", "n_step_rounded")
+        for leg, block in self.by_leg.items():
+            per = {sym: self._stats(cell) for sym, cell in sorted(block.items())}
+            focus = self._focus(per, additive=keys)
+            for name in ("other", "total"):
+                total_notional = float(focus[name]["notional"])
+                focus[name]["below_min_share"] = focus[name]["all_notional_below_min"] / total_notional if total_notional > 0.0 else None
+            focus["symbols"] = per
+            focus["blocked_entries"] = self._blocked_summary([item for item in blocked if item["leg"] == leg])
+            out["legs"][leg] = focus
+        if ai_by_symbol is not None:
+            per = {str(sym): dict(stats) for sym, stats in sorted(ai_by_symbol.items())}
+            out["ai"] = {"source": "DiscreteExecution.symbol_stats()", **self._focus(per, additive=self.AI_ADDITIVE), "symbols": per}
+        return out
+
+    def conservative_equity(
+        self, ledger: pl.DataFrame, trades: Mapping[str, Any], *, initial_equity: float, btc_ret: Any = None,
+    ) -> dict[str, Any]:
+        """保守实盘修正（口径 K33-3）：规则腿逐笔交易里开仓名义低于该币 ``min_notional`` 的交易整笔剔除——**严格累计**：已平仓的按
+        离场日把完整净盈亏从账户日权益里扣掉，期末未平仓的（``is_open`` 或没有离场时间、开仓日在窗口内）按末日计入，之后的每一天
+        都带着这笔剔除；末日累计剔除必须等于被拦交易净盈亏合计（恒等式误差 ≤ :data:`IDENTITY_TOL`）。任一日修正净值 ≤ 0 如实记
+        ``insolvent``（破产），夏普 / 年化 / 回撤记 ``None``，不拿负净值去算复利年化。"""
+        removed_all = self.blocked_trades(trades)
         dates, daily = cm.daily_equity(ledger["timestamp"], ledger["equity"].to_numpy())
         day_list = [d for d in dates.to_list()]
-        corrected = []
+        if not day_list:
+            return {"n_blocked_rule_trades": 0, "n_open_removed": 0, "removed_net_pnl": 0.0, "removed_share_of_total_pnl": None, "blocked_trades": [],
+                    "removed_cumulative_end": 0.0, "identity_error": 0.0, "insolvent": False, "conservative": {"total_return": None, "ann_return": None, "sharpe": None, "max_drawdown": None},
+                    "original": {"total_return": None, "ann_return": None, "sharpe": None, "max_drawdown": None}}
+        index_of_day = {day: k for k, day in enumerate(day_list)}
+        first_day, last_day = day_list[0], day_list[-1]
+        removed: list[dict[str, Any]] = []
+        removed_by_day: dict[Any, float] = {}
+        n_open_removed = 0
+        for item in removed_all:
+            entry_time, exit_time, is_open = item["entry_time"], item["exit_time"], bool(item["is_open"])
+            entry_date = entry_time.date() if hasattr(entry_time, "date") else None
+            record = {**item, "entry_time": str(entry_time), "exit_time": None if is_open or exit_time is None else str(exit_time)}
+            if is_open or exit_time is None:  # 期末未平仓：开仓日在窗口内才有「末日」可记
+                if entry_date is None or not (first_day <= entry_date <= last_day):
+                    continue
+                day, record["removed_on"] = last_day, "last_day"
+                n_open_removed += 1
+            else:
+                day = exit_time.date()
+                if day not in index_of_day:
+                    raise ValueError(f"{item['leg']} {item['symbol']} 开仓 {entry_time} 的被拦交易离场日 {day} 不在账本日历 [{first_day}, {last_day}] 内，保守修正拒绝继续")
+                record["removed_on"] = str(day)
+            removed.append(record)
+            removed_by_day[day] = removed_by_day.get(day, 0.0) + float(item["net_pnl"])
+        corrected: list[float] = []
+        cumulative = 0.0
         for day, value in zip(day_list, daily, strict=True):
-            cut = removed_by_day.get(day, 0.0)
-            corrected.append(float(value) - cut)
+            cut = removed_by_day.get(day)
+            if cut is not None:
+                cumulative += cut
+            corrected.append(float(value) - cumulative)
+        removed_total = math.fsum(float(item["net_pnl"]) for item in removed)
+        identity_error = abs(cumulative - removed_total)
+        if identity_error > self.IDENTITY_TOL:
+            raise AssertionError(f"保守修正的累计剔除 {cumulative!r} 与被拦交易净盈亏合计 {removed_total!r} 不等（误差 {identity_error}）")
         corrected_arr = np.asarray(corrected, dtype=np.float64)
-        if corrected_arr.size:
-            prev = np.r_[initial_equity, corrected_arr[:-1]]
-            returns = corrected_arr / prev - 1.0
-            sharpe = float(bt.sharpe_of(returns))
-            running = np.maximum.accumulate(corrected_arr)
-            mdd = float((corrected_arr / running - 1.0).min())
-            ann = float(corrected_arr[-1] / initial_equity) ** (365.0 / max(1, corrected_arr.size)) - 1.0
-        else:
-            returns, sharpe, mdd, ann = np.zeros(0), None, None, None
+        insolvent = bool(np.any(corrected_arr <= 0.0))
+        original_arr = np.asarray(daily, dtype=np.float64)
+
+        def metrics(series: np.ndarray) -> dict[str, Any]:
+            if insolvent or series.size == 0:
+                return {"total_return": None, "ann_return": None, "sharpe": None, "max_drawdown": None}
+            prev = np.r_[initial_equity, series[:-1]]
+            returns = series / prev - 1.0
+            running = np.maximum.accumulate(series)
+            return {
+                "total_return": float(series[-1] / initial_equity - 1.0),
+                "ann_return": float((series[-1] / initial_equity) ** (365.0 / max(1, series.size)) - 1.0),
+                "sharpe": float(bt.sharpe_of(returns)), "max_drawdown": float((series / running - 1.0).min()),
+            }
+
         total_pnl = float(ledger["equity"][-1]) - float(initial_equity) if ledger.height else 0.0
-        removed_total = math.fsum(item["net_pnl"] for item in removed)
+        by_leg: dict[str, dict[str, Any]] = {}
+        for item in removed:
+            part = by_leg.setdefault(item["leg"], {"n": 0, "net_pnl": 0.0})
+            part["n"] += 1
+            part["net_pnl"] += float(item["net_pnl"])
         return {
-            "n_blocked_rule_trades": len(removed),
-            "removed_net_pnl": removed_total,
+            "n_blocked_rule_trades": len(removed), "n_open_removed": n_open_removed,
+            "removed_net_pnl": removed_total, "removed_by_leg": by_leg,
             "removed_share_of_total_pnl": removed_total / total_pnl if total_pnl != 0.0 else None,
-            "blocked_trades": removed,
-            "conservative": {
-                "total_return": float(corrected_arr[-1] / initial_equity - 1.0) if corrected_arr.size else None,
-                "ann_return": ann, "sharpe": sharpe, "max_drawdown": mdd,
-            },
+            "blocked_trades": removed, "removed_cumulative_end": cumulative, "identity_error": identity_error, "insolvent": insolvent,
+            "conservative": metrics(corrected_arr), "original": metrics(original_arr),
         }
 
 
@@ -1738,7 +1811,7 @@ def run_quad(
     if account.filter_audit is not None:
         trades = {"cta": None if cta_result is None else cta_result.trades, "carry": carry_result.trades, "oi": None if oi_result is None else oi_result.trades}
         ai_exec = None if ai is None else ai.execution_block()
-        audit = account.filter_audit.summary(ai_by_symbol=None if ai_exec is None else ai_exec["by_symbol"])
+        audit = account.filter_audit.summary(ai_by_symbol=None if ai_exec is None else ai_exec["by_symbol"], trades=trades)
         audit["conservative_equity"] = account.filter_audit.conservative_equity(ledger, trades, initial_equity=carry_params.account.initial_equity)
         filter_audit = audit
     ai_execution = None if ai is None else ai.execution_block()
