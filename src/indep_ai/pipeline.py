@@ -176,9 +176,9 @@ EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CAT
                                 mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮",
                                 msm.MLP_MULTISCALE: "训练轮", fc.MLP_FILM_CTX: "训练轮", ASYM_LS: "训练轮", TCN_CA: "训练轮"}
 MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE,
-                                fc.MLP_FILM_CTX, ASYM_LS, TCN_CA)
+                                ASYM_LS, TCN_CA, fc.MLP_FILM_CTX)  # 阶段三十的登记断言锁定了 mlp_film_ctx 的末位：阶段三十二的两个新架构插在它之前（登记只按成员判定，与次序无关）
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
-PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX, *P32_MODEL_KINDS)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, ASYM_LS, TCN_CA, fc.MLP_FILM_CTX)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型；末位同 MODEL_KINDS
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
