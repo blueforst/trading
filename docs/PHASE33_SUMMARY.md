@@ -45,7 +45,7 @@
 
 - 新开关全部默认关闭：`TradingRules` 三键（`exchange_filter_profile=null`、`exclude_top_adv_k=0`、`short_weight_scale=1.0`，排在 `PHASE32_TRADING_KEYS` 之前、默认关时从折指纹剔除）；`carry.enabled` 默认 `true`（缺省与 Phase 32 逐字节一致）、`carry_enabled: bool = True`；新增 `src/indep_ai/exchange_filters.py`（37 个模块）与 `src/joint/{exchange_filters,compare_p33,p32fix}.py`。全关时阶段九 ~ 三十二已入库结果逐字节复现（既有脚本回放与测试锁）。
 - 修订 01 Part A 五处复算全部落地并另出 `reports/joint/phase32_arch_breakthrough/comparison_p32fix.{md,json}`（旧 `comparison.{md,json}` 未改；残差挤压 AUROC 0.776 / Brier 0.135 / 空头候选 AUROC 0.752；触发日 365 天 8,760 小时）；Part B 工程加固只落地 `eval_common.write_report` 原子写、`run_phase32_cells` / `run_phase32_fast_fit_record` fail-closed、`compare_p33` 每格完成标记 + SHA-256 校验与严格封存日历；**P0-1 指纹、P0-3 写者锁、P1-1 折缓存必检、P1-2 18 格对齐 / 乱序回归、P2 声明组遵循未实现**，如实记在 `docs/PHASE33_REGISTER.md` 追加 1 第 1.2 节。
-- 测试：`tests/test_phase33_smallcap.py` 15 例；DSR 重生成 124 场 / `n_raw` 372 / `N_eff` 3.1075（中位集成组 `DSR(N_eff) ≥ 0.95` 8 / 10）；Gate 1 v4 记录、全量 pytest 与提交链见登记追加 2。
+- 测试：`tests/test_phase33_smallcap.py` 15 例；DSR 重生成 124 场 / `n_raw` 372 / `N_eff` 3.1075（中位集成组 `DSR(N_eff) ≥ 0.95` 8 / 10）；Gate 1 v4 记录 `outputs/_gate1/p33.json` 在提交 `1190ad1` 的干净检出上 `3059 passed、0 failed、0 skipped`（Ruff 只剩基线 6 条 B905；必测 1144 个 ID 全过）；日常档 `-m "not slow and not historical"` 2314 passed / 0 failed（303 秒）；**全量 `uv run pytest -q` 本轮未跑**（如实记为未做项，见登记追加 2）。
 
 ## 留研发团队裁定
 

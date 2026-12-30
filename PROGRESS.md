@@ -142,7 +142,7 @@ uv run python scripts/audit_phase22_execution_watch.py --merge outputs/_p22fix_w
 
 **修订 01**：Part A 五处复算完成并另出 `reports/joint/phase32_arch_breakthrough/comparison_p32fix.{md,json}`（旧报告未改；残差挤压 AUROC 0.776 / Brier 0.135 / 空头候选 AUROC 0.752）；Part B 只落地 `eval_common.write_report` 原子写、`run_phase32_cells` / `run_phase32_fast_fit_record` fail-closed、`compare_p33` 完成标记 + SHA-256 与严格封存日历——P0-1 指纹、P0-3 写者锁、P1-1 折缓存必检、P1-2 18 格对齐与乱序回归、P2 声明组遵循未实现，Part B 失败用例未补（如实记在登记追加 1）。
 
-**测试与 DSR**：`tests/test_phase33_smallcap.py` 15 例通过；DSR 重生成 124 场 / `n_raw` 372 / `N_eff` 3.1075（中位集成组 `DSR(N_eff) ≥ 0.95` 8 / 10）；Gate 1 v4 记录与全量 pytest 见登记追加 2 / 收尾报告。
+**测试与 DSR**：`tests/test_phase33_smallcap.py` 15 例通过；DSR 重生成 124 场 / `n_raw` 372 / `N_eff` 3.1075（中位集成组 `DSR(N_eff) ≥ 0.95` 8 / 10）；Gate 1 v4 记录 `outputs/_gate1/p33.json`（提交 `1190ad1` 的干净检出，3059 passed / 0 failed / 0 skipped，Ruff 基线 6 条 B905）；日常档 2314 passed / 0 failed；全量 `uv run pytest -q` 本轮未跑（如实记在登记追加 2）。
 
 
 ### 2026-12-30 — 阶段三十二（多批分时与暴跌防线、多空解耦与挤空头、原始序列 TCN 第三家族；15 小时硬上限、零调参、每格只跑一次；分支 `feat/p32-arch-asym-seq-tranche`，推送、不合并 `main`）
