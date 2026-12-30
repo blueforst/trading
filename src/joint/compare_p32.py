@@ -484,8 +484,9 @@ def squeeze_diagnostics(world: Any, run: str, root: Path, *, alt: bool = False) 
             continue
         probs = pl.read_parquet(frame_path)
         preds = pl.read_parquet(pred_path, columns=["timestamp", "symbol", "fold", "y_true"])
-        if probs.height != preds.height:
-            raise ValueError(f"{run} 组 {group} 的挤空概率与预测行数不一致")
+        if probs.height != preds.height or probs["timestamp"].to_list() != preds["timestamp"].to_list() or probs["symbol"].to_list() != preds["symbol"].to_list() \
+                or probs["fold"].to_list() != preds["fold"].to_list():  # 两份落盘文件同序（按折号 / 时点 / 合约升序），逐行核对后才按同一下标取概率与标签
+            raise ValueError(f"{run} 组 {group} 的挤空概率与预测没有逐行对齐（行数、时点、合约或折号不一致）")
         hours = np.asarray([dense.hour_index(s) for s in preds["timestamp"].to_list()], dtype=np.int64)
         js = np.asarray([dense.index_of(s) for s in preds["symbol"].to_list()], dtype=np.int64)
         mup = als.forward_mup_24h(dense, js, hours)
@@ -1013,7 +1014,7 @@ def render_p32(data: Mapping[str, Any]) -> str:
     if data["asym"].get("gate"):
         g = data["asym"]["gate"]
         lines += ["**K_ASYM32**", "", *_table(("候选", "通过项", "逐项", "判定"), [([*[LABELS[c] for c in ASYM_STANDALONE if ASYM_STANDALONE[c] == item.get("mode")]][0] if item.get("mode") else c, f"{item['n_passed']} / {len(item['checks'])}", _checks_rows(item["checks"]), "**过线**" if item["passed"] else "不过线") for c, item in g["standalone"].items() if item.get("landed")]
-                                         + [(LABELS[c], f"{item['n_passed']} / {len(item['checks'])}", _checks_rows(item["checks"]), "**过线**" if item["passed"] else ("跳过（单腿未过）" if item.get("skipped") else "不过线")) for c, item in g["blend"].items() if item.get("landed")], align=[":---", ":---", ":---", ":---"]), ""]
+                                         + [(LABELS[c], "—", f"单腿 `{item.get('mode')}` 未过线，不判" if item.get("skipped") else _checks_rows(item["checks"]), "—" if item.get("skipped") else ("**过线**" if item["passed"] else "不过线")) for c, item in g["blend"].items() if item.get("landed")], align=[":---", ":---", ":---", ":---"]), ""]
     if data["tcn"].get("gate"):
         g = data["tcn"]["gate"]
         lines += ["**K_BLEND3_32**", "", *_table(("候选", "通过项", "逐项", "判定"), [("p32_tcn_ca 单腿", f"{g['single']['n_passed']} / 4", _checks_rows(g["single"]["checks"]), "**过线**" if g["single_passed"] else "不过线")]
@@ -1185,10 +1186,10 @@ def _section_asym(data: Mapping[str, Any]) -> list[str]:
         rows = [(c, _n(v['facts']['utc00_08'], ".4f"), f"{v['facts']['six_phase_median']:.3f} / {v['facts']['six_phase_min']:.3f}") for c, v in a["cells"].items()]
         lines += ["R2（并行检查点）附表：" + "；".join(f"`{c}` {r[1]} / {r[2]}" for c, *r in [(c, *r) for c, r in rows]) + "。", ""]
     sq = a["squeeze"]
-    lines += ["### 挤空头样本外诊断（标签按 K32-5 现算；逐组与跨组中位）", "", _table(("组", "AUROC", "Brier", "样本 / 正例", "基准命中率", "Top-10% 命中率", "Top-10% Lift"),
+    lines += ["### 挤空头样本外诊断（标签按 K32-5 现算；逐组与跨组中位）", "", *_table(("组", "AUROC", "Brier", "样本 / 正例", "基准命中率", "Top-10% 命中率", "Top-10% Lift"),
               [(g, _fmt(v["auroc"]), _fmt(v["brier"], 5), f"{v['n']:,} / {v['n_pos']:,}", _pct(v["base_rate"], 2, False), _pct(v["top10_hit_rate"], 2, False), _fmt(v["top10_lift"], 3)) for g, v in sq["groups"].items()]
               + [("中位", _fmt(sq["median_auroc"]), _fmt(sq["median_brier"], 5), "—", "—", "—", _fmt(sq["median_top10_lift"], 3))]), "",
-              "十分位校准（跨组中位）：", _table(("十分位", "平均预测概率", "命中率", "样本数"), [(str(b["bin"]), _pct(b["mean_p"], 2, False), _pct(b["hit_rate"], 2, False), _fmt(b["n"], 0)) for b in _median_calibration(sq)]), ""]
+              "十分位校准（跨组中位）：", "", *_table(("十分位", "平均预测概率", "命中率", "样本数"), [(str(b["bin"]), _pct(b["mean_p"], 2, False), _pct(b["hit_rate"], 2, False), _fmt(b["n"], 0)) for b in _median_calibration(sq)]), ""]
     return lines
 
 

@@ -436,3 +436,31 @@ def test_p32_partial_rank_18_splits_by_decision_timestamp_not_by_day(tmp_path):
     out = cp.partial_rank_18(tmp_path, "probe", ("ctrl",))
     assert sorted(out["cells"]) == sorted(f"g{g}@{h:02d}" for g in (1, 2, 3) for h in (0, 4, 8, 12, 16, 20))
     assert all(cell["n_timestamps"] == 40 for cell in out["cells"].values()) and out["full"]["n_cells"] == 18
+
+
+def test_p32_squeeze_probs_align_by_key_not_by_file_order(tmp_path):
+    """组级挤空概率文件按 (折号, 时点, 合约) 升序落盘、与样本表的币池成员顺序不同：必须按键对齐回成员行序（第一版按文件顺序逐行比对，
+    真实开发面板上 6 个 Track 2 格全部在第一格被拒、零格落盘）。"""
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    hour_idx, symbol_idx = np.zeros(15, dtype=np.int64), np.zeros(15, dtype=np.int64)
+    hour_idx[10:], symbol_idx[10:] = [0, 0, 24, 24, 24], [2, 0, 1, 2, 0]  # 样本表行 10 ~ 14 是这个组的测试行
+    table = SimpleNamespace(start=start, hour_idx=hour_idx, symbol_idx=symbol_idx, symbols=["A", "B", "C"])
+    members = {"g1": {"rows": np.array([10, 11, 12, 13, 14]), "fold_ids": np.array([0, 0, 1, 1, 1], dtype=np.int32)}}
+    (tmp_path / ce.LOCAL_ROOT / "p32_mlp_asym_ls").mkdir(parents=True)
+    stamps = [start + __import__("datetime").timedelta(hours=int(h)) for h in hour_idx[10:]]
+    names = [table.symbols[j] for j in symbol_idx[10:]]
+    rows = list(zip(stamps, names, members["g1"]["fold_ids"], [0.1, 0.2, 0.3, 0.4, 0.5], strict=True))
+    shuffled = [rows[2], rows[0], rows[4], rows[1], rows[3]]  # 文件顺序 ≠ 成员行序
+    pl.DataFrame({"timestamp": [r[0] for r in shuffled], "symbol": [r[1] for r in shuffled], "fold": [r[2] for r in shuffled], "p_sq": [r[3] for r in shuffled]},
+                 schema={"timestamp": pl.Datetime("ms", "UTC"), "symbol": pl.String, "fold": pl.Int32, "p_sq": pl.Float64}).write_parquet(tmp_path / ce.LOCAL_ROOT / "p32_mlp_asym_ls" / "squeeze_probs_g1.parquet")
+    worlds = object.__new__(ce.P32Worlds)
+    worlds.root, worlds.squeeze = tmp_path, {}
+    worlds.members_for = lambda run, *, alt, world: members  # type: ignore[method-assign]
+    out = worlds.squeeze_probs("p32_mlp_asym_ls", alt=False, world=SimpleNamespace(table=table))
+    assert np.array_equal(out["g1"]["p_sq"], np.array([0.1, 0.2, 0.3, 0.4, 0.5])) and np.array_equal(out["g1"]["fold"], members["g1"]["fold_ids"])
+    # 缺一行 → 拒绝（不能悄悄用 NaN 进门控）
+    bad = pl.read_parquet(tmp_path / ce.LOCAL_ROOT / "p32_mlp_asym_ls" / "squeeze_probs_g1.parquet").head(4)
+    bad.write_parquet(tmp_path / ce.LOCAL_ROOT / "p32_mlp_asym_ls" / "squeeze_probs_g1.parquet")
+    worlds.squeeze = {}
+    with pytest.raises(ValueError):
+        worlds.squeeze_probs("p32_mlp_asym_ls", alt=False, world=SimpleNamespace(table=table))

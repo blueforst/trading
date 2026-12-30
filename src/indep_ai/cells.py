@@ -5056,20 +5056,28 @@ class P32Worlds(P23Worlds):
         return self.group_cache[key]
 
     def squeeze_probs(self, run: str, *, alt: bool, world: ai.World) -> dict[str, dict[str, np.ndarray]]:
-        """``p32_mlp_asym_ls`` 的组级挤空概率 ``squeeze_probs[_alt]_<组>.parquet`` 与组级预测逐行对齐后的 ``{组: {"p_sq": [...], "fold": [...]}}``。"""
+        """``p32_mlp_asym_ls`` 的组级挤空概率 ``squeeze_probs[_alt]_<组>.parquet`` 与组级预测逐行对齐后的 ``{组: {"p_sq": [...], "fold": [...]}}``。
+
+        落盘文件按 (折号, 时点, 合约) 升序、与样本表的币池成员顺序不同：与 :func:`ai.load_reused_groups` 读组级预测同一套做法——按
+        (时点, 合约, 折号) 键对齐回成员行序，断言无缺失、无重复、行数相同、概率全部有限。"""
         key = (run, alt)
         if key not in self.squeeze:
             source = self.root / LOCAL_ROOT / run
             table = world.table
             out: dict[str, dict[str, np.ndarray]] = {}
             for group, member in self.members_for(run, alt=alt, world=world).items():
-                frame = pl.read_parquet(source / f"squeeze_probs{'_alt' if alt else ''}_{group}.parquet")
+                frame = pl.read_parquet(source / f"squeeze_probs{'_alt' if alt else ''}_{group}.parquet", columns=["timestamp", "symbol", "fold", "p_sq"])
                 rows = np.asarray(member["rows"])
-                stamps = [table.start + int(hour) * dt.timedelta(hours=1) for hour in table.hour_idx[rows]]
-                if frame.height != rows.size or frame["timestamp"].to_list() != stamps or frame["symbol"].to_list() != [table.symbols[j] for j in table.symbol_idx[rows]] \
-                        or frame["fold"].to_list() != np.asarray(member["fold_ids"]).tolist():
-                    raise ValueError(f"{run} 的挤空概率 squeeze_probs_{group}.parquet 与组级预测没有逐行对齐")
-                out[group] = {"p_sq": frame["p_sq"].to_numpy().astype(np.float64), "fold": np.asarray(member["fold_ids"])}
+                folds = np.asarray(member["fold_ids"], dtype=np.int32)
+                keys = pl.DataFrame({
+                    "timestamp": pl.Series([table.start + int(hour) * dt.timedelta(hours=1) for hour in table.hour_idx[rows]], dtype=pl.Datetime("ms", "UTC")),
+                    "symbol": [table.symbols[j] for j in table.symbol_idx[rows]], "fold": folds, "_order": np.arange(rows.size, dtype=np.int64),
+                })
+                aligned = keys.join(frame, on=["timestamp", "symbol", "fold"], how="left").sort("_order")
+                p_sq = aligned["p_sq"].to_numpy().astype(np.float64)
+                if frame.height != rows.size or aligned.height != rows.size or aligned["p_sq"].null_count() or not np.isfinite(p_sq).all():
+                    raise ValueError(f"{run} 的挤空概率 squeeze_probs_{group}.parquet 与组级预测没有逐行对齐（缺失、重复或非有限）")
+                out[group] = {"p_sq": p_sq, "fold": folds}
             self.squeeze[key] = out
         return self.squeeze[key]
 

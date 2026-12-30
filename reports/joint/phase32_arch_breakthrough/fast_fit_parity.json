@@ -2,18 +2,94 @@
  "rule": "K32-7（docs/PHASE32_REGISTER.md）：两次逐位对账 ALL IDENTICAL 才放行；计时门按早 / 中 / 晚折权重与平均 14 轮推算 T_proj_6ph，≤ 6.5h 走 Branch A",
  "parity": [
   {
+   "model": "p32_mlp_asym_ls",
+   "path": "六相位 trade_phases [0, 4, 8, 12, 16, 20] + 并行选轮（正式训练用的路径）",
+   "fold": 10,
+   "seed": 42,
+   "epochs": 2,
+   "mode_b_seconds": 48.53878664970398,
+   "mode_c_seconds": 32.26338219642639,
+   "mode_b_env": "TRADING_FAST_FIT=0",
+   "mode_c_env": "TRADING_FAST_FIT=1",
+   "summary_hash_fields": [
+    "alt",
+    "diag",
+    "params",
+    "pred",
+    "rows"
+   ],
+   "summary_hash_differences": [],
+   "summary_hash_identical": true,
+   "pkl_fields": [
+    "fingerprint"
+   ],
+   "pkl_n_differences": 0,
+   "pkl_differences": [],
+   "pkl_note": null,
+   "verdict": "ALL IDENTICAL",
+   "pkl_compared": true,
+   "peak_gpu_mb_b": 105.3359375,
+   "peak_gpu_mb_c": 105.3359375
+  },
+  {
+   "model": "p32_tcn_ca",
+   "path": "Branch B：trade_phases [0] + 并行选轮（正式训练用的路径）",
+   "fold": 10,
+   "seed": 42,
+   "epochs": 2,
+   "mode_b_seconds": 19.059433460235596,
+   "mode_c_seconds": 16.4705970287323,
+   "mode_b_env": "TRADING_FAST_FIT=0",
+   "mode_c_env": "TRADING_FAST_FIT=1",
+   "summary_hash_fields": [
+    "alt",
+    "diag",
+    "params",
+    "pred",
+    "rows"
+   ],
+   "summary_hash_differences": [],
+   "summary_hash_identical": true,
+   "pkl_fields": [
+    "fingerprint"
+   ],
+   "pkl_n_differences": 0,
+   "pkl_differences": [],
+   "pkl_note": null,
+   "verdict": "ALL IDENTICAL",
+   "pkl_compared": true,
+   "peak_gpu_mb_b": 1099.65869140625,
+   "peak_gpu_mb_c": 1099.65869140625
+  },
+  {
    "model": "p32_tcn_ca",
    "path": "六相位 trade_phases [0, 4, 8, 12, 16, 20]（计时门的配置）",
    "fold": 10,
    "seed": 42,
    "epochs": 2,
-   "verdict": "MISSING",
-   "summary_hash_identical": false,
+   "mode_b_seconds": 57.543261766433716,
+   "mode_c_seconds": 42.02157235145569,
+   "mode_b_env": "TRADING_FAST_FIT=0",
+   "mode_c_env": "TRADING_FAST_FIT=1",
+   "summary_hash_fields": [
+    "alt",
+    "diag",
+    "params",
+    "pred",
+    "rows"
+   ],
    "summary_hash_differences": [],
-   "pkl_compared": false,
-   "pkl_n_differences": null,
-   "pkl_differences": null,
-   "pkl_note": "bench 里没有 tag tcn_B6 / tcn_C6 的两份汇总"
+   "summary_hash_identical": true,
+   "pkl_fields": [
+    "fingerprint"
+   ],
+   "pkl_n_differences": 0,
+   "pkl_differences": [],
+   "pkl_note": null,
+   "verdict": "ALL IDENTICAL",
+   "pkl_compared": true,
+   "peak_gpu_mb_b": 1305.1552734375,
+   "peak_gpu_mb_c": 1305.1552734375
   }
  ],
  "timing_gate": {
@@ -51,10 +127,26 @@
   "branch_b_peak_gpu_mb": 1099.65869140625
  },
  "formal": {
-  "p32_tcn_ca": {
-   "elapsed_sec": null,
+  "p32_mlp_asym_ls": {
+   "elapsed_sec": 9957.879073900054,
    "workers": 3,
-   "trade_phases": null
+   "trade_phases": [
+    0,
+    4,
+    8,
+    12,
+    16,
+    20
+   ],
+   "created_at": "2026-12-30T01:02:25+00:00"
+  },
+  "p32_tcn_ca": {
+   "elapsed_sec": 9824.067966600007,
+   "workers": 3,
+   "trade_phases": [
+    0
+   ],
+   "created_at": "2026-12-29T22:15:56+00:00"
   }
  }
 }

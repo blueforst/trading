@@ -80,35 +80,35 @@ def build(bench: Path, root: Path) -> dict[str, Any]:
             parity.append({"model": model, "path": path_label, "fold": PARITY_FOLD, "seed": PARITY_SEED, "epochs": PARITY_EPOCHS, "verdict": "MISSING", "summary_hash_identical": False,
                            "summary_hash_differences": [], "pkl_compared": False, "pkl_n_differences": None, "pkl_differences": None, "pkl_note": f"bench 里没有 tag {tag_b} / {tag_c} 的两份汇总"})
             continue
-            # 1) 两份 bench 汇总里的指纹（样本行 / 测试预测 / 并行检查点预测 / 梯度诊断 / 参数量的 SHA-256）
-            hb, hc = (sb.get("hashes") or {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD)) or {}, (sc.get("hashes") or {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD)) or {}
-            hash_diffs = [key for key in sorted(set(hb) | set(hc)) if hb.get(key) != hc.get(key)]
-            # 2) 逐字段字节比较（pkl 指纹：另含权重 state_dict 与挤空概率）；pkl 文件名不带 tag，只有两份 pkl 的耗时都与各自汇总一致时才是同一次对账的产物
-            sec_b = sb.get("fold_seconds", {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD))
-            sec_c = sc.get("fold_seconds", {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD))
-            pkl_b, pkl_c = (bench / f"fp_{model}_{mode}_{tag}_{PARITY_SEED}_fold{PARITY_FOLD}.pkl" for mode, tag in (("B", tag_b), ("C", tag_c)))  # 文件名带 tag
-            tag_map_path = bench / "tag_map.json"
-            tag_map = json.loads(tag_map_path.read_text(encoding="utf-8")) if tag_map_path.is_file() else {}
-            usable = pkl_b.is_file() and pkl_c.is_file() and all(tag_map.get(p.name, {}).get("parity") for p in (pkl_b, pkl_c))  # 两份 pkl 都由带标记的对账运行产出
-            if usable:
-                with open(pkl_b, "rb") as handle:
-                    fb = pickle.load(handle)
-                with open(pkl_c, "rb") as handle:
-                    fc = pickle.load(handle)
-                fields = sorted(fb) if isinstance(fb, dict) else ["fingerprint"]
-                diffs = _diff(fb, fc)
-            else:
-                fields, diffs = [], []
-            parity.append({
-                "model": model, "path": path_label, "fold": PARITY_FOLD, "seed": PARITY_SEED, "epochs": PARITY_EPOCHS, "mode_b_seconds": sec_b, "mode_c_seconds": sec_c,
-                "mode_b_env": "TRADING_FAST_FIT=0", "mode_c_env": "TRADING_FAST_FIT=1",
-                "summary_hash_fields": sorted(hb), "summary_hash_differences": hash_diffs, "summary_hash_identical": bool(hb) and not hash_diffs,
-                "pkl_fields": fields, "pkl_n_differences": len(diffs) if usable else None, "pkl_differences": diffs[:20] if usable else None,
-                "pkl_note": None if usable else "pkl 指纹文件名不带 tag、无法确认两份都是这次对账的产物（后来的计时探针会覆盖同名文件）；权重 / 挤空概率的字节比较待带 tag 的重跑，先只按汇总指纹判定",
-                "verdict": "ALL IDENTICAL" if (hb and not hash_diffs and (not usable or not diffs)) else "DIFFERENT",
-                "pkl_compared": usable,
-                "peak_gpu_mb_b": sb.get("peak_gpu_mb_max"), "peak_gpu_mb_c": sc.get("peak_gpu_mb_max"),
-            })
+        # 1) 两份 bench 汇总里的指纹（样本行 / 测试预测 / 并行检查点预测 / 梯度诊断 / 参数量的 SHA-256）
+        hb, hc = (sb.get("hashes") or {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD)) or {}, (sc.get("hashes") or {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD)) or {}
+        hash_diffs = [key for key in sorted(set(hb) | set(hc)) if hb.get(key) != hc.get(key)]
+        # 2) 逐字段字节比较（pkl 指纹：另含权重 state_dict 与挤空概率）；pkl 文件名不带 tag，只有两份 pkl 的耗时都与各自汇总一致时才是同一次对账的产物
+        sec_b = sb.get("fold_seconds", {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD))
+        sec_c = sc.get("fold_seconds", {}).get(str(PARITY_SEED), {}).get(str(PARITY_FOLD))
+        pkl_b, pkl_c = (bench / f"fp_{model}_{mode}_{tag}_{PARITY_SEED}_fold{PARITY_FOLD}.pkl" for mode, tag in (("B", tag_b), ("C", tag_c)))  # 文件名带 tag
+        tag_map_path = bench / "tag_map.json"
+        tag_map = json.loads(tag_map_path.read_text(encoding="utf-8")) if tag_map_path.is_file() else {}
+        usable = pkl_b.is_file() and pkl_c.is_file() and all(tag_map.get(p.name, {}).get("parity") for p in (pkl_b, pkl_c))  # 两份 pkl 都由带标记的对账运行产出
+        if usable:
+            with open(pkl_b, "rb") as handle:
+                fb = pickle.load(handle)
+            with open(pkl_c, "rb") as handle:
+                fc = pickle.load(handle)
+            fields = sorted(fb) if isinstance(fb, dict) else ["fingerprint"]
+            diffs = _diff(fb, fc)
+        else:
+            fields, diffs = [], []
+        parity.append({
+            "model": model, "path": path_label, "fold": PARITY_FOLD, "seed": PARITY_SEED, "epochs": PARITY_EPOCHS, "mode_b_seconds": sec_b, "mode_c_seconds": sec_c,
+            "mode_b_env": "TRADING_FAST_FIT=0", "mode_c_env": "TRADING_FAST_FIT=1",
+            "summary_hash_fields": sorted(hb), "summary_hash_differences": hash_diffs, "summary_hash_identical": bool(hb) and not hash_diffs,
+            "pkl_fields": fields, "pkl_n_differences": len(diffs) if usable else None, "pkl_differences": diffs[:20] if usable else None,
+            "pkl_note": None if usable else "pkl 指纹文件名不带 tag、无法确认两份都是这次对账的产物（后来的计时探针会覆盖同名文件）；权重 / 挤空概率的字节比较待带 tag 的重跑，先只按汇总指纹判定",
+            "verdict": "ALL IDENTICAL" if (hb and not hash_diffs and (not usable or not diffs)) else "DIFFERENT",
+            "pkl_compared": usable,
+            "peak_gpu_mb_b": sb.get("peak_gpu_mb_max"), "peak_gpu_mb_c": sc.get("peak_gpu_mb_max"),
+        })
     gate_path = next(iter(sorted(bench.glob("summary_*_tcn_warmup.json"))), None)
     branch_b = next(iter(sorted(bench.glob("summary_*_tcn_B1.json"))), None)
     gate = json.loads(gate_path.read_text(encoding="utf-8")) if gate_path else {}
@@ -129,7 +129,8 @@ def build(bench: Path, root: Path) -> dict[str, Any]:
         path = root / "reports" / "indep_ai" / run / "summary.json"
         if path.is_file():
             summary = json.loads(path.read_text(encoding="utf-8"))
-            formal[run] = {"elapsed_sec": summary.get("elapsed"), "workers": (summary.get("workers") or (summary.get("run") or {}).get("workers")), "trade_phases": (((summary.get("resolved") or {}).get("model") or {}).get("params") or {}).get("cost_aware", {}).get("trade_phases")}
+            formal[run] = {"elapsed_sec": summary.get("elapsed_sec"), "workers": summary.get("workers"), "trade_phases": ((summary.get("model") or {}).get("trade_phases") or {}).get("hours"),
+                           "created_at": summary.get("created_at")}
     return {"rule": "K32-7（docs/PHASE32_REGISTER.md）：两次逐位对账 ALL IDENTICAL 才放行；计时门按早 / 中 / 晚折权重与平均 14 轮推算 T_proj_6ph，≤ 6.5h 走 Branch A", "parity": parity,
             "timing_gate": timing, "formal": formal}
 
