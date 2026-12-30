@@ -937,7 +937,8 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     for code in SELLOFF_GATE_CELLS:
         item = selloff["candidates"][code]
         cell = data["selloff"]["cells"].get(code, {})
-        rows.append(f"`{code}` {objects[code]['facts']['utc00_08']:.4f} / 六时点中位 {objects[code]['facts']['six_phase_median']:.3f} / 最差 {objects[code]['facts']['six_phase_min']:.3f} / MDD {objects[code]['facts']['mdd']:.2%}；配对净夏普差 {ci(cell.get('bootstrap', {}))}；触发日累计差 {('—' if item.get('trigger_day_delta_bp') is None else f'{item["trigger_day_delta_bp"]:+.1f} bp')}；大涨日损失占比 {_pct((item.get('big_up') or {}).get('median_loss_share'))}")
+        trig_bp = item.get("trigger_day_delta_bp")
+        rows.append(f"`{code}` {objects[code]['facts']['utc00_08']:.4f} / 六时点中位 {objects[code]['facts']['six_phase_median']:.3f} / 最差 {objects[code]['facts']['six_phase_min']:.3f} / MDD {objects[code]['facts']['mdd']:.2%}；配对净夏普差 {ci(cell.get('bootstrap', {}))}；触发日累计差 {('—' if trig_bp is None else format(trig_bp, '+.1f') + ' bp')}；大涨日损失占比 {_pct((item.get('big_up') or {}).get('median_loss_share'))}")
     bucket = data["selloff"]["bucket_audit"]["groups"]
     med = lambda b, key: float(np.median([bucket[g]["v"][b][key] for g in bucket]))  # noqa: E731
     out.append({"track": "Track 1B · 因果暴跌防线", "q1": f"只读拆向（REGIME_D，{data['selloff']['days']['n_trigger']} 个触发日 = {data['selloff']['days']['n_v']} V 日 + {data['selloff']['days']['n_non_v']} 非 V 日；三组中位，bp）：V 日新开空当日 {med('OPEN_SHORT', 'same_net_pnl'):+.0f}、新开多 {med('OPEN_LONG', 'same_net_pnl'):+.0f}、存量 {med('CARRIED', 'same_net_pnl'):+.0f}；非 V 日新开空 {float(np.median([bucket[g]['non_v']['OPEN_SHORT']['same_net_pnl'] for g in bucket])):+.0f}、新开多 {float(np.median([bucket[g]['non_v']['OPEN_LONG']['same_net_pnl'] for g in bucket])):+.0f} → V 日失血{'单侧（追空）主导' if med('OPEN_SHORT', 'same_net_pnl') < 0 < med('OPEN_LONG', 'same_net_pnl') else '不是单侧'}。",
@@ -975,7 +976,9 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
             if code in objects:
                 b = objects[code]["facts"]
                 rows.append(f"`{code}` {b['utc00_08']:.4f} / 六时点中位 {b['six_phase_median']:.3f} / 最差 {b['six_phase_min']:.3f} / 0.15% {b['utc00_15']:.4f}；配对净夏普差 {ci(tcn['bootstrap'].get(code, {}))}")
-        out.append({"track": "Track 3 · 滚动 4H 因果序列 TCN 与三家族融合", "q1": f"计时门 T_proj_6ph = {_fmt(data['fast_fit'].get('timing_gate', {}).get('t_proj_6ph_hours'), 1)}h → Branch B（`trade_phases: [0]`）；同亏日重叠（对 MLP）{_pct((tcn['overlap']['others'].get('MLP') or {}).get('overlap_of_probe'))}；预测最像的旧特征：{'、'.join(f'{t["feature"]} {t["spearman"]:+.3f}' for t in tcn['feature_spearman'].get('top_abs', [])[:3]) or '—'}。",
+        top_abs = tcn["feature_spearman"].get("top_abs", [])[:3]
+        top_feats = "、".join(f"{t['feature']} {t['spearman']:+.3f}" for t in top_abs) or "—"
+        out.append({"track": "Track 3 · 滚动 4H 因果序列 TCN 与三家族融合", "q1": f"计时门 T_proj_6ph = {_fmt(data['fast_fit'].get('timing_gate', {}).get('t_proj_6ph_hours'), 1)}h → Branch B（`trade_phases: [0]`）；同亏日重叠（对 MLP）{_pct((tcn['overlap']['others'].get('MLP') or {}).get('overlap_of_probe'))}；预测最像的旧特征：{top_feats}。",
                     "q2": "；".join(rows), "q3": f"K_BLEND3_32 {'过线' if g['passed'] else '不过线'}：单腿 {'✓' if g['single_passed'] else '✗'}、融合 {g['blend_passed'] or '无'}。",
                     "q4": "**进入联合验证**（触发 Q_v4）" if g["passed"] else "**保留为默认关闭的研究开关**（第三家族存在但不构成提名；Branch B 结论不外推到六相位训练项）"})
     else:
