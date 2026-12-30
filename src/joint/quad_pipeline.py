@@ -686,10 +686,12 @@ def make_leg(
 ) -> qp.AiLeg:
     """新建一条 AI 腿（每遍重放各建一条；状态不跨重放共享）。``execution_delay_hours`` 是阶段十二-B 的延迟成交开关（缺省 0 = 原规则）；
     ``regime_scale`` 是阶段二十四 Track 3 的因果 Regime 缩放序列（``trading.regime_scale_mode`` 关闭时 None）；
-    ``name`` 是阶段二十五的腿标签（主腿缺省 "ai"；扩展腿是配置里的名字，账户用它找本腿的日权益序列与账本列）。"""
+    ``name`` 是阶段二十五的腿标签（主腿缺省 "ai"；扩展腿是配置里的名字，账户用它找本腿的日权益序列与账本列）。
+    阶段三十二 Track 1B：``trading.selloff_open_fraction`` 打开时由本腿稠密面板与 BTC 标的现算因果 168h 收益序列（关闭时 None = 原路径）。"""
+    selloff = bt.causal_btc_168h_returns(ai_in.dense, settings.btc_symbol) if settings.rules.selloff else None
     return qp.AiLeg(
         ai_in.dense, ai_in.pools, ai_in.predictions[unit], settings.rules, cost, flat_windows=flat, execution_delay_hours=execution_delay_hours,
-        regime_scale=regime_scale, name=name,
+        regime_scale=regime_scale, name=name, selloff_returns=selloff,
     )
 
 

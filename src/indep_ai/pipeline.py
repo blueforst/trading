@@ -97,10 +97,12 @@ from . import multiscale_features as msf
 from . import cost_aware as ca
 from . import cs_loss as csl
 from . import grid_5m as g5
+from . import models_asym_ls as als
 from . import models_cs_attn as csa
 from . import models_film_ctx as fc
 from . import models_mlp as mlp
 from . import models_multiscale as msm
+from . import models_tcn_ca as tca
 from . import models_tcn_dual as dual
 from . import models_tree as tr
 from . import report as rp
@@ -158,6 +160,9 @@ from .universe import (
 CS_ATTN = csa.CS_ATTN  # 阶段二十四 Track 1B 的横截面注意力多任务网络（model.kind: mlp_cs_attn）
 FILM_CTX = fc.MLP_FILM_CTX  # 阶段三十 Track 3 的体制内化 FiLM × 截面上下文 MLP（model.kind: mlp_film_ctx）
 TCN_DUAL = dual.TCN_DUAL  # 阶段十五-B 第二批的双分支因果 TCN（model.kind: tcn_dual）
+ASYM_LS = als.MLP_ASYM_LS  # 阶段三十二 Track 2 的多空解耦 + 路径 / 终点双挤空头网络（model.kind: mlp_asym_ls）
+TCN_CA = tca.TCN_CA  # 阶段三十二 Track 3 的成本感知滚动 4H 因果序列 TCN（model.kind: tcn_ca）
+P32_MODEL_KINDS: tuple[str, ...] = (ASYM_LS, TCN_CA)  # 阶段三十二的两个新架构：只定义在交易项打开的时间块成本感知路径上
 
 INVENTORY_RUN_ID = "phase9_sample_inventory"
 REPORT_FILES: tuple[str, ...] = ("summary.md", "summary.json", "config_snapshot.yaml")
@@ -165,14 +170,15 @@ MODEL_LABELS: dict[str, str] = {tr.RIDGE: "B1 岭回归", tr.LGBM: "B2 LightGBM"
                                 tr.BLEND: "B2 LightGBM + B3 CatBoost 等权集成", mlp.MLP_SINGLE: "G2-S 单任务 MLP",
                                 mlp.MLP_MULTITASK: "G2-P 多任务 MLP", dual.TCN_DUAL: "阶段十五-B 双分支因果 TCN",
                                 csa.CS_ATTN: "阶段二十四 横截面注意力多任务网络", msm.MLP_MULTISCALE: "阶段二十八 原生多尺度多头网络",
-                                fc.MLP_FILM_CTX: "阶段三十 体制内化 FiLM × 截面上下文 MLP"}
+                                fc.MLP_FILM_CTX: "阶段三十 体制内化 FiLM × 截面上下文 MLP",
+                                ASYM_LS: "阶段三十二 多空解耦 + 路径/终点双挤空头网络", TCN_CA: "阶段三十二 成本感知滚动 4H 因果序列 TCN"}
 EPOCH_LABELS: dict[str, str] = {tr.RIDGE: "迭代", tr.LGBM: "提升轮", tr.CATBOOST: "提升轮", TCN: "训练轮", tr.BLEND: "提升轮",
                                 mlp.MLP_SINGLE: "训练轮", mlp.MLP_MULTITASK: "训练轮", dual.TCN_DUAL: "训练轮", csa.CS_ATTN: "训练轮",
-                                msm.MLP_MULTISCALE: "训练轮", fc.MLP_FILM_CTX: "训练轮"}
+                                msm.MLP_MULTISCALE: "训练轮", fc.MLP_FILM_CTX: "训练轮", ASYM_LS: "训练轮", TCN_CA: "训练轮"}
 MODEL_KINDS: tuple[str, ...] = (tr.RIDGE, tr.LGBM, tr.CATBOOST, TCN, tr.BLEND, mlp.MLP_SINGLE, mlp.MLP_MULTITASK, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE,
-                                fc.MLP_FILM_CTX)
+                                ASYM_LS, TCN_CA, fc.MLP_FILM_CTX)  # 阶段三十的登记断言锁定了 mlp_film_ctx 的末位：阶段三十二的两个新架构插在它之前（登记只按成员判定，与次序无关）
 MLP_KINDS: tuple[str, ...] = mlp.MLP_KINDS
-PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型
+PARAM_KINDS: tuple[str, ...] = (*MLP_KINDS, dual.TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, ASYM_LS, TCN_CA, fc.MLP_FILM_CTX)  # 参数量另与逐折登记的实际可训练张量元素总数核对的模型；末位同 MODEL_KINDS
 BLEND_MEMBERS: tuple[str, ...] = (tr.LGBM, tr.CATBOOST)  # 双树集成的两个子模型
 BLEND_WEIGHT = 0.5  # 50% LightGBM + 50% CatBoost（规格书 3 实验 3 锁定）
 SEEDS: tuple[int, ...] = (42, 1024, 2026)
@@ -206,6 +212,7 @@ STAGE_P27 = "阶段二十七 168H / 72H 量纲修复、量纲对齐 168H MLP 与
 STAGE_P28 = "阶段二十八 零重训信号层大小周期融合、14 维跨尺度长周期特征与适度扩容（~55k）原生多尺度神经网络 mlp_multiscale"  # run.name 以 p28_ 开头的运行：运行名前缀优先（docs/PHASE28_REGISTER.md 口径 K28-16；只改报告抬头的标注）
 STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行"  # run.name 以 p29_ 开头的运行：运行名前缀优先（docs/PHASE29_REGISTER.md 口径 K29-22；只改报告抬头的标注）
 STAGE_P30 = "阶段三十 架构重构第一弹：外审缺陷清零、慢入快出不对称执行、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行"  # run.name 以 p30_ 开头的运行：运行名前缀优先（docs/PHASE30_REGISTER.md；只改报告抬头的标注）
+STAGE_P32 = "阶段三十二 纯架构突破旗舰轮：多批分时与暴跌防线、多空解耦与挤空风控、原始序列 TCN 第三家族"  # run.name 以 p32_ 开头的运行：运行名前缀优先（docs/PHASE32_REGISTER.md；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
@@ -497,6 +504,12 @@ class AiParams:
             switches.append(
                 f"因果 Regime 缩放（{bt.REGIME_CODE[rules.regime_scale_mode]}；{b2f.regime_rule(rules.regime_scale_mode)}；DefiLlama 滞后 T−{rules.regime_defillama_lag}）"
             )
+        if rules.phase_budget_allow_regime_resize:  # 阶段三十二 Track 1A（默认关闭：关闭时这一行不存在）
+            switches.append("多批分时组合账户兼容 Regime 缩放与部分调仓（phase_budget_allow_regime_resize：R0_DEF 系数与 resize_fraction 同一步进每个到期子策略的目标）")
+        if rules.selloff:  # 阶段三十二 Track 1B 的因果暴跌防线（默认关闭：关闭时这一行不存在）
+            switches.append(
+                f"因果暴跌防线（决策时点 BTC 168h 收益 < {rules.selloff_btc_7d_thresh:.0%} 时空仓新开的目标权重乘 {rules.selloff_open_fraction:g}；{bt.SELLOFF_RULE}）"
+            )
         if rules.pred_ema_halflife_days is not None:  # 阶段二十七 Track 1 因果预测平滑（默认关闭：关闭时这一行不存在）
             switches.append(f"因果预测平滑（半衰期 {rules.pred_ema_halflife_days:g} 天；{bt.PRED_EMA_RULE}）")
         if self.cost_aware is not None:  # 阶段十六交易成本感知训练（默认关闭：关闭时这一行不存在）
@@ -658,6 +671,40 @@ class AiParams:
                 + (f"；拟合段指数时间衰减半衰期 {decay:g} 天" if decay is not None else "")
                 + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
             )
+        if name == ASYM_LS:  # 阶段三十二 Track 2（口径 K32-4 / K32-5）
+            p: als.AsymLsParams = self.model_params
+            return (
+                f"多空解耦 + 路径 / 终点双挤空头网络：共享 {self.n_table_features}→{p.hidden_shared} → 多头分支 {p.hidden_shared}→{p.hidden_branch} 与空头分支 "
+                f"{p.hidden_shared}→{p.hidden_branch}（LayerNorm+GELU+Dropout {p.dropout:g}），ŷ_dir = s_L − s_S，head_squeeze 挂在空头分支隐表示上，"
+                f"4 个辅助头接 concat(h_L, h_S)；挤空标签 e_sq = 1[(y_res_raw > {p.endpoint_gt:.0%}) or (mup_24h > {p.path_mup_gt:.0%})]，"
+                f"主损失 mean((1 + {p.asym_right_weight - 1.0:g}·e_sq·1[ŷ_dir.detach() < y])·SmoothL1) + {p.squeeze_loss_weight:g} × BCE(pos_weight ≤ {p.squeeze_pos_weight_cap:g})，"
+                f"{als.param_count(self.n_table_features, p):,} 个可训练参数；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                + (
+                    f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
+                    if self.cost_aware is not None else ""
+                )
+                + f"≤{p.max_epochs} 轮早停耐心 {p.patience}（验证段主头 Huber），grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，辅助头权重 {p.aux_weight:g}；"
+                f"评估期 M3 门控 κ={p.gate_kappa:g}、拟合段分位 {p.gate_fit_quantile:.0%}"
+                + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
+            )
+        if name == TCN_CA:  # 阶段三十二 Track 3（口径 K32-6）
+            p: tca.TcnCaParams = self.model_params
+            return (
+                f"成本感知滚动 4H 因果序列 TCN：table.seq [6, 168] → [6, {tca.SEQ_BARS}]（每块有效小时 ≥ {tca.MIN_VALID_PER_BAR}，折内 fit 段标准化截断 ±5；零 28 维表格列），"
+                f"Conv1d({tca.IN_CHANNELS}, {p.channels}, 1) + {len(tca.DILATIONS)} 个因果扩张残差块（k={p.kernel_size}，dilations {'/'.join(str(d) for d in tca.DILATIONS)}，"
+                f"感受野 {tca.RECEPTIVE_FIELD_BARS} 柱 = {tca.RECEPTIVE_FIELD_BARS * tca.BAR_HOURS}h）+ concat(末柱, 掩码均值) → Linear({2 * p.channels}, {p.readout_hidden}) → LN → GELU → Dropout {p.dropout:g} → 5 头，"
+                f"{tca.param_count(p):,} 个可训练参数；AdamW lr={p.lr:g} / wd={p.weight_decay:g}，"
+                + (
+                    f"{self.cost_aware.chunk_days} 日时间块逐块一步（交易项 λ_f={self.cost_aware.lambda_fee:g} / λ_g={self.cost_aware.lambda_gross:g}，"
+                    f"代理温度 τ={self.cost_aware.surrogate_tau:g} / τ_d={self.cost_aware.surrogate_tau_deadband:g}"
+                    + ("，持空代理梯度符号已修正" if getattr(self, "short_slope_fixed", False) else "") + "），"
+                    if self.cost_aware is not None else ""
+                )
+                + f"≤{p.max_epochs} 轮早停耐心 {p.patience}（验证段主头 Huber），grad_clip {p.grad_clip:g}，SmoothL1 beta={p.smooth_l1_beta:g}，辅助头权重 {p.aux_weight:g}"
+                + (f"；{self.trade_phases_text()}" if self.trade_phases_text() else "")
+            )
         if name == TCN_DUAL:  # 阶段十五-B 第二批
             p: dual.DualParams = self.model_params
             return (
@@ -708,6 +755,8 @@ def _model_params(model: dict[str, Any]) -> tuple[str, Any]:
         csa.CS_ATTN: (csa.CsAttnParams, set(csa.CsAttnParams.__dataclass_fields__)),  # 阶段二十四 Track 1B
         msm.MLP_MULTISCALE: (msm.MsParams, set(msm.MsParams.__dataclass_fields__)),  # 阶段二十八 Track 3
         fc.MLP_FILM_CTX: (mlp.MlpParams, set(mlp.MlpParams.__dataclass_fields__)),  # 阶段三十 Track 3：与 M0 同一组训练超参
+        ASYM_LS: (als.AsymLsParams, set(als.AsymLsParams.__dataclass_fields__)),  # 阶段三十二 Track 2：训练超参与 M0 同值 + 损失 / 门控常数
+        TCN_CA: (tca.TcnCaParams, set(tca.TcnCaParams.__dataclass_fields__)),  # 阶段三十二 Track 3：训练超参与 M0 同值 + 网络常数
     }[kind]
     values = _section(model, "params", spec[1])
     return kind, spec[0](**values)
@@ -933,8 +982,22 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     kind, model_params = _model_params(model)
     if trading.get("max_adv_participation") is not None and int(universe.get("adv_window_bars", bt.ADV_PARTICIPATION_WINDOW_BARS)) != bt.ADV_PARTICIPATION_WINDOW_BARS:
         raise ValueError(f"trading.max_adv_participation 的因果 ADV 窗口固定为 {bt.ADV_PARTICIPATION_WINDOW_BARS} 小时：universe.adv_window_bars 必须与它相同")
-    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX):
-        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四）、mlp_multiscale（阶段二十八）或 mlp_film_ctx（阶段三十），得到 {kind!r}")
+    if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX, *P32_MODEL_KINDS):
+        raise ValueError(f"model.params.cost_aware 只支持 model.kind: mlp_multitask（M0 骨架）、mlp_cs_attn（阶段二十四）、mlp_multiscale（阶段二十八）、mlp_film_ctx（阶段三十）、mlp_asym_ls / tcn_ca（阶段三十二），得到 {kind!r}")
+    if kind in P32_MODEL_KINDS:  # 阶段三十二 Track 2 / 3（口径 K32-4 ~ K32-7）：只配交易项打开的时间块成本感知训练（多时点 / 并行选轮 / 曲线登记可用）；其余组合声明即报错
+        if cost_aware is None or not cost_aware.enabled:
+            raise ValueError(f"model.kind: {kind} 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0）")
+        if (schedule is not None and (schedule.sample_order != ts.SAMPLE_SHUFFLE or schedule.label_horizon_hours is not None or schedule.shuffle_chunks)) \
+                or cs_loss is not None:
+            raise ValueError(f"model.kind: {kind} 不配训练安排三个开关（sample_order / label_horizon_hours / shuffle_chunks）/ cs_loss")
+        if float(trading.get("weak_entry_filter_quantile") or 0.0) > 0.0 or int(trading.get("decision_stride_days", 1)) > 1:
+            raise ValueError(f"model.kind: {kind} 不配弱信号滤网 / 主动调仓日历")
+        if window.get("extended_features") or window.get("extended_feature_groups") or batch2_groups is not None or multiscale:
+            raise ValueError(f"model.kind: {kind} 不配扩展特征 / Batch 2 特征组 / 跨尺度长周期特征（{'只用 28 维表格特征' if kind == ASYM_LS else '只读原始序列，零 28 维表格列'}）")
+        if str(window.get("label_mode", LABEL_ABSOLUTE)) != LABEL_RESIDUAL or int(window.get("hold_hours", WindowParams().hold_hours)) != 24:
+            raise ValueError(f"model.kind: {kind} 只配 window.label_mode: cs_residual 与 window.hold_hours: 24（主任务与辅助标签都是 M0 的同一组目标）")
+        if trading.get("selloff_open_fraction") is not None or trading.get("phase_budget") is not None:
+            raise ValueError(f"model.kind: {kind} 不配 trading.selloff_open_fraction / trading.phase_budget（训练内回放只定义在 A 路径的 D0 规则上）")
     if kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3（口径 K30-12）：只配交易项打开的成本感知训练（多时点 / 并行选轮 / 曲线登记可用）；其余组合声明即报错
         if cost_aware is None or not cost_aware.enabled:
             raise ValueError("model.kind: mlp_film_ctx 只配交易项打开的 model.params.cost_aware 训练（λ_f / λ_g > 0）")
@@ -1101,7 +1164,7 @@ def smoke_params(params: AiParams) -> AiParams:
     model_params = params.model_params
     if params.model_kind == TCN:
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
-    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX):  # 冒烟只跑 2 轮（正式配置的超参不变）
+    if params.model_kind in MLP_KINDS or params.model_kind in (TCN_DUAL, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX, *P32_MODEL_KINDS):  # 冒烟只跑 2 轮（正式配置的超参不变）
         model_params = dataclasses.replace(model_params, max_epochs=2, patience=1)
     return dataclasses.replace(
         params, data_start=SMOKE_START, data_end=SMOKE_OOS_END, run_id=f"smoke_{params.model_kind}",
@@ -1133,6 +1196,7 @@ class World:
 
     batch2: Any = None  # 阶段二十三 Track 1：Batch 2 面板的登记（{"source", "identity"}；特征组关闭时 None）
     regime: Any = None  # 阶段二十三 Track 0：因果 Regime 缩放序列（batch2_features.RegimeScale；trading.regime_scale_mode 关闭时 None）
+    selloff_returns: Any = None  # 阶段三十二 Track 1B：因果 BTC 168h 收益序列（backtester.causal_btc_168h_returns；trading.selloff_open_fraction 关闭时 None）
     regime_panel: Any = None  # 阶段二十三 Track 0：市场级面板的登记（{"source", "identity"}；关闭时 None）
 
     @property
@@ -1242,6 +1306,7 @@ def build_world(
     return World(
         dense=dense, universe=universe, table=table, folds=folds, codes=codes, btc_ret=btc_ret, info=info, aux=aux, train=train, grid=grid,
         batch2=batch2, regime=regime, regime_panel=regime_panel,
+        selloff_returns=bt.causal_btc_168h_returns(dense, params.btc_symbol) if params.rules.selloff else None,  # 阶段三十二 Track 1B（开关关闭时 None）
     )
 
 
@@ -1455,7 +1520,7 @@ def fit_fold(
         )
     elif params.model_kind == msm.MLP_MULTISCALE:  # 阶段二十八 Track 3：原生多尺度多头网络的时间块成本感知训练（单时点）
         result = ca.fit_predict_multiscale(world, params, fold, seed, curves=getattr(params, "training_curves", False))
-    elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind in (csa.CS_ATTN, fc.MLP_FILM_CTX):  # 阶段十六 / 阶段三十 Track 3：按时间块训练，交易项经可导账本回传
+    elif params.model_kind in MLP_KINDS and cost_aware is not None or params.model_kind in (csa.CS_ATTN, fc.MLP_FILM_CTX, *P32_MODEL_KINDS):  # 阶段十六 / 阶段三十 Track 3 / 阶段三十二：按时间块训练，交易项经可导账本回传
         if aux_labels is None:
             aux_labels = forward_aux_labels(world.dense, table.symbol_idx, table.hour_idx, window=params.window.hold_hours)
         result = ca.fit_predict_cost_aware(
@@ -1532,6 +1597,12 @@ def fit_fold(
         row["cs_loss"] = info["cs_loss"]
     if getattr(result, "pred_test_alt", None) is not None:  # 并行选轮对照的测试预测另传（不进 row 登记）：阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade
         row["_cs_loss_alt_pred"] = result.pred_test_alt
+    if "asym_ls" in info:  # 阶段三十二 Track 2：拟合段因果常数 τ_fit,80 / c_fit 与样本外挤空头诊断（只描述）
+        row["asym_ls"] = info["asym_ls"]
+    if "tcn_ca" in info:  # 阶段三十二 Track 3：聚合 / 标准化的逐折登记（只描述）
+        row["tcn_ca"] = info["tcn_ca"]
+    if getattr(result, "squeeze_prob", None) is not None:  # 阶段三十二 Track 2：测试段每一行的挤空概率（主 / 并行检查点各一份；不进 row 登记）
+        row["_squeeze_prob"], row["_squeeze_prob_alt"] = result.squeeze_prob, result.squeeze_prob_alt
     if schedule is not None:  # 阶段十八 P1：训练安排的逐折登记（只描述）——每轮更新步数（时间块路径 = 块数；小批量路径 = ⌈样本数 / 批大小⌉）与 H 标签的覆盖
         row["train_schedule"] = {
             "sample_order": schedule.sample_order, "label_horizon_hours": schedule.label_horizon_hours, "shuffle_chunks": schedule.shuffle_chunks,
@@ -1636,6 +1707,10 @@ def fold_code_modules(kind: str) -> tuple[str, ...]:
         return ("models_multiscale.py", "models_mlp.py", *shared)
     if kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3：FiLM × 截面上下文网络借用 models_mlp 的主干 / 预测 / 缩放助手
         return ("models_film_ctx.py", "models_mlp.py", *shared)
+    if kind == ASYM_LS:  # 阶段三十二 Track 2（口径 K32-4）：多空解耦网络借用 models_mlp 的预测 / 缩放助手
+        return ("models_asym_ls.py", "models_mlp.py", *shared)
+    if kind == TCN_CA:  # 阶段三十二 Track 3（口径 K32-6）：残差块来自 models_tcn，预测 / 缩放助手来自 models_mlp
+        return ("models_tcn_ca.py", "models_tcn.py", "models_mlp.py", *shared)
     if kind == TCN_DUAL:
         return ("models_tcn_dual.py", "models_tcn.py", "grid_5m.py", *shared)
     return ("models_tree.py", *shared)
@@ -1719,6 +1794,11 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         rules.pop("macro_gate_min_z", None)
     for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1 的慢入快出：关闭时不计入，指纹逐位不变
         if getattr(params.rules, key) is None:
+            rules.pop(key, None)
+    if not params.rules.phase_budget_allow_regime_resize:  # 阶段三十二 Track 1A / 1B 的三个键：默认关闭时不计入，指纹逐位不变（口径 K32-1）
+        rules.pop("phase_budget_allow_regime_resize", None)
+    if params.rules.selloff_open_fraction is None:
+        for key in ("selloff_open_fraction", "selloff_btc_7d_thresh"):
             rules.pop(key, None)
     folds_declared = dataclasses.asdict(params.folds)
     if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2 的指数时间衰减：关闭时不计入，指纹逐位不变（口径 K30-6）
@@ -1967,8 +2047,14 @@ class FoldCache:
             return None
         return np.array(data["rows"]), np.array(data["pred"]), json.loads(str(data["row"]))
 
+    def marker_keys(self, seed: int, fold: int) -> tuple[str, ...] | None:
+        """阶段三十二 Track 2：完成标记里有哪些数组键（经同一套强校验；没有标记返回 None）——调用方据此决定能不能从标记里读回挤空概率。"""
+        data = self._validated(seed, fold)
+        return None if data is None else tuple(sorted(data))
+
     def store(
-        self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any], *, pred_alt: np.ndarray | None = None
+        self, seed: int, fold: int, rows: np.ndarray, pred: np.ndarray, row: dict[str, Any], *, pred_alt: np.ndarray | None = None,
+        squeeze: np.ndarray | None = None, squeeze_alt: np.ndarray | None = None,
     ) -> None:
         """写出一个完成标记。写入前先过与读回时同一套校验（返工 11）：主预测 / 对照预测不全、行号不是当前样本表这一折的测试段，
         一律拒绝落盘——最终名字下不会出现不合法的标记。"""
@@ -1986,7 +2072,14 @@ class FoldCache:
             "has_alt": pred_alt is not None, "alt_selection": bool(self.alt_required),
             "pred_hash": _float_digest(pred),  # 返工 11：三样内容的哈希——主预测、对照预测、逐折训练登记
             "alt_hash": None if pred_alt is None else _float_digest(pred_alt), "row_hash": _text_digest(text),
+            **({"squeeze_hash": _float_digest(squeeze)} if squeeze is not None else {}),  # 阶段三十二 Track 2：挤空概率的内容哈希（只有 mlp_asym_ls 的标记有）
+            **({"squeeze_alt_hash": _float_digest(squeeze_alt)} if squeeze_alt is not None else {}),
         }
+        if squeeze is not None:
+            if np.asarray(squeeze).shape != (rows.size,) or not np.all(np.isfinite(np.asarray(squeeze, dtype=np.float64))):
+                raise ValueError("按折完成标记的挤空概率必须是与测试段同行数的一维有限数组，拒绝落盘")
+            if squeeze_alt is not None and np.asarray(squeeze_alt).shape != (rows.size,):
+                raise ValueError("按折完成标记的并行检查点挤空概率必须与测试段同行数，拒绝落盘")
         pred = np.asarray(pred, dtype=np.float64)
         payload: dict[str, Any] = {
             "rows": rows, "pred": pred, "row": np.array(text), "fingerprint": np.array(self.fingerprint),
@@ -1994,6 +2087,10 @@ class FoldCache:
         }
         if pred_alt is not None:  # 阶段十九 P1-B：并行选轮对照的逐折测试预测（与主选轮预测同存一份，指纹一致才读）
             payload["pred_alt"] = np.asarray(pred_alt, dtype=np.float64)
+        if squeeze is not None:  # 阶段三十二 Track 2：测试段挤空概率（主 / 并行检查点）与主预测同存一份
+            payload["squeeze"] = np.asarray(squeeze, dtype=np.float64)
+            if squeeze_alt is not None:
+                payload["squeeze_alt"] = np.asarray(squeeze_alt, dtype=np.float64)
         problems = fold_marker_problems(  # 写入前校验（alt_required 由调用方按本次运行另行把关）
             meta, payload["rows"], payload["pred"], payload.get("pred_alt"), seed=seed, fold=fold, fingerprint=self.fingerprint,
             expected=self.expected[fold] if len(self.expected) > fold else None, window=window if window != (None, None) else None,
@@ -2003,6 +2100,22 @@ class FoldCache:
             raise ValueError(f"按折完成标记 {final.as_posix()} 写入前校验不通过，拒绝落盘：" + "；".join(problems))
         np.savez(tmp, **payload)
         os.replace(tmp.with_name(tmp.name + ".npz"), final)
+
+    def load_squeeze(self, seed: int, fold: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """阶段三十二 Track 2：读回同一完成标记里的挤空概率（主 / 并行检查点）。与 :meth:`load` 走同一套强校验，另核对内容哈希；
+        被改过、损坏一律拒绝；这个标记没有挤空概率返回 ``(None, None)``。"""
+        data = self._validated(seed, fold)
+        if data is None or "squeeze" not in data:
+            return None, None
+        meta = json.loads(str(data["meta"]))
+        if meta.get("squeeze_hash") != _float_digest(data["squeeze"]):
+            raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 的挤空概率内容哈希不符，拒绝续用")
+        alt = None
+        if "squeeze_alt" in data:
+            if meta.get("squeeze_alt_hash") != _float_digest(data["squeeze_alt"]):
+                raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 的并行检查点挤空概率内容哈希不符，拒绝续用")
+            alt = np.array(data["squeeze_alt"], dtype=np.float64)
+        return np.array(data["squeeze"], dtype=np.float64), alt
 
     def load_alt(self, seed: int, fold: int) -> np.ndarray | None:
         """阶段十九 P1-B：读回并存进同一完成标记的并行选轮对照预测。与 :meth:`load` 走同一套强校验（返工 11：主预测、行号、
@@ -2029,6 +2142,7 @@ def seed_predictions(
         con.print(f"      seed {seed}: 复用 {reused['source']} 的样本外预测（{rows.size:,} 行；六段配置逐键一致，未重新训练）")
         return {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": reused["source"]}
     rows_all, pred_all, fold_ids, training, alt_all = [], [], [], [], []
+    squeeze_all, squeeze_alt_all = [], []  # 阶段三十二 Track 2：测试段挤空概率（主 / 并行检查点；其余模型恒为 None）
     hits = trained = 0  # 阶段二十二-FIX P0-3：按折完成标记的命中 / 重新训练计数（随种子结果登记）
     retired: list[str] = []
     cache = FoldCache.open(out_dir, world, params, telemetry, importance)  # run.fold_cache 开启时才有；否则 None（原代码路径）
@@ -2040,24 +2154,30 @@ def seed_predictions(
             retired.extend(cache.retired)
             cache.retired.clear()
         alt_pred = None
+        squeeze = squeeze_alt = None  # 阶段三十二 Track 2：测试段挤空概率（主 / 并行检查点；其余模型恒为 None）
         if hit is not None:
             rows, pred, row, model = *hit, None
             hits += 1
             if cache is not None and params.parallel_selection:
                 alt_pred = cache.load_alt(seed, k)
+            if cache is not None and "squeeze" in (cache.marker_keys(seed, k) or ()):
+                squeeze, squeeze_alt = cache.load_squeeze(seed, k)
         else:
             rows, pred, row, model = fit_fold(
                 world, params, k, seed, telemetry=telemetry, importance=importance, aux_labels=aux_labels
             )
             trained += 1
             alt_pred = row.pop("_cs_loss_alt_pred", None)  # 并行选轮对照的测试预测（不进 row 登记）
+            squeeze, squeeze_alt = row.pop("_squeeze_prob", None), row.pop("_squeeze_prob_alt", None)  # 阶段三十二 Track 2：挤空概率（不进 row 登记）
             if cache is not None:
-                cache.store(seed, k, rows, pred, row, pred_alt=alt_pred)
+                cache.store(seed, k, rows, pred, row, pred_alt=alt_pred, squeeze=squeeze, squeeze_alt=squeeze_alt)
         if params.parallel_selection and alt_pred is None:
             raise RuntimeError(f"并行选轮开启但折 {k} 没有对照预测（旧折缓存或训练函数未返回）")
         rows_all.append(rows)
         pred_all.append(pred)
         alt_all.append(alt_pred)
+        squeeze_all.append(squeeze)
+        squeeze_alt_all.append(squeeze_alt)
         fold_ids.append(np.full(rows.size, k, dtype=np.int32))
         training.append(row)
         if model is not None and out_dir is not None and params.model_kind == TCN:  # 只有 TCN 有权重可存；树模型的返回值只供 gain 占比
@@ -2073,6 +2193,9 @@ def seed_predictions(
     out = {"rows": rows, "pred": pred, "fold_ids": fold_ids, "training": training, "source": None}
     if pred_alt is not None:  # 并行选轮开启（阶段十九 P1-B 的 cs_loss / 阶段二十二 P1 的 select_by_trade）时才带对照预测
         out["pred_alt"] = pred_alt
+    if squeeze_all and all(item is not None for item in squeeze_all):  # 阶段三十二 Track 2（mlp_asym_ls）：与 pred 同行序的挤空概率
+        out["squeeze_prob"] = np.concatenate(squeeze_all)
+        out["squeeze_prob_alt"] = None if any(item is None for item in squeeze_alt_all) else np.concatenate(squeeze_alt_all)
     if cache is not None:  # 阶段二十二-FIX P0-3：完成标记的使用情况随种子结果登记（没有完成标记的运行不带这个键）
         out["fold_cache"] = {"format": FOLD_CACHE_FORMAT, "fingerprint": cache.fingerprint, "hits": hits, "trained": trained, "retired": retired}
     return out
@@ -2222,7 +2345,7 @@ def evaluate_predictions(
     replayed = bt.replay(
         world.dense, world.universe.pools, preds, params.rules, params.cost.levels, base_tag=base_tag, start=world.oos_start,
         end=world.oos_end, btc_ret=world.btc_ret, phases=bt.PHASE_HOURS, shock_top_quantile=params.shock_top_quantile, aux=world.aux,
-        calibration_betas=betas, folds=world.folds, regime_scale=world.regime,
+        calibration_betas=betas, folds=world.folds, regime_scale=world.regime, selloff_returns=world.selloff_returns,
     )
     run: dict[str, Any] = {
         "levels": replayed["levels"], "phases": replayed["phases"],
@@ -2251,6 +2374,8 @@ def evaluate_predictions(
         run["crash_guard_events"] = replayed["crash_guard_events"]
     if params.rules.phase20:  # 阶段二十：基准档的逐笔弱信号滤网事件（只读对账用；各档计数已在 levels 里）
         run["weak_entry_filter_events"] = replayed["weak_entry_filter_events"]
+    if params.rules.selloff:  # 阶段三十二 Track 1B：基准档的逐笔暴跌防线事件（363 日账单用；各档计数已在 levels 里）
+        run["selloff_events"] = replayed["selloff_events"]
     if params.rules.phase22:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
         run["execution_events"] = replayed["execution_events"]
         run["execution_watch"] = replayed["execution_watch"]  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（各档计数已在 levels 里；逐小时明细另存 outputs/）
@@ -2324,12 +2449,17 @@ def ensemble_predictions(table: SampleTable, members: Sequence[dict[str, Any]], 
     columns = [np.asarray(member["pred"], dtype=np.float64)[order] for member, order in zip(members, orders, strict=True)]
     averaged = np.array([math.fsum(column[k] for column in columns) / len(columns) for k in range(len(reference))], dtype=np.float64)
     first = np.asarray(members[0]["rows"])[orders[0]]
-    return {
+    out = {
         "rows": first, "pred": averaged, "fold_ids": np.asarray(members[0]["fold_ids"])[orders[0]],
         "training": [],
         "member_folds": {str(seed): list(member["training"]) for seed, member in zip(seeds, members, strict=True)},
         "source": None,
     }
+    for extra in ("squeeze_prob", "squeeze_prob_alt"):  # 阶段三十二 Track 2：成员都带挤空概率时按同一行置换等权平均（其余模型没有这个键）
+        if all(member.get(extra) is not None for member in members):
+            parts = [np.asarray(member[extra], dtype=np.float64)[order] for member, order in zip(members, orders, strict=True)]
+            out[extra] = np.array([math.fsum(part[k] for part in parts) / len(parts) for k in range(len(reference))], dtype=np.float64)
+    return out
 
 
 # --------------------------------------------------------------------------------------
@@ -2641,6 +2771,10 @@ def _model_info(params: AiParams, run: dict[str, Any]) -> dict[str, Any]:
             n_params = msm.param_count(params.n_table_features, params.model_params)
         elif params.model_kind == fc.MLP_FILM_CTX:  # 阶段三十 Track 3：FiLM × 截面上下文网络的闭式参数量（矩阵 expected_params 10,501）
             n_params = fc.film_ctx_param_count(params.n_table_features, params.model_params)
+        elif params.model_kind == ASYM_LS:  # 阶段三十二 Track 2：多空解耦网络的闭式参数量（恰 13,015）
+            n_params = als.param_count(params.n_table_features, params.model_params)
+        elif params.model_kind == TCN_CA:  # 阶段三十二 Track 3：滚动 4H 因果序列 TCN 的闭式参数量（恰 16,365）
+            n_params = tca.param_count(params.model_params)
         else:
             n_params = mlp.param_count(params.model_kind, params.n_table_features, params.model_params)
         if params.model_kind in PARAM_KINDS and getattr(params, "phase15", False):  # 闭式参数量 = 实际可训练张量元素总数（逐折登记的 n_params）
@@ -3103,6 +3237,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1 的新键同理（慢入快出；默认关闭时快照与阶段二十九及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE32_TRADING_KEYS:  # 阶段三十二 Track 1 的新键同理（多批 × Regime 兼容 / 因果暴跌防线；默认关闭时快照与阶段三十一及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）
         if declared["universe"].get(key, 1) in (None, 1):
             sections["universe"].pop(key, None)
@@ -3248,10 +3385,17 @@ def save_outputs(
                     "y_hat": alt["pred"], "sigma_day": table.sigma_day[rows_alt],
                 }
             ).write_parquet(out_dir / f"predictions_alt_{key}.parquet")
+        for name, frame_key in (("squeeze_prob", "squeeze_prob"), ("squeeze_prob_alt", "squeeze_prob_alt")):  # 阶段三十二 Track 2：组级挤空概率（不入库）
+            if run.get(frame_key) is not None:
+                pl.DataFrame({
+                    "timestamp": pl.Series([table.start + int(hour) * HOUR for hour in table.hour_idx[rows]], dtype=pl.Datetime("ms", "UTC")),
+                    "symbol": [table.symbols[j] for j in table.symbol_idx[rows]], "fold": run["fold_ids"], "p_sq": run[frame_key],
+                }).write_parquet(out_dir / f"squeeze_probs{'' if name == 'squeeze_prob' else '_alt'}_{key}.parquet")
         run["ledger"].write_csv(out_dir / f"ledger_base_{key}.csv")
         run["fills"].write_csv(out_dir / f"fills_base_{key}.csv")
         for name in (
             "funding_filter_events", "funding_filter_counterfactual", "episodes", "crash_guard_events", "weak_entry_filter_events", "execution_events", "execution_watch",
+            "selloff_events",
         ):
             if run.get(name) is not None and run[name].height:
                 run[name].write_csv(out_dir / f"{name}_{key}.csv")
@@ -3727,7 +3871,7 @@ def _seed_worker(job: dict[str, Any]) -> dict[Any, dict[str, Any]]:
                 out[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
         return out
     aux_labels = None
-    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN, *P32_MODEL_KINDS):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
     for seed in job["seeds"]:
         if job["kind"] == "single":
@@ -3887,7 +4031,7 @@ def run_indep_ai(
         out_dir = params.output_dir / params.run_id
         out_dir.mkdir(parents=True, exist_ok=True)
     aux_labels = None
-    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN) and not reused_groups and not reused and not blend_groups:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
+    if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN, *P32_MODEL_KINDS) and not reused_groups and not reused and not blend_groups:  # 辅助标签与种子无关：一次算好，全部种子共用（逐位相同）
         aux_labels = forward_aux_labels(world.dense, world.table.symbol_idx, world.table.hour_idx, window=params.window.hold_hours)
     parallel = int(workers) > 1 and not sources and not blend_groups and len(params.seeds) > 1  # 阶段二十一 P0：多进程种子并行只在有训练时生效（复用 / 融合没有训练）
     if int(workers) > 1 and not parallel:
@@ -3983,6 +4127,8 @@ def run_indep_ai(
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
             ensemble = ensemble_predictions(world.table, [members[seed] for seed in group], seeds=group)
             runs[rep] = evaluate_predictions(world, params, ensemble, read_only=read_only, flat_windows=flat_windows)
+            if ensemble.get("squeeze_prob") is not None:  # 阶段三十二 Track 2：组级等权平均的挤空概率随账本落盘（squeeze_probs_<组>.parquet）
+                runs[rep]["squeeze_prob"], runs[rep]["squeeze_prob_alt"] = ensemble["squeeze_prob"], ensemble.get("squeeze_prob_alt")
             if all(members[seed].get("pred_alt") is not None for seed in group):  # 阶段十九 P1-B：并行选轮对照的集成组预测与重放
                 alt_members = [{**members[seed], "pred": members[seed]["pred_alt"]} for seed in group]
                 alt_ensemble = ensemble_predictions(world.table, alt_members, seeds=group)
@@ -4059,6 +4205,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P29
     if params.run_name.startswith("p30_"):  # 阶段三十：运行名前缀优先于开关标签（旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P30
+    if params.run_name.startswith("p32_"):  # 阶段三十二：运行名前缀优先于开关标签（docs/PHASE32_REGISTER.md；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P32
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started
@@ -4087,7 +4235,7 @@ __all__ = [
     "PREDICTION_COLUMNS", "REPORT_FILES",
     "REUSE_SECTIONS", "RUN_KEYS", "SEEDS",
     "SMOKE_OOS_END", "SMOKE_OOS_START", "SMOKE_PANEL", "SMOKE_START", "STAGE_P10", "STAGE_P11", "STAGE_P12A", "STAGE_P13", "STAGE_P13A2", "STAGE_P19", "STAGE_P20",
-    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "STAGE_P30",
+    "STAGE_P21", "STAGE_P22", "STAGE_P23", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "STAGE_P30", "STAGE_P32", "ASYM_LS", "TCN_CA", "P32_MODEL_KINDS",
     "TIER_WEIGHT_KEYS", "WEIGHTED_MODELS",
     "World", "aggregate", "blend_predictions", "build_summary", "build_world", "check_reuse_config", "ensemble_predictions",
     "evaluate_predictions", "fit_fold", "fold_section",

@@ -444,7 +444,7 @@ def _yaml_of(name: str) -> dict:
     return yaml.safe_load((AI_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_", "p23_", "p24_", "p26_", "p27_", "p28_", "p29_", "p30_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）+ 阶段二十三 6 份（Track 1 的六时点成本感知 MLP 三场与各自的并行选轮评估，tests/test_phase23_orthogonal_alpha.py 核对）+ 阶段二十四 1 份（Track 1B 的横截面注意力网络单时点成本感知训练，tests/test_phase24_cs_attn.py 核对）+ 阶段二十六 2 份（Track 2 的 72H / 168H 单时点成本感知多任务 MLP，tests/test_phase26_tracks.py 核对）+ 阶段二十七 2 份（Track 2 的 168H 量纲对齐与 336H 单时点成本感知多任务 MLP，tests/test_phase27_slow_scale.py 核对）+ 阶段二十八 3 份（Track 3 的原生多尺度多头网络单时点成本感知训练，tests/test_phase28_multiscale.py 核对）+ 阶段二十九 1 份（Track 4A 的 40 维 LightGBM，不带成本感知块，tests/test_phase29_b3_ai.py 核对）
+COST_AWARE_PREFIXES = ("p16_c", "p17_db_", "p18_", "p19_a", "p19_b", "p20_", "p21_", "p22_", "p23_", "p24_", "p26_", "p27_", "p28_", "p29_", "p30_", "p32_")  # 阶段十六四份 + 阶段十七 / 十八加开关的验证配置 + 阶段十九 P1-A 三份修正版 + P1-B 三份截面损失版 + 阶段二十 11 份（C2-fix 骨架）+ 阶段二十一 8 份（p20_t2_c2_f06 骨架，降 lambda_gross）+ 阶段二十二 2 份（六时点交易项，tests/test_phase22_training.py 核对）+ 阶段二十三 6 份（Track 1 的六时点成本感知 MLP 三场与各自的并行选轮评估，tests/test_phase23_orthogonal_alpha.py 核对）+ 阶段二十四 1 份（Track 1B 的横截面注意力网络单时点成本感知训练，tests/test_phase24_cs_attn.py 核对）+ 阶段二十六 2 份（Track 2 的 72H / 168H 单时点成本感知多任务 MLP，tests/test_phase26_tracks.py 核对）+ 阶段二十七 2 份（Track 2 的 168H 量纲对齐与 336H 单时点成本感知多任务 MLP，tests/test_phase27_slow_scale.py 核对）+ 阶段二十八 3 份（Track 3 的原生多尺度多头网络单时点成本感知训练，tests/test_phase28_multiscale.py 核对）+ 阶段二十九 1 份（Track 4A 的 40 维 LightGBM，不带成本感知块，tests/test_phase29_b3_ai.py 核对） + 阶段三十二 2 份（Track 2 的多空解耦六时点成本感知 MLP 与 Track 3 的滚动 4H 因果序列 TCN 单时点成本感知训练，tests/test_phase32_arch.py 核对）
 
 
 @pytest.mark.slow
@@ -476,6 +476,7 @@ def test_cost_aware_is_default_off_and_the_four_variants_match_the_registry() ->
     assert [name for name in with_block if name.startswith("p28_")] == ["p28_ms_mlp_24h.yaml", "p28_ms_mlp_28d_ablation.yaml", "p28_ms_mlp_gate.yaml"]  # 阶段二十八 Track 3：三场单时点成本感知 mlp_multiscale（head_24h / scale_gate / 28d 消融）；三场融合的正文是 LGBM、不带
     assert [name for name in with_block if name.startswith("p29_")] == []  # 阶段二十九 Track 4A：唯一的训练场 p29_lgbm_b3_24h 是 40 维 LightGBM、不带成本感知块（两个 R1_B3 格零重训、不写配置）
     assert [name for name in with_block if name.startswith("p30_")] == ["p30_mlp_adapt.yaml", "p30_mlp_film_ctx.yaml"]  # 阶段三十：Track 2B 的时间衰减成本感知 MLP + Track 3 的 FiLM × 截面上下文 MLP（三场 LGBM 与融合场的正文是 LGBM、不带）
+    assert [name for name in with_block if name.startswith("p32_")] == ["p32_mlp_asym_ls.yaml", "p32_tcn_ca.yaml"]  # 阶段三十二：Track 2 的 mlp_asym_ls（六时点 + 并行选轮）与 Track 3 的 tcn_ca（Branch B：单时点 trade_phases [0]）
     assert ca.COST_VARIANTS == {"c0_seq": (0.0, 0.0), "c1_fee": (0.1, 0.0), "c2_gross": (0.0, 0.1), "c2_net": (0.1, 0.1)}
     assert {name[4:-5] for name in with_block if name.startswith("p16_c")} == set(ca.COST_VARIANTS)
     assert [name for name in with_block if name.startswith("p17_")] == ["p17_db_c0_seq.yaml"]  # 阶段十七-ENG：C0-seq 只多打开缩放后死区的验证配置

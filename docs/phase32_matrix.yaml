@@ -1,0 +1,431 @@
+version: "1.1-15h-arch-breakthrough"
+phase: "phase32"
+charter: "docs/RESEARCH_CHARTER_V3.md"
+branch: "feat/p32-arch-asym-seq-tranche"
+merge_prerequisite:
+  source_branch: "origin/feat/p31b-fast-fit-and-attrib-verify"
+  expected_tip: "e1779ee"
+  expected_code_freeze: "3ae0211"
+  strategy: "--no-ff"
+budget_hours: 15.0
+planned_wall_hours: 13.8
+fast_fit_env:
+  TRADING_FAST_FIT: 1  # Phase 31B 正式验收通过；代码默认仍为 0，本轮所有 cost_aware 训练显式启用 1
+
+seal_boundary:
+  dev_end: "2026-05-31 23:00:00"
+  blind_sealed_from: "2026-06-01 00:00:00"
+  forward_sealed_from: "2026-12-01 00:00:00"
+  paper_ledger_read_allowed: false
+  new_external_data_allowed: false      # 纲领 v3.0 封顶 Batch 3，永久禁止 Batch 4
+  new_28d_table_columns_allowed: false  # 31B 主审裁定永久终止向 28 维表格手工拼列
+
+step0_housekeeping:
+  archive_progress_phases: ["phase20", "phase21", "phase22", "phase23", "phase24"]
+  archive_target: "docs/archive/PROGRESS_P20_P24.md"
+  progress_max_lines: 1000
+  dsr_phase_entry: ["p32_", "阶段三十二"]
+
+incumbent_references:
+  joint_recent:
+    run_id: "p29_q3_barbell"
+    window: ["2023-12-01", "2026-05-31"]
+    sharpe_08: 2.4431
+    ann_return_08: 0.4337
+    max_drawdown_08: -0.1157
+    calmar_08: 3.747
+    sharpe_15: 2.2354
+    touch_maker_run_id: "p29_q3_best_mk"
+    touch_maker_sharpe: 2.5170
+    min_margin_ratio_median_group: 0.3763
+    min_margin_ratio_cross_group_median: 0.3772
+    deleverage_triggers: 3
+    capacity_usd: 668758
+  joint_5y:
+    run_id: "p29_q3_best_5y"
+    window: ["2021-03-01", "2026-05-31"]
+    sharpe_08: 2.0910
+    ann_return_08: 0.3808
+    early_sharpe_08: 1.5866
+    recent_sharpe_08: 2.6025
+    cum_return_08: 4.4495
+    max_drawdown_08: -0.1267
+  ai_24h_raw_blend:
+    run_id: "p23_blend_base_v2_r1"
+    summary_path: "reports/indep_ai/p23_blend_base_v2_r1/summary.json"
+    sharpe_08_utc00: 1.5524
+    sharpe_15_utc00: 1.2957
+    max_drawdown_08: -0.1241
+    short_pnl_share: 0.857
+    v_day_fresh_open_bps: [-4553.2, -5072.4, -4463.6]
+  ai_24h_regime_d:
+    run_id: "p23_blend_best_regime_d"
+    summary_path: "reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json"
+    sharpe_08_utc00: 1.6438
+    sharpe_15_utc00: 1.4618
+    max_drawdown_08: -0.1260
+    short_pnl_share: 0.754
+    six_phase_median_08: 1.176
+    six_phase_min_08: 0.959
+    m1_m2_m3_sharpe: [2.376, 1.503, 1.200]
+  ai_mh_7030:
+    run_id: "p28_mh_24_168_7030"
+    summary_path: "reports/indep_ai/phase28_mh/runs/p28_mh_24_168_7030/summary.json"
+    sharpe_08_utc00: 1.7081
+    sharpe_15_utc00: 1.5317
+    six_phase_median_08: 1.295
+    six_phase_min_08: 1.013
+  ai_single_legs_28d:
+    lgbm_21f:
+      run_id: "p23_lgbm_base_v2"
+      sharpe_08_utc00: 1.2479
+      six_phase_median_08: 1.183
+    mlp_21f:
+      run_id: "p23_mlp_base_v2"
+      sharpe_08_utc00: 1.2441
+      sharpe_15_utc00: 0.9632
+      six_phase_median_08: 1.190
+      six_phase_min_08: 0.871
+      seed_range_08: 0.099
+  rule_corr_ref: "p23_ref_t3_dev"
+
+physical_diagnostics:
+  bootstrap:
+    block_days: 10
+    n_resamples: 10000
+    seed: 20261215
+    ci_level: 0.90
+  calendar_years: [2021, 2022, 2023, 2024, 2025, 2026]
+  require_loyo_table: true
+  require_one_page_summary: true
+  aging_buckets:
+    M1_months: [3, 6, 9, 12]
+    M2_months: [4, 7, 10, 1]
+    M3_months: [5, 8, 11, 2]
+  reversal_windows:
+    TOP_69K: ["2021-11-10", "2021-12-20"]
+    CRASH_LUNA: ["2022-05-05", "2022-06-18"]
+    VSQ_2301: ["2023-01-01", "2023-02-15"]
+    VSQ_2310: ["2023-10-15", "2023-12-05"]
+    VSQ_2408: ["2024-08-05", "2024-09-20"]
+  v_reversal_def:
+    btc_7d_ret_lt: -0.05
+    breadth_ge: 0.75
+  mandatory_report_columns:
+    - "sharpe_08_utc00"
+    - "six_phase_median_08"
+    - "six_phase_min_08"
+    - "rank_ic_3group_median"
+
+track1a_multi_tranche_regime_resize:
+  compute: "cpu"
+  estimated_hours: 0.5
+  reports_dir: "reports/indep_ai/phase32_tranche/runs"
+  outputs_dir: "outputs/p32_tranche_cells"
+  prediction_source: "outputs/p23_blend_base_v2_r1"
+  enters_dsr_pool: false
+  quad_port_in_phase32: false
+  new_switch:
+    trading_key: "phase_budget_allow_regime_resize"
+    default: false
+    preserves_legacy_tests:
+      - "tests/test_phase23_orthogonal_alpha.py:438"
+      - "tests/test_phase22_budget.py"
+  preflight_diagnostics:
+    realigned_6phase_corr_and_ew6: true
+    exact_degeneracy_check: "p32_tranche1_check == REGIME_D (bit-identical)"
+  small_capital_discrete_check:
+    capitals_usd: [1000, 2000, 3000]
+    min_notional_usd: [5.0, 10.0]
+    eval_cells: ["p32_tranche3_regd", "p32_tranche6_regd"]
+  large_capital_impact_rule: "aggregate net fill notional per (symbol, hour) before ADV ratio; report median/P95/P99/max"
+  cells:
+    - id: "p32_tranche1_check"
+      kind: "degeneracy_check"
+      phase_budget: [0]
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      phase_budget_allow_regime_resize: true
+    - id: "p32_tranche3_raw"
+      kind: "control"
+      phase_budget: [0, 8, 16]
+      regime_scale_mode: "off"
+      resize_fraction: null
+      phase_budget_allow_regime_resize: false
+    - id: "p32_tranche3_regd"
+      kind: "primary"
+      phase_budget: [0, 8, 16]
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      phase_budget_allow_regime_resize: true
+    - id: "p32_tranche6_regd"
+      kind: "primary"
+      phase_budget: [0, 4, 8, 12, 16, 20]
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      phase_budget_allow_regime_resize: true
+  gate_K_TRANCHE32:
+    eval_cells: ["p32_tranche3_regd", "p32_tranche6_regd"]
+    min_sharpe_08: 1.50
+    min_sharpe_15: 1.30
+    min_mdd_08: -0.130
+    max_seed_range_08: 0.12
+    min_p95_hourly_net_adv_reduction: 0.40
+    max_rejected_notional_ratio_at_3k_10u: 0.10
+
+track1b_selloff_open_guard:
+  compute: "cpu"
+  estimated_hours: 0.4
+  reports_dir: "reports/indep_ai/phase32_selloff/runs"
+  outputs_dir: "outputs/p32_selloff_cells"
+  enters_dsr_pool: false
+  preflight_readonly_audit:
+    target_run: "p23_blend_best_regime_d"
+    filter_days: "all 363 causal days with btc_168h_ret < -0.05 (split 152 V-days vs 211 non-V days)"
+    leg_buckets: ["OPEN_LONG", "OPEN_SHORT", "FLIP_NEW", "CARRIED"]
+    horizons: ["same_day_24h", "next_24h", "full_holding_period"]
+  new_switches:
+    selloff_open_fraction: null
+    selloff_btc_7d_thresh: -0.05
+  causal_rule: "close[BTC, i-1] / close[BTC, i-169] - 1.0 < selloff_btc_7d_thresh (i >= 169, strict <= i-1)"
+  cells:
+    - id: "p32_selloff_open50_raw"
+      prediction_run: "p23_blend_base_v2_r1"
+      regime_scale_mode: "off"
+      resize_fraction: null
+      selloff_open_fraction: 0.50
+      selloff_btc_7d_thresh: -0.05
+      purpose: "apples-to-apples V-day 3-leg audit vs 31B BL_28_R1"
+    - id: "p32_selloff_open50_regd"
+      prediction_run: "p23_blend_base_v2_r1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      selloff_open_fraction: 0.50
+      selloff_btc_7d_thresh: -0.05
+    - id: "p32_selloff_open00_regd"
+      prediction_run: "p23_blend_base_v2_r1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      selloff_open_fraction: 0.00
+      selloff_btc_7d_thresh: -0.05
+    - id: "p32_selloff_open50_mh"
+      prediction_run: "p28_mh_24_168_7030"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+      selloff_open_fraction: 0.50
+      selloff_btc_7d_thresh: -0.05
+  gate_K_SELLOFF32:
+    eval_cells: ["p32_selloff_open50_regd", "p32_selloff_open00_regd"]
+    anchor: "p23_blend_best_regime_d"
+    min_six_phase_median_08: 1.206   # 1.176 + 0.03
+    min_sharpe_08_utc00: 1.6238      # 1.6438 - 0.02
+    min_sharpe_15_utc00: 1.4418      # 1.4618 - 0.02
+    require_mdd_improve_or_rev5_delta_ge: 0.02
+    require_all_363_causal_days_net_improve: true
+    max_big_up_day_pnl_loss: 0.05
+
+track2_mlp_asym_ls:
+  compute: "gpu"
+  estimated_hours: 4.3
+  model_kind: "mlp_asym_ls"
+  module: "src/indep_ai/models_asym_ls.py"
+  run_id: "p32_mlp_asym_ls"
+  config: "configs/indep_ai/p32_mlp_asym_ls.yaml"
+  enters_dsr_pool: true
+  architecture:
+    in_features: 28
+    hidden_shared: 96
+    hidden_branch: 48
+    n_aux: 4
+    dropout: 0.20
+    train_squeeze_intervention: false  # 训练期只做多任务监督，不篡改 y_dir；M3/CTRL 于 CPU 评估期零重训严格解耦
+    exact_params: 13015
+  squeeze_label:
+    endpoint_y_res_raw_gt: 0.08
+    path_mup_24h_gt: 0.12
+    mup_24h_rule: "max(high[t..t+23h]) / open[t] - 1.0 (strict [t, t+23h], identical valid rule to mdd_24h)"
+  loss:
+    asym_right_weight: 1.5
+    aux_weight: 0.25
+    squeeze_loss_weight: 0.25
+    squeeze_pos_weight_cap: 10.0
+    cost_aware:
+      chunk_days: 20
+      lambda_fee: 0.30
+      lambda_gross: 0.03
+      trade_phases: [0, 4, 8, 12, 16, 20]
+      select_by_trade: true
+      boundary_version: "strict_v2"
+  cpu_zero_retrain_postproc:
+    M3_sqgate:
+      kappa: 0.75
+      fit_quantile: 0.80
+      rule: "y_dir + ReLU(-y_dir) * 0.75 * max(p_sq - tau_fit_80, 0) / max(1 - tau_fit_80, 1e-6)"
+    CTRL_unif_short:
+      rule: "y_dir if y_dir >= 0 else c_fit * y_dir (c_fit = fit-only mean M3 short attenuation factor)"
+  preflight_parity_check:
+    fold: 10
+    seed: 42
+    epochs: 2
+    compare_env: [0, 1]
+    require: "ALL_IDENTICAL"
+  derived_cells:
+    - id: "p32_mlp_asym_dir"
+      role: "M1/M2 standalone (pure L/S decoupling)"
+      mode: "dir"
+      blend: false
+    - id: "p32_mlp_asym_sqgate"
+      role: "M3 standalone (zero-retrain short squeeze gate)"
+      mode: "sqgate"
+      blend: false
+    - id: "p32_mlp_asym_unif_short"
+      role: "CTRL standalone (matched-exposure uniform short reduction)"
+      mode: "unif_short"
+      blend: false
+    - id: "p32_blend_asym_dir_regd"
+      weights: {p23_lgbm_base_v2: 0.5, p32_mlp_asym_dir: 0.5}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+    - id: "p32_blend_asym_sqgate_regd"
+      weights: {p23_lgbm_base_v2: 0.5, p32_mlp_asym_sqgate: 0.5}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+    - id: "p32_blend_asym_unif_regd"
+      weights: {p23_lgbm_base_v2: 0.5, p32_mlp_asym_unif_short: 0.5}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+  gate_K_ASYM32:
+    standalone:
+      require_either_6ph_gt: 1.190
+      or_utc00_gt: 1.2441
+      max_seed_range_08: 0.25
+      sqgate_extra_require_auroc_gt: 0.55
+      sqgate_extra_require_beat_unif_ctrl: true
+    blend_regd:
+      eval_cells: ["p32_blend_asym_dir_regd", "p32_blend_asym_sqgate_regd"]
+      min_sharpe_08_utc00: 1.6738    # 1.6438 + 0.03
+      min_six_phase_median_08: 1.206 # 1.176 + 0.03
+      min_six_phase_min_08: 0.959
+      min_sharpe_15_utc00: 1.4618
+      max_abs_corr_t3: 0.25
+
+track3_tcn_ca_3family:
+  compute: "gpu"
+  estimated_hours_branch_a: 5.2
+  estimated_hours_branch_b: 2.8
+  model_kind: "tcn_ca"
+  module: "src/indep_ai/models_tcn_ca.py"
+  run_id: "p32_tcn_ca"
+  config: "configs/indep_ai/p32_tcn_ca.yaml"
+  enters_dsr_pool: true
+  input_seq:
+    source: "world.table.seq [N, 6, 168]"
+    aggregation: "42 rolling causal 4H bars [N, 6, 42], zero 28d table features"
+    min_valid_1h_per_4h_bar: 2
+    clip_r_4h: 0.50
+    clip_funding_4h: 0.02
+    standardization: "fit-only seq_statistics + standardize_seq (clip +/-5.0)"
+  architecture:
+    in_channels: 6
+    channels: 24
+    dilations: [1, 2, 4, 8]
+    kernel_size: 3
+    dropout: 0.20
+    receptive_field_bars: 61
+    receptive_field_hours: 244
+    readout_hidden: 32
+    n_heads: 5
+    exact_params: 16365
+  preflight_parity_and_timing_gate:
+    parity_fold: 10
+    parity_seed: 42
+    parity_epochs: 2
+    timing_folds: [0, 10, 20]
+    timing_seeds: [42, 1042, 2042]
+    timing_epochs: 2
+    assumed_avg_epochs: 14
+    branch_a_max_projected_hours: 6.5
+    branch_a_trade_phases: [0, 4, 8, 12, 16, 20]
+    branch_b_fallback_trade_phases: [0]
+  orthogonality_audits:
+    pairwise_18cell_spearman: ["p23_lgbm_base_v2", "p23_mlp_base_v2", "p32_mlp_asym_ls", "p32_tcn_ca"]
+    partial_rank_corr_controlling_lgbm_mlp: true
+    worst_10pct_coloss_overlap: true
+    alpha_lab_31a_attrib: true
+  derived_blends:
+    - id: "p32_blend_lgbm_tcn_regd"
+      weights: {p23_lgbm_base_v2: 0.5, p32_tcn_ca: 0.5}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+    - id: "p32_blend3_eq_raw"
+      weights: {p23_lgbm_base_v2: 0.3333333333333333, p23_mlp_base_v2: 0.3333333333333333, p32_tcn_ca: 0.3333333333333333}
+      checkpoint: "R1"
+      regime_scale_mode: "off"
+      resize_fraction: null
+    - id: "p32_blend3_eq_regd"
+      weights: {p23_lgbm_base_v2: 0.3333333333333333, p23_mlp_base_v2: 0.3333333333333333, p32_tcn_ca: 0.3333333333333333}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+    - id: "p32_blend3_asym_regd"
+      conditional_on: "K_ASYM32.standalone == PASS"
+      weights: {p23_lgbm_base_v2: 0.3333333333333333, p32_mlp_asym_best: 0.3333333333333333, p32_tcn_ca: 0.3333333333333333}
+      checkpoint: "R1"
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.50
+  gate_K_BLEND3_32:
+    standalone:
+      min_sharpe_08_utc00: 0.90
+      min_six_phase_median_08: 0.85
+      max_median_abs_corr_vs_mlp_base: 0.78
+      min_partial_rank_corr_vs_lgbm_mlp: 0.0
+      min_partial_positive_cells_of_18: 12
+    blend3_regd:
+      eval_cells: ["p32_blend3_eq_regd", "p32_blend3_asym_regd"]
+      min_sharpe_08_utc00: 1.6738    # 1.6438 + 0.03
+      min_six_phase_median_08: 1.226 # 1.176 + 0.05
+      min_six_phase_min_08: 0.989    # 0.959 + 0.03
+      min_sharpe_15_utc00: 1.4618
+      max_abs_corr_t3: 0.25
+
+track4_conditional_joint_q_v4:
+  compute: "cpu"
+  estimated_hours: 1.5
+  trigger_gates: ["K_SELLOFF32", "K_ASYM32", "K_BLEND3_32"]
+  max_joint_candidates: 2
+  chassis:
+    base_recent_config: "configs/joint/p29_q3_barbell.yaml"
+    base_5y_config: "configs/joint/p29_q3_best_5y.yaml"
+    oi_dvol_gate_min_pct: 0.33
+    cta_inverse_r_scale: true
+    margin_guard_mode: "all_perp_deleverage"
+  promotion_gates_vs_Q_v3:
+    gate1_either_recent_sharpe_ge: 2.4931  # 2.4431 + 0.05
+    gate1_or_5y_sharpe_ge: 2.1410          # 2.0910 + 0.05
+    gate1_other_window_max_drop: 0.02
+    gate2_recent_015_ge: 2.2354
+    gate2_touch_maker_ge: 2.5170
+    gate3_recent_mdd_ge: -0.120
+    gate3_5y_mdd_ge: -0.130
+    gate4_min_margin_ratio: 0.35
+    gate4_max_deleverage: 3
+    gate5_min_capacity_usd: 600000
+  synthesis_report:
+    script: "scripts/compare_phase32.py"
+    output_dir: "reports/joint/phase32_arch_breakthrough"
+
+step5_verification:
+  detached_head_gate1_v4:
+    command: 'uv run pytest -q -m "not slow"'
+    require_failed: 0
+    require_skipped: 0
+  full_pytest:
+    command: "uv run pytest -q"
+    require_failed: 0
+  dsr_regen: "uv run python scripts/audit_dsr.py"
+  push_branch: "feat/p32-arch-asym-seq-tranche"
+  merge_to_main_now: false
