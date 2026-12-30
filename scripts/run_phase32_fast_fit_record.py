@@ -149,6 +149,24 @@ def main(argv: list[str] | None = None) -> int:
         seconds = "" if item["verdict"] == "MISSING" else f"；B {item['mode_b_seconds']:.1f} 秒 / C {item['mode_c_seconds']:.1f} 秒"
         print(f"  {item['model']}（{item['path']}）: {item['verdict']}（汇总指纹差异 {len(item['summary_hash_differences'])} 项、pkl 字节比较 {'已做' if item['pkl_compared'] else '未做'}{seconds}）")
     print(f"  T_proj_6ph = {record['timing_gate']['t_proj_6ph_hours']:.2f}h → {record['timing_gate']['branch']}")
+    # P0-2 fail-closed：pkl_compared 不是 True、任一对账不是 ALL IDENTICAL、字段缺失或计时种子不全 → 退出非零
+    problems: list[str] = []
+    if not record.get("parity"):
+        problems.append("parity 为空")
+    for item in record.get("parity", []):
+        if item.get("pkl_compared") is not True:
+            problems.append(f"{item.get('model')}: pkl_compared != True")
+        if item.get("verdict") != "ALL IDENTICAL":
+            problems.append(f"{item.get('model')}: verdict={item.get('verdict')!r}")
+        for key in ("summary_hash_differences", "pkl_n_differences", "mode_b_seconds", "mode_c_seconds"):
+            if key not in item:
+                problems.append(f"{item.get('model')}: 缺字段 {key}")
+    timing = record.get("timing_gate") or {}
+    if timing.get("t_proj_6ph_hours") is None or not timing.get("branch"):
+        problems.append("计时门字段缺失")
+    if problems:
+        print("FAIL-CLOSED: " + "; ".join(problems))
+        return 1
     return 0
 
 

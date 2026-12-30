@@ -113,11 +113,15 @@ class TriPillarAccount:
 
     def __init__(
         self, carry: cb.CarryEngine, params: cb.AccountParams, oi: Any = None, *, s_vol_source: str = "account", n_hours: int | None = None,
-        regime_overlay: RegimeOverlay | None = None,
+        regime_overlay: RegimeOverlay | None = None, carry_enabled: bool = True,
     ) -> None:
         if s_vol_source not in S_VOL_SOURCES:
             raise ValueError(f"s_vol_source 只能是 {S_VOL_SOURCES} 之一，得到 {s_vol_source!r}")
+        if not isinstance(carry_enabled, bool):
+            raise ValueError(f"carry_enabled 只能是 true / false，得到 {carry_enabled!r}")
         self.carry, self.params, self.oi = carry, params, oi
+        # 阶段三十三 Track 1A（口径 K33-1）：carry.enabled = false 时跳过 Carry 全部六个小时钩子（纯永续三支柱，缺省 True 逐字节不变）
+        self.carry_enabled = carry_enabled
         self.cta: Any = None  # CTA 引擎（_Runner / ContinuousRunner），由 bind_runner 登记
         self.usdt_cash = params.initial_equity
         self.rows: list[dict[str, Any]] = []
@@ -259,33 +263,39 @@ class TriPillarAccount:
     # ---- 小时钩子：先 Carry、后 OI，各自按与单支柱相同的顺序推进 ----
     def on_hour_begin(self, t: datetime, i: int) -> None:
         self.now = t
-        self.carry.on_hour_begin(t)
+        if self.carry_enabled:
+            self.carry.on_hour_begin(t)
         if self.oi is not None:
             self.oi.on_hour_begin(t, i)
 
     def on_decided(self, t: datetime, i: int) -> None:
-        self.carry.on_decided(t, i)
+        if self.carry_enabled:
+            self.carry.on_decided(t, i)
         if self.oi is not None:
             self.oi.on_decided(t, i)
 
     def on_open_reduce(self, t: datetime, i: int) -> None:
-        self.carry.on_open_reduce(t, i)  # 保证金警戒减半 + 排队的平仓
+        if self.carry_enabled:
+            self.carry.on_open_reduce(t, i)  # 保证金警戒减半 + 排队的平仓
         if self.oi is not None:
             self.oi.on_open_reduce(t, i)
 
     def on_open_increase(self, t: datetime, i: int) -> None:
-        self.carry.on_open_increase(t, i)  # 排队的新开仓
+        if self.carry_enabled:
+            self.carry.on_open_increase(t, i)  # 排队的新开仓
         if self.oi is not None:
             self.oi.on_open_increase(t, i)  # 排队的新开仓 + 盘中硬止损
 
     def on_settled(self, t: datetime, i: int) -> None:
-        self.carry.on_settled(t, i)  # 资金费结算
+        if self.carry_enabled:
+            self.carry.on_settled(t, i)  # 资金费结算
         if self.oi is not None:
             self.oi.on_settled(t, i)
 
     def on_hour_end(self, t: datetime, i: int) -> None:
         """盘后：Carry 盯市与缺线保护 → OI 盯市与缺线保护 → 记一行账本（含保证金警戒检查）。此时 CTA 引擎已完成本小时的盯市。"""
-        self.carry.on_hour_end(t, i)
+        if self.carry_enabled:
+            self.carry.on_hour_end(t, i)
         if self.oi is not None:
             self.oi.on_hour_end(t, i)
         row: dict[str, Any] = {

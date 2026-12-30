@@ -213,6 +213,7 @@ STAGE_P28 = "阶段二十八 零重训信号层大小周期融合、14 维跨尺
 STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行"  # run.name 以 p29_ 开头的运行：运行名前缀优先（docs/PHASE29_REGISTER.md 口径 K29-22；只改报告抬头的标注）
 STAGE_P30 = "阶段三十 架构重构第一弹：外审缺陷清零、慢入快出不对称执行、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行"  # run.name 以 p30_ 开头的运行：运行名前缀优先（docs/PHASE30_REGISTER.md；只改报告抬头的标注）
 STAGE_P32 = "阶段三十二 纯架构突破旗舰轮：多批分时与暴跌防线、多空解耦与挤空风控、原始序列 TCN 第三家族"  # run.name 以 p32_ 开头的运行：运行名前缀优先（docs/PHASE32_REGISTER.md；只改报告抬头的标注）
+STAGE_P33 = "阶段三十三 千 U 纯永续实盘化与小资金专属增益（纯永续 3 支柱 / 逐币币安过滤器 / 弃大市值与空头缩放 / p_sq 正交化 / tcn cs_zscore）"  # run.name 以 p33_ 开头的运行：运行名前缀优先（docs/PHASE33_REGISTER.md；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
@@ -489,6 +490,12 @@ class AiParams:
                 + (f"、数量步长 {rules.qty_step:g}" if rules.qty_step is not None else "") + (f"、保证金率 {rules.margin_rate:g}" if rules.margin_rate is not None else "")
                 + "；成交之后按实际持仓复核净敞口与总名义）"
             )
+        if rules.exchange_filter_profile is not None:  # 阶段三十三 Track 1B 逐币交易所过滤器（默认关闭）
+            switches.append(f"逐币交易所过滤器（档案 {rules.exchange_filter_profile}；离散成交按逐币 minNotional / stepSize，只减仓 reduceOnly 豁免）")
+        if rules.exclude_top_adv_k > 0:  # 阶段三十三 Track 2A（默认关闭）
+            switches.append(f"月初剔除 ADV 前 {rules.exclude_top_adv_k} 名（严格因果 30d adv_rank；已持仓退池）")
+        if float(rules.short_weight_scale) != 1.0:  # 阶段三十三 Track 2B（默认关闭）
+            switches.append(f"空头初始权重 × {rules.short_weight_scale:g}（map_targets 之前；多头与平仓不变）")
         if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B（默认关闭：关闭时这一行不存在）
             switches.append(f"六时点组合账户（{' / '.join(f'{hour:02d}' for hour in rules.phase_budget)} UTC；{bt.PHASE_BUDGET_RULE}）")
         if rules.resize_fraction is not None:  # 阶段二十二 P0-C 的 D
@@ -1730,8 +1737,10 @@ def _training_execution_modules(params: AiParams) -> tuple[str, ...]:
     names = ["cost_aware.py", "backtester.py"]
     if params.rules.order_risk_review:
         names.append("order_review.py")
-    if params.rules.phase22:
+    if params.rules.discrete:
         names.append("execution.py")
+        if params.rules.exchange_filter_profile is not None:
+            names.append("exchange_filters.py")
     return tuple(names)
 
 
@@ -1776,7 +1785,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if not params.rules.phase20:  # 阶段二十的弱信号滤网：关闭时两个键都不计入，指纹逐位不变
         rules.pop("weak_entry_filter_quantile", None)
         rules.pop("weak_entry_filter_lookback_days", None)
-    if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变
+    if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变（exchange_filter_profile 另有自己的键）
         for key in bt.PHASE22_TRADING_KEYS:
             rules.pop(key, None)
     if not params.rules.execution_watch:  # 阶段二十二-FIX 返工 08 的事后敞口观测：关闭时不计入，指纹逐位不变
@@ -1800,6 +1809,12 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if params.rules.selloff_open_fraction is None:
         for key in ("selloff_open_fraction", "selloff_btc_7d_thresh"):
             rules.pop(key, None)
+    if params.rules.exchange_filter_profile is None:  # 阶段三十三 Track 1B：关闭时不计入，指纹逐位不变
+        rules.pop("exchange_filter_profile", None)
+    if params.rules.exclude_top_adv_k == 0:  # 阶段三十三 Track 2A：关闭时不计入，指纹逐位不变
+        rules.pop("exclude_top_adv_k", None)
+    if float(params.rules.short_weight_scale) == 1.0:  # 阶段三十三 Track 2B：关闭时不计入，指纹逐位不变
+        rules.pop("short_weight_scale", None)
     folds_declared = dataclasses.asdict(params.folds)
     if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2 的指数时间衰减：关闭时不计入，指纹逐位不变（口径 K30-6）
         for key in PHASE30_FOLD_KEYS:
@@ -2376,7 +2391,7 @@ def evaluate_predictions(
         run["weak_entry_filter_events"] = replayed["weak_entry_filter_events"]
     if params.rules.selloff:  # 阶段三十二 Track 1B：基准档的逐笔暴跌防线事件（363 日账单用；各档计数已在 levels 里）
         run["selloff_events"] = replayed["selloff_events"]
-    if params.rules.phase22:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
+    if params.rules.discrete:  # 阶段二十二 P0-B / 阶段三十三 Track 1B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
         run["execution_events"] = replayed["execution_events"]
         run["execution_watch"] = replayed["execution_watch"]  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（各档计数已在 levels 里；逐小时明细另存 outputs/）
     if read_only:  # 只读诊断 #1：基准档的全部新开仓与反手新腿按开仓决策时刻的历史方向资金费负担分桶（规格书 2.4）
@@ -3238,6 +3253,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in bt.PHASE32_TRADING_KEYS:  # 阶段三十二 Track 1 的新键同理（多批 × Regime 兼容 / 因果暴跌防线；默认关闭时快照与阶段三十一及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
+    for key in bt.PHASE33_TRADING_KEYS:  # 阶段三十三的新键同理（默认关闭时快照与阶段三十二及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）
@@ -4203,10 +4221,14 @@ def run_indep_ai(
         summary["stage"] = STAGE_P28
     if params.run_name.startswith("p29_"):  # 阶段二十九：运行名前缀优先于开关标签（口径 K29-22；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P29
+    if params.run_name.startswith("p33_"):  # 阶段三十三：运行名前缀优先
+        summary["stage"] = STAGE_P33
     if params.run_name.startswith("p30_"):  # 阶段三十：运行名前缀优先于开关标签（旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P30
     if params.run_name.startswith("p32_"):  # 阶段三十二：运行名前缀优先于开关标签（docs/PHASE32_REGISTER.md；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P32
+    if params.run_name.startswith("p33_"):  # 阶段三十三：运行名前缀优先于开关标签（docs/PHASE33_REGISTER.md；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P33
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started

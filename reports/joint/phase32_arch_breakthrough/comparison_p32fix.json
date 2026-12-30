@@ -1,0 +1,1265 @@
+{
+ "created_at": "2026-12-30T12:49:25.859554+00:00",
+ "stage": "阶段三十二 修订 01（P32-FIX）",
+ "old_report_untouched": true,
+ "fixes": {
+  "squeeze_y_residual": {
+   "new": {
+    "groups": {
+     "g1": {
+      "auroc": 0.7760334448939384,
+      "brier": 0.1352389922246684,
+      "n": 229433,
+      "n_pos": 14662,
+      "base_rate": 0.06390536670836366,
+      "top10_hit_rate": 0.22938458856345886,
+      "top10_lift": 3.5894417069895006,
+      "calibration": [
+       {
+        "bin": 0,
+        "mean_p": 0.08515125782807491,
+        "hit_rate": 0.007636616086482198,
+        "n": 10083
+       },
+       {
+        "bin": 1,
+        "mean_p": 0.15065425764487989,
+        "hit_rate": 0.015184156565525476,
+        "n": 77054
+       },
+       {
+        "bin": 2,
+        "mean_p": 0.2440210534413036,
+        "hit_rate": 0.036437418100350845,
+        "n": 47314
+       },
+       {
+        "bin": 3,
+        "mean_p": 0.347073468384473,
+        "hit_rate": 0.06445652173913044,
+        "n": 27600
+       },
+       {
+        "bin": 4,
+        "mean_p": 0.4484192476197819,
+        "hit_rate": 0.08397742899141733,
+        "n": 21089
+       },
+       {
+        "bin": 5,
+        "mean_p": 0.5492976777294973,
+        "hit_rate": 0.11656273930642162,
+        "n": 18282
+       },
+       {
+        "bin": 6,
+        "mean_p": 0.648886061879501,
+        "hit_rate": 0.16838132343093687,
+        "n": 16427
+       },
+       {
+        "bin": 7,
+        "mean_p": 0.7398011271875309,
+        "hit_rate": 0.2598493626882966,
+        "n": 10356
+       },
+       {
+        "bin": 8,
+        "mean_p": 0.8310565364752981,
+        "hit_rate": 0.4479338842975207,
+        "n": 1210
+       },
+       {
+        "bin": 9,
+        "mean_p": 0.9042701795886364,
+        "hit_rate": 0.6111111111111112,
+        "n": 18
+       }
+      ],
+      "short_candidate": {
+       "auroc": 0.7521480498124274,
+       "brier": 0.15470500779835622,
+       "n": 154567,
+       "n_pos": 11001,
+       "base_rate": 0.0711730188203174,
+       "top10_hit_rate": 0.22611114705311508,
+       "top10_lift": 3.1769222494826685
+      }
+     },
+     "g2": {
+      "auroc": 0.7766490857292689,
+      "brier": 0.13461190857314767,
+      "n": 229433,
+      "n_pos": 14662,
+      "base_rate": 0.06390536670836366,
+      "top10_hit_rate": 0.22733612273361228,
+      "top10_lift": 3.5573870309058018,
+      "calibration": [
+       {
+        "bin": 0,
+        "mean_p": 0.08641645563470177,
+        "hit_rate": 0.007515220700152207,
+        "n": 10512
+       },
+       {
+        "bin": 1,
+        "mean_p": 0.14863438684383845,
+        "hit_rate": 0.014882411352866498,
+        "n": 79557
+       },
+       {
+        "bin": 2,
+        "mean_p": 0.24475011352846315,
+        "hit_rate": 0.038846921162941875,
+        "n": 44611
+       },
+       {
+        "bin": 3,
+        "mean_p": 0.3474056686636443,
+        "hit_rate": 0.06332512043540617,
+        "n": 27193
+       },
+       {
+        "bin": 4,
+        "mean_p": 0.44858278589744877,
+        "hit_rate": 0.08577582170615226,
+        "n": 21358
+       },
+       {
+        "bin": 5,
+        "mean_p": 0.5489884058787723,
+        "hit_rate": 0.11859603226509702,
+        "n": 18348
+       },
+       {
+        "bin": 6,
+        "mean_p": 0.6487265350739162,
+        "hit_rate": 0.17046361682529937,
+        "n": 16285
+       },
+       {
+        "bin": 7,
+        "mean_p": 0.7394874126424122,
+        "hit_rate": 0.25056124938994634,
+        "n": 10245
+       },
+       {
+        "bin": 8,
+        "mean_p": 0.8310325608884513,
+        "hit_rate": 0.4372093023255814,
+        "n": 1290
+       },
+       {
+        "bin": 9,
+        "mean_p": 0.9174857487750578,
+        "hit_rate": 0.8529411764705882,
+        "n": 34
+       }
+      ],
+      "short_candidate": {
+       "auroc": 0.7580237699805845,
+       "brier": 0.15206986050408144,
+       "n": 157548,
+       "n_pos": 11080,
+       "base_rate": 0.07032777312311168,
+       "top10_hit_rate": 0.2273563947953031,
+       "top10_lift": 3.232810946499135
+      }
+     },
+     "g3": {
+      "auroc": 0.7774325749711667,
+      "brier": 0.1345489574559651,
+      "n": 229433,
+      "n_pos": 14662,
+      "base_rate": 0.06390536670836366,
+      "top10_hit_rate": 0.23339435146443516,
+      "top10_lift": 3.652187030387379,
+      "calibration": [
+       {
+        "bin": 0,
+        "mean_p": 0.08376706664344875,
+        "hit_rate": 0.00649895178197065,
+        "n": 14310
+       },
+       {
+        "bin": 1,
+        "mean_p": 0.14803252642673762,
+        "hit_rate": 0.015713957293737407,
+        "n": 73947
+       },
+       {
+        "bin": 2,
+        "mean_p": 0.24484109019232753,
+        "hit_rate": 0.03725652533879472,
+        "n": 45898
+       },
+       {
+        "bin": 3,
+        "mean_p": 0.3469086147302863,
+        "hit_rate": 0.06406814846630159,
+        "n": 27939
+       },
+       {
+        "bin": 4,
+        "mean_p": 0.4485001897561566,
+        "hit_rate": 0.08600603388257136,
+        "n": 21545
+       },
+       {
+        "bin": 5,
+        "mean_p": 0.5485781256190385,
+        "hit_rate": 0.11061725651425079,
+        "n": 17999
+       },
+       {
+        "bin": 6,
+        "mean_p": 0.6490642877892778,
+        "hit_rate": 0.16772029415559284,
+        "n": 15502
+       },
+       {
+        "bin": 7,
+        "mean_p": 0.7422070412286387,
+        "hit_rate": 0.2635624273840379,
+        "n": 11189
+       },
+       {
+        "bin": 8,
+        "mean_p": 0.8236397263860219,
+        "hit_rate": 0.46265938069216755,
+        "n": 1098
+       },
+       {
+        "bin": 9,
+        "mean_p": 0.9091487630740772,
+        "hit_rate": 1.0,
+        "n": 6
+       }
+      ],
+      "short_candidate": {
+       "auroc": 0.7524148159337356,
+       "brier": 0.15462055971148922,
+       "n": 152578,
+       "n_pos": 10775,
+       "base_rate": 0.07061961750711111,
+       "top10_hit_rate": 0.23023987416437278,
+       "top10_lift": 3.260282090046559
+      }
+     }
+    },
+    "totals": {
+     "n": 229433,
+     "n_pos": 14662,
+     "per_group_same_rows": true
+    },
+    "unit": "table.y_residual",
+    "median_auroc": 0.7766490857292689,
+    "median_brier": 0.13461190857314767,
+    "median_top10_lift": 3.5894417069895006,
+    "median_short_auroc": 0.7524148159337356
+   },
+   "old_median_auroc": 0.7510349897305681,
+   "old_median_brier": 0.1380790187912224,
+   "old_median_top10_lift": 3.175201240872564
+  },
+  "selloff": {
+   "days": {
+    "n_days": 1918,
+    "n_trigger": 365,
+    "n_v": 153,
+    "n_non_v": 212,
+    "rule": {
+     "thresh": -0.05,
+     "v_breadth_ge": 0.75
+    }
+   },
+   "cells": {
+    "p32_selloff_open50_raw": {
+     "bill": {
+      "days": {
+       "n_days": 1918,
+       "n_trigger": 365,
+       "n_v": 153,
+       "n_non_v": 212,
+       "rule": {
+        "thresh": -0.05,
+        "v_breadth_ge": 0.75
+       }
+      },
+      "unit": "初始净值 bp",
+      "reentry_hours": 168,
+      "groups": {
+       "g1": {
+        "all": {
+         "avoided_loss": 5419.47096216544,
+         "forgone_profit": 7189.017399645052,
+         "delta_same": 897.384547274347,
+         "delta_next": -436.6962261627769,
+         "delta_full": 1769.5464374796172,
+         "reentry_pnl": 74.53544249020953,
+         "notional_cut": 115186.76054275007,
+         "n_events": 426.0,
+         "n_blocked": 0.0,
+         "n_scaled": 426.0
+        },
+        "v": {
+         "avoided_loss": 2367.3380662541035,
+         "forgone_profit": 2897.961735678313,
+         "delta_same": 213.13594397467836,
+         "delta_next": -30.015783928035077,
+         "delta_full": 530.6236694242074,
+         "reentry_pnl": 95.1477638160713,
+         "notional_cut": 50845.2629539696,
+         "n_events": 197.0,
+         "n_blocked": 0.0,
+         "n_scaled": 197.0
+        },
+        "non_v": {
+         "avoided_loss": 3052.132895911335,
+         "forgone_profit": 4291.055663966745,
+         "delta_same": 684.2486032996698,
+         "delta_next": -406.68044223474186,
+         "delta_full": 1238.92276805541,
+         "reentry_pnl": -20.612321325861362,
+         "notional_cut": 64341.497588780585,
+         "n_events": 229.0,
+         "n_blocked": 0.0,
+         "n_scaled": 229.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.38735115747981624,
+         "gross_mean_ref": 0.46572777004280136,
+         "relative_change": -0.16828846722148894,
+         "gross_leverage_mean_cell": 0.2460465783878278,
+         "gross_leverage_mean_ref": 0.27913542195026664,
+         "leverage_relative_change": -0.11854046803251735,
+         "n_trigger_days": 365
+        }
+       },
+       "g2": {
+        "all": {
+         "avoided_loss": 5874.68555644254,
+         "forgone_profit": 7040.035188190639,
+         "delta_same": 663.7602473606913,
+         "delta_next": -692.5909701400104,
+         "delta_full": 1165.3496317481015,
+         "reentry_pnl": 396.6257973192664,
+         "notional_cut": 125192.18660343667,
+         "n_events": 426.0,
+         "n_blocked": 0.0,
+         "n_scaled": 426.0
+        },
+        "v": {
+         "avoided_loss": 2144.0585111810924,
+         "forgone_profit": 2943.3725804864675,
+         "delta_same": -143.96097840631606,
+         "delta_next": -305.59916700639536,
+         "delta_full": 799.3140693053745,
+         "reentry_pnl": 339.7549111407723,
+         "notional_cut": 51273.50269283008,
+         "n_events": 185.0,
+         "n_blocked": 0.0,
+         "n_scaled": 185.0
+        },
+        "non_v": {
+         "avoided_loss": 3730.6270452614453,
+         "forgone_profit": 4096.662607704172,
+         "delta_same": 807.7212257670078,
+         "delta_next": -386.991803133615,
+         "delta_full": 366.03556244272585,
+         "reentry_pnl": 56.87088617849421,
+         "notional_cut": 73918.68391060663,
+         "n_events": 241.0,
+         "n_blocked": 0.0,
+         "n_scaled": 241.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.45465394273436743,
+         "gross_mean_ref": 0.4868551713166437,
+         "relative_change": -0.06614128898988943,
+         "gross_leverage_mean_cell": 0.25892190313663044,
+         "gross_leverage_mean_ref": 0.2871096397915921,
+         "leverage_relative_change": -0.09817760446992531,
+         "n_trigger_days": 365
+        }
+       },
+       "g3": {
+        "all": {
+         "avoided_loss": 6343.226918801235,
+         "forgone_profit": 8446.415908049808,
+         "delta_same": 923.0128049661458,
+         "delta_next": -542.4281946048167,
+         "delta_full": 2103.1889892485733,
+         "reentry_pnl": 329.981719365556,
+         "notional_cut": 135208.67939267302,
+         "n_events": 454.0,
+         "n_blocked": 0.0,
+         "n_scaled": 454.0
+        },
+        "v": {
+         "avoided_loss": 2560.738695314457,
+         "forgone_profit": 3350.4880107529643,
+         "delta_same": 22.808798222847848,
+         "delta_next": -213.67660054270524,
+         "delta_full": 789.7493154385082,
+         "reentry_pnl": 487.5488046089141,
+         "notional_cut": 53898.742982394935,
+         "n_events": 202.0,
+         "n_blocked": 0.0,
+         "n_scaled": 202.0
+        },
+        "non_v": {
+         "avoided_loss": 3782.4882234867755,
+         "forgone_profit": 5095.9278972968405,
+         "delta_same": 900.2040067432981,
+         "delta_next": -328.7515940621115,
+         "delta_full": 1313.4396738100663,
+         "reentry_pnl": -157.5670852433581,
+         "notional_cut": 81309.93641027817,
+         "n_events": 252.0,
+         "n_blocked": 0.0,
+         "n_scaled": 252.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.4464697670133515,
+         "gross_mean_ref": 0.5276147029539071,
+         "relative_change": -0.15379582010557521,
+         "gross_leverage_mean_cell": 0.25689331576733204,
+         "gross_leverage_mean_ref": 0.2893580823485597,
+         "leverage_relative_change": -0.11219581743744318,
+         "n_trigger_days": 365
+        }
+       }
+      },
+      "note": "avoided_loss / forgone_profit 按参照账本同一持仓段的完整损益折算；delta_* = 被压缩掉的那一部分在三个口径下的损益（负 = 账本因此更好）；reentry_pnl = 事件后 7 天内同一合约下一持仓段的净贡献（负 = 补仓代价）"
+     },
+     "diff": {
+      "g1": {
+       "gross_mean_cell_old": 0.5784530723919927,
+       "gross_mean_cell_new": 0.38735115747981624,
+       "gross_mean_ref_old": 0.6338129278212323,
+       "gross_mean_ref_new": 0.46572777004280136,
+       "relative_change_old": -0.0873441562947323,
+       "relative_change_new": -0.16828846722148894,
+       "gross_leverage_mean_cell_new": 0.2460465783878278,
+       "gross_leverage_mean_ref_new": 0.27913542195026664,
+       "notional_cut_all_old": 57597.318213172744,
+       "notional_cut_all_new": 115186.76054275007,
+       "delta_same_old": 897.384547274347,
+       "delta_same_new": 897.384547274347,
+       "delta_next_old": -450.0779650668657,
+       "delta_next_new": -436.6962261627769,
+       "delta_full_old": 1769.5464374796172,
+       "delta_full_new": 1769.5464374796172
+      },
+      "g2": {
+       "gross_mean_cell_old": 0.671193492870605,
+       "gross_mean_cell_new": 0.45465394273436743,
+       "gross_mean_ref_old": 0.6581898319265803,
+       "gross_mean_ref_new": 0.4868551713166437,
+       "relative_change_old": 0.0197567028739442,
+       "relative_change_new": -0.06614128898988943,
+       "gross_leverage_mean_cell_new": 0.25892190313663044,
+       "gross_leverage_mean_ref_new": 0.2871096397915921,
+       "notional_cut_all_old": 62596.89177672584,
+       "notional_cut_all_new": 125192.18660343667,
+       "delta_same_old": 663.7602473606913,
+       "delta_same_new": 663.7602473606913,
+       "delta_next_old": -707.718281883889,
+       "delta_next_new": -692.5909701400104,
+       "delta_full_old": 1165.3496317481015,
+       "delta_full_new": 1165.3496317481015
+      },
+      "g3": {
+       "gross_mean_cell_old": 0.6806497822044706,
+       "gross_mean_cell_new": 0.4464697670133515,
+       "gross_mean_ref_old": 0.7315936345726004,
+       "gross_mean_ref_new": 0.5276147029539071,
+       "relative_change_old": -0.06963408367801259,
+       "relative_change_new": -0.15379582010557521,
+       "gross_leverage_mean_cell_new": 0.25689331576733204,
+       "gross_leverage_mean_ref_new": 0.2893580823485597,
+       "notional_cut_all_old": 67608.78845739957,
+       "notional_cut_all_new": 135208.67939267302,
+       "delta_same_old": 923.0128049661458,
+       "delta_same_new": 923.0128049661458,
+       "delta_next_old": -557.7799831534747,
+       "delta_next_new": -542.4281946048167,
+       "delta_full_old": 2103.1889892485733,
+       "delta_full_new": 2103.1889892485733
+      }
+     },
+     "reconcile": null
+    },
+    "p32_selloff_open50_regd": {
+     "bill": {
+      "days": {
+       "n_days": 1918,
+       "n_trigger": 365,
+       "n_v": 153,
+       "n_non_v": 212,
+       "rule": {
+        "thresh": -0.05,
+        "v_breadth_ge": 0.75
+       }
+      },
+      "unit": "初始净值 bp",
+      "reentry_hours": 168,
+      "groups": {
+       "g1": {
+        "all": {
+         "avoided_loss": 4561.693254975965,
+         "forgone_profit": 5853.719171935892,
+         "delta_same": 542.3469857730448,
+         "delta_next": -265.95910880035285,
+         "delta_full": 1292.0259169599262,
+         "reentry_pnl": 53.87226065038459,
+         "notional_cut": 98558.32292182631,
+         "n_events": 426.0,
+         "n_blocked": 0.0,
+         "n_scaled": 426.0
+        },
+        "v": {
+         "avoided_loss": 2128.0851533152177,
+         "forgone_profit": 2335.888206976773,
+         "delta_same": 83.99500394848424,
+         "delta_next": 14.607625296095863,
+         "delta_full": 207.8030536615543,
+         "reentry_pnl": -7.011851960741179,
+         "notional_cut": 43362.25306521671,
+         "n_events": 196.0,
+         "n_blocked": 0.0,
+         "n_scaled": 196.0
+        },
+        "non_v": {
+         "avoided_loss": 2433.6081016607454,
+         "forgone_profit": 3517.830964959115,
+         "delta_same": 458.35198182456065,
+         "delta_next": -280.56673409644856,
+         "delta_full": 1084.2228632983708,
+         "reentry_pnl": 60.884112611125765,
+         "notional_cut": 55196.069856609574,
+         "n_events": 230.0,
+         "n_blocked": 0.0,
+         "n_scaled": 230.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.33276310471568743,
+         "gross_mean_ref": 0.38908730262796226,
+         "relative_change": -0.1447597943491128,
+         "gross_leverage_mean_cell": 0.2212794686818162,
+         "gross_leverage_mean_ref": 0.2564620407592896,
+         "leverage_relative_change": -0.13718432549827161,
+         "n_trigger_days": 365
+        }
+       },
+       "g2": {
+        "all": {
+         "avoided_loss": 5345.75912478454,
+         "forgone_profit": 6317.354166346774,
+         "delta_same": 518.3798442065892,
+         "delta_next": -635.8603330959636,
+         "delta_full": 971.5950415622307,
+         "reentry_pnl": 448.67966153583075,
+         "notional_cut": 107170.02289027892,
+         "n_events": 422.0,
+         "n_blocked": 0.0,
+         "n_scaled": 422.0
+        },
+        "v": {
+         "avoided_loss": 2181.285079906528,
+         "forgone_profit": 2713.1176961687524,
+         "delta_same": -123.90396612639725,
+         "delta_next": -353.28511139450023,
+         "delta_full": 531.8326162622241,
+         "reentry_pnl": 266.78179995966286,
+         "notional_cut": 44002.69585328329,
+         "n_events": 183.0,
+         "n_blocked": 0.0,
+         "n_scaled": 183.0
+        },
+        "non_v": {
+         "avoided_loss": 3164.4740448780144,
+         "forgone_profit": 3604.2364701780198,
+         "delta_same": 642.2838103329857,
+         "delta_next": -282.57522170146336,
+         "delta_full": 439.76242530000644,
+         "reentry_pnl": 181.89786157616783,
+         "notional_cut": 63167.32703699566,
+         "n_events": 239.0,
+         "n_blocked": 0.0,
+         "n_scaled": 239.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.38961181183901844,
+         "gross_mean_ref": 0.4564528271090828,
+         "relative_change": -0.146435756994645,
+         "gross_leverage_mean_cell": 0.23175291761021322,
+         "gross_leverage_mean_ref": 0.2658184602633072,
+         "leverage_relative_change": -0.12815341199159103,
+         "n_trigger_days": 365
+        }
+       },
+       "g3": {
+        "all": {
+         "avoided_loss": 5335.8821212855955,
+         "forgone_profit": 7052.609991998058,
+         "delta_same": 885.6753942124029,
+         "delta_next": -388.05769028319804,
+         "delta_full": 1716.7278707124565,
+         "reentry_pnl": 346.9871076515649,
+         "notional_cut": 117696.22497971392,
+         "n_events": 454.0,
+         "n_blocked": 0.0,
+         "n_scaled": 454.0
+        },
+        "v": {
+         "avoided_loss": 2203.105909283596,
+         "forgone_profit": 2805.78020637967,
+         "delta_same": 127.03526656199664,
+         "delta_next": -209.31863133388538,
+         "delta_full": 602.6742970960732,
+         "reentry_pnl": 413.7665545058543,
+         "notional_cut": 46579.913295896775,
+         "n_events": 202.0,
+         "n_blocked": 0.0,
+         "n_scaled": 202.0
+        },
+        "non_v": {
+         "avoided_loss": 3132.7762120019997,
+         "forgone_profit": 4246.829785618383,
+         "delta_same": 758.6401276504071,
+         "delta_next": -178.73905894931292,
+         "delta_full": 1114.053573616383,
+         "reentry_pnl": -66.77944685428936,
+         "notional_cut": 71116.31168381714,
+         "n_events": 252.0,
+         "n_blocked": 0.0,
+         "n_scaled": 252.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.3895560358437706,
+         "gross_mean_ref": 0.4679970975300425,
+         "relative_change": -0.1676101456617185,
+         "gross_leverage_mean_cell": 0.22854286602706397,
+         "gross_leverage_mean_ref": 0.2678985163381489,
+         "leverage_relative_change": -0.1469050700579809,
+         "n_trigger_days": 365
+        }
+       }
+      },
+      "note": "avoided_loss / forgone_profit 按参照账本同一持仓段的完整损益折算；delta_* = 被压缩掉的那一部分在三个口径下的损益（负 = 账本因此更好）；reentry_pnl = 事件后 7 天内同一合约下一持仓段的净贡献（负 = 补仓代价）"
+     },
+     "diff": {
+      "g1": {
+       "gross_mean_cell_old": 0.5077807683446822,
+       "gross_mean_cell_new": 0.33276310471568743,
+       "gross_mean_ref_old": 0.5379147207509879,
+       "gross_mean_ref_new": 0.38908730262796226,
+       "relative_change_old": -0.05601994376401407,
+       "relative_change_new": -0.1447597943491128,
+       "gross_leverage_mean_cell_new": 0.2212794686818162,
+       "gross_leverage_mean_ref_new": 0.2564620407592896,
+       "notional_cut_all_old": 49280.608988595945,
+       "notional_cut_all_new": 98558.32292182631,
+       "delta_same_old": 542.3469857730448,
+       "delta_same_new": 542.3469857730448,
+       "delta_next_old": -277.7064826575475,
+       "delta_next_new": -265.95910880035285,
+       "delta_full_old": 1292.0259169599262,
+       "delta_full_new": 1292.0259169599262
+      },
+      "g2": {
+       "gross_mean_cell_old": 0.6011403657201003,
+       "gross_mean_cell_new": 0.38961181183901844,
+       "gross_mean_ref_old": 0.634477169103727,
+       "gross_mean_ref_new": 0.4564528271090828,
+       "relative_change_old": -0.05254216385865985,
+       "relative_change_new": -0.146435756994645,
+       "gross_leverage_mean_cell_new": 0.23175291761021322,
+       "gross_leverage_mean_ref_new": 0.2658184602633072,
+       "notional_cut_all_old": 53582.53568470591,
+       "notional_cut_all_new": 107170.02289027892,
+       "delta_same_old": 518.3798442065892,
+       "delta_same_new": 518.3798442065892,
+       "delta_next_old": -650.1211711406498,
+       "delta_next_new": -635.8603330959636,
+       "delta_full_old": 971.5950415622307,
+       "delta_full_new": 971.5950415622307
+      },
+      "g3": {
+       "gross_mean_cell_old": 0.6194968609758874,
+       "gross_mean_cell_new": 0.3895560358437706,
+       "gross_mean_ref_old": 0.6663061342550162,
+       "gross_mean_ref_new": 0.4679970975300425,
+       "relative_change_old": -0.07025190205019693,
+       "relative_change_new": -0.1676101456617185,
+       "gross_leverage_mean_cell_new": 0.22854286602706397,
+       "gross_leverage_mean_ref_new": 0.2678985163381489,
+       "notional_cut_all_old": 58849.266936643726,
+       "notional_cut_all_new": 117696.22497971392,
+       "delta_same_old": 885.6753942124029,
+       "delta_same_new": 885.6753942124029,
+       "delta_next_old": -402.30639642679375,
+       "delta_next_new": -388.05769028319804,
+       "delta_full_old": 1716.7278707124565,
+       "delta_full_new": 1716.7278707124565
+      }
+     },
+     "reconcile": {
+      "n_trigger": 365,
+      "groups": {
+       "g1": {
+        "n_days": 365,
+        "median_abs_err_bp": 13.374258405029192,
+        "max_abs_err_bp": 222.23719879256598
+       },
+       "g2": {
+        "n_days": 365,
+        "median_abs_err_bp": 13.981685273281515,
+        "max_abs_err_bp": 232.8412564278817
+       },
+       "g3": {
+        "n_days": 365,
+        "median_abs_err_bp": 16.066101314662248,
+        "max_abs_err_bp": 252.76782583669868
+       }
+      },
+      "note": "full 段按触发事件采样，非账户累计损益；对账只用 same（当日 24H）"
+     }
+    },
+    "p32_selloff_open00_regd": {
+     "bill": {
+      "days": {
+       "n_days": 1918,
+       "n_trigger": 365,
+       "n_v": 153,
+       "n_non_v": 212,
+       "rule": {
+        "thresh": -0.05,
+        "v_breadth_ge": 0.75
+       }
+      },
+      "unit": "初始净值 bp",
+      "reentry_hours": 168,
+      "groups": {
+       "g1": {
+        "all": {
+         "avoided_loss": 9688.47205217484,
+         "forgone_profit": 12478.308702442666,
+         "delta_same": 1010.4913576164541,
+         "delta_next": -442.96240029332364,
+         "delta_full": 2789.8366502678296,
+         "reentry_pnl": -150.71169773102847,
+         "notional_cut": 445371.06080858485,
+         "n_events": 796.0,
+         "n_blocked": 796.0,
+         "n_scaled": 0.0
+        },
+        "v": {
+         "avoided_loss": 4477.4435776648315,
+         "forgone_profit": 5168.753921882164,
+         "delta_same": 92.365978500478,
+         "delta_next": 155.24370782962586,
+         "delta_full": 691.3103442173322,
+         "reentry_pnl": 500.9452698123927,
+         "notional_cut": 185453.0963628797,
+         "n_events": 335.0,
+         "n_blocked": 335.0,
+         "n_scaled": 0.0
+        },
+        "non_v": {
+         "avoided_loss": 5211.028474510005,
+         "forgone_profit": 7309.554780560497,
+         "delta_same": 918.1253791159762,
+         "delta_next": -598.2061081229494,
+         "delta_full": 2098.5263060504963,
+         "reentry_pnl": -651.6569675434209,
+         "notional_cut": 259917.96444570506,
+         "n_events": 461.0,
+         "n_blocked": 461.0,
+         "n_scaled": 0.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.25761006899155087,
+         "gross_mean_ref": 0.38908730262796226,
+         "relative_change": -0.33791191012503274,
+         "gross_leverage_mean_cell": 0.1660207673128416,
+         "gross_leverage_mean_ref": 0.2564620407592896,
+         "leverage_relative_change": -0.35264974566483487,
+         "n_trigger_days": 365
+        }
+       },
+       "g2": {
+        "all": {
+         "avoided_loss": 11218.09401624407,
+         "forgone_profit": 13658.417400539825,
+         "delta_same": 753.8569496852867,
+         "delta_next": -888.4146401420153,
+         "delta_full": 2440.3233842957434,
+         "reentry_pnl": 181.22885999730872,
+         "notional_cut": 477322.4400440681,
+         "n_events": 779.0,
+         "n_blocked": 779.0,
+         "n_scaled": 0.0
+        },
+        "v": {
+         "avoided_loss": 4657.1442501689735,
+         "forgone_profit": 5905.473576176266,
+         "delta_same": -414.40441570864397,
+         "delta_next": -399.63656048323776,
+         "delta_full": 1248.329326007295,
+         "reentry_pnl": -58.844448110997284,
+         "notional_cut": 189597.2904752709,
+         "n_events": 323.0,
+         "n_blocked": 323.0,
+         "n_scaled": 0.0
+        },
+        "non_v": {
+         "avoided_loss": 6560.949766075104,
+         "forgone_profit": 7752.943824363548,
+         "delta_same": 1168.2613653939306,
+         "delta_next": -488.77807965877736,
+         "delta_full": 1191.9940582884476,
+         "reentry_pnl": 240.0733081083062,
+         "notional_cut": 287725.1495687972,
+         "n_events": 456.0,
+         "n_blocked": 456.0,
+         "n_scaled": 0.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.3054669685567877,
+         "gross_mean_ref": 0.4564528271090828,
+         "relative_change": -0.33078085967515025,
+         "gross_leverage_mean_cell": 0.18239108711260152,
+         "gross_leverage_mean_ref": 0.2658184602633072,
+         "leverage_relative_change": -0.31385093822327637,
+         "n_trigger_days": 365
+        }
+       },
+       "g3": {
+        "all": {
+         "avoided_loss": 11235.608593901914,
+         "forgone_profit": 14892.980319939174,
+         "delta_same": 1727.7520975219163,
+         "delta_next": -621.3775306294166,
+         "delta_full": 3657.3717260372455,
+         "reentry_pnl": 1089.2118278817047,
+         "notional_cut": 533099.6367258858,
+         "n_events": 873.0,
+         "n_blocked": 873.0,
+         "n_scaled": 0.0
+        },
+        "v": {
+         "avoided_loss": 4696.3549726716565,
+         "forgone_profit": 6024.971615386565,
+         "delta_same": 216.10508830830975,
+         "delta_next": -267.53169383477706,
+         "delta_full": 1328.6166427149064,
+         "reentry_pnl": 403.69137340801194,
+         "notional_cut": 208499.6636708606,
+         "n_events": 353.0,
+         "n_blocked": 353.0,
+         "n_scaled": 0.0
+        },
+        "non_v": {
+         "avoided_loss": 6539.2536212302575,
+         "forgone_profit": 8868.008704552596,
+         "delta_same": 1511.6470092136076,
+         "delta_next": -353.8458367946394,
+         "delta_full": 2328.755083322339,
+         "reentry_pnl": 685.5204544736936,
+         "notional_cut": 324599.97305502545,
+         "n_events": 520.0,
+         "n_blocked": 520.0,
+         "n_scaled": 0.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.2762699350788624,
+         "gross_mean_ref": 0.4679970975300425,
+         "relative_change": -0.40967596479350477,
+         "gross_leverage_mean_cell": 0.16850736598298385,
+         "gross_leverage_mean_ref": 0.2678985163381489,
+         "leverage_relative_change": -0.37100298916814745,
+         "n_trigger_days": 365
+        }
+       }
+      },
+      "note": "avoided_loss / forgone_profit 按参照账本同一持仓段的完整损益折算；delta_* = 被压缩掉的那一部分在三个口径下的损益（负 = 账本因此更好）；reentry_pnl = 事件后 7 天内同一合约下一持仓段的净贡献（负 = 补仓代价）"
+     },
+     "diff": {
+      "g1": {
+       "gross_mean_cell_old": 0.4885558806894472,
+       "gross_mean_cell_new": 0.25761006899155087,
+       "gross_mean_ref_old": 0.5379147207509879,
+       "gross_mean_ref_new": 0.38908730262796226,
+       "relative_change_old": -0.09175960083901465,
+       "relative_change_new": -0.33791191012503274,
+       "gross_leverage_mean_cell_new": 0.1660207673128416,
+       "gross_leverage_mean_ref_new": 0.2564620407592896,
+       "notional_cut_all_old": 445353.0214452199,
+       "notional_cut_all_new": 445371.06080858485,
+       "delta_same_old": 1010.4913576164541,
+       "delta_same_new": 1010.4913576164541,
+       "delta_next_old": -467.8480272019247,
+       "delta_next_new": -442.96240029332364,
+       "delta_full_old": 2789.8366502678296,
+       "delta_full_new": 2789.8366502678296
+      },
+      "g2": {
+       "gross_mean_cell_old": 0.5619903867259951,
+       "gross_mean_cell_new": 0.3054669685567877,
+       "gross_mean_ref_old": 0.634477169103727,
+       "gross_mean_ref_new": 0.4564528271090828,
+       "relative_change_old": -0.11424647868752773,
+       "relative_change_new": -0.33078085967515025,
+       "gross_leverage_mean_cell_new": 0.18239108711260152,
+       "gross_leverage_mean_ref_new": 0.2658184602633072,
+       "notional_cut_all_old": 477257.20342865505,
+       "notional_cut_all_new": 477322.4400440681,
+       "delta_same_old": 753.8569496852867,
+       "delta_same_new": 753.8569496852867,
+       "delta_next_old": -918.9516671577348,
+       "delta_next_new": -888.4146401420153,
+       "delta_full_old": 2440.3233842957434,
+       "delta_full_new": 2440.3233842957434
+      },
+      "g3": {
+       "gross_mean_cell_old": 0.5535628223248609,
+       "gross_mean_cell_new": 0.2762699350788624,
+       "gross_mean_ref_old": 0.6663061342550162,
+       "gross_mean_ref_new": 0.4679970975300425,
+       "relative_change_old": -0.16920647452272278,
+       "relative_change_new": -0.40967596479350477,
+       "gross_leverage_mean_cell_new": 0.16850736598298385,
+       "gross_leverage_mean_ref_new": 0.2678985163381489,
+       "notional_cut_all_old": 533086.4229206413,
+       "notional_cut_all_new": 533099.6367258858,
+       "delta_same_old": 1727.7520975219163,
+       "delta_same_new": 1727.7520975219163,
+       "delta_next_old": -650.8862263655448,
+       "delta_next_new": -621.3775306294166,
+       "delta_full_old": 3657.3717260372455,
+       "delta_full_new": 3657.3717260372455
+      }
+     },
+     "reconcile": null
+    },
+    "p32_selloff_open50_mh": {
+     "bill": {
+      "days": {
+       "n_days": 1918,
+       "n_trigger": 365,
+       "n_v": 153,
+       "n_non_v": 212,
+       "rule": {
+        "thresh": -0.05,
+        "v_breadth_ge": 0.75
+       }
+      },
+      "unit": "初始净值 bp",
+      "reentry_hours": 168,
+      "groups": {
+       "g1": {
+        "all": {
+         "avoided_loss": 4961.478652133317,
+         "forgone_profit": 6120.356097122946,
+         "delta_same": 1041.7634520085687,
+         "delta_next": -480.06013186341653,
+         "delta_full": 1158.8774449896234,
+         "reentry_pnl": 335.5555910422527,
+         "notional_cut": 98556.01515407652,
+         "n_events": 380.0,
+         "n_blocked": 0.0,
+         "n_scaled": 380.0
+        },
+        "v": {
+         "avoided_loss": 2704.64851275442,
+         "forgone_profit": 2804.012342624928,
+         "delta_same": 334.1736431722705,
+         "delta_next": -147.219343458804,
+         "delta_full": 99.36382987050695,
+         "reentry_pnl": -409.4889433905139,
+         "notional_cut": 46159.768693337974,
+         "n_events": 179.0,
+         "n_blocked": 0.0,
+         "n_scaled": 179.0
+        },
+        "non_v": {
+         "avoided_loss": 2256.8301393788984,
+         "forgone_profit": 3316.3437544980147,
+         "delta_same": 707.5898088362997,
+         "delta_next": -332.8407884046124,
+         "delta_full": 1059.5136151191168,
+         "reentry_pnl": 745.0445344327665,
+         "notional_cut": 52396.24646073851,
+         "n_events": 201.0,
+         "n_blocked": 0.0,
+         "n_scaled": 201.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.40734787114982796,
+         "gross_mean_ref": 0.4659108372520582,
+         "relative_change": -0.12569565122724888,
+         "gross_leverage_mean_cell": 0.23774629987904375,
+         "gross_leverage_mean_ref": 0.26631251214390467,
+         "leverage_relative_change": -0.10726575343716811,
+         "n_trigger_days": 365
+        }
+       },
+       "g2": {
+        "all": {
+         "avoided_loss": 5404.164381562157,
+         "forgone_profit": 6455.728660584624,
+         "delta_same": 752.5827432607816,
+         "delta_next": -904.510553761027,
+         "delta_full": 1051.5642790224701,
+         "reentry_pnl": 797.3313058493911,
+         "notional_cut": 102150.35551500045,
+         "n_events": 393.0,
+         "n_blocked": 0.0,
+         "n_scaled": 393.0
+        },
+        "v": {
+         "avoided_loss": 2558.833712141954,
+         "forgone_profit": 2677.5260767771174,
+         "delta_same": -29.170832015291055,
+         "delta_next": -413.8250811040211,
+         "delta_full": 118.69236463516245,
+         "reentry_pnl": 316.14178377974525,
+         "notional_cut": 42303.10458598404,
+         "n_events": 173.0,
+         "n_blocked": 0.0,
+         "n_scaled": 173.0
+        },
+        "non_v": {
+         "avoided_loss": 2845.3306694202033,
+         "forgone_profit": 3778.20258380751,
+         "delta_same": 781.7535752760718,
+         "delta_next": -490.68547265700624,
+         "delta_full": 932.871914387306,
+         "reentry_pnl": 481.18952206964593,
+         "notional_cut": 59847.250929016474,
+         "n_events": 220.0,
+         "n_blocked": 0.0,
+         "n_scaled": 220.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.4085392847611874,
+         "gross_mean_ref": 0.4555501330055786,
+         "relative_change": -0.1031957732823569,
+         "gross_leverage_mean_cell": 0.2314111182129546,
+         "gross_leverage_mean_ref": 0.26309841711975085,
+         "leverage_relative_change": -0.12043895685002766,
+         "n_trigger_days": 365
+        }
+       },
+       "g3": {
+        "all": {
+         "avoided_loss": 5471.63616114562,
+         "forgone_profit": 6435.740632434751,
+         "delta_same": 554.0231252912299,
+         "delta_next": -429.87210522787615,
+         "delta_full": 964.1044712891288,
+         "reentry_pnl": 512.5162926576058,
+         "notional_cut": 110278.7215272978,
+         "n_events": 400.0,
+         "n_blocked": 0.0,
+         "n_scaled": 400.0
+        },
+        "v": {
+         "avoided_loss": 2136.540410113868,
+         "forgone_profit": 2612.431556343646,
+         "delta_same": 118.03158952623984,
+         "delta_next": -196.58794087708148,
+         "delta_full": 475.8911462297783,
+         "reentry_pnl": 663.2745167197994,
+         "notional_cut": 44970.662149819815,
+         "n_events": 177.0,
+         "n_blocked": 0.0,
+         "n_scaled": 177.0
+        },
+        "non_v": {
+         "avoided_loss": 3335.0957510317508,
+         "forgone_profit": 3823.3090760911005,
+         "delta_same": 435.99153576498986,
+         "delta_next": -233.28416435079436,
+         "delta_full": 488.2133250593508,
+         "reentry_pnl": -150.75822406219353,
+         "notional_cut": 65308.05937747798,
+         "n_events": 223.0,
+         "n_blocked": 0.0,
+         "n_scaled": 223.0
+        },
+        "exposure": {
+         "gross_mean_cell": 0.4421049129586169,
+         "gross_mean_ref": 0.4863291355432652,
+         "relative_change": -0.09093475869021618,
+         "gross_leverage_mean_cell": 0.23843461795619825,
+         "gross_leverage_mean_ref": 0.27338844170493276,
+         "leverage_relative_change": -0.1278540655587044,
+         "n_trigger_days": 365
+        }
+       }
+      },
+      "note": "avoided_loss / forgone_profit 按参照账本同一持仓段的完整损益折算；delta_* = 被压缩掉的那一部分在三个口径下的损益（负 = 账本因此更好）；reentry_pnl = 事件后 7 天内同一合约下一持仓段的净贡献（负 = 补仓代价）"
+     },
+     "diff": {
+      "g1": {
+       "gross_mean_cell_old": 0.6106846265725232,
+       "gross_mean_cell_new": 0.40734787114982796,
+       "gross_mean_ref_old": 0.6475607829936432,
+       "gross_mean_ref_new": 0.4659108372520582,
+       "relative_change_old": -0.056946247193419,
+       "relative_change_new": -0.12569565122724888,
+       "gross_leverage_mean_cell_new": 0.23774629987904375,
+       "gross_leverage_mean_ref_new": 0.26631251214390467,
+       "notional_cut_all_old": 49275.62170060183,
+       "notional_cut_all_new": 98556.01515407652,
+       "delta_same_old": 1041.7634520085687,
+       "delta_same_new": 1041.7634520085687,
+       "delta_next_old": -491.41683422307847,
+       "delta_next_new": -480.06013186341653,
+       "delta_full_old": 1158.8774449896234,
+       "delta_full_new": 1158.8774449896234
+      },
+      "g2": {
+       "gross_mean_cell_old": 0.6477631167844677,
+       "gross_mean_cell_new": 0.4085392847611874,
+       "gross_mean_ref_old": 0.6592240362604893,
+       "gross_mean_ref_new": 0.4555501330055786,
+       "relative_change_old": -0.017385469651614523,
+       "relative_change_new": -0.1031957732823569,
+       "gross_leverage_mean_cell_new": 0.2314111182129546,
+       "gross_leverage_mean_ref_new": 0.26309841711975085,
+       "notional_cut_all_old": 51075.680171332366,
+       "notional_cut_all_new": 102150.35551500045,
+       "delta_same_old": 752.5827432607816,
+       "delta_same_new": 752.5827432607816,
+       "delta_next_old": -916.3623767396815,
+       "delta_next_new": -904.510553761027,
+       "delta_full_old": 1051.5642790224701,
+       "delta_full_new": 1051.5642790224701
+      },
+      "g3": {
+       "gross_mean_cell_old": 0.6897441010267038,
+       "gross_mean_cell_new": 0.4421049129586169,
+       "gross_mean_ref_old": 0.6866808979415328,
+       "gross_mean_ref_new": 0.4863291355432652,
+       "relative_change_old": 0.00446088291425265,
+       "relative_change_new": -0.09093475869021618,
+       "gross_leverage_mean_cell_new": 0.23843461795619825,
+       "gross_leverage_mean_ref_new": 0.27338844170493276,
+       "notional_cut_all_old": 55138.34572825024,
+       "notional_cut_all_new": 110278.7215272978,
+       "delta_same_old": 554.0231252912299,
+       "delta_same_new": 554.0231252912299,
+       "delta_next_old": -441.7967540284705,
+       "delta_next_new": -429.87210522787615,
+       "delta_full_old": 964.1044712891288,
+       "delta_full_new": 964.1044712891288
+      }
+     },
+     "reconcile": null
+    }
+   }
+  },
+  "short_isolation": {
+   "cells": {
+    "p32_mlp_asym_sqgate": {
+     "mode": "sqgate",
+     "groups": {
+      "g1": {
+       "flips_before_demean": 274,
+       "mean_short": 0.2696882340632026,
+       "mean_long": 0.3864621561897028,
+       "tail_mean_short": 1.1136619127993774,
+       "tail_mean_long": 1.0661338060207517,
+       "normal_day_short_retention": 1.0146804059401642
+      },
+      "g2": {
+       "flips_before_demean": 266,
+       "mean_short": 0.20960271220906904,
+       "mean_long": 0.30538752859235657,
+       "tail_mean_short": 0.9437366194377819,
+       "tail_mean_long": 1.0209456155015624,
+       "normal_day_short_retention": 1.079628662820553
+      },
+      "g3": {
+       "flips_before_demean": 229,
+       "mean_short": 0.24704409001852953,
+       "mean_long": 0.35786298775706366,
+       "tail_mean_short": 1.1003361059688206,
+       "tail_mean_long": 1.301923198697703,
+       "normal_day_short_retention": 1.012182081873254
+      }
+     }
+    },
+    "p32_mlp_asym_unif_short": {
+     "mode": "unif_short",
+     "groups": {
+      "g1": {
+       "flips_before_demean": 278,
+       "mean_short": 0.2651041198022815,
+       "mean_long": 0.3865373085983168,
+       "tail_mean_short": 1.1944609562922786,
+       "tail_mean_long": 1.1682988807119021,
+       "normal_day_short_retention": 0.9974330427568767
+      },
+      "g2": {
+       "flips_before_demean": 241,
+       "mean_short": 0.19138226488398477,
+       "mean_long": 0.2803742437983844,
+       "tail_mean_short": 0.8501550044509886,
+       "tail_mean_long": 0.8829708859222689,
+       "normal_day_short_retention": 0.9857781731286457
+      },
+      "g3": {
+       "flips_before_demean": 239,
+       "mean_short": 0.23492351454003943,
+       "mean_long": 0.3536115538122561,
+       "tail_mean_short": 1.1205832137350857,
+       "tail_mean_long": 1.33631558357235,
+       "normal_day_short_retention": 0.9625220016810915
+      }
+     }
+    },
+    "p32_mlp_asym_dir": {
+     "mode": "dir",
+     "groups": {
+      "g1": {
+       "flips_before_demean": 290,
+       "mean_short": 0.26578638208088756,
+       "mean_long": 0.3854598948085391,
+       "tail_mean_short": 1.1329751874202325,
+       "tail_mean_long": 1.1188897159875466,
+       "normal_day_short_retention": 1.0
+      },
+      "g2": {
+       "flips_before_demean": 260,
+       "mean_short": 0.19414333782272644,
+       "mean_long": 0.2845484278917122,
+       "tail_mean_short": 0.7932168266140792,
+       "tail_mean_long": 0.8779707150186468,
+       "normal_day_short_retention": 1.0
+      },
+      "g3": {
+       "flips_before_demean": 266,
+       "mean_short": 0.24407079955547414,
+       "mean_long": 0.36602682391046176,
+       "tail_mean_short": 0.9900936455915244,
+       "tail_mean_long": 1.3056158253401444,
+       "normal_day_short_retention": 1.0
+      }
+     }
+    }
+   },
+   "note": "Phase 32 旧格（p32_mlp_asym_*）；Phase 33 的正交门控改在去均值之后只减不增，无翻号"
+  },
+  "units": {
+   "trigger_day_delta": "日收益率直接相加（bp = ×1e4），不带日初净值权重",
+   "initial_nav_contribution": "乘日初净值的初始净值贡献（bp），另列",
+   "trigger_days_label": "365 触发日（153 V 日 + 212 非 V 触发日；含 2021-03-01 / 03-02 两天）"
+  }
+ }
+}

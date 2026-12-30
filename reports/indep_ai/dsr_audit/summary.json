@@ -1,5 +1,5 @@
 {
-  "created_at": "2026-12-30T01:14:51.436467+00:00",
+  "created_at": "2026-12-30T13:04:10.508369+00:00",
   "stage": "DSR 历史体检 · Phase 9 ~ 22（Deflated Sharpe Ratio，Bailey & López de Prado 2014）",
   "window_kind": "历史研究对照窗（21 折开发验证窗 2021-03-01 ~ 2026-05-31，按 AGENTS.md 第 6 节属于开发与内部验证池）",
   "threshold": 0.95,
@@ -6561,6 +6561,14 @@
       },
       {
         "run_id": "phase32_tranche",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase33_p32_closure",
+        "reason": "无 summary.json（不是一场运行的入库目录）"
+      },
+      {
+        "run_id": "phase33_smallcap",
         "reason": "无 summary.json（不是一场运行的入库目录）"
       },
       {

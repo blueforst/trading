@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 from collections.abc import Sequence
@@ -383,10 +384,15 @@ def _gate_text(gate_1: str, gate_1_note: str) -> str:
 
 
 def write_report(report: dict[str, Any], out_dir: Path) -> Path:
-    """写一张报告的 ``comparison.md`` / ``comparison.json``，返回 Markdown 的路径。"""
+    """写一张报告的 ``comparison.md`` / ``comparison.json``，返回 Markdown 的路径（阶段三十三 P0-3：先写临时文件再 os.replace 原子替换，
+    读方永远不会看到半截的报告）。"""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "comparison.md").write_text(report["markdown"], encoding="utf-8", newline="\n")
-    (out_dir / "comparison.json").write_text(json.dumps(jsonable(report["data"]), ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    md_tmp = out_dir / f"comparison.md.{os.getpid()}.writing"
+    json_tmp = out_dir / f"comparison.json.{os.getpid()}.writing"
+    md_tmp.write_text(report["markdown"], encoding="utf-8", newline="\n")
+    json_tmp.write_text(json.dumps(jsonable(report["data"]), ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    os.replace(json_tmp, out_dir / "comparison.json")
+    os.replace(md_tmp, out_dir / "comparison.md")
     return out_dir / "comparison.md"
 
 

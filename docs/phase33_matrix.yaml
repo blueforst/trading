@@ -1,0 +1,251 @@
+version: "1.0-8h-smallcap-perp"
+phase: "phase33"
+charter: "docs/RESEARCH_CHARTER_V3.md"
+branch: "feat/p33-smallcap-perp-maker"
+merge_prerequisite:
+  source_branch: "origin/feat/p32-arch-asym-seq-tranche"
+  expected_tip: "0a5ce73"
+  expected_code_freeze: "16a0e9c"
+  strategy: "--no-ff"
+budget_hours: 8.0
+planned_wall_hours: 6.2
+compute_profile: "pure_cpu_zero_gpu_retrain"
+
+seal_boundary:
+  dev_end: "2026-05-31 23:00:00"
+  blind_sealed_from: "2026-06-01 00:00:00"
+  forward_sealed_from: "2026-12-01 00:00:00"
+  paper_ledger_read_allowed: false
+  external_network_allowed: false
+  new_external_data_allowed: false
+  forbidden_core_edits: ["src/cta/", "src/carry/", "src/oi_rev/", "src/judge/", "src/paper/"]
+
+step0_housekeeping:
+  dsr_phase_entry: ["p33_", "阶段三十三"]
+  progress_max_lines: 1000
+
+incumbent_references:
+  joint_recent:
+    run_id: "p29_q3_barbell"
+    window: ["2023-12-01", "2026-05-31"]
+    sharpe_08: 2.4431
+    ann_return_08: 0.4337
+    max_drawdown_08: -0.1157
+    sharpe_15: 2.2354
+    touch_maker_003_run_id: "p29_q3_best_mk"
+    touch_maker_003_sharpe: 2.5170
+    min_margin_ratio_cross_group_median: 0.3772
+    deleverage_triggers: 3
+  joint_5y:
+    run_id: "p29_q3_best_5y"
+    window: ["2021-03-01", "2026-05-31"]
+    sharpe_08: 2.0910
+    ann_return_08: 0.3808
+    max_drawdown_08: -0.1267
+  ai_regime_d:
+    run_id: "p23_blend_best_regime_d"
+    summary_path: "reports/indep_ai/phase23_orthogonal_alpha/runs/p23_blend_best_regime_d/summary.json"
+    sharpe_08_utc00: 1.6438
+    sharpe_15_utc00: 1.4624
+    six_phase_median_08: 1.1760
+    six_phase_min_08: 0.9589
+    max_drawdown_08: -0.1260
+  p32_tcn_ca:
+    run_id: "p32_tcn_ca"
+    sharpe_08_utc00: 0.4416
+    rank_ic_3group_median: 0.1004
+    partial_rank_ic_18cell_median: 0.0354
+  p32_mlp_asym_ls:
+    run_id: "p32_mlp_asym_ls"
+    dir_sharpe_08: 1.2879
+    sqgate_sharpe_08: 1.2978
+    ctrl_sharpe_08: 1.3706
+    squeeze_auroc: 0.7510
+
+smallcap_exchange_filters:
+  module: "src/joint/exchange_filters.py"
+  capitals_usd: [1000, 2000, 3000]
+  fee_tiers:
+    taker_008: 0.0008
+    maker_003_touch: 0.0003
+    maker_002_vip0_touch: 0.0002
+    fallback_taker: 0.0008
+  profiles:
+    binance_usdm:
+      default_min_notional: 5.0
+      default_qty_step: null
+      overrides:
+        "BTC/USDT:USDT": {min_notional: 100.0, qty_step: 0.001}
+        "ETH/USDT:USDT": {min_notional: 20.0, qty_step: 0.001}
+        "BNB/USDT:USDT": {min_notional: 5.0, qty_step: 0.01}
+        "SOL/USDT:USDT": {min_notional: 5.0, qty_step: 0.01}
+        "BCH/USDT:USDT": {min_notional: 5.0, qty_step: 0.001}
+        "TAO/USDT:USDT": {min_notional: 5.0, qty_step: 0.001}
+        "LTC/USDT:USDT": {min_notional: 5.0, qty_step: 0.01}
+        "AAVE/USDT:USDT": {min_notional: 5.0, qty_step: 0.01}
+        "LINK/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "AVAX/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "UNI/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "DOT/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "APT/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "NEAR/USDT:USDT": {min_notional: 5.0, qty_step: 0.1}
+        "XRP/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "ADA/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "DOGE/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "TRX/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "SUI/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "TON/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "WIF/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+        "ENA/USDT:USDT": {min_notional: 5.0, qty_step: 1.0}
+    binance_usdm_u10:
+      default_min_notional: 10.0
+      default_qty_step: null
+      inherits_steps_from: "binance_usdm"
+      keep_higher_min_notional: ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+
+track1_pure_perp_and_filters:
+  compute: "cpu"
+  estimated_hours: 1.8
+  new_switches:
+    carry_enabled_default: true
+    exchange_filter_profile_default: null
+  joint_continuous_runs:
+    - id: "p33_q3_perp_recent"
+      config: "configs/joint/p33_q3_perp_recent.yaml"
+      base: "configs/joint/p29_q3_barbell.yaml"
+      window: ["2023-12-01", "2026-05-31"]
+      carry_enabled: false
+      include_vip0_maker_002: true
+    - id: "p33_q3_perp_5y"
+      config: "configs/joint/p33_q3_perp_5y.yaml"
+      base: "configs/joint/p29_q3_best_5y.yaml"
+      window: ["2021-03-01", "2026-05-31"]
+      carry_enabled: false
+      include_vip0_maker_002: true
+  smallcap_filter_matrix:
+    strategies: ["Q_v3", "Q_v3_perp"]
+    windows: ["recent_913d", "full_5y_1918d"]
+    capitals_usd: [1000, 2000, 3000]
+    primary_profile: "binance_usdm"
+    stress_profile_at_1k: "binance_usdm_u10"
+    fee_tiers: ["0.0800%", "maker_003_touch", "maker_002_vip0_touch"]
+
+track2a_smallcap_ai_simplification:
+  compute: "cpu"
+  estimated_hours: 0.9
+  reports_dir: "reports/indep_ai/phase33_smallcap/runs"
+  prediction_source: "outputs/p23_blend_base_v2_r1"
+  enters_dsr_pool: false
+  new_switches:
+    exclude_top_adv_k: 0
+  eval_capitals: ["continuous", 1000, 2000, 3000]
+  filter_profile: "binance_usdm"
+  fee_tiers: ["0.0800%", "0.1500%", "maker_003", "maker_002"]
+  cells:
+    - id: "p33_ai_base_sc"
+      role: "control (REGIME_D baseline under continuous + real Binance filters)"
+      exclude_top_adv_k: 0
+      n_eff: 6.0
+      max_single_weight: 0.15
+      resize_fraction: 0.50
+      regime_scale_mode: "defensive"
+    - id: "p33_ai_ex_top5"
+      role: "exclude dead-weight ADV 1-5 mega-caps (BTC/ETH/SOL/BNB/XRP)"
+      exclude_top_adv_k: 5
+      n_eff: 6.0
+      max_single_weight: 0.15
+      resize_fraction: 0.50
+      regime_scale_mode: "defensive"
+    - id: "p33_ai_conc_neff4"
+      role: "higher conviction concentration to eliminate $5-$10 dust"
+      exclude_top_adv_k: 0
+      n_eff: 4.0
+      max_single_weight: 0.20
+      resize_fraction: 0.50
+      regime_scale_mode: "defensive"
+    - id: "p33_ai_ex_top5_conc"
+      role: "combined ADV 6-20 + N_eff=4 concentration"
+      exclude_top_adv_k: 5
+      n_eff: 4.0
+      max_single_weight: 0.20
+      resize_fraction: 0.50
+      regime_scale_mode: "defensive"
+    - id: "p33_ai_no_halfstep"
+      role: "test full-step resize vs half-step dust under small-capital filters"
+      exclude_top_adv_k: 0
+      n_eff: 6.0
+      max_single_weight: 0.15
+      resize_fraction: null
+      regime_scale_mode: "defensive"
+  gate_K_SC_AI33:
+    beat_control_at_capitals: [1000, 2000]
+    beat_control_at_fees: ["0.0800%", "maker_002"]
+    min_delta_sharpe_08_at_2k: 0.05
+    alt_mdd_improve_at_2k: 0.010
+    min_cont_six_phase_median_08: 1.176
+    min_cont_six_phase_min_08: 0.959
+    max_rejected_notional_at_1k: 0.030
+    require_loyo_non_negative_after_drop_best_year: true
+
+track2b_p32_paradox_closure:
+  compute: "cpu"
+  estimated_hours: 0.5
+  reports_dir: "reports/indep_ai/phase33_p32_closure/runs"
+  enters_dsr_pool: false
+  short_weight_scale_test:
+    new_switch: {trading_key: "short_weight_scale", default: 1.0}
+    cell_id: "p33_ai_short80_regd"
+    base: "REGIME_D"
+    short_weight_scale: 0.80
+    eval_capitals: ["continuous", 2000]
+    eligible_for_K_SC_AI33: true
+  vol_orth_squeeze_test:
+    source_run: "p32_mlp_asym_ls"
+    rule: "cross-sectional OLS residual p_sq_orth = p_sq - OLS_t(p_sq ~ vol_168h) per timestamp (min 4 members); fit-only 80% quantile gate kappa=0.75"
+    cells: ["p33_asym_sqgate_orth", "p33_blend_asym_orth_regd"]
+    compare_against: ["p32_mlp_asym_sqgate", "p32_mlp_asym_unif_short"]
+  tcn_zscore_rescue_test:
+    source_run: "p32_tcn_ca"
+    cell_id: "p33_tcn_zscore"
+    signal_mode: "cs_zscore"
+    entry_thresh: 1.00
+    exit_thresh: 0.25
+    fee_tiers: ["0.0800%", "0.1500%", "maker_003", "maker_002"]
+    diagnostic_pass_bar_sharpe_08: 1.00
+
+track3_smallcap_champion_and_paper_gap:
+  compute: "cpu"
+  estimated_hours: 1.0
+  conditional_q_v3_perp_sc:
+    trigger: "any Track 2A / Track 2B candidate passes K_SC_AI33"
+    max_candidates: 2
+  gate_K_SMALLCAP_JOINT33:
+    eval_capitals: [1000, 2000]
+    eval_fees: ["0.0800%", "maker_002_vip0_touch"]
+    min_delta_vs_Q_v3_at_1k: 0.05
+    min_margin_ratio_median: 0.40
+    max_deleverage: 3
+    min_recent_mdd: -0.125
+    min_5y_mdd: -0.135
+    max_ai_rejected_notional_at_1k: 0.030
+    require_loyo_robust: true
+  deliverables:
+    comparison_script: "scripts/compare_phase33.py"
+    comparison_dir: "reports/joint/phase33_smallcap_perp"
+    paper_gap_doc: "reports/joint/phase33_smallcap_perp/paper_upgrade_gap.md"
+    require_one_page_summary: true
+    require_yearly_and_loyo: true
+    calendar_years: [2021, 2022, 2023, 2024, 2025, 2026]
+    bootstrap: {block_days: 10, n_resamples: 10000, seed: 20261215, ci_level: 0.90}
+
+step4_verification:
+  unit_test_file: "tests/test_phase33_smallcap.py"
+  detached_head_gate1_v4:
+    require_failed: 0
+    require_skipped: 0
+  full_pytest:
+    command: "uv run pytest -q"
+    require_failed: 0
+  dsr_regen: "uv run python scripts/audit_dsr.py"
+  push_branch: "feat/p33-smallcap-perp-maker"
+  merge_to_main_now: false

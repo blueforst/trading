@@ -158,24 +158,34 @@ def main(argv: list[str] | None = None) -> int:
             state = landed(root, cell)
             log(f"{cell.track:>2}  {cell.id:<40} {state:<11} {cell.label}")
         return 0
-    if args.check_tranche1:
+    def _degradation_gate() -> dict[str, Any]:
+        """P0-2 fail-closed：退化核对无条件阻断（不接受 --force 绕过；完整预期组集合 / 全部基线列 / 行数 / 数值任一不符即停）。"""
         report = check_tranche1(root, log=log if args.verbose else lambda _line: None)
         (root / P32_CHECK_PATH).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        if not report["identical"] or sorted(report.get("groups", {})) != ["g1", "g2", "g3"] or report.get("verdict") != "IDENTICAL":
+            raise SystemExit(2)
         log(f"退化核对：{report['verdict']}")
-        return 0 if report["identical"] else 2
+        return report
+
+    if args.check_tranche1:
+        _degradation_gate()
+        return 0
+    if (root / P32_CHECK_PATH).is_file():  # 已落盘的退化核对也先核验，失败即拒绝跑任何格（缺证 / 基线变动 fail-closed）
+        prior = json.loads((root / P32_CHECK_PATH).read_text(encoding="utf-8"))
+        if prior.get("verdict") != "IDENTICAL" or not prior.get("identical") or sorted(prior.get("groups", {})) != ["g1", "g2", "g3"]:
+            raise SystemExit("已落盘的退化核对不是 IDENTICAL（fail-closed 拒绝运行任何格）")
     cells = select(matrix, args)
     pending = [cell for cell in cells if landed(root, cell) == ce.STATE_MISSING]
+    blocked = [cell.id for cell in cells if landed(root, cell) not in (ce.STATE_MISSING, ce.STATE_COMPLETED)]
+    if blocked:
+        raise SystemExit(f"以下格落盘状态不是 completed（fail-closed，拒绝覆写或混用）：{blocked}")
     log(f"Phase 32 零重训格：{len(cells)} 个登记，{len(pending)} 个待跑")
     worlds = ce.P32Worlds(root)
     started = time.perf_counter()
     for cell in pending:
-        if cell.id == P32_TRANCHE1:  # 退化核对先行：不通过（且没有 --force）就停，后面的格不跑
+        if cell.id == P32_TRANCHE1:  # 退化核对先行：无条件阻断（P0-2）
             ce.p32_land_cell(root, cell, worlds, log=log if args.verbose else lambda _line: None)
-            report = check_tranche1(root, log=log)
-            (root / P32_CHECK_PATH).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            log(f"退化核对：{report['verdict']}")
-            if not report["identical"] and not args.force:
-                raise SystemExit(2)
+            _degradation_gate()
             continue
         ce.p32_land_cell(root, cell, worlds, log=log if args.verbose else lambda _line: None)
         log(f"[{cell.id}] 已落盘（累计 {(time.perf_counter() - started) / 60:.1f} 分钟）")

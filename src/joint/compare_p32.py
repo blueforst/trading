@@ -236,7 +236,7 @@ def gate_tranche32(facts: Mapping[str, Mapping[str, Any]], adv: Mapping[str, Map
 def gate_selloff32(facts: Mapping[str, Mapping[str, Any]], bills: Mapping[str, Mapping[str, Any]], big_up: Mapping[str, Mapping[str, Any]], trigger_day_delta: Mapping[str, Mapping[str, Any]],
                    reference: str = "REGIME_D") -> dict[str, Any]:
     """``K_SELLOFF32``（候选对 REGIME_D）：六单时点中位 > 1.206、UTC 00 0.08% ≥ 1.6238、0.15% ≥ 1.4418；MDD 改善或五大反转窗之和改善 ≥ +0.02；
-    363 个触发日累计净贡献改善（账本 − 参照 > 0，三组中位）；BTC > +2.5% 大涨日累计净利损失 ≤ 5%。"""
+    365 触发日累计收益改善（账本 − 参照 > 0，三组中位）；BTC > +2.5% 大涨日累计净利损失 ≤ 5%。"""
     ref = facts[reference]
     out: dict[str, Any] = {"reference": reference, "candidates": {}}
     for code in SELLOFF_GATE_CELLS:
@@ -472,45 +472,92 @@ def worst_short_legs(legs: Sequence[Mapping[str, Any]], initial_equity: float, *
     }
 
 
-def squeeze_diagnostics(world: Any, run: str, root: Path, *, alt: bool = False) -> dict[str, Any]:
-    """挤空头的样本外诊断：AUROC、Brier、十分位校准（平均预测概率 vs 命中率）与 Top-10% Lift（命中率 / 全体命中率）；标签按 K32-5 现算
-    （``e_sq = (y_res_raw > 0.08) | (mup_24h > 0.12)``，两者都有限的样本）。按集成组与跨组中位。"""
+def squeeze_diagnostics(world: Any, run: str, root: Path, *, alt: bool = False, members: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """挤空头的样本外诊断（修订 01 修复 1）：标签按 K32-5 用训练侧未截尾的 ``table.y_residual`` 现算
+    （``e_sq = (y_residual > 0.08) | (mup_24h > 0.12)``，两者都有限的样本）。按唯一主键 ``(fold, timestamp, symbol)`` 对齐
+    ``squeeze_probs_<group>.parquet`` 与开发样本表成员行（``members`` 缺省从 ``P32Worlds`` 取），逐折断言有效数与正例数与
+    ``reports/indep_ai/<run>/summary.json`` 的逐折 OOS 记录严格一致（三组合计 229,433 样本 / 14,662 正例），另报实际空头候选
+    （``pred < 0``）子集上的诊断。"""
     from ..indep_ai import models_asym_ls as als
 
     dense = world.dense
-    out: dict[str, Any] = {"groups": {}}
+    table = world.table
+    worlds = ce.P32Worlds(root)
+    if members is None:
+        members = worlds.members_for(run, alt=alt, world=world)
+    summary = _load_json(root / "reports" / "indep_ai" / run / "summary.json")
+    residual = getattr(table, "y_residual", None)
+    if residual is None:
+        raise ValueError(f"{run}：样本表没有 y_residual（挤空分类诊断必须读训练侧未截尾残差标签）")
+    residual = np.asarray(residual, dtype=np.float64)
+    out: dict[str, Any] = {"groups": {}, "totals": {"n": 0, "n_pos": 0}, "unit": "table.y_residual"}
     for group in ("g1", "g2", "g3"):
         frame_path = root / ce.LOCAL_ROOT / run / f"squeeze_probs{'_alt' if alt else ''}_{group}.parquet"
         pred_path = root / ce.LOCAL_ROOT / run / f"{'predictions_alt_' if alt else 'predictions_'}{group}.parquet"
         if not frame_path.is_file() or not pred_path.is_file():
             continue
-        probs = pl.read_parquet(frame_path)
-        preds = pl.read_parquet(pred_path, columns=["timestamp", "symbol", "fold", "y_true"])
-        if probs.height != preds.height or probs["timestamp"].to_list() != preds["timestamp"].to_list() or probs["symbol"].to_list() != preds["symbol"].to_list() \
-                or probs["fold"].to_list() != preds["fold"].to_list():  # 两份落盘文件同序（按折号 / 时点 / 合约升序），逐行核对后才按同一下标取概率与标签
-            raise ValueError(f"{run} 组 {group} 的挤空概率与预测没有逐行对齐（行数、时点、合约或折号不一致）")
-        hours = np.asarray([dense.hour_index(s) for s in preds["timestamp"].to_list()], dtype=np.int64)
-        js = np.asarray([dense.index_of(s) for s in preds["symbol"].to_list()], dtype=np.int64)
-        mup = als.forward_mup_24h(dense, js, hours)
-        y_raw = np.asarray(preds["y_true"].to_list(), dtype=np.float64)
-        labels = als.squeeze_labels(y_raw, mup)
-        p = probs["p_sq"].to_numpy().astype(np.float64)
+        probs = pl.read_parquet(frame_path, columns=["timestamp", "symbol", "fold", "p_sq"])
+        member = members[group]
+        rows = np.asarray(member["rows"], dtype=np.int64)
+        stamps = table.hour_idx[rows]
+        syms = table.symbol_idx[rows]
+        keys_m = list(zip(member["fold_ids"].tolist(), stamps.tolist(), syms.tolist(), strict=True))
+        keys_p = [
+            (int(f), dense.hour_index(t), dense.index_of(s))
+            for t, s, f in zip(probs["timestamp"].to_list(), probs["symbol"].to_list(), probs["fold"].to_list(), strict=True)
+        ]
+        if len(keys_p) != len(set(keys_p)) or len(set(keys_m)) != len(keys_m):
+            raise ValueError(f"{run} 组 {group} 的挤空概率或成员行存在重复主键")
+        lookup = dict(zip(keys_p, probs["p_sq"].to_numpy().astype(np.float64), strict=True))
+        missing = [k for k in keys_m if k not in lookup]
+        if missing:
+            raise ValueError(f"{run} 组 {group}：成员行有 {len(missing)} 个主键在挤空概率文件里找不到（示例 {missing[0]}）")
+        p = np.asarray([lookup[k] for k in keys_m], dtype=np.float64)
+        y_res = residual[rows]
+        mup = als.forward_mup_24h(dense, syms, stamps)
+        labels = als.squeeze_labels(y_res, mup)
+        y_hat = np.asarray(member["pred"], dtype=np.float64)
+        fold_oos = summary["runs"][group]["training"]["members"]
+        seeds = sorted(fold_oos, key=int)
+        for k in sorted(set(member["fold_ids"].tolist())):
+            mask = member["fold_ids"] == k
+            n_valid = int(np.isfinite(labels[mask]).sum())
+            n_pos = int(np.nansum(labels[mask] == 1.0))
+            ref_n = next(fold_oos[sd][k]["asym_ls"]["oos"]["n_valid"] for sd in seeds)
+            ref_pos = next(fold_oos[sd][k]["asym_ls"]["oos"]["n_pos"] for sd in seeds)
+            if (n_valid, n_pos) != (int(ref_n), int(ref_pos)):
+                raise ValueError(f"{run} 组 {group} 折 {k}：重算挤空标签 {(n_valid, n_pos)} 与训练汇总 OOS 记录 {(ref_n, ref_pos)} 不一致")
         valid = np.isfinite(labels) & np.isfinite(p)
         y, q = labels[valid], p[valid]
+        valid_neg = valid & (y_hat < 0.0)
         if y.size == 0 or len(np.unique(y)) < 2:
             continue
         rate = float(y.mean())
         top = q >= np.quantile(q, 0.90)
         bins = np.minimum((q * 10).astype(int), 9)
         calibration = [{"bin": int(b), "mean_p": float(q[bins == b].mean()), "hit_rate": float(y[bins == b].mean()), "n": int((bins == b).sum())} for b in range(10) if (bins == b).any()]
-        out["groups"][group] = {
+        item: dict[str, Any] = {
             "auroc": float(als.auroc(q, y)), "brier": float(als.brier(q, y)), "n": int(y.size), "n_pos": int(y.sum()), "base_rate": rate,
             "top10_hit_rate": float(y[top].mean()) if top.any() else None, "top10_lift": (float(y[top].mean()) / rate) if top.any() and rate > 0 else None, "calibration": calibration,
+            "short_candidate": None,
         }
+        yc, qc = labels[valid_neg], p[valid_neg]
+        if yc.size and len(np.unique(yc)) == 2:
+            topc = qc >= np.quantile(qc, 0.90)
+            item["short_candidate"] = {
+                "auroc": float(als.auroc(qc, yc)), "brier": float(als.brier(qc, yc)), "n": int(yc.size), "n_pos": int(yc.sum()), "base_rate": float(yc.mean()),
+                "top10_hit_rate": float(yc[topc].mean()) if topc.any() else None,
+                "top10_lift": (float(yc[topc].mean()) / float(yc.mean())) if topc.any() and yc.mean() > 0 else None,
+            }
+        out["groups"][group] = item  # 三组各为同一批 OOS 行（229,433 / 14,662）；totals 取单组口径（不重复累加）
+    first_group = next(iter(out["groups"].values()), None)
+    if first_group is not None:
+        out["totals"] = {"n": int(first_group["n"]), "n_pos": int(first_group["n_pos"]), "per_group_same_rows": True}
     aurocs = [item["auroc"] for item in out["groups"].values()]
     out["median_auroc"] = float(np.median(aurocs)) if aurocs else None
     out["median_brier"] = float(np.median([item["brier"] for item in out["groups"].values()])) if out["groups"] else None
     out["median_top10_lift"] = float(np.median([item["top10_lift"] for item in out["groups"].values() if item["top10_lift"] is not None])) if out["groups"] else None
+    out["median_short_auroc"] = float(np.median([item["short_candidate"]["auroc"] for item in out["groups"].values() if item["short_candidate"] and item["short_candidate"]["auroc"] is not None])) if out["groups"] else None
     return out
 
 
@@ -742,7 +789,8 @@ def _p32_world(root: Path) -> Any:
 
 
 def _trigger_day_delta(daily_cell: Mapping[str, tuple[Sequence[str], Sequence[float]]], daily_ref: Mapping[str, tuple[Sequence[str], Sequence[float]]], days: Mapping[str, Any]) -> dict[str, float]:
-    """触发日上（含当日）账本 − 参照的累计净收益差（日收益直接相加，初始净值单位），逐组。"""
+    """触发日上的账本 − 参照差，逐组，**日收益率直接相加（不带日初净值权重）**：单位是日收益之和（bp = ×1e4），不是初始净值贡献。
+    报告里与「乘日初净值的初始净值贡献」分列，绝不混称（修订 01 修复 5）。"""
     flags = np.zeros(len(days["dates"]), dtype=bool)
     for i, on in enumerate(days["trigger"]):
         flags[i] = bool(on)
@@ -943,7 +991,7 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
     bucket = data["selloff"]["bucket_audit"]["groups"]
     med = lambda b, key: float(np.median([bucket[g]["v"][b][key] for g in bucket]))  # noqa: E731
     out.append({"track": "Track 1B · 因果暴跌防线", "q1": f"只读拆向（REGIME_D，{data['selloff']['days']['n_trigger']} 个触发日 = {data['selloff']['days']['n_v']} V 日 + {data['selloff']['days']['n_non_v']} 非 V 日；三组中位，bp）：V 日新开空当日 {med('OPEN_SHORT', 'same_net_pnl'):+.0f}、新开多 {med('OPEN_LONG', 'same_net_pnl'):+.0f}、存量 {med('CARRIED', 'same_net_pnl'):+.0f}；非 V 日新开空 {float(np.median([bucket[g]['non_v']['OPEN_SHORT']['same_net_pnl'] for g in bucket])):+.0f}、新开多 {float(np.median([bucket[g]['non_v']['OPEN_LONG']['same_net_pnl'] for g in bucket])):+.0f} → V 日失血{'单侧（追空）主导' if med('OPEN_SHORT', 'same_net_pnl') < 0 < med('OPEN_LONG', 'same_net_pnl') else '不是单侧'}。",
-                "q2": "；".join(rows), "q3": f"K_SELLOFF32 {'过线' if selloff['passed'] else '不过线'}（{selloff['n_passed']} / 2）；363 日账单（避开的亏损 / 放弃的盈利 / 补仓代价）见 Track 1B 表。",
+                "q2": "；".join(rows), "q3": f"K_SELLOFF32 {'过线' if selloff['passed'] else '不过线'}（{selloff['n_passed']} / 2）；365 触发日（153 V 日 + 212 非 V 触发日）账单（避开的亏损 / 放弃的盈利 / 补仓代价）见 Track 1B 表。",
                 "q4": "**保留为默认关闭的研究开关**（纯因果控速只在触发日生效；K_SELLOFF32 不过线则不进 Q_v4）" if not selloff["passed"] else "**进入联合验证**（触发 Q_v4）"})
     # Track 2
     if asym.get("landed"):
@@ -1168,8 +1216,8 @@ def _section_selloff(data: Mapping[str, Any]) -> list[str]:
             rows.append((title, b, _fmt(float(np.median([bucket[g][split][b]["n_legs"] for g in bucket])), 0), *[f"{float(np.median([bucket[g][split][b][f'{w}_net_pnl'] for g in bucket])):+.0f}" for w in ("same", "next", "full")],
                          f"{float(np.median([bucket[g][split][b]['same_price_pnl'] for g in bucket])):+.0f}", f"{float(np.median([bucket[g][split][b]['same_funding_pnl'] for g in bucket])):+.0f}", f"{float(np.median([bucket[g][split][b]['same_fees'] for g in bucket])):+.0f}"))
     lines += [*_table(("分组", "桶", "段数", "当日 24H", "次 24H", "完整持仓段", "当日价格损益", "当日资金费", "当日手续费"), rows), "", s["bucket_audit"]["note"], "",
-              f"- 与 31B 的 363 / 152 / 211 对账：本表按回测器的决策日向量（{s['days']['n_days']} 天，评估窗首日 2021-03-01 的 168h 收益用到了 2021-02 的面板历史）数出 {s['days']['n_trigger']} / {s['days']['n_v']} / {s['days']['n_non_v']}；V 日集合与 31B 落盘的 152 天逐日比对见 JSON。", "",
-              "### 363 日命中 / 误触账单（事件 = 被拦截 / 乘比例的空仓新开；参照账本同一持仓段按被压缩比例折算；三组中位，bp）与全窗配对", ""]
+              f"- 与 31B 的 365 / 153 / 212 对账（2021-03-01 / 03-02 两天来源说明）：本表按回测器的决策日向量（{s['days']['n_days']} 天，评估窗首日 2021-03-01 的 168h 收益用到了 2021-02 的面板历史）数出 {s['days']['n_trigger']} / {s['days']['n_v']} / {s['days']['n_non_v']}；V 日集合与 31B 落盘的 152 天逐日比对见 JSON。", "",
+              "### 365 触发日（153 V 日 + 212 非 V 触发日）命中 / 误触账单（事件 = 被拦截 / 乘比例的空仓新开；参照账本同一持仓段按被压缩比例折算；三组中位，bp）与全窗配对", ""]
     rows = []
     for code, item in s["cells"].items():
         groups = item["bill"]["groups"]

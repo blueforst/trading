@@ -93,6 +93,7 @@ from ..carry import metrics as cm
 from ..carry.signals import HOUR
 from ..cta import backtester as cta
 from ..indep_ai import backtester as bt
+from ..indep_ai import execution as ex
 from ..indep_ai.universe import DensePanel
 from ..oi_rev import backtester as ob
 from ..portfolio import tri_pillar as tp
@@ -341,6 +342,17 @@ class AiLeg:
         self.n_deleverage_fills = 0  # 主动降杠杆的成交笔数（不计入 n_fills）
         self.positions: dict[int, bt._Pos] = {}
         self.pending: dict[int, bt._Order] = {}
+        # 阶段三十三 Track 1B（口径 K33-3）：逐币交易所过滤器 / 阶段二十二离散数量成交在联合 AI 腿上激活（关闭时 None、逐字节不变）
+        self.discrete: ex.DiscreteExecution | None = None
+        if rules.discrete:
+            self.discrete = ex.DiscreteExecution(ex.ExecRules(
+                rules.min_notional, rules.qty_step, rules.margin_rate, not rules.min_notional_strict, rules.min_notional_strict,
+                rules.net_exposure_cap, rules.max_gross_leverage,
+                symbol_filters=bt.exchange_filters(rules.exchange_filter_profile),
+                filter_default=bt.exchange_filter_default(rules.exchange_filter_profile),
+            ))
+        self._terms_seen: dict[int, tuple[float, float, bool]] = {}
+        self._discrete_requested_notional = 0.0
         self.fill_rows: list[tuple] = []
         self.trace_rows: list[tuple] = []
         self.filter_rows: list[tuple] = []
@@ -441,7 +453,10 @@ class AiLeg:
     def on_hour_begin(self, t: datetime, i: int) -> None:
         """月初刷新当月币池（只保留行情数组里有的合约），并清空本小时的资金流。"""
         while self.pointer < len(self.stamps) and self.stamps[self.pointer] <= t:
-            self.current = [self.index_of[s] for s in self.pools[self.stamps[self.pointer]] if s in self.index_of]
+            month_members = self.pools[self.stamps[self.pointer]]
+            if self.rules.exclude_top_adv_k > 0:  # 阶段三十三 Track 2A：月初按严格因果 30d ADV 排名（monthly_pools 按 adv_rank 升序）剔除前 k 名
+                month_members = month_members[self.rules.exclude_top_adv_k:]
+            self.current = [self.index_of[s] for s in month_members if s in self.index_of]
             self.current_set = set(self.current)
             self.pointer += 1
             if self.pred_ema is not None:  # 阶段二十七 Track 1：退池合约的预测平滑状态删除（与独立 AI 线的 run_backtest 同一步；关闭时这一行不存在）
@@ -513,6 +528,9 @@ class AiLeg:
         """
         dense, positions = self.dense, self.positions
         hour = self.dense.hour_index(t)  # 账户循环的 i 相对回放窗口起点编号，稠密面板相对面板读取起点编号：一律按时刻 t 换算
+        if self.discrete is not None:
+            self._fills_discrete(t, hour, increase=increase)
+            return
         for j in sorted(self.pending):
             order = self.pending.get(j)
             if order is None:
@@ -545,6 +563,91 @@ class AiLeg:
             self._fill(pos, j, t, order.kind, price, target_qty, rate, order.weight, "open" if at_open else "close")
             self._note(j, side, qty_delta, price, rate, at_open, open_price, open_target, held)
             self.counts["n_fills"] += 1
+
+    def _fills_discrete(self, t: datetime, hour: int, *, increase: bool) -> None:
+        """阶段三十三 Track 1B：离散数量成交引擎接管 AI 腿的开盘成交（逐币 minNotional / qty_step / reduceOnly 豁免，成交之后复核）。
+
+        与连续路径同一小时顺序：``increase=False`` 只处理纯减仓 / 全平指令（``split_order`` 的新增风险部分为 0），``increase=True``
+        处理其余指令（空仓开仓 / 加仓 / 反手，反手的平旧与开新在引擎里原子处理、新腿被拒时只成交平旧）。缺线与延迟顺延语义不变。"""
+        dense, positions, discrete_rules = self.dense, self.positions, self.discrete
+        assert discrete_rules is not None
+        ready: list[tuple[int, Any]] = []
+        for j in sorted(self.pending):
+            order = self.pending.get(j)
+            if order is None:
+                continue
+            if self.delay and t < order.decision_time + self.delay:
+                if not increase:
+                    self.n_delay_deferred += 1
+                continue
+            if not dense.valid[j, hour]:
+                if not increase:
+                    self.counts["n_deferred"] += 1
+                continue
+            price_open = float(dense.open[j, hour])
+            open_target = order.target_notional / price_open
+            pos = positions[j]
+            opening = pos.qty == 0.0 or pos.qty * open_target < 0.0 or abs(open_target) > abs(pos.qty)
+            if opening != increase:
+                continue
+            del self.pending[j]
+            requested = abs((open_target - pos.qty) * price_open)
+            if self._watching():
+                self._discrete_requested_notional = getattr(self, "_discrete_requested_notional", 0.0) + requested
+            ready.append((j, order))
+        frozen = len(self.pending)
+        if not ready:
+            return
+        self._terms_seen = {}
+        terms_of = None
+        if self._watching():
+            def terms_of(j: int, side: int) -> tuple[float, float, bool]:
+                price_open = float(dense.open[j, hour])
+                out = self._terms(j, side, t, price_open, self.cost.fee_one_way)
+                self._terms_seen[j] = out
+                return out
+        start_index = dense.hour_index(dense.start) if hour >= dense.hour_index(dense.start) else 0
+
+        def validation_price(j: int, hour: int = hour) -> float:
+            k = hour - 1
+            while k >= start_index and not dense.valid[j, k]:
+                k -= 1
+            return float(dense.close[j, k]) if k >= start_index else float(dense.open[j, hour])
+
+        def book(pos: bt._Pos, j: int, kind: str, price: float, target_qty: float, rate: float, priced_by: str, weight: float, flows: list[float]) -> None:
+            old_qty = pos.qty
+            self._fill(pos, j, t, kind, price, target_qty, rate, weight, priced_by)
+            if self._watching():
+                delta = target_qty - old_qty
+                open_price = float(dense.open[j, hour])
+                seen = self._terms_seen.get(j)
+                at_open = True if seen is None else bool(seen[2])
+                self.account.note_fill(
+                    self.name, dense.symbols[j], 1 if delta > 0.0 else -1, delta, price, rate, at_open, open_price,
+                    abs(delta) * open_price, self.cost.fee_one_way,
+                )
+
+        before_rows = len(self.fill_rows)
+        discrete_rules.fill_hour(
+            hour, t, ready, positions, self.account.equity(), self.cost.fee_one_way,
+            symbol_of=lambda j: dense.symbols[j], open_of=lambda j: float(dense.open[j, hour]),
+            mark_of=lambda j: float(dense.open[j, hour]) if dense.valid[j, hour] else positions[j].last_price,
+            validation_price=validation_price, book=book, flows=self.flow, frozen=frozen, terms_of=terms_of,
+        )
+        self.counts["n_fills"] += len(self.fill_rows) - before_rows
+
+    def execution_block(self) -> dict[str, Any] | None:
+        """阶段三十三 Track 1B：AI 腿离散引擎的逐币统计（关闭时 None）。"""
+        if self.discrete is None:
+            return None
+        stats = self.discrete.symbol_stats()
+        counts = {key: float(value) for key, value in self.discrete.counts.items()}
+        return {
+            "profile": self.rules.exchange_filter_profile, "counts": counts, "by_symbol": stats,
+            "rejected_notional": float(self.discrete.counts.get("rejected_notional", 0.0)),
+            "requested_notional": float(getattr(self, "_discrete_requested_notional", 0.0)),
+            "rounded_notional_lost": float(self.discrete.counts.get("rounded_notional_lost", 0.0)),
+        }
 
     def _fill(
         self, pos: bt._Pos, j: int, t: datetime, kind: str, price: float, target_qty: float, rate: float, weight: float, priced_by: str,
@@ -691,6 +794,170 @@ class AiLeg:
         """2.2× 硬约束的诊断：被缩减的决策点数与被缩减掉的新开 / 加仓名义合计。"""
         return {"n_cap_decisions": self.n_cap_hours, "cap_scaled_notional": self.cap_scaled_total}
 
+class _SmallcapFilterAudit:
+    """阶段三十三 Track 1B（口径 K33-3）：规则腿交易所过滤器只读审计（零改 cta / carry / oi_rev 引擎）。
+
+    挂在 :meth:`QuadAccount.note_fill` 上，逐笔收集所有常规成交（SQL 腿标签 cta / oi / carry / ai）。账户在启用审计的配置里以
+    USDT 计价（``initial_equity`` = 资金档 $1,000 / $2,000 / $3,000），成交名义 ``|qty| × price`` 直接是 USDT。逐腿 × 逐币种统计：
+
+    * ``n_fills`` / ``notional``：常规成交笔数与名义；
+    * ``n_below_min`` / ``notional_below_min``：开仓（买入方向的新增名义）名义低于该币 ``min_notional`` 的笔数与名义——
+      真实离散下单下这些订单会被拒（只减仓享受 reduceOnly 豁免，不计入）；按腿的净方向用 ``side`` 与当前持仓符号判断规则太复杂，
+      这里保守按「成交名义 < min_notional」统计（任何腿任何一笔小于门槛的常规成交在该币的过滤器下都不可能成立，只减仓豁免另由
+      ``reduce_exempt`` 标注）；
+    * ``step_dev``：数量向 ``qty_step`` 取整的量化偏差 ``|qty − round(qty/step)×step| × price``（USDT）的中位 / P95 / 最大；
+    * ``residual_hours``：由 ``DiscreteExecution.symbol_stats`` 提供（规则腿无法在线观测，审计只记 0，AI 腿在离散引擎里量）。
+
+    ``conservative_equity``：把被 ``min_notional`` 拦下的规则腿开仓交易（``CTA`` / ``OI_Rev`` / ``Carry`` 逐笔交易表里开仓名义
+    < 该币 ``min_notional`` 的整笔交易）的完整净盈亏从账户日权益里剔除，重算保守实盘修正夏普 / 年化 / 最大回撤——与在线离散
+    AI 腿合在一起给出千 U 真实可执行区间。"""
+
+    LEGS = ("cta", "carry", "oi", "ai")
+
+    def __init__(self, profile: str, initial_equity: float) -> None:
+        from . import exchange_filters as xf
+
+        self.profile = xf.check_profile(profile)
+        self.initial_equity = float(initial_equity)
+        self.by_leg: dict[str, dict[str, dict[str, Any]]] = {leg: {} for leg in self.LEGS}
+        self._entries: list[tuple[str, str, int, float]] = []  # (leg, symbol, side, usd_notional) 开仓方向成交（供保守修正）
+        self.fills: list[dict[str, Any]] = []
+
+    def _cell(self, leg: str, symbol: str) -> dict[str, Any]:
+        block = self.by_leg.setdefault(leg, {})
+        if symbol not in block:
+            block[symbol] = {"n_fills": 0, "notional": 0.0, "n_below_min": 0, "notional_below_min": 0.0, "step_dev": []}
+        return block[symbol]
+
+    def record(
+        self, leg: str, symbol: str, side: int, qty: float, price: float, rate: float, at_open: bool, open_price: float,
+        ideal_notional: float, rate_maker: float,
+    ) -> None:
+        """一笔常规成交（与 :meth:`QuadAccount.note_fill` 同一参数）：按该币过滤器统计。"""
+        from . import exchange_filters as xf
+
+        usd = abs(float(qty)) * float(price)
+        if usd == 0.0:
+            return
+        sym = xf.normalize_symbol(symbol)
+        filt = xf.filter_for(self.profile, sym)
+        cell = self._cell(leg, sym)
+        cell["n_fills"] += 1
+        cell["notional"] += usd
+        if usd < filt.min_notional:
+            cell["n_below_min"] += 1
+            cell["notional_below_min"] += usd
+        if filt.qty_step is not None:
+            step = float(filt.qty_step)
+            dev = abs(abs(qty) - round(abs(qty) / step) * step) * float(price)
+            cell["step_dev"].append(dev)
+        self.fills.append({"leg": leg, "symbol": sym, "side": int(side), "qty": float(qty), "price": float(price), "notional": usd})
+        self._entries.append((leg, sym, int(side), usd))
+
+    @staticmethod
+    def _stats(cell: dict[str, Any]) -> dict[str, Any]:
+        dev = np.asarray(cell["step_dev"], dtype=np.float64)
+        return {
+            "n_fills": int(cell["n_fills"]), "notional": float(cell["notional"]),
+            "n_below_min": int(cell["n_below_min"]), "notional_below_min": float(cell["notional_below_min"]),
+            "n_step_rounded": int(dev.size),
+            "step_dev_median": float(np.median(dev)) if dev.size else None,
+            "step_dev_p95": float(np.percentile(dev, 95)) if dev.size else None,
+            "step_dev_max": float(dev.max()) if dev.size else None,
+        }
+
+    def summary(self, *, ai_by_symbol: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """逐腿 × 逐币种的审计块：单列 BTC / ETH、其余汇总；另附 AI 腿的离散引擎逐币统计（若给出）。"""
+        out: dict[str, Any] = {"profile": self.profile, "initial_equity": self.initial_equity, "legs": {}}
+        for leg, block in self.by_leg.items():
+            per = {sym: self._stats(cell) for sym, cell in sorted(block.items())}
+            focus = {sym: per.get(sym) for sym in ("BTC/USDT:USDT", "ETH/USDT:USDT")}
+            others = [cell for sym, cell in block.items() if sym not in focus]
+            other = {
+                "n_fills": int(sum(c["n_fills"] for c in others)), "notional": float(sum(c["notional"] for c in others)),
+                "n_below_min": int(sum(c["n_below_min"] for c in others)),
+                "notional_below_min": float(sum(c["notional_below_min"] for c in others)),
+                "n_symbols": len(others),
+            }
+            total = {
+                "n_fills": int(sum(c["n_fills"] for c in block.values())),
+                "notional": float(sum(c["notional"] for c in block.values())),
+                "n_below_min": int(sum(c["n_below_min"] for c in block.values())),
+                "notional_below_min": float(sum(c["notional_below_min"] for c in block.values())),
+            }
+            total["below_min_share"] = total["notional_below_min"] / total["notional"] if total["notional"] > 0 else None
+            out["legs"][leg] = {"BTC": focus["BTC/USDT:USDT"], "ETH": focus["ETH/USDT:USDT"], "other": other, "total": total, "symbols": per}
+        if ai_by_symbol is not None:
+            out["ai_symbols"] = dict(ai_by_symbol)
+        return out
+
+    def conservative_equity(
+        self, ledger: pl.DataFrame, trades: Mapping[str, pl.DataFrame], *, initial_equity: float, btc_ret: Any = None,
+    ) -> dict[str, Any]:
+        """保守实盘修正（口径 K33-3）：规则腿（CTA / Carry / OI_Rev）逐笔交易里开仓名义低于该币 ``min_notional`` 的交易整笔剔除，
+        从账户日权益曲线里减掉它们已实现的净盈亏（按离场日计入；期末未平仓的按 mark 净值同时剔除）后重算夏普 / 年化 / 回撤。"""
+        from . import exchange_filters as xf
+
+        removed: list[dict[str, Any]] = []
+        removed_by_day: dict[Any, float] = {}
+
+        def note(leg: str, symbol: str, entry_time: Any, exit_time: Any, entry_notional: float, net_pnl: float, is_open: bool) -> None:
+            sym = xf.normalize_symbol(symbol)
+            filt = xf.filter_for(self.profile, sym)
+            if entry_notional <= 0.0 or entry_notional >= filt.min_notional:
+                return
+            removed.append({
+                "leg": leg, "symbol": sym, "entry_time": str(entry_time), "exit_time": str(exit_time),
+                "entry_notional": float(entry_notional), "net_pnl": float(net_pnl), "is_open": bool(is_open),
+            })
+            day = (exit_time.date() if hasattr(exit_time, "date") else exit_time)
+            removed_by_day[day] = removed_by_day.get(day, 0.0) + float(net_pnl)
+
+        cta = trades.get("cta")
+        if cta is not None and cta.height:
+            for row in cta.select("symbol", "entry_time", "exit_time", "qty", "entry_price", "price_pnl", "funding_pnl", "fee_open", "fee_exit", "is_open").iter_rows(named=True):
+                net = float(row["price_pnl"] or 0.0) + float(row["funding_pnl"] or 0.0) - float(row["fee_open"] or 0.0) - float(row["fee_exit"] or 0.0)
+                note("cta", row["symbol"], row["entry_time"], row["exit_time"], abs(float(row["qty"])) * float(row["entry_price"]), net, bool(row["is_open"]))
+        oi = trades.get("oi")
+        if oi is not None and oi.height:
+            for row in oi.select("symbol", "entry_time", "exit_time", "qty", "entry_price", "price_pnl", "funding_pnl", "fee_open", "fee_exit", "is_open").iter_rows(named=True):
+                net = float(row["price_pnl"] or 0.0) + float(row["funding_pnl"] or 0.0) - float(row["fee_open"] or 0.0) - float(row["fee_exit"] or 0.0)
+                note("oi", row["symbol"], row["entry_time"], row["exit_time"], abs(float(row["qty"])) * float(row["entry_price"]), net, bool(row["is_open"]))
+        carry = trades.get("carry")
+        if carry is not None and carry.height:
+            for row in carry.select("perp_symbol", "entry_time", "exit_time", "perp_notional", "net_pnl", "is_open").iter_rows(named=True):
+                note("carry", row["perp_symbol"], row["entry_time"], row["exit_time"], abs(float(row["perp_notional"])), float(row["net_pnl"]), bool(row["is_open"]))
+
+        dates, daily = cm.daily_equity(ledger["timestamp"], ledger["equity"].to_numpy())
+        day_list = [d for d in dates.to_list()]
+        corrected = []
+        for day, value in zip(day_list, daily, strict=True):
+            cut = removed_by_day.get(day, 0.0)
+            corrected.append(float(value) - cut)
+        corrected_arr = np.asarray(corrected, dtype=np.float64)
+        if corrected_arr.size:
+            prev = np.r_[initial_equity, corrected_arr[:-1]]
+            returns = corrected_arr / prev - 1.0
+            sharpe = float(bt.sharpe_of(returns))
+            running = np.maximum.accumulate(corrected_arr)
+            mdd = float((corrected_arr / running - 1.0).min())
+            ann = float(corrected_arr[-1] / initial_equity) ** (365.0 / max(1, corrected_arr.size)) - 1.0
+        else:
+            returns, sharpe, mdd, ann = np.zeros(0), None, None, None
+        total_pnl = float(ledger["equity"][-1]) - float(initial_equity) if ledger.height else 0.0
+        removed_total = math.fsum(item["net_pnl"] for item in removed)
+        return {
+            "n_blocked_rule_trades": len(removed),
+            "removed_net_pnl": removed_total,
+            "removed_share_of_total_pnl": removed_total / total_pnl if total_pnl != 0.0 else None,
+            "blocked_trades": removed,
+            "conservative": {
+                "total_return": float(corrected_arr[-1] / initial_equity - 1.0) if corrected_arr.size else None,
+                "ann_return": ann, "sharpe": sharpe, "max_drawdown": mdd,
+            },
+        }
+
+
 class QuadAccount(tp.TriPillarAccount):
     """四支柱统一账户：三支柱账户 + 第 4 条 AI 腿（``s_vol_source`` 固定为 ``account``）。
 
@@ -705,10 +972,23 @@ class QuadAccount(tp.TriPillarAccount):
         guard: MarginGuard | None = None, netting: bool = False, fill_model: BarTouchFillModel | None = None, regime_overlay: Any = None,
         extra_ai_legs: Sequence[tuple[str, AiLeg]] = (),
         spot_collateral_ratio: float = 0.0,
+        carry_enabled: bool = True,
+        smallcap_filter_profile: str | None = None,
     ) -> None:
         # 阶段二十四 Track 3：regime_overlay 是阶段二十四 Track 2 的纯规则外部体制叠加（缺省 None = 关闭，原样转给三支柱账户）
-        super().__init__(carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours, regime_overlay=regime_overlay)
+        super().__init__(
+            carry, params, oi, s_vol_source=tp.S_VOL_SOURCES[0], n_hours=n_hours, regime_overlay=regime_overlay, carry_enabled=carry_enabled
+        )
         self.ai = ai
+        # 阶段三十三 Track 1B（口径 K33-3）：非 None 时 note_fill 上挂载规则腿交易所过滤审计（只读；审计逻辑在各支柱引擎外，零改引擎）
+        if smallcap_filter_profile is not None:
+            from . import exchange_filters as _xf  # 包内导入（模块在本包内）
+            if smallcap_filter_profile not in _xf.PROFILES:
+                raise ValueError(f"smallcap_filter_profile 只能是 {sorted(_xf.PROFILES)} 之一或 None，得到 {smallcap_filter_profile!r}")
+        self.smallcap_filter_profile = smallcap_filter_profile
+        self.filter_audit: _SmallcapFilterAudit | None = (
+            None if smallcap_filter_profile is None else _SmallcapFilterAudit(smallcap_filter_profile, params.initial_equity)
+        )
         # 阶段二十七 Track 3：统一保证金账户的现货质押折算比例（缺省 0.0 = Classic 分离钱包；为 0 时下面每一个相关方法都走原式，逐位不变）
         self.spot_collateral_ratio = check_spot_collateral_ratio(spot_collateral_ratio)
         # 阶段二十五：扩展 AI 腿（缺省空 = 阶段二十四逐位相同）。全部 AI 腿与规则腿共用同一份现金与保证金池、同一个 2.2× 上限、
@@ -753,8 +1033,9 @@ class QuadAccount(tp.TriPillarAccount):
     # ---- 阶段二十四 Track 3：成交探针（三条规则腿的引擎只在 watch_fills 为真时调用）----
     @property
     def watch_fills(self) -> bool:
-        """轧差或触价撮合模型打开时为真：引擎据此决定是否向账户问成交价 / 报成交；为假时引擎一个比特都不变。"""
-        return self.netting or self.fill_model is not None
+        """轧差、触价撮合模型或阶段三十三 Track 1B 的过滤器审计（``smallcap_filter_profile``）打开时为真：引擎据此决定是否向账户
+        问成交价 / 报成交；为假时引擎一个比特都不变。"""
+        return self.netting or self.fill_model is not None or self.smallcap_filter_profile is not None
 
     def _hour_of(self, t: datetime) -> int:
         return int(round((t - self.carry.bars.start).total_seconds() / 3600.0))
@@ -791,6 +1072,8 @@ class QuadAccount(tp.TriPillarAccount):
                 row["notional_taker_fallback"] += abs(qty) * price
                 row["fallback_fee_notional"] += abs(qty) * price * rate
                 row["adverse_slippage_notional"] += (price - open_price) * qty  # 买入在更高的 close / 卖出在更低的 close 成交为正（不利）
+        if self.filter_audit is not None:  # 阶段三十三 Track 1B：逐腿 × 逐币过滤器审计（只读；不改任何成交）
+            self.filter_audit.record(leg, symbol, side, qty, price, rate, at_open, open_price, ideal_notional, rate_maker)
         if self.netting and at_open:
             self.open_fills.append((symbol, side * abs(qty), price, rate, leg))
 
@@ -1039,7 +1322,8 @@ class QuadAccount(tp.TriPillarAccount):
         账本行的 ``futures_equity`` / ``margin_ratio`` 读折算后的权益（阶段二十七 Track 3）。"""
         if self.ai is None and self.guard is None and not self.netting and self.spot_collateral_ratio == 0.0:
             return super().on_hour_end(t, i)
-        self.carry.on_hour_end(t, i)
+        if self.carry_enabled:  # 阶段三十三 Track 1A（口径 K33-1）：carry.enabled = false 时跳过 Carry 钩子
+            self.carry.on_hour_end(t, i)
         if self.oi is not None:
             self.oi.on_hour_end(t, i)
         if self.ai is not None:
@@ -1113,10 +1397,11 @@ class QuadAccount(tp.TriPillarAccount):
         # ---- Carry：两条腿按同一比例减仓（_reduce 对 HALVE 动作一律取 Taker 费率，并把落袋的损益与费用累计在配对上）----
         engine, flow = self.carry, self.carry.flow
         flow_before = dict(flow)
-        for j in list(engine.held):
-            engine._reduce(j, t, i, 1.0 - factor, action=cb.HALVE, reason=DELEVERAGE)
-            if factor <= 0.0:
-                self._close_carried_pair(engine, j, t, i)
+        if self.carry_enabled:
+            for j in list(engine.held):
+                engine._reduce(j, t, i, 1.0 - factor, action=cb.HALVE, reason=DELEVERAGE)
+                if factor <= 0.0:
+                    self._close_carried_pair(engine, j, t, i)
         legs["carry"] = {
             "realized": flow["realized_pnl"] - flow_before["realized_pnl"], "fees_spot": flow["fee_spot"] - flow_before["fee_spot"],
             "fees_perp": flow["fee_perp"] - flow_before["fee_perp"], "traded": flow["traded"] - flow_before["traded"],
@@ -1273,6 +1558,8 @@ class QuadResult:
     fill_model: dict[str, Any] | None = None  # 阶段二十四 Track 3 (C)：触价撮合模型的逐腿披露（挂了模型才有）；None = ideal / 非 maker 档
     extra_ai_results: dict[str, bt.BacktestResult] = dataclasses_field(default_factory=dict)  # 阶段二十五：各扩展腿的结果（名字 → 结果；空 = 未挂）
     extra_ai_cap: dict[str, dict[str, Any]] = dataclasses_field(default_factory=dict)  # 阶段二十五：各扩展腿的 2.2× 约束诊断（空 = 未挂）
+    filter_audit: dict[str, Any] | None = None  # 阶段三十三 Track 1B：规则腿过滤器只读审计（profile 打开时才有）
+    ai_execution: dict[str, Any] | None = None  # 阶段三十三 Track 1B：AI 腿离散引擎统计（profile / phase22 打开时才有）
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.tri, name)
@@ -1325,6 +1612,9 @@ def run_quad(
     regime_overlay: Any = None,
     extra_ai_legs: Sequence[tuple[str, AiLeg]] = (),
     spot_collateral_ratio: float = 0.0,
+    carry_enabled: bool = True,
+    smallcap_filter_profile: str | None = None,
+    maker_fill_hook: Any = None,
 ) -> QuadResult:
     """在 ``[oos_start, oos_end]`` 的 1H 整点网格上联合回放四条腿（``s_vol_source`` 固定为 ``account``）。
 
@@ -1380,6 +1670,7 @@ def run_quad(
     account = QuadAccount(
         carry, carry_params.account, oi_engine, ai, n_hours=bars.n_hours, guard=guard, netting=netting, fill_model=fill_model,
         regime_overlay=regime_overlay, extra_ai_legs=extra_ai_legs, spot_collateral_ratio=spot_collateral_ratio,
+        carry_enabled=carry_enabled, smallcap_filter_profile=smallcap_filter_profile,
     )
     carry.account = account
     if oi_engine is not None:
@@ -1443,6 +1734,14 @@ def run_quad(
         trades=pl.DataFrame(carry.trade_rows, schema=cb.PAIR_TRADE_SCHEMA, orient="row"),
         fills=pl.DataFrame(carry.fill_rows, schema=cb.FILL_SCHEMA, orient="row"), counts=dict(carry.counts),
     )
+    filter_audit = None
+    if account.filter_audit is not None:
+        trades = {"cta": None if cta_result is None else cta_result.trades, "carry": carry_result.trades, "oi": None if oi_result is None else oi_result.trades}
+        ai_exec = None if ai is None else ai.execution_block()
+        audit = account.filter_audit.summary(ai_by_symbol=None if ai_exec is None else ai_exec["by_symbol"])
+        audit["conservative_equity"] = account.filter_audit.conservative_equity(ledger, trades, initial_equity=carry_params.account.initial_equity)
+        filter_audit = audit
+    ai_execution = None if ai is None else ai.execution_block()
     return QuadResult(
         tri=tp.TriPillarResult(
             start=bars.start, end=bars.end, initial_equity=carry_params.account.initial_equity, cta_cost=cta_cost,
@@ -1460,6 +1759,7 @@ def run_quad(
         deleverage=deleverage, ai_delay=ai_delay,
         netting=account.netting_stats() if netting else None,  # 阶段二十四 Track 3
         fill_model=None if fill_model is None else account.fill_stats(),
+        filter_audit=filter_audit, ai_execution=ai_execution,
     )
 
 

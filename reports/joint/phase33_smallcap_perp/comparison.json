@@ -1,0 +1,4403 @@
+{
+  "created_at": "2026-12-30T13:06:21.802205+00:00",
+  "stage": "阶段三十三 千 U 级纯永续实盘化与小资金专属增益 · 横向对比与一页决策摘要",
+  "gate_1": "unknown",
+  "gate_1_note": "<待 Gate 1 记录>",
+  "sealed": true,
+  "seal_right_boundaries": {
+    "p33_ai_base_sc": "2026-05-31",
+    "p33_ai_ex_top5": "2026-05-31",
+    "p33_ai_conc_neff4": "2026-05-31",
+    "p33_ai_ex_top5_conc": "2026-05-31",
+    "p33_ai_no_halfstep": "2026-05-31",
+    "p33_ai_short80_regd": "2026-05-31",
+    "p33_asym_sqgate_orth": "2026-05-31",
+    "p33_blend_asym_orth_regd": "2026-05-31",
+    "p33_tcn_zscore": "2026-05-31",
+    "p33_asym_orth_ctrl": "2026-05-31"
+  },
+  "window": {
+    "dev_end": "2026-05-31"
+  },
+  "boot": {
+    "block_days": 10,
+    "n_boot": 10000,
+    "seed": 20261215,
+    "confidence": 0.9
+  },
+  "matrix_n_runs": 16,
+  "t2a": {
+    "p33_ai_base_sc": {
+      "sharpe": 1.643755634772822,
+      "mdd": -0.12601042650679617,
+      "ann_return": 0.2274753034706205,
+      "phases_median": 1.2248087526408074,
+      "phases_min": 0.894300594427506,
+      "rejected_share": 0.07948126857225775,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.483531647772405,
+        "g2": 1.6655061785053027,
+        "g3": 1.643755634772822
+      }
+    },
+    "p33_ai_ex_top5": {
+      "sharpe": 1.0557223521772818,
+      "mdd": -0.14523920656364275,
+      "ann_return": 0.12290106610010532,
+      "phases_median": 1.0241857215860353,
+      "phases_min": 0.7593636939021351,
+      "rejected_share": 0.00022176427451282632,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.0179978566611148,
+        "g2": 1.0557223521772818,
+        "g3": 1.1031393360988613
+      }
+    },
+    "p33_ai_conc_neff4": {
+      "sharpe": 1.6336201551712337,
+      "mdd": -0.14512140585100974,
+      "ann_return": 0.25489843576807125,
+      "phases_median": 1.189292445951657,
+      "phases_min": 0.8210484217772325,
+      "rejected_share": 0.06959749483631289,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.6336201551712337,
+        "g2": 1.6165813200527717,
+        "g3": 1.6513334222539473
+      }
+    },
+    "p33_ai_ex_top5_conc": {
+      "sharpe": 1.1247582785627959,
+      "mdd": -0.15579393904334993,
+      "ann_return": 0.14831282963417558,
+      "phases_median": 1.1166260714205216,
+      "phases_min": 0.8147131748331077,
+      "rejected_share": 0.0002222282572587736,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.118971074646209,
+        "g2": 1.1247582785627959,
+        "g3": 1.1799582551416836
+      }
+    },
+    "p33_ai_no_halfstep": {
+      "sharpe": 1.6800224117426783,
+      "mdd": -0.1274714604133318,
+      "ann_return": 0.22645158610407834,
+      "phases_median": 1.1628067193196059,
+      "phases_min": 0.9168119952628191,
+      "rejected_share": 0.0778811698477836,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.6800224117426783,
+        "g2": 1.5543104172464712,
+        "g3": 1.7622547943622318
+      }
+    }
+  },
+  "t2b": {
+    "p33_ai_short80_regd": {
+      "sharpe": 1.435640382161107,
+      "mdd": -0.11875292120937786,
+      "ann_return": 0.16957103324861755,
+      "phases_median": 1.1610615758441547,
+      "phases_min": 0.7905475409803888,
+      "rejected_share": 0.05484312570644244,
+      "rank_ic": 0.10304093000243207,
+      "sharpe_by_group": {
+        "g1": 1.435640382161107,
+        "g2": 1.4607671988722224,
+        "g3": 1.3994638688443046
+      }
+    },
+    "p33_asym_sqgate_orth": {
+      "sharpe": 1.2923807648525605,
+      "mdd": -0.15027353635604412,
+      "ann_return": 0.1815461430909866,
+      "phases_median": 0.9913705274583409,
+      "phases_min": 0.7508661667759778,
+      "rejected_share": null,
+      "rank_ic": 0.08949944731237956,
+      "sharpe_by_group": {
+        "g1": 1.2923807648525605,
+        "g2": 0.9409898086616095,
+        "g3": 1.2969670853829443
+      }
+    },
+    "p33_blend_asym_orth_regd": {
+      "sharpe": 1.62069876476933,
+      "mdd": -0.12056285333499384,
+      "ann_return": 0.21129725897788076,
+      "phases_median": 1.2466652377371503,
+      "phases_min": 0.9457592572926402,
+      "rejected_share": null,
+      "rank_ic": 0.09943311984649676,
+      "sharpe_by_group": {
+        "g1": 1.62069876476933,
+        "g2": 1.7495347882306829,
+        "g3": 1.2942795925244348
+      }
+    },
+    "p33_tcn_zscore": {
+      "sharpe": 0.7572044134353424,
+      "mdd": -0.23063583293607282,
+      "ann_return": 0.10770415752252194,
+      "phases_median": 0.7358374228415112,
+      "phases_min": 0.2783520747015077,
+      "rejected_share": null,
+      "rank_ic": 0.10036433895329508,
+      "sharpe_by_group": {
+        "g1": 0.5052872777471978,
+        "g2": 0.7572044134353424,
+        "g3": 0.8607143416468009
+      }
+    },
+    "p33_asym_orth_ctrl": {
+      "sharpe": 1.2798820112953135,
+      "mdd": -0.13174727865752134,
+      "ann_return": 0.17732055689850368,
+      "phases_median": 1.0140565990004728,
+      "phases_min": 0.8204407890899016,
+      "rejected_share": null,
+      "rank_ic": 0.08949944731237956,
+      "sharpe_by_group": {
+        "g1": 1.2798820112953135,
+        "g2": 0.9581946731500911,
+        "g3": 1.4131212084220823
+      }
+    }
+  },
+  "gates": {
+    "p33_ai_ex_top5": {
+      "checks": [
+        {
+          "name": "1000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.1986136479352998,
+          "reference": 1.7814468676345603
+        },
+        {
+          "name": "1000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.0430808709110366,
+          "reference": 1.5607727824563908
+        },
+        {
+          "name": "2000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.17913071959174,
+          "reference": 1.7203632868086176
+        },
+        {
+          "name": "2000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.0402432762430394,
+          "reference": 1.6111652667766174
+        },
+        {
+          "name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降",
+          "ok": false,
+          "value": -0.5709219905335781,
+          "mdd_improvement": 0.02155028947550086
+        },
+        {
+          "name": "连续 6 时点中位 ≥ 1.176",
+          "ok": false,
+          "value": 1.0241857215860353
+        },
+        {
+          "name": "连续 6 时点最差 ≥ 0.959",
+          "ok": false,
+          "value": 0.7593636939021351
+        },
+        {
+          "name": "1k 被拒名义占比 < 3.0% 且低于基准",
+          "ok": true,
+          "value": 0.00022176427451282632,
+          "reference": 0.07948126857225775
+        },
+        {
+          "name": "剔除最优单年 LOYO ΔSharpe ≥ 0.0",
+          "ok": false,
+          "value": -0.35998641996110525,
+          "candidate_loyo": 0.8278598558075522,
+          "base_loyo": 1.1878462757686574
+        }
+      ],
+      "n_passed": 1,
+      "passed": false
+    },
+    "p33_ai_conc_neff4": {
+      "checks": [
+        {
+          "name": "1000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.7578303448134962,
+          "reference": 1.7814468676345603
+        },
+        {
+          "name": "1000 U 0.08% Taker > 基准",
+          "ok": true,
+          "value": 1.5903936193098998,
+          "reference": 1.5607727824563908
+        },
+        {
+          "name": "2000 U 0.02% Maker > 基准",
+          "ok": true,
+          "value": 1.880446821606265,
+          "reference": 1.7203632868086176
+        },
+        {
+          "name": "2000 U 0.08% Taker > 基准",
+          "ok": true,
+          "value": 1.6805616076361958,
+          "reference": 1.6111652667766174
+        },
+        {
+          "name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降",
+          "ok": true,
+          "value": 0.06939634085957835,
+          "mdd_improvement": 0.021896363946879216
+        },
+        {
+          "name": "连续 6 时点中位 ≥ 1.176",
+          "ok": true,
+          "value": 1.189292445951657
+        },
+        {
+          "name": "连续 6 时点最差 ≥ 0.959",
+          "ok": false,
+          "value": 0.8210484217772325
+        },
+        {
+          "name": "1k 被拒名义占比 < 3.0% 且低于基准",
+          "ok": false,
+          "value": 0.06959749483631289,
+          "reference": 0.07948126857225775
+        },
+        {
+          "name": "剔除最优单年 LOYO ΔSharpe ≥ 0.0",
+          "ok": true,
+          "value": 0.03160016190748882,
+          "candidate_loyo": 1.2194464376761462,
+          "base_loyo": 1.1878462757686574
+        }
+      ],
+      "n_passed": 6,
+      "passed": false
+    },
+    "p33_ai_ex_top5_conc": {
+      "checks": [
+        {
+          "name": "1000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.2899428322126822,
+          "reference": 1.7814468676345603
+        },
+        {
+          "name": "1000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.1014464536314306,
+          "reference": 1.5607727824563908
+        },
+        {
+          "name": "2000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.290218208455504,
+          "reference": 1.7203632868086176
+        },
+        {
+          "name": "2000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.1188269300050477,
+          "reference": 1.6111652667766174
+        },
+        {
+          "name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降",
+          "ok": false,
+          "value": -0.4923383367715697,
+          "mdd_improvement": 0.03017535686646844
+        },
+        {
+          "name": "连续 6 时点中位 ≥ 1.176",
+          "ok": false,
+          "value": 1.1166260714205216
+        },
+        {
+          "name": "连续 6 时点最差 ≥ 0.959",
+          "ok": false,
+          "value": 0.8147131748331077
+        },
+        {
+          "name": "1k 被拒名义占比 < 3.0% 且低于基准",
+          "ok": true,
+          "value": 0.0002222282572587736,
+          "reference": 0.07948126857225775
+        },
+        {
+          "name": "剔除最优单年 LOYO ΔSharpe ≥ 0.0",
+          "ok": false,
+          "value": -0.2993602854561951,
+          "candidate_loyo": 0.8884859903124623,
+          "base_loyo": 1.1878462757686574
+        }
+      ],
+      "n_passed": 1,
+      "passed": false
+    },
+    "p33_ai_no_halfstep": {
+      "checks": [
+        {
+          "name": "1000 U 0.02% Maker > 基准",
+          "ok": true,
+          "value": 1.8620486035839408,
+          "reference": 1.7814468676345603
+        },
+        {
+          "name": "1000 U 0.08% Taker > 基准",
+          "ok": true,
+          "value": 1.6897165179813378,
+          "reference": 1.5607727824563908
+        },
+        {
+          "name": "2000 U 0.02% Maker > 基准",
+          "ok": true,
+          "value": 1.8441290544270321,
+          "reference": 1.7203632868086176
+        },
+        {
+          "name": "2000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.5942404880914058,
+          "reference": 1.6111652667766174
+        },
+        {
+          "name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降",
+          "ok": false,
+          "value": -0.016924778685211583,
+          "mdd_improvement": -0.0009005750814224944
+        },
+        {
+          "name": "连续 6 时点中位 ≥ 1.176",
+          "ok": false,
+          "value": 1.1628067193196059
+        },
+        {
+          "name": "连续 6 时点最差 ≥ 0.959",
+          "ok": false,
+          "value": 0.9168119952628191
+        },
+        {
+          "name": "1k 被拒名义占比 < 3.0% 且低于基准",
+          "ok": false,
+          "value": 0.0778811698477836,
+          "reference": 0.07948126857225775
+        },
+        {
+          "name": "剔除最优单年 LOYO ΔSharpe ≥ 0.0",
+          "ok": true,
+          "value": 0.06169435372393406,
+          "candidate_loyo": 1.2495406294925915,
+          "base_loyo": 1.1878462757686574
+        }
+      ],
+      "n_passed": 4,
+      "passed": false
+    },
+    "p33_ai_short80_regd": {
+      "checks": [
+        {
+          "name": "2000 U 0.02% Maker > 基准",
+          "ok": false,
+          "value": 1.5975295735367536,
+          "reference": 1.7203632868086176
+        },
+        {
+          "name": "2000 U 0.08% Taker > 基准",
+          "ok": false,
+          "value": 1.4708403915592312,
+          "reference": 1.6111652667766174
+        },
+        {
+          "name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降",
+          "ok": false,
+          "value": -0.14032487521738624,
+          "mdd_improvement": -0.0043996436882141055
+        },
+        {
+          "name": "连续 6 时点中位 ≥ 1.176",
+          "ok": false,
+          "value": 1.1610615758441547
+        },
+        {
+          "name": "连续 6 时点最差 ≥ 0.959",
+          "ok": false,
+          "value": 0.7905475409803888
+        },
+        {
+          "name": "剔除最优单年 LOYO ΔSharpe ≥ 0.0",
+          "ok": false,
+          "value": -0.14754280984109225,
+          "candidate_loyo": 1.0403034659275652,
+          "base_loyo": 1.1878462757686574
+        }
+      ],
+      "n_passed": 0,
+      "passed": false
+    }
+  },
+  "tcn_bar": {
+    "passed": false,
+    "sharpe": 0.7572044134353424,
+    "threshold": 1.0
+  },
+  "joint_gate": {
+    "criteria_1": [
+      {
+        "name": "recent 1000U 0.08% Taker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 2.3676895212567635,
+        "reference": 2.479495060383096,
+        "delta": -0.1118055391263324
+      },
+      {
+        "name": "recent 1000U 0.02% VIP0 Maker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 2.4963480604031023,
+        "reference": 2.5819341889134035,
+        "delta": -0.08558612851030123
+      },
+      {
+        "name": "recent 2000U 0.08% Taker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 2.3770517696426294,
+        "reference": 2.4695199768334155,
+        "delta": -0.09246820719078608
+      },
+      {
+        "name": "recent 2000U 0.02% VIP0 Maker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 2.4616199676424335,
+        "reference": 2.576377098825534,
+        "delta": -0.11475713118310038
+      },
+      {
+        "name": "5y 1000U 0.08% Taker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 1.836455875902155,
+        "reference": 2.0541845795895375,
+        "delta": -0.2177287036873825
+      },
+      {
+        "name": "5y 1000U 0.02% VIP0 Maker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 1.9371980675208504,
+        "reference": 2.1371334157752546,
+        "delta": -0.19993534825440418
+      },
+      {
+        "name": "5y 2000U 0.08% Taker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 1.825501891294692,
+        "reference": 2.069289922278813,
+        "delta": -0.24378803098412072
+      },
+      {
+        "name": "5y 2000U 0.02% VIP0 Maker Q_v3_perp ≥ Q_v3",
+        "ok": false,
+        "value": 1.9447108092965562,
+        "reference": 2.186528123381838,
+        "delta": -0.24181731408528195
+      }
+    ],
+    "rows": [
+      {
+        "window": "recent",
+        "capital": 1000,
+        "tier": "0.08% Taker",
+        "q3": 2.479495060383096,
+        "perp": 2.3676895212567635,
+        "delta": -0.1118055391263324
+      },
+      {
+        "window": "recent",
+        "capital": 1000,
+        "tier": "0.02% VIP0 Maker",
+        "q3": 2.5819341889134035,
+        "perp": 2.4963480604031023,
+        "delta": -0.08558612851030123
+      },
+      {
+        "window": "recent",
+        "capital": 2000,
+        "tier": "0.08% Taker",
+        "q3": 2.4695199768334155,
+        "perp": 2.3770517696426294,
+        "delta": -0.09246820719078608
+      },
+      {
+        "window": "recent",
+        "capital": 2000,
+        "tier": "0.02% VIP0 Maker",
+        "q3": 2.576377098825534,
+        "perp": 2.4616199676424335,
+        "delta": -0.11475713118310038
+      },
+      {
+        "window": "5y",
+        "capital": 1000,
+        "tier": "0.08% Taker",
+        "q3": 2.0541845795895375,
+        "perp": 1.836455875902155,
+        "delta": -0.2177287036873825
+      },
+      {
+        "window": "5y",
+        "capital": 1000,
+        "tier": "0.02% VIP0 Maker",
+        "q3": 2.1371334157752546,
+        "perp": 1.9371980675208504,
+        "delta": -0.19993534825440418
+      },
+      {
+        "window": "5y",
+        "capital": 2000,
+        "tier": "0.08% Taker",
+        "q3": 2.069289922278813,
+        "perp": 1.825501891294692,
+        "delta": -0.24378803098412072
+      },
+      {
+        "window": "5y",
+        "capital": 2000,
+        "tier": "0.02% VIP0 Maker",
+        "q3": 2.186528123381838,
+        "perp": 1.9447108092965562,
+        "delta": -0.24181731408528195
+      }
+    ],
+    "passed_c1": false,
+    "track2_passed": []
+  },
+  "bootstrap": {
+    "p33_ai_ex_top5 - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.0557223521772818,
+      "right_sharpe": 1.643755634772822,
+      "point": -0.5880332825955401,
+      "ci_low": -1.0078435025096468,
+      "ci_high": -0.08634989213295867,
+      "excludes_zero": true
+    },
+    "p33_ai_conc_neff4 - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.6336201551712337,
+      "right_sharpe": 1.643755634772822,
+      "point": -0.010135479601588226,
+      "ci_low": -0.1319018801224159,
+      "ci_high": 0.2027972586171467,
+      "excludes_zero": false
+    },
+    "p33_ai_ex_top5_conc - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.1247582785627959,
+      "right_sharpe": 1.643755634772822,
+      "point": -0.5189973562100261,
+      "ci_low": -0.9113758956889658,
+      "ci_high": -0.01315511936326659,
+      "excludes_zero": true
+    },
+    "p33_ai_no_halfstep - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.6800224117426783,
+      "right_sharpe": 1.643755634772822,
+      "point": 0.03626677696985636,
+      "ci_low": -0.15095367872518553,
+      "ci_high": 0.28242531834284246,
+      "excludes_zero": false
+    },
+    "p33_ai_short80_regd - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.435640382161107,
+      "right_sharpe": 1.643755634772822,
+      "point": -0.20811525261171493,
+      "ci_low": -0.36282805964665166,
+      "ci_high": 0.04188898159781414,
+      "excludes_zero": false
+    },
+    "p33_tcn_zscore - p33_ai_base_sc": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 0.7572044134353424,
+      "right_sharpe": 1.643755634772822,
+      "point": -0.8865512213374795,
+      "ci_low": -1.4596203171313802,
+      "ci_high": -0.2856670260302068,
+      "excludes_zero": true
+    },
+    "p33_asym_sqgate_orth - p33_asym_orth_ctrl": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.2923807648525605,
+      "right_sharpe": 1.2798820112953135,
+      "point": 0.012498753557246944,
+      "ci_low": -0.16649121982065815,
+      "ci_high": 0.10925913060613264,
+      "excludes_zero": false
+    },
+    "p33_blend_asym_orth_regd - p33_asym_orth_ctrl": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 1.62069876476933,
+      "right_sharpe": 1.2798820112953135,
+      "point": 0.3408167534740165,
+      "ci_low": -0.12235282659492601,
+      "ci_high": 0.838448800692069,
+      "excludes_zero": false
+    },
+    "q3 - perp (recent, 0.0800%)": {
+      "n_days": 913,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 2.44313864975503,
+      "right_sharpe": 2.3530101379780954,
+      "point": 0.0901285117769346,
+      "ci_low": 0.0006549023006192866,
+      "ci_high": 0.2530081949498259,
+      "excludes_zero": true
+    },
+    "q3 - perp (5y, 0.0800%)": {
+      "n_days": 1918,
+      "block_days": 10,
+      "n_boot": 10000,
+      "seed": 20261215,
+      "confidence": 0.9,
+      "n_series": 6,
+      "left_sharpe": 2.0909905995553686,
+      "right_sharpe": 1.8667412149165685,
+      "point": 0.22424938463880006,
+      "ci_low": 0.14753830056594602,
+      "ci_high": 0.3557108755671169,
+      "excludes_zero": true
+    }
+  },
+  "yearly": {
+    "p33_ai_base_sc": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.742397906343305,
+          "n_days": 306,
+          "group_median_sharpe": 1.7732051216530866
+        },
+        "2022": {
+          "mean_sharpe": 2.458903636191235,
+          "n_days": 365,
+          "group_median_sharpe": 1.8679546636943458
+        },
+        "2023": {
+          "mean_sharpe": 9.988192537505512e-05,
+          "n_days": 365,
+          "group_median_sharpe": -0.06225357179823272
+        },
+        "2024": {
+          "mean_sharpe": 1.2405686869105867,
+          "n_days": 366,
+          "group_median_sharpe": 1.1983347718648039
+        },
+        "2025": {
+          "mean_sharpe": 4.267469028775937,
+          "n_days": 365,
+          "group_median_sharpe": 3.8767905152871984
+        },
+        "2026": {
+          "mean_sharpe": 0.41258109385195385,
+          "n_days": 151,
+          "group_median_sharpe": 0.1737354067739784
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.6699245939567715,
+          "group_median_sharpe": 1.6069683728200586
+        },
+        "2022": {
+          "mean_sharpe": 1.5317118061477524,
+          "group_median_sharpe": 1.4166355343152837
+        },
+        "2023": {
+          "mean_sharpe": 2.0973147307927276,
+          "group_median_sharpe": 2.065271192872108
+        },
+        "2024": {
+          "mean_sharpe": 1.7723892803200545,
+          "group_median_sharpe": 1.7515497279729562
+        },
+        "2025": {
+          "mean_sharpe": 1.1878462757686574,
+          "group_median_sharpe": 1.1125929788324764
+        },
+        "2026": {
+          "mean_sharpe": 1.8169726014904164,
+          "group_median_sharpe": 1.7983429049166655
+        }
+      },
+      "loyo_min": 1.1878462757686574,
+      "best_year": "2025",
+      "loyo_drop_best": 1.1878462757686574
+    },
+    "p33_ai_ex_top5": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.5702513356401484,
+          "n_days": 306,
+          "group_median_sharpe": 1.6176849491715422
+        },
+        "2022": {
+          "mean_sharpe": 1.1950711451325755,
+          "n_days": 365,
+          "group_median_sharpe": 1.0470170801923577
+        },
+        "2023": {
+          "mean_sharpe": -0.1930675778729366,
+          "n_days": 365,
+          "group_median_sharpe": 0.01947270202647973
+        },
+        "2024": {
+          "mean_sharpe": 0.9955940514502641,
+          "n_days": 366,
+          "group_median_sharpe": 0.8284322942244584
+        },
+        "2025": {
+          "mean_sharpe": 2.837974720863184,
+          "n_days": 365,
+          "group_median_sharpe": 2.7266881672926555
+        },
+        "2026": {
+          "mean_sharpe": 0.4324806238876697,
+          "n_days": 151,
+          "group_median_sharpe": 0.42663304569946264
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.0268876892743812,
+          "group_median_sharpe": 0.9784960297775223
+        },
+        "2022": {
+          "mean_sharpe": 1.1192899717771256,
+          "group_median_sharpe": 1.0581737395080804
+        },
+        "2023": {
+          "mean_sharpe": 1.4186514405066397,
+          "group_median_sharpe": 1.2299786566085986
+        },
+        "2024": {
+          "mean_sharpe": 1.1585018707657986,
+          "group_median_sharpe": 1.0891236837017675
+        },
+        "2025": {
+          "mean_sharpe": 0.8278598558075522,
+          "group_median_sharpe": 0.8136981995857216
+        },
+        "2026": {
+          "mean_sharpe": 1.2274484288519525,
+          "group_median_sharpe": 1.0973955516513738
+        }
+      },
+      "loyo_min": 0.8278598558075522,
+      "best_year": "2025",
+      "loyo_drop_best": 0.8278598558075522
+    },
+    "p33_ai_conc_neff4": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.8444652115304319,
+          "n_days": 306,
+          "group_median_sharpe": 1.9089281007436238
+        },
+        "2022": {
+          "mean_sharpe": 2.76325844003011,
+          "n_days": 365,
+          "group_median_sharpe": 2.1944878708455353
+        },
+        "2023": {
+          "mean_sharpe": -0.3292279033361013,
+          "n_days": 365,
+          "group_median_sharpe": -0.3789883927971384
+        },
+        "2024": {
+          "mean_sharpe": 1.2465763009681783,
+          "n_days": 366,
+          "group_median_sharpe": 1.177348328839374
+        },
+        "2025": {
+          "mean_sharpe": 4.143150841795682,
+          "n_days": 365,
+          "group_median_sharpe": 3.9067373676935646
+        },
+        "2026": {
+          "mean_sharpe": 0.45795484045354573,
+          "n_days": 151,
+          "group_median_sharpe": 0.34053644795307186
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.7000263773197188,
+          "group_median_sharpe": 1.597475641518356
+        },
+        "2022": {
+          "mean_sharpe": 1.5201824707734268,
+          "group_median_sharpe": 1.5309805536334602
+        },
+        "2023": {
+          "mean_sharpe": 2.212809158016429,
+          "group_median_sharpe": 2.083242948532704
+        },
+        "2024": {
+          "mean_sharpe": 1.8271197034932527,
+          "group_median_sharpe": 1.7122169272648102
+        },
+        "2025": {
+          "mean_sharpe": 1.2194464376761462,
+          "group_median_sharpe": 1.1890446705232502
+        },
+        "2026": {
+          "mean_sharpe": 1.858553993922698,
+          "group_median_sharpe": 1.7668446997119138
+        }
+      },
+      "loyo_min": 1.2194464376761462,
+      "best_year": "2025",
+      "loyo_drop_best": 1.2194464376761462
+    },
+    "p33_ai_ex_top5_conc": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.6543142093415555,
+          "n_days": 306,
+          "group_median_sharpe": 1.5980644542569038
+        },
+        "2022": {
+          "mean_sharpe": 1.5358083999326118,
+          "n_days": 365,
+          "group_median_sharpe": 1.2154224504917033
+        },
+        "2023": {
+          "mean_sharpe": -0.3651604076598809,
+          "n_days": 365,
+          "group_median_sharpe": -0.0998782216852549
+        },
+        "2024": {
+          "mean_sharpe": 1.1058070048731754,
+          "n_days": 366,
+          "group_median_sharpe": 1.0523706581575005
+        },
+        "2025": {
+          "mean_sharpe": 3.0021019289102906,
+          "n_days": 365,
+          "group_median_sharpe": 2.88517830790424
+        },
+        "2026": {
+          "mean_sharpe": 0.3177886414696812,
+          "n_days": 151,
+          "group_median_sharpe": 0.23185757117079006
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.1198767861517438,
+          "group_median_sharpe": 1.0835876058055092
+        },
+        "2022": {
+          "mean_sharpe": 1.1604599954466917,
+          "group_median_sharpe": 1.104909358712104
+        },
+        "2023": {
+          "mean_sharpe": 1.568737600643916,
+          "group_median_sharpe": 1.3833125837740314
+        },
+        "2024": {
+          "mean_sharpe": 1.2445035574560908,
+          "group_median_sharpe": 1.1770627112659697
+        },
+        "2025": {
+          "mean_sharpe": 0.8884859903124623,
+          "group_median_sharpe": 0.8559122865198854
+        },
+        "2026": {
+          "mean_sharpe": 1.3346273252200227,
+          "group_median_sharpe": 1.2294263313060632
+        }
+      },
+      "loyo_min": 0.8884859903124623,
+      "best_year": "2025",
+      "loyo_drop_best": 0.8884859903124623
+    },
+    "p33_ai_no_halfstep": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 2.138775866781716,
+          "n_days": 306,
+          "group_median_sharpe": 2.0641222945430946
+        },
+        "2022": {
+          "mean_sharpe": 2.1959852599985736,
+          "n_days": 365,
+          "group_median_sharpe": 1.6177708968788762
+        },
+        "2023": {
+          "mean_sharpe": 0.037734415400348977,
+          "n_days": 365,
+          "group_median_sharpe": -0.0838250698132237
+        },
+        "2024": {
+          "mean_sharpe": 1.4182708280767,
+          "n_days": 366,
+          "group_median_sharpe": 1.375950823937657
+        },
+        "2025": {
+          "mean_sharpe": 4.39314890066517,
+          "n_days": 365,
+          "group_median_sharpe": 4.040613363493101
+        },
+        "2026": {
+          "mean_sharpe": 0.08564673635994385,
+          "n_days": 151,
+          "group_median_sharpe": -0.05371571148507913
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.6754106852055894,
+          "group_median_sharpe": 1.6500786819138769
+        },
+        "2022": {
+          "mean_sharpe": 1.6668680335419896,
+          "group_median_sharpe": 1.6167412731673658
+        },
+        "2023": {
+          "mean_sharpe": 2.194062874103627,
+          "group_median_sharpe": 1.957785860377378
+        },
+        "2024": {
+          "mean_sharpe": 1.8308477299363004,
+          "group_median_sharpe": 1.7022100191410696
+        },
+        "2025": {
+          "mean_sharpe": 1.2495406294925915,
+          "group_median_sharpe": 1.2388858402538414
+        },
+        "2026": {
+          "mean_sharpe": 1.9325611859391538,
+          "group_median_sharpe": 1.8085367048392633
+        }
+      },
+      "loyo_min": 1.2495406294925915,
+      "best_year": "2025",
+      "loyo_drop_best": 1.2495406294925915
+    },
+    "p33_ai_short80_regd": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.3990554172300025,
+          "n_days": 306,
+          "group_median_sharpe": 1.2429486822708362
+        },
+        "2022": {
+          "mean_sharpe": 2.104704460417752,
+          "n_days": 365,
+          "group_median_sharpe": 1.7348182125986156
+        },
+        "2023": {
+          "mean_sharpe": 0.08613005229720584,
+          "n_days": 365,
+          "group_median_sharpe": -0.08409129249992645
+        },
+        "2024": {
+          "mean_sharpe": 1.350699071379176,
+          "n_days": 366,
+          "group_median_sharpe": 1.2240617276855705
+        },
+        "2025": {
+          "mean_sharpe": 4.15333085524493,
+          "n_days": 365,
+          "group_median_sharpe": 3.92077960293358
+        },
+        "2026": {
+          "mean_sharpe": -0.0009343303003832515,
+          "n_days": 151,
+          "group_median_sharpe": -0.01706434295269789
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.5475692859983705,
+          "group_median_sharpe": 1.4583438707877785
+        },
+        "2022": {
+          "mean_sharpe": 1.3919224746341947,
+          "group_median_sharpe": 1.387720008510157
+        },
+        "2023": {
+          "mean_sharpe": 1.8475787483279964,
+          "group_median_sharpe": 1.815072569127507
+        },
+        "2024": {
+          "mean_sharpe": 1.5349383810370945,
+          "group_median_sharpe": 1.4390445496582334
+        },
+        "2025": {
+          "mean_sharpe": 1.0403034659275652,
+          "group_median_sharpe": 1.00461279774768
+        },
+        "2026": {
+          "mean_sharpe": 1.6638594177344057,
+          "group_median_sharpe": 1.5569445921229992
+        }
+      },
+      "loyo_min": 1.0403034659275652,
+      "best_year": "2025",
+      "loyo_drop_best": 1.0403034659275652
+    },
+    "p33_asym_sqgate_orth": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 0.7761746178348665,
+          "n_days": 306,
+          "group_median_sharpe": 0.9940834086069072
+        },
+        "2022": {
+          "mean_sharpe": 1.8033234492455266,
+          "n_days": 365,
+          "group_median_sharpe": 1.5735613605854142
+        },
+        "2023": {
+          "mean_sharpe": 0.21057500826326492,
+          "n_days": 365,
+          "group_median_sharpe": 0.2666708566929274
+        },
+        "2024": {
+          "mean_sharpe": 1.1364222335203065,
+          "n_days": 366,
+          "group_median_sharpe": 0.7333369136384514
+        },
+        "2025": {
+          "mean_sharpe": 2.880922046597169,
+          "n_days": 365,
+          "group_median_sharpe": 2.4088442013843814
+        },
+        "2026": {
+          "mean_sharpe": 1.1414852677652283,
+          "n_days": 151,
+          "group_median_sharpe": 1.5503099286906257
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.422888743058455,
+          "group_median_sharpe": 1.2747160352120026
+        },
+        "2022": {
+          "mean_sharpe": 1.183171156727295,
+          "group_median_sharpe": 1.141050809257744
+        },
+        "2023": {
+          "mean_sharpe": 1.5727951030190386,
+          "group_median_sharpe": 1.3827287498448146
+        },
+        "2024": {
+          "mean_sharpe": 1.33395743824827,
+          "group_median_sharpe": 1.4070131145906686
+        },
+        "2025": {
+          "mean_sharpe": 0.9658626049562729,
+          "group_median_sharpe": 0.8589636114355981
+        },
+        "2026": {
+          "mean_sharpe": 1.3158407657782945,
+          "group_median_sharpe": 1.2674953555505735
+        }
+      },
+      "loyo_min": 0.9658626049562729,
+      "best_year": "2025",
+      "loyo_drop_best": 0.9658626049562729
+    },
+    "p33_blend_asym_orth_regd": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 1.6141560679646456,
+          "n_days": 306,
+          "group_median_sharpe": 1.4256141067631922
+        },
+        "2022": {
+          "mean_sharpe": 2.0034675713132515,
+          "n_days": 365,
+          "group_median_sharpe": 1.8410881104733268
+        },
+        "2023": {
+          "mean_sharpe": -0.2716720437432176,
+          "n_days": 365,
+          "group_median_sharpe": -0.24274221697559412
+        },
+        "2024": {
+          "mean_sharpe": 2.5062285303449516,
+          "n_days": 366,
+          "group_median_sharpe": 2.2998777257509184
+        },
+        "2025": {
+          "mean_sharpe": 3.688027447257131,
+          "n_days": 365,
+          "group_median_sharpe": 3.537246469507654
+        },
+        "2026": {
+          "mean_sharpe": 0.07314530012364726,
+          "n_days": 151,
+          "group_median_sharpe": 0.0965315055517006
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.6802354577106975,
+          "group_median_sharpe": 1.667317755683239
+        },
+        "2022": {
+          "mean_sharpe": 1.5700698059885707,
+          "group_median_sharpe": 1.529504668671256
+        },
+        "2023": {
+          "mean_sharpe": 2.0576744141755663,
+          "group_median_sharpe": 2.009883386573879
+        },
+        "2024": {
+          "mean_sharpe": 1.5008698980953157,
+          "group_median_sharpe": 1.432003432945446
+        },
+        "2025": {
+          "mean_sharpe": 1.2647571948528924,
+          "group_median_sharpe": 1.266766341552406
+        },
+        "2026": {
+          "mean_sharpe": 1.8306245790121816,
+          "group_median_sharpe": 1.7977328322828423
+        }
+      },
+      "loyo_min": 1.2647571948528924,
+      "best_year": "2025",
+      "loyo_drop_best": 1.2647571948528924
+    },
+    "p33_tcn_zscore": {
+      "years": {
+        "2021": {
+          "mean_sharpe": -0.835906844663043,
+          "n_days": 306,
+          "group_median_sharpe": -0.7963058175090878
+        },
+        "2022": {
+          "mean_sharpe": 1.702689333593813,
+          "n_days": 365,
+          "group_median_sharpe": 1.286740236152503
+        },
+        "2023": {
+          "mean_sharpe": 0.05078163709500023,
+          "n_days": 365,
+          "group_median_sharpe": 0.0893514020645484
+        },
+        "2024": {
+          "mean_sharpe": 1.403749798078174,
+          "n_days": 366,
+          "group_median_sharpe": 1.4546132661306401
+        },
+        "2025": {
+          "mean_sharpe": 2.0431858028679724,
+          "n_days": 365,
+          "group_median_sharpe": 1.949903001409389
+        },
+        "2026": {
+          "mean_sharpe": -0.8210186233216265,
+          "n_days": 151,
+          "group_median_sharpe": -0.8067868310370723
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.0285734594367963,
+          "group_median_sharpe": 1.024992911459936
+        },
+        "2022": {
+          "mean_sharpe": 0.5631541293631325,
+          "group_median_sharpe": 0.5972864139261984
+        },
+        "2023": {
+          "mean_sharpe": 0.9493401439916909,
+          "group_median_sharpe": 0.9969682416360337
+        },
+        "2024": {
+          "mean_sharpe": 0.5795389885376054,
+          "group_median_sharpe": 0.5690194280484819
+        },
+        "2025": {
+          "mean_sharpe": 0.48122371635516387,
+          "group_median_sharpe": 0.45617887990267686
+        },
+        "2026": {
+          "mean_sharpe": 0.8876114378169813,
+          "group_median_sharpe": 0.7852254789353942
+        }
+      },
+      "loyo_min": 0.48122371635516387,
+      "best_year": "2025",
+      "loyo_drop_best": 0.48122371635516387
+    },
+    "p33_asym_orth_ctrl": {
+      "years": {
+        "2021": {
+          "mean_sharpe": 0.8735687821099088,
+          "n_days": 306,
+          "group_median_sharpe": 1.0599713059248157
+        },
+        "2022": {
+          "mean_sharpe": 1.9473135249045663,
+          "n_days": 365,
+          "group_median_sharpe": 1.5958425021408005
+        },
+        "2023": {
+          "mean_sharpe": 0.16942440361182126,
+          "n_days": 365,
+          "group_median_sharpe": 0.1611887595689512
+        },
+        "2024": {
+          "mean_sharpe": 1.234066890536062,
+          "n_days": 366,
+          "group_median_sharpe": 0.8289347256093492
+        },
+        "2025": {
+          "mean_sharpe": 2.91713640357287,
+          "n_days": 365,
+          "group_median_sharpe": 2.5058418870680406
+        },
+        "2026": {
+          "mean_sharpe": 1.0869220003067372,
+          "n_days": 151,
+          "group_median_sharpe": 0.8425394698669002
+        }
+      },
+      "loyo": {
+        "2021": {
+          "mean_sharpe": 1.4459378830022522,
+          "group_median_sharpe": 1.2423786199785023
+        },
+        "2022": {
+          "mean_sharpe": 1.1997661232747452,
+          "group_median_sharpe": 1.0883876059521933
+        },
+        "2023": {
+          "mean_sharpe": 1.644836469798485,
+          "group_median_sharpe": 1.5325345372701957
+        },
+        "2024": {
+          "mean_sharpe": 1.3621285866699313,
+          "group_median_sharpe": 1.3856330558649539
+        },
+        "2025": {
+          "mean_sharpe": 1.0120244724290346,
+          "group_median_sharpe": 1.0101675387279683
+        },
+        "2026": {
+          "mean_sharpe": 1.3636889603045839,
+          "group_median_sharpe": 1.3265449921693873
+        }
+      },
+      "loyo_min": 1.0120244724290346,
+      "best_year": "2025",
+      "loyo_drop_best": 1.0120244724290346
+    }
+  },
+  "yearly_delta": {
+    "p33_ai_ex_top5": {
+      "loyo_drop_best_delta": -0.35998641996110525,
+      "years_delta": {
+        "2021": -0.17214657070315664,
+        "2022": -1.2638324910586596,
+        "2023": -0.19316745979831165,
+        "2024": -0.2449746354603226,
+        "2025": -1.4294943079127536,
+        "2026": 0.019899530035715873
+      }
+    },
+    "p33_ai_conc_neff4": {
+      "loyo_drop_best_delta": 0.03160016190748882,
+      "years_delta": {
+        "2021": 0.10206730518712681,
+        "2022": 0.30435480383887503,
+        "2023": -0.3293277852614764,
+        "2024": 0.006007614057591537,
+        "2025": -0.12431818698025499,
+        "2026": 0.04537374660159188
+      }
+    },
+    "p33_ai_ex_top5_conc": {
+      "loyo_drop_best_delta": -0.2993602854561951,
+      "years_delta": {
+        "2021": -0.08808369700174956,
+        "2022": -0.9230952362586233,
+        "2023": -0.36526028958525597,
+        "2024": -0.13476168203741135,
+        "2025": -1.2653670998656468,
+        "2026": -0.09479245238227263
+      }
+    },
+    "p33_ai_no_halfstep": {
+      "loyo_drop_best_delta": 0.06169435372393406,
+      "years_delta": {
+        "2021": 0.396377960438411,
+        "2022": -0.26291837619266145,
+        "2023": 0.03763453347497392,
+        "2024": 0.17770214116611327,
+        "2025": 0.12567987188923269,
+        "2026": -0.32693435749201
+      }
+    },
+    "p33_ai_short80_regd": {
+      "loyo_drop_best_delta": -0.14754280984109225,
+      "years_delta": {
+        "2021": -0.34334248911330256,
+        "2022": -0.35419917577348325,
+        "2023": 0.08603017037183079,
+        "2024": 0.11013038446858925,
+        "2025": -0.11413817353100697,
+        "2026": -0.4135154241523371
+      }
+    },
+    "p33_tcn_zscore": {
+      "loyo_drop_best_delta": -0.7066225594134936,
+      "years_delta": {
+        "2021": -2.578304751006348,
+        "2022": -0.7562143025974222,
+        "2023": 0.05068175516962517,
+        "2024": 0.16318111116758716,
+        "2025": -2.224283225907965,
+        "2026": -1.2335997171735804
+      }
+    }
+  },
+  "per_symbol": {
+    "t1b_recent_q3_k1000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 72.0,
+        "notional": 7864.902522494318,
+        "n_below_min": 36.0,
+        "notional_below_min": 2416.0751357248764,
+        "below_min_share": null,
+        "n_step_rounded": 72.0,
+        "step_dev_median": 21.095501566843673,
+        "step_dev_p95": 44.76527711014772
+      },
+      "cta.ETH": {
+        "n_fills": 60.0,
+        "notional": 4102.339885526379,
+        "n_below_min": 2.0,
+        "notional_below_min": 35.62526087352751,
+        "below_min_share": null,
+        "n_step_rounded": 60.0,
+        "step_dev_median": 0.659503288498067,
+        "step_dev_p95": 1.4603231287856293
+      },
+      "cta.other": {
+        "n_fills": 454.0,
+        "notional": 25423.743061024976,
+        "n_below_min": 2.0,
+        "notional_below_min": 4.527934909634528,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 586.0,
+        "notional": 37376.4146997164,
+        "n_below_min": 40.0,
+        "notional_below_min": 2455.5598864248577,
+        "below_min_share": 0.06569811219596432,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 30.0,
+        "notional": 2542.6847217315835,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 30.0,
+        "notional": 2542.6847217315835,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 3070.1628513279493,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 21.715092333207597,
+        "step_dev_p95": 53.084328418983496
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 2865.3795455509735,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.6991126932956676,
+        "step_dev_p95": 1.2282732630059718
+      },
+      "oi.other": {
+        "n_fills": 239.0,
+        "notional": 26337.235681054583,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 271.0,
+        "notional": 32208.152751095142,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 40.0,
+        "notional": 4076.9908474157987,
+        "n_below_min": 16.0,
+        "notional_below_min": 1054.9622474157984,
+        "below_min_share": null,
+        "n_step_rounded": 40.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 122.0,
+        "notional": 5810.67843711374,
+        "n_below_min": 17.0,
+        "notional_below_min": 153.83559,
+        "below_min_share": null,
+        "n_step_rounded": 122.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 1.2020544282176359e-14
+      },
+      "ai.other": {
+        "n_fills": 1623.0,
+        "notional": 77180.03923716026,
+        "n_below_min": 59.0,
+        "notional_below_min": 120.41647939275052,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1771.0,
+        "notional": 87926.28160565419,
+        "n_below_min": 86.0,
+        "notional_below_min": 1280.662586808549,
+        "below_min_share": 0.013555980605378822,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_q3_k1000_binance_usdm_u10": {
+      "cta.BTC": {
+        "n_fills": 71.0,
+        "notional": 7886.849743969252,
+        "n_below_min": 35.0,
+        "notional_below_min": 2316.640864303026,
+        "below_min_share": null,
+        "n_step_rounded": 71.0,
+        "step_dev_median": 20.303226226962032,
+        "step_dev_p95": 44.69742288862102
+      },
+      "cta.ETH": {
+        "n_fills": 60.0,
+        "notional": 4146.730179867211,
+        "n_below_min": 2.0,
+        "notional_below_min": 35.914459259530084,
+        "below_min_share": null,
+        "n_step_rounded": 60.0,
+        "step_dev_median": 0.7476867292839761,
+        "step_dev_p95": 1.5743614433507456
+      },
+      "cta.other": {
+        "n_fills": 456.0,
+        "notional": 25567.624853320318,
+        "n_below_min": 8.0,
+        "notional_below_min": 54.7970038716336,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 586.0,
+        "notional": 37601.20477715678,
+        "n_below_min": 45.0,
+        "notional_below_min": 2406.6913308455782,
+        "below_min_share": 0.0640056972937121,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 30.0,
+        "notional": 2554.2645453834148,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 30.0,
+        "notional": 2554.2645453834148,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 3074.273506168911,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 20.953855251509086,
+        "step_dev_p95": 53.61018806925735
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 2875.704188580204,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.6940654794077602,
+        "step_dev_p95": 1.451667130188951
+      },
+      "oi.other": {
+        "n_fills": 239.0,
+        "notional": 26357.015372643218,
+        "n_below_min": 2.0,
+        "notional_below_min": 16.572809523010527,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 271.0,
+        "notional": 32246.022983233725,
+        "n_below_min": 2.0,
+        "notional_below_min": 16.572809523010527,
+        "below_min_share": 0.0004904338613616341,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 38.0,
+        "notional": 4030.438555610726,
+        "n_below_min": 17.0,
+        "notional_below_min": 1052.357380193552,
+        "below_min_share": null,
+        "n_step_rounded": 38.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 126.0,
+        "notional": 5676.032573749735,
+        "n_below_min": 19.0,
+        "notional_below_min": 143.55611000000002,
+        "below_min_share": null,
+        "n_step_rounded": 126.0,
+        "step_dev_median": 1.9715826193866803e-15,
+        "step_dev_p95": 1.213886630102578e-14
+      },
+      "ai.other": {
+        "n_fills": 1592.0,
+        "notional": 76795.3456995007,
+        "n_below_min": 84.0,
+        "notional_below_min": 345.21220479513227,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1738.0,
+        "notional": 86993.64370702299,
+        "n_below_min": 113.0,
+        "notional_below_min": 1532.7211691826124,
+        "below_min_share": 0.01770925315167007,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_q3_k2000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 72.0,
+        "notional": 15919.571803854273,
+        "n_below_min": 9.0,
+        "notional_below_min": 625.0326489165922,
+        "below_min_share": null,
+        "n_step_rounded": 72.0,
+        "step_dev_median": 19.03149302358534,
+        "step_dev_p95": 46.32309878232143
+      },
+      "cta.ETH": {
+        "n_fills": 60.0,
+        "notional": 8247.95472481474,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 60.0,
+        "step_dev_median": 0.6998404313370198,
+        "step_dev_p95": 1.544883024521989
+      },
+      "cta.other": {
+        "n_fills": 453.0,
+        "notional": 51367.39600269126,
+        "n_below_min": 1.0,
+        "notional_below_min": 3.6687592424763964,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 585.0,
+        "notional": 75534.92253136028,
+        "n_below_min": 11.0,
+        "notional_below_min": 632.5704063597398,
+        "below_min_share": 0.00843558298491891,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 30.0,
+        "notional": 5045.105798822219,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 30.0,
+        "notional": 5045.105798822219,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 6237.108395419089,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 24.86607115308168,
+        "step_dev_p95": 40.26673427650305
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 5678.435472771616,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.6795533732355029,
+        "step_dev_p95": 1.7869960139092582
+      },
+      "oi.other": {
+        "n_fills": 237.0,
+        "notional": 52037.47531294209,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 269.0,
+        "notional": 63743.65259710617,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 93.0,
+        "notional": 11445.64329509043,
+        "n_below_min": 30.0,
+        "notional_below_min": 2125.6417836757,
+        "below_min_share": null,
+        "n_step_rounded": 93.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 131.0,
+        "notional": 10943.499529430956,
+        "n_below_min": 14.0,
+        "notional_below_min": 119.86203000000005,
+        "below_min_share": null,
+        "n_step_rounded": 131.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 2.3744860244701015e-14
+      },
+      "ai.other": {
+        "n_fills": 1644.0,
+        "notional": 151114.38817281797,
+        "n_below_min": 54.0,
+        "notional_below_min": 106.53920014876158,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1870.0,
+        "notional": 173503.53099733935,
+        "n_below_min": 93.0,
+        "notional_below_min": 2394.8490805062083,
+        "below_min_share": 0.012312935691143709,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_q3_k3000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 72.0,
+        "notional": 23864.510676882557,
+        "n_below_min": 5.0,
+        "notional_below_min": 411.4690273018597,
+        "below_min_share": null,
+        "n_step_rounded": 72.0,
+        "step_dev_median": 17.810450443727067,
+        "step_dev_p95": 45.54009705307828
+      },
+      "cta.ETH": {
+        "n_fills": 60.0,
+        "notional": 12423.744398946254,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 60.0,
+        "step_dev_median": 0.5663163569826146,
+        "step_dev_p95": 1.5548313661073176
+      },
+      "cta.other": {
+        "n_fills": 452.0,
+        "notional": 77082.78347086282,
+        "n_below_min": 1.0,
+        "notional_below_min": 4.601999648595396,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 584.0,
+        "notional": 113371.03854669162,
+        "n_below_min": 6.0,
+        "notional_below_min": 416.2061206877679,
+        "below_min_share": 0.0036711855692876474,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 30.0,
+        "notional": 7617.738260189269,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 30.0,
+        "notional": 7617.738260189269,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 9549.615841863724,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 26.47560784512279,
+        "step_dev_p95": 45.9241923779377
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 8541.041297571819,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.6679122367567683,
+        "step_dev_p95": 1.4047170524980246
+      },
+      "oi.other": {
+        "n_fills": 237.0,
+        "notional": 77880.00552283891,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 269.0,
+        "notional": 95399.24160207156,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 138.0,
+        "notional": 20205.09013900846,
+        "n_below_min": 33.0,
+        "notional_below_min": 2270.970091960646,
+        "below_min_share": null,
+        "n_step_rounded": 138.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 137.0,
+        "notional": 16803.79940820072,
+        "n_below_min": 15.0,
+        "notional_below_min": 131.27179000000012,
+        "below_min_share": null,
+        "n_step_rounded": 137.0,
+        "step_dev_median": 6.715947242774689e-15,
+        "step_dev_p95": 4.349468007980303e-14
+      },
+      "ai.other": {
+        "n_fills": 1707.0,
+        "notional": 229169.20599691584,
+        "n_below_min": 45.0,
+        "notional_below_min": 101.12410794774969,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1982.0,
+        "notional": 266483.19747335307,
+        "n_below_min": 96.0,
+        "notional_below_min": 2552.349749908396,
+        "below_min_share": 0.00917321347912661,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_perp_k1000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 73.0,
+        "notional": 7753.593019073739,
+        "n_below_min": 39.0,
+        "notional_below_min": 2478.9197937022827,
+        "below_min_share": null,
+        "n_step_rounded": 73.0,
+        "step_dev_median": 18.902850196019763,
+        "step_dev_p95": 45.77632151316638
+      },
+      "cta.ETH": {
+        "n_fills": 61.0,
+        "notional": 4042.4841342051645,
+        "n_below_min": 2.0,
+        "notional_below_min": 33.24288037636513,
+        "below_min_share": null,
+        "n_step_rounded": 61.0,
+        "step_dev_median": 0.6578824602811543,
+        "step_dev_p95": 1.4480828127608063
+      },
+      "cta.other": {
+        "n_fills": 462.0,
+        "notional": 25043.449436885105,
+        "n_below_min": 2.0,
+        "notional_below_min": 4.431406158703356,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 596.0,
+        "notional": 36775.42396962947,
+        "n_below_min": 43.0,
+        "notional_below_min": 2515.1098303637123,
+        "below_min_share": 0.06848228731130396,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 2970.2912157451933,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 25.732780550091356,
+        "step_dev_p95": 52.438582401109265
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 2788.2119512554696,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.4741581465279457,
+        "step_dev_p95": 1.110448971921727
+      },
+      "oi.other": {
+        "n_fills": 246.0,
+        "notional": 26483.37533916985,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 278.0,
+        "notional": 32219.664442631572,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 40.0,
+        "notional": 3984.9640000000004,
+        "n_below_min": 17.0,
+        "notional_below_min": 1078.4489,
+        "below_min_share": null,
+        "n_step_rounded": 40.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 129.0,
+        "notional": 5841.342140000002,
+        "n_below_min": 18.0,
+        "notional_below_min": 161.61960000000002,
+        "below_min_share": null,
+        "n_step_rounded": 129.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 1.1930815710381458e-14
+      },
+      "ai.other": {
+        "n_fills": 1626.0,
+        "notional": 77566.99460613896,
+        "n_below_min": 58.0,
+        "notional_below_min": 114.59052990928227,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1774.0,
+        "notional": 88226.33154613897,
+        "n_below_min": 89.0,
+        "notional_below_min": 1342.6855486595068,
+        "below_min_share": 0.014862781160267588,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_perp_k1000_binance_usdm_u10": {
+      "cta.BTC": {
+        "n_fills": 73.0,
+        "notional": 7707.0618823346695,
+        "n_below_min": 40.0,
+        "notional_below_min": 2554.007341663359,
+        "below_min_share": null,
+        "n_step_rounded": 73.0,
+        "step_dev_median": 18.585369319918684,
+        "step_dev_p95": 45.878559232660784
+      },
+      "cta.ETH": {
+        "n_fills": 61.0,
+        "notional": 4007.604614599963,
+        "n_below_min": 2.0,
+        "notional_below_min": 33.106221091426335,
+        "below_min_share": null,
+        "n_step_rounded": 61.0,
+        "step_dev_median": 0.6069281833571609,
+        "step_dev_p95": 1.549718082210646
+      },
+      "cta.other": {
+        "n_fills": 462.0,
+        "notional": 24870.176177482517,
+        "n_below_min": 9.0,
+        "notional_below_min": 60.65890296049087,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 596.0,
+        "notional": 36476.44888307024,
+        "n_below_min": 51.0,
+        "notional_below_min": 2646.1534145646424,
+        "below_min_share": 0.07255852187245937,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 2966.836849201991,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 26.24564003174015,
+        "step_dev_p95": 52.56637860968656
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 2771.502230298541,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.6754941692110211,
+        "step_dev_p95": 1.340151281533996
+      },
+      "oi.other": {
+        "n_fills": 246.0,
+        "notional": 26256.736126275533,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 278.0,
+        "notional": 31974.073306731127,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 42.0,
+        "notional": 4310.1988,
+        "n_below_min": 17.0,
+        "notional_below_min": 1118.8990000000001,
+        "below_min_share": null,
+        "n_step_rounded": 42.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 126.0,
+        "notional": 5697.74116,
+        "n_below_min": 16.0,
+        "notional_below_min": 183.42798,
+        "below_min_share": null,
+        "n_step_rounded": 126.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 1.1806285116211512e-14
+      },
+      "ai.other": {
+        "n_fills": 1610.0,
+        "notional": 76803.64975465131,
+        "n_below_min": 94.0,
+        "notional_below_min": 376.20818575699536,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1758.0,
+        "notional": 87390.55109234244,
+        "n_below_min": 127.0,
+        "notional_below_min": 1625.369945756995,
+        "below_min_share": 0.018722960276382074,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_perp_k2000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 73.0,
+        "notional": 15769.338145880483,
+        "n_below_min": 11.0,
+        "notional_below_min": 753.2299212868581,
+        "below_min_share": null,
+        "n_step_rounded": 73.0,
+        "step_dev_median": 19.609216414207914,
+        "step_dev_p95": 45.11898149068154
+      },
+      "cta.ETH": {
+        "n_fills": 61.0,
+        "notional": 8215.747774117524,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 61.0,
+        "step_dev_median": 0.7140369813489765,
+        "step_dev_p95": 1.6160880540950988
+      },
+      "cta.other": {
+        "n_fills": 461.0,
+        "notional": 50840.25946040353,
+        "n_below_min": 1.0,
+        "notional_below_min": 3.577306879893921,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 595.0,
+        "notional": 74825.34538040154,
+        "n_below_min": 12.0,
+        "notional_below_min": 756.3346142392087,
+        "below_min_share": 0.01022499813234935,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 6103.29724020176,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 22.541146596924424,
+        "step_dev_p95": 41.38611411859339
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 5653.712326251473,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.9741721976799238,
+        "step_dev_p95": 1.3281639619622967
+      },
+      "oi.other": {
+        "n_fills": 246.0,
+        "notional": 52970.97654146295,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 278.0,
+        "notional": 64615.2995447029,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 100.0,
+        "notional": 11786.334499999997,
+        "n_below_min": 33.0,
+        "notional_below_min": 2285.7601000000004,
+        "below_min_share": null,
+        "n_step_rounded": 100.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 142.0,
+        "notional": 11192.106229999998,
+        "n_below_min": 12.0,
+        "notional_below_min": 121.60506000000002,
+        "below_min_share": null,
+        "n_step_rounded": 142.0,
+        "step_dev_median": 2.8399201393303208e-15,
+        "step_dev_p95": 2.2330540194737126e-14
+      },
+      "ai.other": {
+        "n_fills": 1671.0,
+        "notional": 155033.8629816498,
+        "n_below_min": 48.0,
+        "notional_below_min": 113.34682421975606,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 1917.0,
+        "notional": 178523.91500164982,
+        "n_below_min": 98.0,
+        "notional_below_min": 2569.2010842197565,
+        "below_min_share": 0.014748533402945125,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_recent_perp_k3000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 73.0,
+        "notional": 23799.48833991436,
+        "n_below_min": 6.0,
+        "notional_below_min": 511.7802168197508,
+        "below_min_share": null,
+        "n_step_rounded": 73.0,
+        "step_dev_median": 18.384000734588575,
+        "step_dev_p95": 41.85961494631009
+      },
+      "cta.ETH": {
+        "n_fills": 61.0,
+        "notional": 12414.858222987981,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 61.0,
+        "step_dev_median": 0.6993878347452585,
+        "step_dev_p95": 1.7159679417262028
+      },
+      "cta.other": {
+        "n_fills": 459.0,
+        "notional": 76465.13064539082,
+        "n_below_min": 1.0,
+        "notional_below_min": 4.578700717801546,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 593.0,
+        "notional": 112679.47720829316,
+        "n_below_min": 7.0,
+        "notional_below_min": 516.3589175375523,
+        "below_min_share": 0.004582546266016475,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 13.0,
+        "notional": 9305.41679233822,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 13.0,
+        "step_dev_median": 20.934055786322187,
+        "step_dev_p95": 39.55099685278124
+      },
+      "oi.ETH": {
+        "n_fills": 19.0,
+        "notional": 8528.80637132917,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 19.0,
+        "step_dev_median": 0.7232512354136464,
+        "step_dev_p95": 1.263040050585389
+      },
+      "oi.other": {
+        "n_fills": 246.0,
+        "notional": 80096.74438018013,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 278.0,
+        "notional": 97694.30810268948,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 143.0,
+        "notional": 20196.308200000007,
+        "n_below_min": 35.0,
+        "notional_below_min": 2396.9266999999995,
+        "below_min_share": null,
+        "n_step_rounded": 143.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 140.0,
+        "notional": 17056.531729999995,
+        "n_below_min": 10.0,
+        "notional_below_min": 68.89983000000007,
+        "below_min_share": null,
+        "n_step_rounded": 140.0,
+        "step_dev_median": 7.7728101732788e-15,
+        "step_dev_p95": 3.811904958350708e-14
+      },
+      "ai.other": {
+        "n_fills": 1717.0,
+        "notional": 234146.99690581465,
+        "n_below_min": 57.0,
+        "notional_below_min": 129.75264872603117,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 2007.0,
+        "notional": 272005.58142581466,
+        "n_below_min": 100.0,
+        "notional_below_min": 2595.579178726031,
+        "below_min_share": 0.009655209320480175,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_q3_k1000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 131.0,
+        "notional": 22135.210108358882,
+        "n_below_min": 49.0,
+        "notional_below_min": 2912.695688026342,
+        "below_min_share": null,
+        "n_step_rounded": 131.0,
+        "step_dev_median": 13.33376439970841,
+        "step_dev_p95": 40.14262334787354
+      },
+      "cta.ETH": {
+        "n_fills": 134.0,
+        "notional": 14310.480910639837,
+        "n_below_min": 4.0,
+        "notional_below_min": 57.81373127042514,
+        "below_min_share": null,
+        "n_step_rounded": 134.0,
+        "step_dev_median": 0.5234641531300736,
+        "step_dev_p95": 1.527863650147229
+      },
+      "cta.other": {
+        "n_fills": 917.0,
+        "notional": 77249.85413047645,
+        "n_below_min": 1.0,
+        "notional_below_min": 3.7828678819395654,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1182.0,
+        "notional": 113695.54514947518,
+        "n_below_min": 53.0,
+        "notional_below_min": 2956.3026335685295,
+        "below_min_share": 0.026058961054570576,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.BTC": {
+        "n_fills": 2.0,
+        "notional": 125.93529404131996,
+        "n_below_min": 2.0,
+        "notional_below_min": 125.93529404131996,
+        "below_min_share": null,
+        "n_step_rounded": 2.0,
+        "step_dev_median": 2.7624248897810597,
+        "step_dev_p95": 3.094929502314652
+      },
+      "carry.ETH": {
+        "n_fills": 6.0,
+        "notional": 795.7319268617264,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 6.0,
+        "step_dev_median": 0.6565949073665309,
+        "step_dev_p95": 1.0825266015923127
+      },
+      "carry.other": {
+        "n_fills": 70.0,
+        "notional": 10747.702990258345,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 78.0,
+        "notional": 11678.43391869594,
+        "n_below_min": 2.0,
+        "notional_below_min": 125.93529404131996,
+        "below_min_share": 0.011079196497782088,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 9127.210210214584,
+        "n_below_min": 7.0,
+        "notional_below_min": 437.87724103514915,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 12.282369980370213,
+        "step_dev_p95": 44.66187440523807
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 7319.210090940635,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.48482670011584283,
+        "step_dev_p95": 1.3066642050261326
+      },
+      "oi.other": {
+        "n_fills": 418.0,
+        "notional": 81291.60225945606,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 474.0,
+        "notional": 97437.1545915237,
+        "n_below_min": 7.0,
+        "notional_below_min": 437.87724103514915,
+        "below_min_share": 0.004127610819694033,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 164.0,
+        "notional": 18134.255408838795,
+        "n_below_min": 78.0,
+        "notional_below_min": 4034.7163154498207,
+        "below_min_share": null,
+        "n_step_rounded": 164.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 347.0,
+        "notional": 22285.51731946001,
+        "n_below_min": 36.0,
+        "notional_below_min": 358.74132,
+        "below_min_share": null,
+        "n_step_rounded": 347.0,
+        "step_dev_median": 3.103116721914212e-15,
+        "step_dev_p95": 2.3556406825164808e-14
+      },
+      "ai.other": {
+        "n_fills": 4709.0,
+        "notional": 326736.6905535316,
+        "n_below_min": 123.0,
+        "notional_below_min": 278.3776498820115,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5198.0,
+        "notional": 364593.89524090185,
+        "n_below_min": 237.0,
+        "notional_below_min": 4817.317404170486,
+        "below_min_share": 0.011730716466120259,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_q3_k1000_binance_usdm_u10": {
+      "cta.BTC": {
+        "n_fills": 131.0,
+        "notional": 22778.089775516608,
+        "n_below_min": 49.0,
+        "notional_below_min": 2871.9793426005044,
+        "below_min_share": null,
+        "n_step_rounded": 131.0,
+        "step_dev_median": 12.453114229593924,
+        "step_dev_p95": 41.38255028094077
+      },
+      "cta.ETH": {
+        "n_fills": 134.0,
+        "notional": 14639.418071233931,
+        "n_below_min": 4.0,
+        "notional_below_min": 59.14201436450752,
+        "below_min_share": null,
+        "n_step_rounded": 134.0,
+        "step_dev_median": 0.6317468973870939,
+        "step_dev_p95": 1.5481232835436614
+      },
+      "cta.other": {
+        "n_fills": 918.0,
+        "notional": 79535.34499991982,
+        "n_below_min": 9.0,
+        "notional_below_min": 59.83212969248711,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1183.0,
+        "notional": 116952.85284667036,
+        "n_below_min": 61.0,
+        "notional_below_min": 2972.3324966464106,
+        "below_min_share": 0.026624628710419596,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.BTC": {
+        "n_fills": 2.0,
+        "notional": 125.19558374807099,
+        "n_below_min": 2.0,
+        "notional_below_min": 125.19558374807099,
+        "below_min_share": null,
+        "n_step_rounded": 2.0,
+        "step_dev_median": 2.4034065899419046,
+        "step_dev_p95": 2.412794732620257
+      },
+      "carry.ETH": {
+        "n_fills": 6.0,
+        "notional": 791.6577344868364,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 6.0,
+        "step_dev_median": 0.5524903742329991,
+        "step_dev_p95": 0.8366932756662223
+      },
+      "carry.other": {
+        "n_fills": 70.0,
+        "notional": 10647.760776916002,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 78.0,
+        "notional": 11502.150005828471,
+        "n_below_min": 2.0,
+        "notional_below_min": 125.19558374807099,
+        "below_min_share": 0.010884537559032945,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 9339.804922867217,
+        "n_below_min": 7.0,
+        "notional_below_min": 451.101113989313,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 10.542685653982378,
+        "step_dev_p95": 42.43455447583331
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 7564.6824780190045,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.6225388928171821,
+        "step_dev_p95": 1.1792697891107322
+      },
+      "oi.other": {
+        "n_fills": 420.0,
+        "notional": 82839.82583728796,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 476.0,
+        "notional": 99744.31323817419,
+        "n_below_min": 7.0,
+        "notional_below_min": 451.101113989313,
+        "below_min_share": 0.004522574764860553,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 168.0,
+        "notional": 18654.359065419976,
+        "n_below_min": 75.0,
+        "notional_below_min": 3969.5234462933686,
+        "below_min_share": null,
+        "n_step_rounded": 168.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 334.0,
+        "notional": 22295.893543950704,
+        "n_below_min": 36.0,
+        "notional_below_min": 344.90732000000014,
+        "below_min_share": null,
+        "n_step_rounded": 334.0,
+        "step_dev_median": 2.0673089975997702e-15,
+        "step_dev_p95": 2.3876804179645482e-14
+      },
+      "ai.other": {
+        "n_fills": 4734.0,
+        "notional": 321765.60364440276,
+        "n_below_min": 233.0,
+        "notional_below_min": 995.4778646134037,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5229.0,
+        "notional": 359006.0967267501,
+        "n_below_min": 352.0,
+        "notional_below_min": 5414.796530906772,
+        "below_min_share": 0.013058550606821758,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_q3_k2000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 131.0,
+        "notional": 44794.92018782292,
+        "n_below_min": 19.0,
+        "notional_below_min": 1354.8474559191695,
+        "below_min_share": null,
+        "n_step_rounded": 131.0,
+        "step_dev_median": 12.944956402709314,
+        "step_dev_p95": 39.31952294323482
+      },
+      "cta.ETH": {
+        "n_fills": 134.0,
+        "notional": 28723.821642475235,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 134.0,
+        "step_dev_median": 0.5477825214840336,
+        "step_dev_p95": 1.5654245609321873
+      },
+      "cta.other": {
+        "n_fills": 916.0,
+        "notional": 155618.05236187,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1182.0,
+        "notional": 229136.79419216816,
+        "n_below_min": 19.0,
+        "notional_below_min": 1354.8474559191695,
+        "below_min_share": 0.0061185897543276245,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.BTC": {
+        "n_fills": 2.0,
+        "notional": 250.2878540810338,
+        "n_below_min": 1.0,
+        "notional_below_min": 69.81133394510408,
+        "below_min_share": null,
+        "n_step_rounded": 2.0,
+        "step_dev_median": 3.961429255115177,
+        "step_dev_p95": 4.837450181135835
+      },
+      "carry.ETH": {
+        "n_fills": 6.0,
+        "notional": 1510.953957929614,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 6.0,
+        "step_dev_median": 0.5708293409720371,
+        "step_dev_p95": 0.8160038911201735
+      },
+      "carry.other": {
+        "n_fills": 70.0,
+        "notional": 20972.923162871415,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 78.0,
+        "notional": 22661.08619871408,
+        "n_below_min": 1.0,
+        "notional_below_min": 69.81133394510408,
+        "below_min_share": 0.0031177080164924084,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 18312.349221193384,
+        "n_below_min": 2.0,
+        "notional_below_min": 183.32330662783227,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 12.377513632836049,
+        "step_dev_p95": 31.526278160754195
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 14963.026540594323,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.6048032450681136,
+        "step_dev_p95": 1.4040590767033554
+      },
+      "oi.other": {
+        "n_fills": 422.0,
+        "notional": 164059.1585999689,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 478.0,
+        "notional": 197334.53436175664,
+        "n_below_min": 2.0,
+        "notional_below_min": 183.32330662783227,
+        "below_min_share": 0.000928997588895217,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 311.0,
+        "notional": 49649.88026287496,
+        "n_below_min": 78.0,
+        "notional_below_min": 4643.8877770657555,
+        "below_min_share": null,
+        "n_step_rounded": 311.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 7.778040364558871e-14
+      },
+      "ai.ETH": {
+        "n_fills": 373.0,
+        "notional": 45611.02666647313,
+        "n_below_min": 31.0,
+        "notional_below_min": 236.08669000000023,
+        "below_min_share": null,
+        "n_step_rounded": 373.0,
+        "step_dev_median": 5.641702383041291e-15,
+        "step_dev_p95": 4.738512360269453e-14
+      },
+      "ai.other": {
+        "n_fills": 4862.0,
+        "notional": 634946.8724275728,
+        "n_below_min": 103.0,
+        "notional_below_min": 220.43709561500046,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5511.0,
+        "notional": 721714.3522994223,
+        "n_below_min": 210.0,
+        "notional_below_min": 5127.308626988126,
+        "below_min_share": 0.007104346214887142,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_q3_k3000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 132.0,
+        "notional": 66490.11870219429,
+        "n_below_min": 8.0,
+        "notional_below_min": 529.671339966197,
+        "below_min_share": null,
+        "n_step_rounded": 132.0,
+        "step_dev_median": 11.631467351960305,
+        "step_dev_p95": 39.02181900373814
+      },
+      "cta.ETH": {
+        "n_fills": 135.0,
+        "notional": 42713.36982497356,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 135.0,
+        "step_dev_median": 0.5578118666399083,
+        "step_dev_p95": 1.4720533104710884
+      },
+      "cta.other": {
+        "n_fills": 915.0,
+        "notional": 232476.42329236964,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1182.0,
+        "notional": 341679.91181953746,
+        "n_below_min": 8.0,
+        "notional_below_min": 529.671339966197,
+        "below_min_share": 0.0014830114279433533,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.BTC": {
+        "n_fills": 2.0,
+        "notional": 376.3818074651718,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 2.0,
+        "step_dev_median": 5.93461908353336,
+        "step_dev_p95": 7.254422080075097
+      },
+      "carry.ETH": {
+        "n_fills": 6.0,
+        "notional": 2294.890335394582,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 6.0,
+        "step_dev_median": 0.5087284365457619,
+        "step_dev_p95": 0.8187664369665015
+      },
+      "carry.other": {
+        "n_fills": 68.0,
+        "notional": 31551.011714573135,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 76.0,
+        "notional": 34220.70113180065,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 27752.325909918844,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 13.006464870228141,
+        "step_dev_p95": 43.39336036487566
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 21162.884132001167,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.45673980335096864,
+        "step_dev_p95": 1.5472963080983646
+      },
+      "oi.other": {
+        "n_fills": 420.0,
+        "notional": 244771.68107427147,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 476.0,
+        "notional": 293686.89111619146,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 393.0,
+        "notional": 80443.39248390189,
+        "n_below_min": 73.0,
+        "notional_below_min": 4548.474720000001,
+        "below_min_share": null,
+        "n_step_rounded": 393.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 1.0172003864217236e-13
+      },
+      "ai.ETH": {
+        "n_fills": 378.0,
+        "notional": 64818.198666340766,
+        "n_below_min": 26.0,
+        "notional_below_min": 248.3021200000002,
+        "below_min_share": null,
+        "n_step_rounded": 378.0,
+        "step_dev_median": 1.090670956327422e-14,
+        "step_dev_p95": 6.445410871691593e-14
+      },
+      "ai.other": {
+        "n_fills": 4985.0,
+        "notional": 987113.249659413,
+        "n_below_min": 79.0,
+        "notional_below_min": 199.2076606358674,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5737.0,
+        "notional": 1130043.2578675624,
+        "n_below_min": 179.0,
+        "notional_below_min": 5051.424953322993,
+        "below_min_share": 0.004386165415624818,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_perp_k1000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 133.0,
+        "notional": 19104.89202220907,
+        "n_below_min": 56.0,
+        "notional_below_min": 3138.7036467189937,
+        "below_min_share": null,
+        "n_step_rounded": 133.0,
+        "step_dev_median": 13.722431766088157,
+        "step_dev_p95": 40.53420803416939
+      },
+      "cta.ETH": {
+        "n_fills": 137.0,
+        "notional": 12614.191334128162,
+        "n_below_min": 4.0,
+        "notional_below_min": 55.99861200320493,
+        "below_min_share": null,
+        "n_step_rounded": 137.0,
+        "step_dev_median": 0.5627778803156321,
+        "step_dev_p95": 1.3879934256060285
+      },
+      "cta.other": {
+        "n_fills": 935.0,
+        "notional": 68457.82485156594,
+        "n_below_min": 3.0,
+        "notional_below_min": 12.926522223735512,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1205.0,
+        "notional": 100176.90820790317,
+        "n_below_min": 63.0,
+        "notional_below_min": 3207.628780945934,
+        "below_min_share": 0.03201964243385261,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 7938.468918650714,
+        "n_below_min": 7.0,
+        "notional_below_min": 437.47241376911876,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 12.462574784273102,
+        "step_dev_p95": 47.61582204546008
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 6046.533275098715,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.565773868475267,
+        "step_dev_p95": 1.2467296975793536
+      },
+      "oi.other": {
+        "n_fills": 425.0,
+        "notional": 71993.10299595751,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 481.0,
+        "notional": 85978.10518970694,
+        "n_below_min": 7.0,
+        "notional_below_min": 437.47241376911876,
+        "below_min_share": 0.0050881839371064875,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 159.0,
+        "notional": 14733.837300000003,
+        "n_below_min": 84.0,
+        "notional_below_min": 4479.773429999999,
+        "below_min_share": null,
+        "n_step_rounded": 159.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 347.0,
+        "notional": 18450.95466,
+        "n_below_min": 44.0,
+        "notional_below_min": 407.69181000000026,
+        "below_min_share": null,
+        "n_step_rounded": 347.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 2.024093739838583e-14
+      },
+      "ai.other": {
+        "n_fills": 4764.0,
+        "notional": 297603.23357514944,
+        "n_below_min": 160.0,
+        "notional_below_min": 368.82321021651524,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5234.0,
+        "notional": 330788.02553514944,
+        "n_below_min": 277.0,
+        "notional_below_min": 5169.518700226953,
+        "below_min_share": 0.015627889467473004,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_perp_k1000_binance_usdm_u10": {
+      "cta.BTC": {
+        "n_fills": 133.0,
+        "notional": 18621.10914811649,
+        "n_below_min": 61.0,
+        "notional_below_min": 3488.0896087420756,
+        "below_min_share": null,
+        "n_step_rounded": 133.0,
+        "step_dev_median": 12.031696173522295,
+        "step_dev_p95": 42.106783581838805
+      },
+      "cta.ETH": {
+        "n_fills": 137.0,
+        "notional": 12211.348753160355,
+        "n_below_min": 5.0,
+        "notional_below_min": 73.57122452958635,
+        "below_min_share": null,
+        "n_step_rounded": 137.0,
+        "step_dev_median": 0.5568581852631357,
+        "step_dev_p95": 1.4818196866299251
+      },
+      "cta.other": {
+        "n_fills": 936.0,
+        "notional": 66558.52472836406,
+        "n_below_min": 13.0,
+        "notional_below_min": 91.31857100029323,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1206.0,
+        "notional": 97390.9826296409,
+        "n_below_min": 78.0,
+        "notional_below_min": 3644.824863980195,
+        "below_min_share": 0.037424664641086534,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 7683.996362676227,
+        "n_below_min": 8.0,
+        "notional_below_min": 492.2465670027409,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 11.761211127982259,
+        "step_dev_p95": 34.59131234781993
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 5906.545464016452,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.5342084408876994,
+        "step_dev_p95": 1.4093681568448135
+      },
+      "oi.other": {
+        "n_fills": 425.0,
+        "notional": 70168.77767543108,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 481.0,
+        "notional": 83759.31950212376,
+        "n_below_min": 8.0,
+        "notional_below_min": 492.2465670027409,
+        "below_min_share": 0.006083020214054359,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 153.0,
+        "notional": 14272.43978,
+        "n_below_min": 83.0,
+        "notional_below_min": 4549.60255,
+        "below_min_share": null,
+        "n_step_rounded": 153.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 0.0
+      },
+      "ai.ETH": {
+        "n_fills": 345.0,
+        "notional": 18486.18145,
+        "n_below_min": 46.0,
+        "notional_below_min": 394.5034800000003,
+        "below_min_share": null,
+        "n_step_rounded": 345.0,
+        "step_dev_median": 1.6919321846331492e-15,
+        "step_dev_p95": 1.5388551544148758e-14
+      },
+      "ai.other": {
+        "n_fills": 4740.0,
+        "notional": 288194.5702015819,
+        "n_below_min": 256.0,
+        "notional_below_min": 1163.4814431691502,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5215.0,
+        "notional": 320953.1914315819,
+        "n_below_min": 393.0,
+        "notional_below_min": 6063.79521316915,
+        "below_min_share": 0.01807062802810164,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_perp_k2000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 133.0,
+        "notional": 37333.99349615194,
+        "n_below_min": 27.0,
+        "notional_below_min": 1927.2755118284242,
+        "below_min_share": null,
+        "n_step_rounded": 133.0,
+        "step_dev_median": 11.69013937741261,
+        "step_dev_p95": 38.97026468543724
+      },
+      "cta.ETH": {
+        "n_fills": 137.0,
+        "notional": 24560.882111665254,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 137.0,
+        "step_dev_median": 0.5345838204538454,
+        "step_dev_p95": 1.4208165041314877
+      },
+      "cta.other": {
+        "n_fills": 934.0,
+        "notional": 132811.1814885666,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1204.0,
+        "notional": 194706.0570963838,
+        "n_below_min": 27.0,
+        "notional_below_min": 1927.2755118284242,
+        "below_min_share": 0.009898384983854818,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 15524.50655090445,
+        "n_below_min": 2.0,
+        "notional_below_min": 182.64010461971944,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 7.096708578258504,
+        "step_dev_p95": 38.007369034
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 12051.30759778068,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.6401343561547339,
+        "step_dev_p95": 1.1172926695126446
+      },
+      "oi.other": {
+        "n_fills": 425.0,
+        "notional": 140027.40670580635,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 481.0,
+        "notional": 167385.09044749898,
+        "n_below_min": 2.0,
+        "notional_below_min": 182.64010461971944,
+        "below_min_share": 0.0010228839259207548,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 295.0,
+        "notional": 41852.25807000001,
+        "n_below_min": 83.0,
+        "notional_below_min": 4784.63478,
+        "below_min_share": null,
+        "n_step_rounded": 295.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 2.4635102985337573e-14
+      },
+      "ai.ETH": {
+        "n_fills": 373.0,
+        "notional": 39161.24863000002,
+        "n_below_min": 23.0,
+        "notional_below_min": 220.43168000000014,
+        "below_min_share": null,
+        "n_step_rounded": 373.0,
+        "step_dev_median": 4.384504911914e-15,
+        "step_dev_p95": 3.4828133432807106e-14
+      },
+      "ai.other": {
+        "n_fills": 4921.0,
+        "notional": 582043.9658042892,
+        "n_below_min": 90.0,
+        "notional_below_min": 248.6608040878487,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5554.0,
+        "notional": 660376.3109742892,
+        "n_below_min": 193.0,
+        "notional_below_min": 5259.12248973848,
+        "below_min_share": 0.007963826688421652,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    },
+    "t1b_5y_perp_k3000_binance_usdm": {
+      "cta.BTC": {
+        "n_fills": 133.0,
+        "notional": 57156.78936702545,
+        "n_below_min": 11.0,
+        "notional_below_min": 825.0997772564112,
+        "below_min_share": null,
+        "n_step_rounded": 133.0,
+        "step_dev_median": 11.820388993722952,
+        "step_dev_p95": 41.65952951010088
+      },
+      "cta.ETH": {
+        "n_fills": 137.0,
+        "notional": 37628.63708602702,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 137.0,
+        "step_dev_median": 0.5310342604357041,
+        "step_dev_p95": 1.5441539382199605
+      },
+      "cta.other": {
+        "n_fills": 934.0,
+        "notional": 203429.97835043265,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "cta.total": {
+        "n_fills": 1204.0,
+        "notional": 298215.4048034851,
+        "n_below_min": 11.0,
+        "notional_below_min": 825.0997772564112,
+        "below_min_share": 0.0027667912655287776,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.other": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "carry.total": {
+        "n_fills": 0.0,
+        "notional": 0.0,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.BTC": {
+        "n_fills": 32.0,
+        "notional": 23956.544275332802,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 32.0,
+        "step_dev_median": 10.790178990452002,
+        "step_dev_p95": 41.95020625343246
+      },
+      "oi.ETH": {
+        "n_fills": 24.0,
+        "notional": 18143.38329750046,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": 24.0,
+        "step_dev_median": 0.7090650368873429,
+        "step_dev_p95": 1.4007356989741209
+      },
+      "oi.other": {
+        "n_fills": 425.0,
+        "notional": 215308.15066821835,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "oi.total": {
+        "n_fills": 481.0,
+        "notional": 257408.0782410516,
+        "n_below_min": 0.0,
+        "notional_below_min": 0.0,
+        "below_min_share": 0.0,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.BTC": {
+        "n_fills": 380.0,
+        "notional": 70268.49526000003,
+        "n_below_min": 77.0,
+        "notional_below_min": 4855.488109999999,
+        "below_min_share": null,
+        "n_step_rounded": 380.0,
+        "step_dev_median": 0.0,
+        "step_dev_p95": 9.472383814823626e-14
+      },
+      "ai.ETH": {
+        "n_fills": 375.0,
+        "notional": 58295.414150000004,
+        "n_below_min": 22.0,
+        "notional_below_min": 243.9245300000002,
+        "below_min_share": null,
+        "n_step_rounded": 375.0,
+        "step_dev_median": 8.037077947609107e-15,
+        "step_dev_p95": 4.938870146187212e-14
+      },
+      "ai.other": {
+        "n_fills": 5012.0,
+        "notional": 896732.6751334253,
+        "n_below_min": 74.0,
+        "notional_below_min": 139.71052111729432,
+        "below_min_share": null,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      },
+      "ai.total": {
+        "n_fills": 5751.0,
+        "notional": 1024544.4263734253,
+        "n_below_min": 152.0,
+        "notional_below_min": 5221.439828580371,
+        "below_min_share": 0.005096352773166387,
+        "n_step_rounded": null,
+        "step_dev_median": null,
+        "step_dev_p95": null
+      }
+    }
+  },
+  "orth": {
+    "p33_asym_sqgate_orth": {
+      "g1": {
+        "thresholds": {
+          "0": null,
+          "1": 0.07145128468471855,
+          "2": 0.05613526616098239,
+          "3": 0.05918241382157851,
+          "4": 0.053303694881423946,
+          "5": 0.05204603124456724,
+          "6": 0.051079205096977484,
+          "7": 0.049337719214076044,
+          "8": 0.047783860899984675,
+          "9": 0.045505336308271506,
+          "10": 0.04411849276247806,
+          "11": 0.044044491633021675,
+          "12": 0.0448139189125544,
+          "13": 0.04618143134647447,
+          "14": 0.04683916810522554,
+          "15": 0.04781807924669628,
+          "16": 0.048191972797143066,
+          "17": 0.04895632169651226,
+          "18": 0.04922160849316285,
+          "19": 0.04929132098395922,
+          "20": 0.04942811114267564
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42316,
+        "share_rows_gated": 0.18420365307934738,
+        "mean_factor_all": 0.9906295557262413,
+        "mean_factor_short_pred": 0.9896949494599911,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      },
+      "g2": {
+        "thresholds": {
+          "0": null,
+          "1": 0.06959003407254231,
+          "2": 0.05724285603869769,
+          "3": 0.06072125475398704,
+          "4": 0.054534565937401455,
+          "5": 0.052709677434543724,
+          "6": 0.05181068918037116,
+          "7": 0.05014291036974332,
+          "8": 0.048331594531812176,
+          "9": 0.04591079671789945,
+          "10": 0.04459739954822463,
+          "11": 0.04457407809451497,
+          "12": 0.04550316969413296,
+          "13": 0.046567768732502145,
+          "14": 0.04711860501727353,
+          "15": 0.04803853333487007,
+          "16": 0.04866409339775192,
+          "17": 0.049431995952593115,
+          "18": 0.049443078542163094,
+          "19": 0.04947975257767522,
+          "20": 0.04960343872010268
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42210,
+        "share_rows_gated": 0.18374222980620222,
+        "mean_factor_all": 0.9906860503264779,
+        "mean_factor_short_pred": 0.9898500041272336,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      },
+      "g3": {
+        "thresholds": {
+          "0": null,
+          "1": 0.07210656900975318,
+          "2": 0.05687860198539389,
+          "3": 0.06058845572476731,
+          "4": 0.05393997419733739,
+          "5": 0.05072244013663556,
+          "6": 0.04974764045432344,
+          "7": 0.048265262008838884,
+          "8": 0.04738726407622445,
+          "9": 0.04503848468377113,
+          "10": 0.04360424187669416,
+          "11": 0.043587061117501734,
+          "12": 0.04447841762629968,
+          "13": 0.045515765363424616,
+          "14": 0.04595166817936871,
+          "15": 0.04690341422310832,
+          "16": 0.047285644257587724,
+          "17": 0.047978563714235804,
+          "18": 0.04809648253912578,
+          "19": 0.048195917699592715,
+          "20": 0.048307762209455776
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42064,
+        "share_rows_gated": 0.18310668454319096,
+        "mean_factor_all": 0.9907694421868735,
+        "mean_factor_short_pred": 0.9899633282012696,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      }
+    },
+    "p33_blend_asym_orth_regd": {
+      "g1": {
+        "thresholds": {
+          "0": null,
+          "1": 0.07145128468471855,
+          "2": 0.05613526616098239,
+          "3": 0.05918241382157851,
+          "4": 0.053303694881423946,
+          "5": 0.05204603124456724,
+          "6": 0.051079205096977484,
+          "7": 0.049337719214076044,
+          "8": 0.047783860899984675,
+          "9": 0.045505336308271506,
+          "10": 0.04411849276247806,
+          "11": 0.044044491633021675,
+          "12": 0.0448139189125544,
+          "13": 0.04618143134647447,
+          "14": 0.04683916810522554,
+          "15": 0.04781807924669628,
+          "16": 0.048191972797143066,
+          "17": 0.04895632169651226,
+          "18": 0.04922160849316285,
+          "19": 0.04929132098395922,
+          "20": 0.04942811114267564
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42316,
+        "share_rows_gated": 0.18420365307934738,
+        "mean_factor_all": 0.9906295557262413,
+        "mean_factor_short_pred": 0.9864851583852365,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      },
+      "g2": {
+        "thresholds": {
+          "0": null,
+          "1": 0.06959003407254231,
+          "2": 0.05724285603869769,
+          "3": 0.06072125475398704,
+          "4": 0.054534565937401455,
+          "5": 0.052709677434543724,
+          "6": 0.05181068918037116,
+          "7": 0.05014291036974332,
+          "8": 0.048331594531812176,
+          "9": 0.04591079671789945,
+          "10": 0.04459739954822463,
+          "11": 0.04457407809451497,
+          "12": 0.04550316969413296,
+          "13": 0.046567768732502145,
+          "14": 0.04711860501727353,
+          "15": 0.04803853333487007,
+          "16": 0.04866409339775192,
+          "17": 0.049431995952593115,
+          "18": 0.049443078542163094,
+          "19": 0.04947975257767522,
+          "20": 0.04960343872010268
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42210,
+        "share_rows_gated": 0.18374222980620222,
+        "mean_factor_all": 0.9906860503264779,
+        "mean_factor_short_pred": 0.9865192390189934,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      },
+      "g3": {
+        "thresholds": {
+          "0": null,
+          "1": 0.07210656900975318,
+          "2": 0.05687860198539389,
+          "3": 0.06058845572476731,
+          "4": 0.05393997419733739,
+          "5": 0.05072244013663556,
+          "6": 0.04974764045432344,
+          "7": 0.048265262008838884,
+          "8": 0.04738726407622445,
+          "9": 0.04503848468377113,
+          "10": 0.04360424187669416,
+          "11": 0.043587061117501734,
+          "12": 0.04447841762629968,
+          "13": 0.045515765363424616,
+          "14": 0.04595166817936871,
+          "15": 0.04690341422310832,
+          "16": 0.047285644257587724,
+          "17": 0.047978563714235804,
+          "18": 0.04809648253912578,
+          "19": 0.048195917699592715,
+          "20": 0.048307762209455776
+        },
+        "quantile": 0.8,
+        "kappa": 0.75,
+        "min_tail": 500,
+        "n_rows": 229724,
+        "n_rows_gated": 42064,
+        "share_rows_gated": 0.18310668454319096,
+        "mean_factor_all": 0.9907694421868735,
+        "mean_factor_short_pred": 0.9867961510155259,
+        "rule": "逐时点截面 OLS 残差（成员 ≥ 4）；每折 τ_k = 更早各折有效残差 80% 分位（扩张窗、严格因果），首折不触发；f = 1 − 0.75 · clip((p_orth − τ_k)/(1 − τ_k), 0, 1) 乘在去均值后的空头初始权重上（只减不增）"
+      }
+    }
+  },
+  "continuous": {
+    "p33_q3_perp_recent": {
+      "g1": {
+        "0.0800%": {
+          "sharpe": 2.320140870390294,
+          "max_drawdown": -0.11568322555620181,
+          "ann_return": 0.4198967726393612
+        },
+        "0.1500%": {
+          "sharpe": 2.079705053465614,
+          "max_drawdown": -0.1206505974322013,
+          "ann_return": 0.3680125455675871
+        },
+        "maker": {
+          "sharpe": 2.392024118848643,
+          "max_drawdown": -0.11131520842748421,
+          "ann_return": 0.43479958519777195
+        },
+        "vip0_maker": {
+          "total_return": 1.492428494992942,
+          "ann_return": 0.44066232726787957,
+          "ann_vol": 0.15604798727293182,
+          "sharpe": 2.418170831564158,
+          "sortino": 3.8089668888381625,
+          "max_drawdown": -0.11074395407000748,
+          "max_drawdown_hourly": -0.11857913673366238,
+          "calmar": 3.9791095682687305,
+          "win_rate": 0.5498357064622125
+        },
+        "account": {
+          "min_margin_ratio": 0.852303499642719,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      },
+      "g2": {
+        "0.0800%": {
+          "sharpe": 2.493338593366803,
+          "max_drawdown": -0.11854900325043216,
+          "ann_return": 0.4665054809646638
+        },
+        "0.1500%": {
+          "sharpe": 2.2647674754116576,
+          "max_drawdown": -0.12383184974412698,
+          "ann_return": 0.414482871782071
+        },
+        "maker": {
+          "sharpe": 2.568948542900612,
+          "max_drawdown": -0.11551430014138908,
+          "ann_return": 0.48290642377316373
+        },
+        "vip0_maker": {
+          "total_return": 1.7085068636407028,
+          "ann_return": 0.4893514179036196,
+          "ann_vol": 0.15828811418690697,
+          "sharpe": 2.5962405511501445,
+          "sortino": 4.296287522884423,
+          "max_drawdown": -0.1148882348336453,
+          "max_drawdown_hourly": -0.12723074143664426,
+          "calmar": 4.259369278431214,
+          "win_rate": 0.5465498357064622
+        },
+        "account": {
+          "min_margin_ratio": 0.8167431839185484,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      },
+      "g3": {
+        "0.0800%": {
+          "sharpe": 2.3530101379780954,
+          "max_drawdown": -0.10456260477139667,
+          "ann_return": 0.4239456521690175
+        },
+        "0.1500%": {
+          "sharpe": 2.0893972693390896,
+          "max_drawdown": -0.11024940388776816,
+          "ann_return": 0.36736492395363807
+        },
+        "maker": {
+          "sharpe": 2.396749524421176,
+          "max_drawdown": -0.1014945267201468,
+          "ann_return": 0.4325644630361145
+        },
+        "vip0_maker": {
+          "total_return": 1.4826571654151208,
+          "ann_return": 0.43840171031584463,
+          "ann_vol": 0.15502915606345824,
+          "sharpe": 2.4229305040616502,
+          "sortino": 3.886002573907621,
+          "max_drawdown": -0.10088139410137775,
+          "max_drawdown_hourly": -0.1155528781821965,
+          "calmar": 4.345714234235164,
+          "win_rate": 0.5575027382256298
+        },
+        "account": {
+          "min_margin_ratio": 0.8654787775651468,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      }
+    },
+    "p33_q3_perp_5y": {
+      "g1": {
+        "0.0800%": {
+          "sharpe": 1.7221886033308433,
+          "max_drawdown": -0.11568322555725785,
+          "ann_return": 0.3102245895475684
+        },
+        "0.1500%": {
+          "sharpe": 1.4672612743781879,
+          "max_drawdown": -0.12065059743363704,
+          "ann_return": 0.25684550845972454
+        },
+        "maker": {
+          "sharpe": 1.8109295170250004,
+          "max_drawdown": -0.11131520842984421,
+          "ann_return": 0.3290097655444326
+        },
+        "vip0_maker": {
+          "total_return": 3.5720804076963546,
+          "ann_return": 0.3354303762502895,
+          "ann_vol": 0.164524166446957,
+          "sharpe": 1.8402596491058718,
+          "sortino": 2.864963749068009,
+          "max_drawdown": -0.1107439540724201,
+          "max_drawdown_hourly": -0.12292165192231508,
+          "calmar": 3.0288820645769747,
+          "win_rate": 0.5401459854014599
+        },
+        "account": {
+          "min_margin_ratio": 0.6196465256729919,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      },
+      "g2": {
+        "0.0800%": {
+          "sharpe": 1.8667412149165685,
+          "max_drawdown": -0.126953805614755,
+          "ann_return": 0.3356366679574534
+        },
+        "0.1500%": {
+          "sharpe": 1.6073206131321136,
+          "max_drawdown": -0.1343495171490693,
+          "ann_return": 0.2811303798925593
+        },
+        "maker": {
+          "sharpe": 1.9755977523247628,
+          "max_drawdown": -0.12407021142859609,
+          "ann_return": 0.359066236131788
+        },
+        "vip0_maker": {
+          "total_return": 4.14532591479053,
+          "ann_return": 0.36578890054110436,
+          "ann_vol": 0.16194966020829343,
+          "sharpe": 2.006066301191131,
+          "sortino": 3.125676795391407,
+          "max_drawdown": -0.12336842817502902,
+          "max_drawdown_hourly": -0.1339200576517462,
+          "calmar": 2.96501224788356,
+          "win_rate": 0.5370177267987487
+        },
+        "account": {
+          "min_margin_ratio": 0.6352808651836966,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      },
+      "g3": {
+        "0.0800%": {
+          "sharpe": 1.872386791541065,
+          "max_drawdown": -0.14369669215942915,
+          "ann_return": 0.34420725786162065
+        },
+        "0.1500%": {
+          "sharpe": 1.6127602153485887,
+          "max_drawdown": -0.14897083121232824,
+          "ann_return": 0.28812736996729993
+        },
+        "maker": {
+          "sharpe": 1.9445651013122789,
+          "max_drawdown": -0.14074152217265323,
+          "ann_return": 0.359878984537664
+        },
+        "vip0_maker": {
+          "total_return": 4.158110788220344,
+          "ann_return": 0.36643407169333253,
+          "ann_vol": 0.16517003777084327,
+          "sharpe": 1.9728943615347037,
+          "sortino": 3.084294823042102,
+          "max_drawdown": -0.14014925516381127,
+          "max_drawdown_hourly": -0.14961156799393527,
+          "calmar": 2.6145987808856477,
+          "win_rate": 0.5427528675703858
+        },
+        "account": {
+          "min_margin_ratio": 0.6664031424990816,
+          "deleverage_n_triggers": 0,
+          "carry_pnl": 0.0
+        }
+      }
+    },
+    "p33_q3_vip0_recent": {
+      "g1": {
+        "0.0800%": {
+          "sharpe": 2.4277891519814907,
+          "max_drawdown": -0.11572781920080866,
+          "ann_return": 0.4331465529551983
+        },
+        "0.1500%": {
+          "sharpe": 2.2353823466436853,
+          "max_drawdown": -0.12068579003441349,
+          "ann_return": 0.39213202929610924
+        },
+        "maker": {
+          "sharpe": 2.517015502057871,
+          "max_drawdown": -0.11136071461975872,
+          "ann_return": 0.45128407371888835
+        },
+        "vip0_maker": {
+          "total_return": 1.565135759153582,
+          "ann_return": 0.45731865088908874,
+          "ann_vol": 0.1526598474805548,
+          "sharpe": 2.543814051425576,
+          "sortino": 4.040628051013779,
+          "max_drawdown": -0.1107889875752408,
+          "max_drawdown_hourly": -0.11859420748657656,
+          "calmar": 4.127834913000781,
+          "win_rate": 0.5585980284775466
+        },
+        "account": {
+          "min_margin_ratio": 0.3772299856650107,
+          "deleverage_n_triggers": 15,
+          "carry_pnl": 0.0703071711226867
+        }
+      },
+      "g2": {
+        "0.0800%": {
+          "sharpe": 2.7163531428336682,
+          "max_drawdown": -0.11858355716339275,
+          "ann_return": 0.5129829353936943
+        },
+        "0.1500%": {
+          "sharpe": 2.4969876007747844,
+          "max_drawdown": -0.12386253550422333,
+          "ann_return": 0.461072707420181
+        },
+        "maker": {
+          "sharpe": 2.774898366669579,
+          "max_drawdown": -0.11554127301303074,
+          "ann_return": 0.5253724246056226
+        },
+        "vip0_maker": {
+          "total_return": 1.9057839332285482,
+          "ann_return": 0.5318062800159211,
+          "ann_vol": 0.15676267757811888,
+          "sharpe": 2.799472270933819,
+          "sortino": 4.641637625463681,
+          "max_drawdown": -0.11491557935734853,
+          "max_drawdown_hourly": -0.12722666111324565,
+          "calmar": 4.627799668156253,
+          "win_rate": 0.5542168674698795
+        },
+        "account": {
+          "min_margin_ratio": 0.3786119808742019,
+          "deleverage_n_triggers": 9,
+          "carry_pnl": 0.07230781201841323
+        }
+      },
+      "g3": {
+        "0.0800%": {
+          "sharpe": 2.44313864975503,
+          "max_drawdown": -0.10456092050764665,
+          "ann_return": 0.4336539827433128
+        },
+        "0.1500%": {
+          "sharpe": 2.1907180810720885,
+          "max_drawdown": -0.11024864466736439,
+          "ann_return": 0.3781002593608944
+        },
+        "maker": {
+          "sharpe": 2.5007606464813743,
+          "max_drawdown": -0.10151871418848646,
+          "ann_return": 0.4457051955344302
+        },
+        "vip0_maker": {
+          "total_return": 1.541364797292227,
+          "ann_return": 0.4519045650284359,
+          "ann_vol": 0.15206127567613925,
+          "sharpe": 2.528739073191295,
+          "sortino": 4.0942698519588365,
+          "max_drawdown": -0.10090532005216934,
+          "max_drawdown_hourly": -0.11556716390737454,
+          "calmar": 4.4785008837472144,
+          "win_rate": 0.5629791894852135
+        },
+        "account": {
+          "min_margin_ratio": 0.3762568742666136,
+          "deleverage_n_triggers": 15,
+          "carry_pnl": 0.06948010882654905
+        }
+      }
+    },
+    "p33_q3_vip0_5y": {
+      "g1": {
+        "0.0800%": {
+          "sharpe": 2.010381249123842,
+          "max_drawdown": -0.11572954166260618,
+          "ann_return": 0.3694543352849604
+        },
+        "0.1500%": {
+          "sharpe": 1.7590661372755787,
+          "max_drawdown": -0.12068718390972843,
+          "ann_return": 0.3149554948385971
+        },
+        "maker": {
+          "sharpe": 2.091246360441763,
+          "max_drawdown": -0.11137454776532363,
+          "ann_return": 0.38800792917866334
+        },
+        "vip0_maker": {
+          "total_return": 4.742393331106166,
+          "ann_return": 0.39462423029572347,
+          "ann_vol": 0.16314917203991017,
+          "sharpe": 2.120443332791538,
+          "sortino": 3.33130311126778,
+          "max_drawdown": -0.11080265446904658,
+          "max_drawdown_hourly": -0.11859879741991786,
+          "calmar": 3.5615052020794704,
+          "win_rate": 0.5474452554744526
+        },
+        "account": {
+          "min_margin_ratio": 0.3726465616449003,
+          "deleverage_n_triggers": 45,
+          "carry_pnl": 0.310369225466467
+        }
+      },
+      "g2": {
+        "0.0800%": {
+          "sharpe": 2.0909905995553686,
+          "max_drawdown": -0.12673475579976867,
+          "ann_return": 0.38079711331945854
+        },
+        "0.1500%": {
+          "sharpe": 1.80123929116569,
+          "max_drawdown": -0.1342607945863601,
+          "ann_return": 0.31882071283066726
+        },
+        "maker": {
+          "sharpe": 2.19423513599926,
+          "max_drawdown": -0.12379720200564126,
+          "ann_return": 0.40302234998977315
+        },
+        "vip0_maker": {
+          "total_return": 5.088012777593399,
+          "ann_return": 0.4102223053837144,
+          "ann_vol": 0.1604152200990611,
+          "sharpe": 2.2234478518219554,
+          "sortino": 3.511947674612894,
+          "max_drawdown": -0.12308732242667919,
+          "max_drawdown_hourly": -0.13366697376435266,
+          "calmar": 3.332774629394316,
+          "win_rate": 0.5391032325338895
+        },
+        "account": {
+          "min_margin_ratio": 0.373240551292886,
+          "deleverage_n_triggers": 40,
+          "carry_pnl": 0.32324788836175067
+        }
+      },
+      "g3": {
+        "0.0800%": {
+          "sharpe": 2.11273270683389,
+          "max_drawdown": -0.13481417411850094,
+          "ann_return": 0.39311209061235997
+        },
+        "0.1500%": {
+          "sharpe": 1.8275341766562827,
+          "max_drawdown": -0.1426125109720474,
+          "ann_return": 0.3304522046192353
+        },
+        "maker": {
+          "sharpe": 2.1864941608919635,
+          "max_drawdown": -0.140627212697215,
+          "ann_return": 0.4108439786586817
+        },
+        "vip0_maker": {
+          "total_return": 5.27208295119687,
+          "ann_return": 0.4182388462999753,
+          "ann_vol": 0.16353532978244942,
+          "sharpe": 2.218709415752524,
+          "sortino": 3.5023855397002044,
+          "max_drawdown": -0.1400410063783204,
+          "max_drawdown_hourly": -0.14760091083328541,
+          "calmar": 2.9865455634480678,
+          "win_rate": 0.5516162669447341
+        },
+        "account": {
+          "min_margin_ratio": 0.38189758850179306,
+          "deleverage_n_triggers": 45,
+          "carry_pnl": 0.3382163063072328
+        }
+      }
+    }
+  },
+  "answers": [
+    "**Q1 纯永续 3 支柱（砍 Carry）**：5Y $1k 连续 2.054 对 1.836（Q_v3 → Q_v3_perp，ΔSharpe -0.218），近期 2.479 → 2.368；最低保证金率 0.38 → 0.66，降杠杆 9 → 0 次，carry_pnl 329.3483 → 0.0000（砍掉 Carry 损失夏普但保证金充裕度大幅提升、零降杠杆）。",
+    "**Q2 千 U 币安过滤器**：5Y $1k `binance_usdm` Q_v3 0.08% 2.054（连续 2.091，过滤损失 -0.037）；Q_v3_perp 5Y $1k 0.08% 净夏普 1.836（连续 1.867）、VIP0 Maker 1.937；AI 腿被拒名义占比 7.52%，CTA BTC 被 `minNotional` 拦下笔数见逐币过滤表；① `binance_usdm_u10` 下 AI 被拒占比 7.58%。逐币卡单见「逐币过滤」表（BTC $100 / ETH $20 门槛下 CTA / AI 的 below-min 笔数与 stepSize 量化偏差均单列）。",
+    "**Q3 Track 2 遗产**：`K_SC_AI33` 通过者 无（`p33_ai_ex_top5` / `p33_ai_conc_neff4` / `p33_ai_ex_top5_conc` / `p33_ai_no_halfstep` / `p33_ai_short80_regd` 均未过）；`p33_tcn_zscore` 0.08% 净夏普 0.757（门槛 1.00，不过线，幅度塌缩不是唯一原因）；`p33_asym_sqgate_orth`（去均值后空头约束）对匹配对照 `p33_asym_orth_ctrl` 0.08% 净夏普差 +0.012 [-0.166, +0.109] 跨零，50/50 融合 `p33_blend_asym_orth_regd` 对对照 +0.341 [-0.122, +0.838] 跨零。",
+    "**Q4 千 U 实盘最优配置**：Track 2 无候选过 `K_SC_AI33` → 无 `Q_v3_perp_sc` 联合运行；`K_SMALLCAP_JOINT33` 对 Q_v3_perp 的必选门槛（1k/2k × 双窗 × 0.08%/0.02% Maker 不逊于 Q_v3）未通过（0 / 8）。下一步建议：保留 `Q_v3` 机构口径不变；千 U 档以 `Q_v3_perp` 为准（若有单独立档需求）待研发团队裁定。"
+  ]
+}
