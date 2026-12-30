@@ -32,7 +32,7 @@
 
 - `p32_tcn_ca`：Branch B（计时门 T_proj_6ph 57.8h > 6.5h → `trade_phases: [0]`），21 折 × 9 种子，2.73 小时；`p32_mlp_asym_ls`：六时点成本感知 + 并行选轮，2.77 小时；两条都 `TRADING_FAST_FIT=1`、`--workers 3`、串行启动（K32-9 的偏离已登记）。K32-7 逐位对账（折 10 / 种子 42 / 2 轮，`TRADING_FAST_FIT=0` 对 `=1`）：p32_mlp_asym_ls（六相位 trade_phases [0, 4, 8, 12, 16, 20] + 并行选轮（正式训练用的路径））ALL IDENTICAL，B 48.5 s / C 32.3 s，权重 / 挤空概率字节比较已做；p32_tcn_ca（Branch B：trade_phases [0] + 并行选轮（正式训练用的路径））ALL IDENTICAL，B 19.1 s / C 16.5 s，权重 / 挤空概率字节比较已做；p32_tcn_ca（六相位 trade_phases [0, 4, 8, 12, 16, 20]（计时门的配置））ALL IDENTICAL，B 57.5 s / C 42.0 s，权重 / 挤空概率字节比较已做。
 - 新增全部是**默认关闭**的开关：`TradingRules` 三键（`phase_budget_allow_regime_resize` / `selloff_open_fraction` / `selloff_btc_7d_thresh`，排在 `PHASE30_TRADING_KEYS` 之前、关闭时从折指纹剔除）、`model.kind: mlp_asym_ls`（13,015 参数）/ `tcn_ca`（16,365 参数）、联合层 AI 腿的暴跌防线接线；关闭时阶段九 ~ 三十一-B 的已入库结果逐字节复现。
-- 测试：`tests/test_phase32_arch.py` 24 例（字段位置 / 退化不变式 / 暴跌防线因果性与只碰触发日新开 / 两个网络的参数量与因果性 / 门禁真值表 / 账单与分桶 / 偏秩相关逐位核对与逐时点切块 / 联合层 AI 腿校验）；Gate 1 v4 记录 <<GATE_RECORD>>；`-m "not slow"` <<NOTSLOW>>；全量 <<FULL>>。
+- 测试：`tests/test_phase32_arch.py` 24 例（字段位置 / 退化不变式 / 暴跌防线因果性与只碰触发日新开 / 两个网络的参数量与因果性 / 门禁真值表 / 账单与分桶 / 偏秩相关逐位核对与逐时点切块 / 联合层 AI 腿校验）；Gate 1 v4 记录 `outputs/_gate1/p32.json`（格式 v4；提交 `16a0e9c` 的干净游离检出上 3044 passed、0 failed、0 skipped，pytest 29 分 47 秒；必测范围 = 阶段三十一-B + `tests/test_phase32_*.py`；应收 / 实跑逐 ID 对账一致；Ruff 只剩锁定裁判层的 6 条 B905）；`-m "not slow"` 2302 passed、20 skipped，2 分 51 秒（skipped 全部是带 `historical` 标记、按封存红线不读取入库产物的快速用例——规格书的「0 skipped」在这个口径下不可达，如实记录；按封存红线不绕过守卫）；全量 3064 passed、107 skipped，34 分 06 秒（3 个 worker；skipped 都是按封存红线不读取的历史档复现用例，不计入 passed）。
 - DSR 试验池（只计阶段三十二及更早入库的运行）：124 场、`n_raw` 372、`N_eff` 3.108；第七项观察门槛：中位集成组 `DSR(N_eff)` ≥ 0.95 的 3 / 4。
 
 ## 留研发团队裁定
@@ -40,3 +40,4 @@
 - 四道门槛都不过线：`Q_v3` 卫冕、不提名；多批分时（`phase_budget` + `phase_budget_allow_regime_resize`）与暴跌防线（`selloff_*`）是否保留为研究开关、是否在 31B 的 V 日口径（363 / 152 / 211）与本实现（365 / 153 / 212）之间统一触发器。
 - TCN 的 Branch B 降级（计时门）是否接受；六相位 `tcn_ca` 是否另立项；`p32_tcn_ca` 的折缓存标记在源码修正后会按设计退役。
 - K32-9 的串行启动、`causal_btc_168h_returns` 的训练中途修正、K_BLEND3_32 偏秩相关的逐时点切块修正（都已如实登记）。
+- Gate 1 第一次记录（`5fc71c6`）的唯一失败：阶段三十的登记断言锁定了 `mlp_film_ctx` 的登记末位——本轮把两个新类别插在它之前（`tests/test_phase30_film_ctx.py` 不改；登记只按成员判定），并把 `tests/test_phase15b_mlp_5m.py` 钉死整个 `PARAM_KINDS` 的两行对齐新次序（该断言在阶段二十四 / 二十八 / 三十都按同一方式更新过）；是否接受对这一条 historical 登记断言的改动。
