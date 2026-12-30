@@ -323,8 +323,9 @@ def gate_asym32(facts: Mapping[str, Mapping[str, Any]], auroc: float | None, wor
     out["Asym_best"] = next((m for m in ("sqgate", "dir") if m in blend_passed), None)
     if "sqgate" in standalone_pass and "sqgate" not in blend_passed and "dir" in blend_passed:
         out["note"] = "sqgate 单腿过线但融合不过；dir 融合过线 → Asym_best = dir"
-    if "sqgate" in standalone_pass and out["standalone"]["p32_mlp_asym_sqgate"].get("checks") and all(c["ok"] for c in out["standalone"]["p32_mlp_asym_sqgate"]["checks"]) is False:
-        out["note"] = "sqgate 只追平 CTRL：风险头无独立价值，不把 sqgate 归功于挤空模型"
+    sq_checks = {c["name"]: c["ok"] for c in (out["standalone"].get("p32_mlp_asym_sqgate") or {}).get("checks") or []}
+    if sq_checks and all(ok for name, ok in sq_checks.items() if name != "beats_ctrl_on_utc00_or_worst_short") and not sq_checks.get("beats_ctrl_on_utc00_or_worst_short", True):
+        out["note"] = "sqgate 的 AUROC / 极差 / 净夏普过线，但没有严格优于 CTRL（等空头预算统一减空）：风险头在交易层面没有独立于「少做空」的价值，不把改善归功于挤空头"
     return out
 
 
@@ -955,7 +956,10 @@ def _answers(data: Mapping[str, Any]) -> list[dict[str, str]]:
             if code in objects:
                 f = objects[code]["facts"]
                 rows.append(f"`{code}` {f['utc00_08']:.4f} / 六时点中位 {f['six_phase_median']:.3f} / 最差 {f['six_phase_min']:.3f} / 0.15% {f['utc00_15']:.4f}；配对净夏普差 {ci(asym['bootstrap'].get(code, {}))}")
-        out.append({"track": "Track 2 · 多空解耦 + 挤空头 mlp_asym_ls", "q1": f"挤空头样本外 AUROC（三组中位）{_fmt(sq['median_auroc'])}、Brier {_fmt(sq['median_brier'])}、Top-10% Lift {_fmt(sq['median_top10_lift'], 3)}；M3（门控）对 CTRL（等空头预算统一减空）隔离「风险头是否只是少做空」；{'风险头无独立价值（sqgate 只追平 CTRL）' if '只追平' in g.get('note', '') else 'sqgate 相对 CTRL 有独立增量' if 'sqgate' in g.get('standalone_passed', []) else 'sqgate 单腿未过线'}。",
+        ws_gate, ws_ctrl = (asym["worst_short"].get("p32_mlp_asym_sqgate") or {}), (asym["worst_short"].get("p32_mlp_asym_unif_short") or {})
+        ctrl_f = objects.get("p32_mlp_asym_unif_short", {}).get("facts") or {}
+        verdict = ("风险头无独立价值（sqgate 只追平 CTRL）" if "只追平" in g.get("note", "") else "sqgate 相对 CTRL 有独立增量" if "sqgate" in g.get("standalone_passed", []) else "sqgate 单腿未过线")
+        out.append({"track": "Track 2 · 多空解耦 + 挤空头 mlp_asym_ls", "q1": f"挤空头样本外 AUROC（三组中位）{_fmt(sq['median_auroc'])}、Brier {_fmt(sq['median_brier'])}、Top-10% Lift {_fmt(sq['median_top10_lift'], 3)}；M3（门控）对 CTRL（等空头预算统一减空）隔离「风险头是否只是少做空」：最差 1% 空头段 sqgate {_fmt(ws_gate.get('mean_loss'), 0, True)} bp 对 CTRL {_fmt(ws_ctrl.get('mean_loss'), 0, True)} bp、UTC 00 {objects['p32_mlp_asym_sqgate']['facts']['utc00_08']:.4f} 对 {_fmt(ctrl_f.get('utc00_08'), 4)} → {verdict}。",
                     "q2": "；".join(rows), "q3": f"K_ASYM32 {'过线' if g['passed'] else '不过线'}：单腿 {g.get('standalone_passed') or '无'}、融合 {g.get('blend_passed') or '无'}。",
                     "q4": "**进入联合验证**（触发 Q_v4）" if g["passed"] else "**停止**（M1/M2 / M3 / CTRL 都不过 K_ASYM32；现役 AI 腿不变）"})
     else:
@@ -1189,7 +1193,7 @@ def _section_asym(data: Mapping[str, Any]) -> list[str]:
     lines += ["### 挤空头样本外诊断（标签按 K32-5 现算；逐组与跨组中位）", "", *_table(("组", "AUROC", "Brier", "样本 / 正例", "基准命中率", "Top-10% 命中率", "Top-10% Lift"),
               [(g, _fmt(v["auroc"]), _fmt(v["brier"], 5), f"{v['n']:,} / {v['n_pos']:,}", _pct(v["base_rate"], 2, False), _pct(v["top10_hit_rate"], 2, False), _fmt(v["top10_lift"], 3)) for g, v in sq["groups"].items()]
               + [("中位", _fmt(sq["median_auroc"]), _fmt(sq["median_brier"], 5), "—", "—", "—", _fmt(sq["median_top10_lift"], 3))]), "",
-              "十分位校准（跨组中位）：", "", *_table(("十分位", "平均预测概率", "命中率", "样本数"), [(str(b["bin"]), _pct(b["mean_p"], 2, False), _pct(b["hit_rate"], 2, False), _fmt(b["n"], 0)) for b in _median_calibration(sq)]), ""]
+              "按预测概率等宽分桶的校准（每 0.10 一桶；跨组中位）：", "", *_table(("概率桶", "平均预测概率", "命中率", "样本数"), [(f"{b['bin'] / 10:.1f} ~ {(b['bin'] + 1) / 10:.1f}", _pct(b["mean_p"], 2, False), _pct(b["hit_rate"], 2, False), _fmt(b["n"], 0)) for b in _median_calibration(sq)]), ""]
     return lines
 
 
