@@ -1643,7 +1643,7 @@ def test_p11_cross_checks_refuse_tampered_local_details(tmp_path: Path):
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed_p11: Path, capsys: pytest.CaptureFixture[str]):
     assert compare_cli(["--root", str(landed_p11), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed_p11 / cp.P11_OUT_DIR
-    assert folder.as_posix().endswith("reports/indep_ai/phase11_dual_audit") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md"]
+    assert folder.as_posix().endswith("reports/indep_ai/phase11_dual_audit") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     saved = json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
     assert saved["gate_1"] == "passed" and saved["gate_1_note"] == "999 passed" and saved["codes"] == [code for code, *_ in cp.P11_RUNS]
     assert saved["research_window_note"] == rp.RESEARCH_WINDOW_NOTE and "历史研究对照窗" in saved["research_window_note"]

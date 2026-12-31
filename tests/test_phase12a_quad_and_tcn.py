@@ -1485,7 +1485,7 @@ def test_comparison_builds_every_section_from_the_landed_summaries_and_changes_n
     data, text = report["data"], report["markdown"]
     assert snapshot_tree(landed_tree) == before and not (landed_tree / cq.OUT_DIR).exists()  # 构建报告不写、不改任何文件
     assert cq.write_report(report, tmp_path / "out") == tmp_path / "out" / "comparison.md"
-    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["comparison.json", "comparison.md"]
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     stored = json.loads((tmp_path / "out" / "comparison.json").read_text(encoding="utf-8"))
     assert stored["gate_1"] == "passed" and stored["gate_1_note"] == "fabricated" and stored["research_window_note"] == jr.RESEARCH_WINDOW_NOTE
     assert_tables_well_formed(text)
@@ -1622,7 +1622,7 @@ def test_comparison_cli_writes_the_report_and_prints_the_verdicts(landed_copy: P
     assert compare_cli(["--root", str(landed_copy), "--gate-1", "passed", "--gate-1-note", "fabricated"]) == 0
     out = capsys.readouterr().out
     folder = landed_copy / cq.OUT_DIR
-    assert sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md"] and Path(out.splitlines()[0]) == folder / "comparison.md"
+    assert sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"] and Path(out.splitlines()[0]) == folder / "comparison.md"  # 二次返工 V2-P1-3：配对发布的版本指针
     assert "Q1：Gate 3 通过" in out and "Q2：Gate 3 未通过" in out and "TCN 零重训复活" in out and "7 项 AI 有效基线全部达成：A3" in out
     text = (folder / "comparison.md").read_text(encoding="utf-8")
     assert_tables_well_formed(text) and "Gate 1（工程与因果硬门槛）：通过（passed；fabricated）" in text

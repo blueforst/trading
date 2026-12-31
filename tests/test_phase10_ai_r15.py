@@ -1376,7 +1376,7 @@ def test_equal_vol_blend_hand_case():
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed / cp.P10_OUT_DIR
-    assert folder.as_posix().endswith("reports/indep_ai/phase10_ai_r15") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md"]
+    assert folder.as_posix().endswith("reports/indep_ai/phase10_ai_r15") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     markdown = (folder / "comparison.md").read_text(encoding="utf-8")
     saved = json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
     lines = markdown.splitlines()
