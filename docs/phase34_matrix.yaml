@@ -1,0 +1,326 @@
+# Phase 34 事前锁定参数与实验矩阵（docs/phase34_matrix.yaml）
+# 版本：v1.0-15h-smallcap-orth-paperv2 · 零调参、每场正式实验只跑一次；封存盲测区 2026-06-01+ 零读取。
+phase: 34
+version: "v1.0-15h-smallcap-orth-paperv2"
+branch: "feat/p34-smallcap-exec-orth-paperv2"
+merge_p33_first:
+  source_branch: "feat/p33-smallcap-perp-maker"
+  expected_tip: "55cca2d"
+  strategy: "--no-ff"
+  target_branch: "main"
+
+sealed_boundaries:
+  dev_end: "2026-05-31T23:00:00+00:00"
+  blind_sealed_from: "2026-06-01T00:00:00+00:00"
+  forward_sealed_from: "2026-12-01T00:00:00+00:00"
+  forbidden_paths:
+    - "outputs/paper_q1_guard"
+    - "reports/paper"
+  locked_zero_edit_dirs:
+    - "src/cta"
+    - "src/carry"
+    - "src/oi_rev"
+    - "src/judge"
+    - "src/paper"
+
+bootstrap:
+  block_days: 10
+  n_resamples: 10000
+  seed: 20261215
+  ci_level: 0.90
+
+# ======================================================================================
+# Track 1 · 千 U 级实盘执行破壁（纯 CPU 零重训）
+# ======================================================================================
+track1_smallcap_exec:
+  prediction_run: "p23_blend_base_v2_r1"
+  rules_source: "configs/indep_ai/p23_blend_base_v2_r1.yaml"
+  filter_profiles:
+    primary: "binance_usdm"
+    stress: "binance_usdm_u10"
+  tiers: ["0.0800%", "maker_002"]
+  ai_cells_dir: "reports/indep_ai/phase34_smallcap_exec/runs"
+  ai_detail_dir: "outputs/p34_smallcap_exec_cells"
+  ai_cells:
+    - id: "p34_exec_base"
+      role: "control"
+      affordability_mode: null
+      exclude_top_adv_k: 0
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.5
+      capitals: [1000, 2000, 3000]
+      u10_capitals: [1000]
+    - id: "p34_exec_ex_btc1"
+      role: "ablation_static_btc"
+      affordability_mode: null
+      exclude_top_adv_k: 1
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.5
+      capitals: [1000, 2000, 3000]
+      u10_capitals: [1000]
+    - id: "p34_exec_skip_u"
+      role: "candidate"
+      affordability_mode: "skip_unaffordable"
+      exclude_top_adv_k: 0
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.5
+      capitals: [1000, 2000, 3000, 10000]
+      u10_capitals: [1000]
+    - id: "p34_exec_realloc_u"
+      role: "candidate"
+      affordability_mode: "skip_and_reallocate"
+      exclude_top_adv_k: 0
+      regime_scale_mode: "defensive"
+      resize_fraction: 0.5
+      capitals: [1000, 2000, 3000, 10000]
+      u10_capitals: [1000]
+    - id: "p34_exec_sifo_skip_u"
+      role: "candidate"
+      affordability_mode: "skip_unaffordable"
+      exclude_top_adv_k: 0
+      regime_scale_mode: "defensive"
+      open_fraction: 0.5
+      resize_fraction: 0.5
+      asymmetric_resize: true
+      capitals: [1000, 2000, 3000]
+      u10_capitals: [1000]
+
+  joint_matrix:
+    output_path: "reports/joint/phase34_smallcap_orth_paperv2/exec_matrix.json"
+    baseline_matrix: "reports/joint/phase33_smallcap_perp/filter_matrix.json"
+    strategy: "perp"
+    carry_enabled: false
+    # primary_mode 由 Track 1A 在 $1k binance_usdm 0.08% 上按 K_SC_EXEC34 过线者（若均过或均不过取 $1k 0.08% 净夏普高者）机械选定
+    modes: ["skip_unaffordable", "skip_and_reallocate"]
+    primary_grid:
+      - {window: "recent", capital: 1000, profile: "binance_usdm"}
+      - {window: "recent", capital: 1000, profile: "binance_usdm_u10"}
+      - {window: "recent", capital: 2000, profile: "binance_usdm"}
+      - {window: "5y", capital: 1000, profile: "binance_usdm"}
+      - {window: "5y", capital: 1000, profile: "binance_usdm_u10"}
+      - {window: "5y", capital: 2000, profile: "binance_usdm"}
+    secondary_grid:
+      - {window: "recent", capital: 1000, profile: "binance_usdm"}
+      - {window: "5y", capital: 1000, profile: "binance_usdm"}
+
+  gates:
+    K_SC_EXEC34_AI:
+      max_rejected_share_1k: 0.020
+      min_rejected_drop_ratio: 0.75
+      min_residual_hours_drop_ratio: 0.70
+      max_sharpe_loss_any_tier: 0.030
+      min_delta_sharpe_1k_08: 0.0
+      six_phase_median_min: 1.176
+      six_phase_worst_min: 0.959
+      min_btc_recovery_10k_drop_ratio: 0.95
+      loyo_delta_2k_min: -0.020
+      loyo_delta_1k_min: 0.0
+    K_SC_EXEC34_JOINT:
+      max_rejected_share_1k: 0.030
+      min_residual_hours_drop_ratio: 0.70
+      max_sharpe_loss_vs_p33_perp: 0.020
+      min_margin_ratio: 0.40
+      deleverage_max: 3
+      mdd_recent_min: -0.125
+      mdd_5y_min: -0.135
+      conservative_identity_tol: 1.0e-9
+
+# ======================================================================================
+# Track 2 · Phase 31A Top-8 内生结构 × 波动率正交目标（2×2 单变量矩阵）
+# ======================================================================================
+track2_orth_arch:
+  xsec_struct_features:
+    module: "src/indep_ai/xsec_struct.py"
+    panel_dir: "outputs/p13a_dev_panels/panel"
+    aux_panel_dir: "outputs/p13a_dev_panels/aux_panel"
+    features:
+      - "xlag_corr_btc_168h"
+      - "xlag_btc_beta_resid_24h"
+      - "xlag_btc_lead4h_gap"
+      - "xlag_eth_lead4h_gap"
+      - "path_lower_wick_24h"
+      - "path_efficiency_24h"
+      - "basis_24h_mean"
+      - "basis_72h_z"
+    constants:
+      btc_symbol: "BTC/USDT:USDT"
+      eth_symbol: "ETH/USDT:USDT"
+      beta_window: 168
+      beta_min_valid: 120
+      beta_clip: [-3.0, 5.0]
+      resid_24h_clip: [-0.50, 0.50]
+      lead4h_clip: [-0.25, 0.25]
+      wick_window: 24
+      wick_min_valid: 20
+      basis_24h_min_valid: 12
+      basis_24h_clip: [-0.05, 0.05]
+      basis_72h_min_valid: 48
+      basis_72h_z_clip: [-5.0, 5.0]
+      eps: 1.0e-8
+    min_panel_coverage: 0.98
+
+  cs_vol_orth_label:
+    mode_name: "cs_vol_orth"
+    vol_feature: "vol_168h"
+    min_members: 4
+    var_eps: 1.0e-12
+    label_clip: 0.25
+
+  fast_fit_parity_gate:
+    output_path: "reports/joint/phase34_smallcap_orth_paperv2/fast_fit_parity_p34.json"
+    fold: 10
+    seed: 42
+    epochs: 2
+    pairs:
+      - {name: "mlp_36d_res", xsec_struct_features: true, label_mode: "cs_residual"}
+      - {name: "mlp_36d_vorth", xsec_struct_features: true, label_mode: "cs_vol_orth"}
+    required_verdict: "ALL IDENTICAL"
+
+  training_runs:
+    base_lgbm_config: "configs/indep_ai/p23_lgbm_base_v2.yaml"
+    base_mlp_config: "configs/indep_ai/p23_mlp_base_v2.yaml"
+    seeds: [42, 1042, 2042, 1024, 2024, 3024, 2026, 3026, 4026]
+    ensemble_groups: [[42, 1042, 2042], [1024, 2024, 3024], [2026, 3026, 4026]]
+    runs:
+      - id: "p34_lgbm_36d_res"
+        kind: "lgbm"
+        xsec_struct_features: true
+        aux_panel_dir: "outputs/p13a_dev_panels/aux_panel"
+        label_mode: "cs_residual"
+        workers: 1
+        device: "cpu"
+        expected_in_features: 36
+      - id: "p34_lgbm_28d_vorth"
+        kind: "lgbm"
+        xsec_struct_features: false
+        label_mode: "cs_vol_orth"
+        workers: 1
+        device: "cpu"
+        expected_in_features: 28
+      - id: "p34_lgbm_36d_vorth"
+        kind: "lgbm"
+        xsec_struct_features: true
+        aux_panel_dir: "outputs/p13a_dev_panels/aux_panel"
+        label_mode: "cs_vol_orth"
+        workers: 1
+        device: "cpu"
+        expected_in_features: 36
+      - id: "p34_mlp_36d_res"
+        kind: "mlp_multitask"
+        xsec_struct_features: true
+        aux_panel_dir: "outputs/p13a_dev_panels/aux_panel"
+        label_mode: "cs_residual"
+        workers: 3
+        device: "cuda"
+        fast_fit: true
+        expected_in_features: 36
+        expected_params: 10405
+      - id: "p34_mlp_36d_vorth"
+        kind: "mlp_multitask"
+        xsec_struct_features: true
+        aux_panel_dir: "outputs/p13a_dev_panels/aux_panel"
+        label_mode: "cs_vol_orth"
+        workers: 3
+        device: "cuda"
+        fast_fit: true
+        expected_in_features: 36
+        expected_params: 10405
+
+  derived_blend_cells:
+    dir: "reports/indep_ai/phase34_orth_ai/runs"
+    detail_dir: "outputs/p34_orth_ai_cells"
+    capitals: [1000, 2000]
+    tiers: ["0.0800%", "maker_002"]
+    cells:
+      - id: "p34_blend_36d_res_regd"
+        sources: [["p34_lgbm_36d_res", 0.50], ["p34_mlp_36d_res", 0.50]]
+        regime_scale_mode: "defensive"
+        resize_fraction: 0.5
+        gate_branch: "A"
+      - id: "p34_blend_36d_vorth_regd"
+        sources: [["p34_lgbm_36d_vorth", 0.50], ["p34_mlp_36d_vorth", 0.50]]
+        regime_scale_mode: "defensive"
+        resize_fraction: 0.5
+        gate_branch: "B_standalone"
+      - id: "p34_blend_regd_vorth_7030"
+        sources: [["p23_blend_base_v2_r1", 0.70], ["p34_lgbm_36d_vorth", 0.15], ["p34_mlp_36d_vorth", 0.15]]
+        regime_scale_mode: "defensive"
+        resize_fraction: 0.5
+        gate_branch: "B_overlay"
+      - id: "p34_blend_36d_res_vorth_7030"
+        sources: [["p34_lgbm_36d_res", 0.35], ["p34_mlp_36d_res", 0.35], ["p34_lgbm_36d_vorth", 0.15], ["p34_mlp_36d_vorth", 0.15]]
+        regime_scale_mode: "defensive"
+        resize_fraction: 0.5
+        gate_branch: "diagnostic"
+
+  gates:
+    K_ORTH34_BRANCH_A:
+      utc00_08_direct_min: 1.6738
+      six_phase_median_alt_min: 1.2260
+      utc00_08_alt_min: 1.6438
+      six_phase_worst_min: 0.9590
+      utc00_15_min: 1.4624
+      mdd_min: -0.130
+      seed_range_max: 0.180
+      ann_turnover_max: 65.0
+      loyo_delta_min: 0.0
+      abs_corr_t3_max: 0.25
+    K_ORTH34_BRANCH_B_STANDALONE:
+      min_vol168_abs_corr_drop: 0.30
+      max_abs_daily_corr_vs_regd: 0.65
+      max_abs_pred_corr18_vs_regd: 0.60
+      partial_rank_corr_median_gt: 0.0
+      partial_rank_corr_pos_cells_min: 12
+      utc00_08_min: 0.70
+      six_phase_median_min: 0.65
+    K_ORTH34_BRANCH_B_OVERLAY:
+      six_phase_median_gt: 1.2060
+      six_phase_worst_min: 0.9590
+      utc00_08_min: 1.6438
+      mdd_alt_improvement_min: 0.010
+      utc00_08_alt_min: 1.6200
+      worst_10pct_days_net_improve_gt: 0.0
+      loyo_delta_min: 0.0
+      abs_corr_t3_max: 0.25
+
+  conditional_track2c_joint:
+    trigger: "branch_A_passed or branch_B_passed"
+    grid:
+      - {window: "recent", capital: 1000, profile: "binance_usdm"}
+      - {window: "recent", capital: 2000, profile: "binance_usdm"}
+      - {window: "5y", capital: 1000, profile: "binance_usdm"}
+      - {window: "5y", capital: 2000, profile: "binance_usdm"}
+
+# ======================================================================================
+# Track 3 · 独立隔离千 U 实盘级只读模拟盘引擎 src/paper_v2/
+# ======================================================================================
+track3_paper_v2:
+  package_dir: "src/paper_v2"
+  cli_script: "scripts/run_paper_v2.py"
+  configs:
+    - "configs/paper_v2/q_v3_perp_k1000.yaml"
+    - "configs/paper_v2/q_v3_k2000.yaml"
+  schema_version: 2
+  supported_model_kinds: ["lgbm", "mlp_multitask", "blend"]
+  shadow_tiers:
+    ledger_a: "0.0800%_taker_discrete"
+    ledger_b: "0.0200%_vip0_bar_touch_fallback_discrete"
+  identity_tol: 1.0e-10
+  offline_smoke_only: true
+  zero_network: true
+  zero_touch_legacy_paper: true
+
+# ======================================================================================
+# Track 4 · 报告与 Gate 1 v4 交付
+# ======================================================================================
+track4_delivery:
+  compare_module: "src/joint/compare_p34.py"
+  compare_cli: "scripts/compare_phase34.py"
+  out_dir: "reports/joint/phase34_smallcap_orth_paperv2"
+  gate1_record: "outputs/_gate1/p34.json"
+  new_test_files:
+    - "tests/test_phase34_smallcap_exec.py"
+    - "tests/test_phase34_orth_arch.py"
+    - "tests/test_phase34_paper_v2.py"
+  ruff_baseline_b905_max: 6
+  progress_md_max_lines: 1000
