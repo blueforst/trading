@@ -82,6 +82,13 @@ ASYM_BLEND: dict[str, str] = {"dir": "p32_blend_asym_dir_regd", "sqgate": "p32_b
 BLEND3_CELLS: tuple[str, ...] = ("p32_blend3_eq_regd", "p32_blend3_asym_regd")
 R2_CELLS: tuple[str, ...] = tuple(f"{name}_r2" for name in (*ASYM_STANDALONE, *ASYM_BLEND.values()))
 SMALL_CELLS: tuple[str, ...] = tuple(f"{base}_k{capital}_u{int(mn)}" for base in TRANCHE_GATE_CELLS for capital in (1000, 2000, 3000) for mn in (5.0, 10.0))
+CONDITIONAL_CELLS: tuple[str, ...] = ("p32_blend3_asym_regd", *R2_CELLS)  # 条件格（K_ASYM32 standalone 过线才跑的融合格、--r2 另跑的并行检查点对照）：不在必跑清单里
+# 二次返工 V2-P1-3：strict 模式的完整必跑清单——对照与训练场（ASYM / TCN 在内）+ 全部必跑派生格；逐位对账记录 FAST_FIT 另由 fast_fit_problems 核验
+MANDATORY_P32: tuple[str, ...] = (
+    "REGIME_D", "BL_28_R1", "MH_7030", "LGBM", "MLP", "ASYM", "TCN", "p32_tranche1_check", *TRANCHE_GATE_CELLS, "p32_tranche3_raw", *SELLOFF_GATE_CELLS,
+    "p32_selloff_open50_raw", "p32_selloff_open50_mh", *SMALL_CELLS, *ASYM_STANDALONE, *ASYM_BLEND.values(), "p32_blend_lgbm_tcn_regd", "p32_blend3_eq_raw", "p32_blend3_eq_regd",
+)
+FAST_FIT_REQUIRED_VERDICT = "ALL IDENTICAL"
 YEARS: tuple[int, ...] = (2021, 2022, 2023, 2024, 2025, 2026)
 BIG_UP_DAY = ce.P32_BIG_UP_DAY
 
@@ -583,13 +590,16 @@ def _keyed_predictions(path: Path, run: str, group: str, *, with_label: bool = F
 
 
 def _aligned_order(probe: Sequence[tuple[Any, ...]], other: Sequence[tuple[Any, ...]], run: str, group: str) -> list[int]:
-    """把 ``other`` 的行按主键对齐到 ``probe`` 的行序（返回 ``other`` 的行下标）；任一侧缺键 / 多键即抛错，不做任何插补或丢弃。"""
+    """把 ``other`` 的行按主键对齐到 ``probe`` 的行序（返回 ``other`` 的行下标）；任一侧缺键 / 多键即抛错，不做任何插补或丢弃。
+    二次返工 V2-P1-2：先断言两侧主键**集合对称相等**（行数相同且 ``set(probe) == set(other)``）——旧写法只会在探针键找不到时报错，
+    右侧独有的键被静默丢掉。"""
     lookup = {key: i for i, key in enumerate(other)}
-    try:
-        return [lookup[key] for key in probe]
-    except KeyError as error:
-        missing = len(set(probe) - set(other))
-        raise ValueError(f"{run} 组 {group} 的预测主键与探针不一致（缺 {missing:,} 条、多 {len(set(other) - set(probe)):,} 条；示例 {error.args[0]!r}）") from None
+    if len(lookup) != len(other):
+        raise ValueError(f"{run} 组 {group} 的预测主键有重复，拒绝参与相关 / 偏秩相关")
+    missing, extra = set(probe) - set(lookup), set(lookup) - set(probe)
+    if len(probe) != len(other) or missing or extra:
+        raise ValueError(f"{run} 组 {group} 的预测主键与探针不对称（行数 {len(probe):,} 对 {len(other):,}；缺 {len(missing):,} 条、多 {len(extra):,} 条），拒绝参与相关 / 偏秩相关")
+    return [lookup[key] for key in probe]
 
 
 def _require_18(cells: Mapping[str, Any], what: str) -> None:
@@ -623,7 +633,7 @@ def prediction_corr_18(root: Path, runs: Mapping[str, str]) -> dict[str, Any]:
                     x, y = xa[mask], xb[mask]
                     if np.std(x) == 0 or np.std(y) == 0:
                         continue
-                    cells[f"{group}@{hour:02d}"] = float(np.corrcoef(_rank(x), _rank(y))[0, 1])
+                    cells[f"{group}@{hour:02d}"] = float(np.corrcoef(_avg_ranks(x), _avg_ranks(y))[0, 1])  # 二次返工 V2-P1-2：并列平均秩（_rank 给并列值按位置分秩，随输入行序波动）
             _require_18(cells, f"{order[a]} 与 {order[b]} 的预测相关")
             values = list(cells.values())
             pairs[f"{order[a]}|{order[b]}"] = {"a": order[a], "b": order[b], "cells": cells, "median": float(np.median(values)),
@@ -857,10 +867,17 @@ def _seal_check(summaries: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return {"sealed": not problems, "problems": problems, "right_boundaries": right}
 
 
-def verify_landed_cell(root: Path, folder: str, cell_id: str, *, details: bool = True) -> Path:
-    """修订 01 Part B P0-2 fail-closed：消费一个格之前核验它的完成标记——目录在、状态机是 ``completed``、``_complete.json`` 在且登记的
-    三件套（``summary.json`` / ``summary.md`` / ``config_snapshot.yaml``）逐件 SHA-256 与大小相同；标记里另登记了逐单明细哈希的
-    （阶段三十三返工之后的写格器），明细文件同样逐件核对。任一缺失 / 损坏 / 未完成即抛 :class:`ValueError`，拒绝读取。"""
+DETAIL_VERIFIED, DETAIL_LEGACY, DETAIL_UNCHECKED = "verified", "manifest_missing", "unchecked"
+
+
+def landed_cell_trust(root: Path, folder: str, cell_id: str, *, details: bool = True) -> dict[str, Any]:
+    """核验一个格并返回它的可信状态（二次返工 V2-P1-1：区分「带明细哈希并通过校验」与「历史格标记不含 ``details``」）。
+
+    * ``artifacts``：完成标记在、状态机 ``completed``、三件套（``summary.json`` / ``summary.md`` / ``config_snapshot.yaml``）逐件 SHA-256 与大小相同；
+      任一缺失 / 损坏 / 未完成即抛 :class:`ValueError`，拒绝读取。
+    * ``details``：``"verified"`` = 标记里有明细清单且明细目录与清单**严格一致**（文件集合、SHA-256、大小）；``"manifest_missing"`` = 历史格的标记
+      不含明细清单（三件套通过，明细**没有**核验）；``"unchecked"`` = 调用方没有要求核验明细。依赖明细的诊断必须如实转述这一状态。
+    * ``detail_manifest_backfill``：清单是事后补记时的补记说明（:func:`src.indep_ai.cells.register_detail_manifest`）。"""
     cell_dir = root / folder / cell_id
     state = ce.cell_state(cell_dir)
     if state["state"] != ce.STATE_COMPLETED:
@@ -878,15 +895,31 @@ def verify_landed_cell(root: Path, folder: str, cell_id: str, *, details: bool =
             raise ValueError(f"格 {cell_id} 缺产物 {name}（完成标记登记过），拒绝读取")
         if _sha256(path) != item.get("sha256") or path.stat().st_size != item.get("size"):
             raise ValueError(f"格 {cell_id} 的 {name} 与完成标记的 SHA-256 / 大小不符（落盘后被改过），拒绝读取")
-    if details and isinstance(marker.get("details"), dict):
-        detail_dir = cell_dir if "detail_dir" not in marker else root / str(marker["detail_dir"])
-        for name, item in marker["details"].items():
-            path = detail_dir / name
-            if not path.is_file():
-                raise ValueError(f"格 {cell_id} 缺明细 {name}（完成标记登记过），拒绝读取")
-            if _sha256(path) != item.get("sha256") or path.stat().st_size != item.get("size"):
-                raise ValueError(f"格 {cell_id} 的明细 {name} 与完成标记的 SHA-256 / 大小不符，拒绝读取")
-    return cell_dir
+    manifest = marker.get("details")
+    status = DETAIL_UNCHECKED
+    if details:
+        if isinstance(manifest, dict) and manifest and marker.get("detail_dir"):
+            problems = ce.detail_manifest_problems(root / str(marker["detail_dir"]), manifest)
+            if problems:
+                raise ValueError(f"格 {cell_id} 的明细与完成标记登记的清单不符，拒绝读取：" + "；".join(problems[:6]))
+            status = DETAIL_VERIFIED
+        else:
+            status = DETAIL_LEGACY
+    backfill = marker.get("detail_manifest_backfill")
+    return {"cell_dir": cell_dir, "artifacts": "verified", "details": status, "n_details": len(manifest) if isinstance(manifest, dict) else 0,
+            "detail_manifest_backfill": backfill if isinstance(backfill, dict) else None, "marker": state.get("marker"), "sealed_at": marker.get("sealed_at")}
+
+
+def verify_landed_cell(root: Path, folder: str, cell_id: str, *, details: bool = True, require_details: bool | None = None) -> Path:
+    """修订 01 Part B P0-2 fail-closed：消费一个格之前核验它的完成标记——目录在、状态机 ``completed``、``_complete.json`` 在且登记的
+    三件套逐件 SHA-256 与大小相同；标记里另登记了逐单明细哈希的，明细文件同样逐件核对（:func:`landed_cell_trust`）。任一缺失 / 损坏 /
+    未完成即抛 :class:`ValueError`，拒绝读取。
+
+    ``require_details=True``（二次返工 V2-P1-1）：明细清单必须在并核验通过——历史格标记不含 ``details`` 同样拒绝；缺省 ``None`` 只核验登记过的。"""
+    trust = landed_cell_trust(root, folder, cell_id, details=details)
+    if details and require_details is True and trust["details"] != DETAIL_VERIFIED:
+        raise ValueError(f"格 {cell_id} 的完成标记不含明细清单（历史格，明细状态 {trust['details']}）：这里要求明细哈希核验通过，拒绝读取")
+    return trust["cell_dir"]
 
 
 def _sha256(path: Path) -> str:
@@ -897,16 +930,169 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check_tranche1_record(root: Path, path: str = "reports/indep_ai/phase32_tranche/tranche1_check.json") -> dict[str, Any]:
-    """修订 01 Part B P0-2：Track 1A 的退化核对记录必须在、 ``verdict`` 为 ``IDENTICAL``、``identical`` 为真且组集合恰为 g1 / g2 / g3，
-    否则抛 :class:`ValueError`（前置核对非 IDENTICAL 不得出正式判定）。"""
+TRANCHE1_CHECK_PATH = "reports/indep_ai/phase32_tranche/tranche1_check.json"  # 退化核对记录（scripts/run_phase32_cells.py 落盘；消费端按输入 SHA-256 复核）
+TRANCHE1_CELL = "p32_tranche1_check"
+
+
+def tranche1_paths(root: Path) -> dict[str, Path]:
+    """退化核对消费的全部输入文件（仓库相对路径 → 路径）：核对格与 REGIME_D 的 ``summary.json`` + 三组 ``fills`` / ``ledger``。二次返工 V2-P0-2：
+    核对记录必须绑定这些文件的 SHA-256，任何一份在记录落盘之后被改过都要被拦下。"""
+    mine_runs = root / ce.P32_TRACK_DIRS["1a"] / "runs" / TRANCHE1_CELL
+    mine_detail = root / ce.LOCAL_ROOT / ce.P32_TRACK_DETAILS["1a"] / TRANCHE1_CELL
+    obj = OBJECTS["REGIME_D"]
+    ref_runs, ref_detail = root / obj["folder"] / obj["id"], root / obj["fills"]
+    paths = {(mine_runs / "summary.json").relative_to(root).as_posix(): mine_runs / "summary.json",
+             (ref_runs / "summary.json").relative_to(root).as_posix(): ref_runs / "summary.json"}
+    for group in GROUPS:
+        for stem in ("fills", "ledger"):
+            paths[(mine_detail / f"{stem}_{group}.csv").relative_to(root).as_posix()] = mine_detail / f"{stem}_{group}.csv"
+            paths[(ref_detail / f"{stem}_{group}.csv").relative_to(root).as_posix()] = ref_detail / f"{stem}_{group}.csv"
+    return paths
+
+
+def tranche1_inputs(root: Path) -> dict[str, str]:
+    """退化核对的全部输入文件当前的 SHA-256（任一文件不在即缺证，抛 :class:`ValueError`）。"""
+    paths = tranche1_paths(root)
+    missing = sorted(key for key, path in paths.items() if not path.is_file())
+    if missing:
+        raise ValueError(f"退化核对的输入不在（缺证）：{missing}")
+    return {key: _sha256(path) for key, path in paths.items()}
+
+
+def _tranche1_diff(a: Any, b: Any, path: str, out: list[str]) -> None:
+    """已入库 REGIME_D 汇总里有、且两份都有的键逐项比较（数值键按位相同）；B 路径多出的键（``phase22c``）单独列出。"""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in a:
+            if key not in b:
+                out.append(f"{path}.{key}: 缺")
+            else:
+                _tranche1_diff(a[key], b[key], f"{path}.{key}", out)
+    elif isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            out.append(f"{path}: 长度 {len(a)} ≠ {len(b)}")
+        else:
+            for i, (x, y) in enumerate(zip(a, b, strict=True)):
+                _tranche1_diff(x, y, f"{path}[{i}]", out)
+    elif isinstance(a, float) and isinstance(b, float):
+        if not (a == b or (np.isnan(a) and np.isnan(b))):
+            out.append(f"{path}: {a!r} ≠ {b!r}")
+    elif a != b:
+        out.append(f"{path}: {a!r} ≠ {b!r}")
+
+
+def _table_identical(reference: Any, mine: Any) -> tuple[bool, list[str], list[str]]:
+    """两张明细表逐位相同：行数相同、**基线的全部列都在候选里**（缺任一列直接判不同——旧写法只比列名交集，删掉候选的 ``price`` 列仍判相同）、
+    基线各列的值逐位相同。返回 (是否相同, 候选缺的列, 候选多出的列)。"""
+    missing = sorted(set(reference.columns) - set(mine.columns))
+    extra = sorted(set(mine.columns) - set(reference.columns))
+    if missing:
+        return False, missing, extra
+    common = list(reference.columns)
+    return bool(mine.height == reference.height and reference.select(common).equals(mine.select(common))), missing, extra
+
+
+def check_tranche1(root: Path, *, log: Any = print) -> dict[str, Any]:
+    """Track 1A 的精确退化核对：``p32_tranche1_check``（多批 ``[0]`` + ``phase_budget_allow_regime_resize`` + R0_DEF + D 0.50）必须与已入库的
+    ``REGIME_D``（A 路径 + 同一 Regime 与 D）逐位相同——5 档成本的全部汇总键（已入库汇总里有的）、基准档的逐单成交与账本。
+
+    二次返工 V2-P0-2：明细表核验**完整列集合**（基线全部列都在候选里，缺列即 ``DIFFERENT``），记录里另登记双方 ``summary.json`` 与三组
+    ``fills`` / ``ledger`` 的 SHA-256（``inputs``）——重试 / 点名单格 / 正式报告入口按它复核当前磁盘上的文件。"""
+    obj = OBJECTS["REGIME_D"]
+    mine_runs = root / ce.P32_TRACK_DIRS["1a"] / "runs" / TRANCHE1_CELL
+    mine_dir = root / ce.LOCAL_ROOT / ce.P32_TRACK_DETAILS["1a"] / TRANCHE1_CELL
+    ref_runs, ref_dir = root / obj["folder"] / obj["id"], root / obj["fills"]
+    paths = tranche1_paths(root)
+    inputs = {key: _sha256(path) for key, path in paths.items()}  # 先按当前磁盘上的字节取摘要；文件缺失在此抛 FileNotFoundError
+    mine, ref = _load_json(mine_runs / "summary.json"), _load_json(ref_runs / "summary.json")
+    report: dict[str, Any] = {"cell": TRANCHE1_CELL, "reference": f"{obj['folder']}/{obj['id']}/summary.json", "tolerance": "bit-identical", "groups": {}, "identical": True, "inputs": inputs}
+    for group, block in mine["groups"].items():
+        entry: dict[str, Any] = {"n_differences": 0, "differences": [], "extra_keys": {}}
+        for tag, level in ref["groups"][group]["levels"].items():
+            diffs: list[str] = []
+            _tranche1_diff(level, block["levels"][tag], f"levels[{tag}]", diffs)
+            entry["n_differences"] += len(diffs)
+            entry["differences"].extend(diffs[:50])
+            entry["extra_keys"][tag] = sorted(set(block["levels"][tag]) - set(level))
+        mine_fills, ref_fills = pl.read_csv(mine_dir / f"fills_{group}.csv"), pl.read_csv(ref_dir / f"fills_{group}.csv")
+        same_fills, fills_missing, fills_extra = _table_identical(ref_fills, mine_fills)
+        mine_ledger, ref_ledger = pl.read_csv(mine_dir / f"ledger_{group}.csv"), pl.read_csv(ref_dir / f"ledger_{group}.csv")
+        same_ledger, ledger_missing, ledger_extra = _table_identical(ref_ledger, mine_ledger)
+        entry.update({
+            "n_fills": int(ref_fills.height), "n_fills_mine": int(mine_fills.height), "fills_identical": bool(same_fills),
+            "fills_missing_columns": fills_missing, "fills_extra_columns": fills_extra, "n_ledger": int(ref_ledger.height),
+            "ledger_identical": bool(same_ledger), "ledger_missing_columns": ledger_missing, "ledger_extra_columns": ledger_extra,
+        })
+        entry["identical"] = entry["n_differences"] == 0 and same_fills and same_ledger
+        entry["max_abs_diff_daily_returns_08"] = float(
+            np.max(np.abs(np.asarray(block["levels"]["0.0800%"]["daily_returns"]) - np.asarray(ref["groups"][group]["levels"]["0.0800%"]["daily_returns"])))
+        )
+        report["groups"][group] = entry
+        report["identical"] &= bool(entry["identical"])
+        log(f"  {group}: 汇总差异 {entry['n_differences']} 项，成交 {entry['n_fills']} / {entry['n_fills_mine']} 笔 {'逐位相同' if same_fills else '不同'}，账本 {'逐位相同' if same_ledger else '不同'}")
+    report["verdict"] = "IDENTICAL" if report["identical"] else "DIFFERENT"
+    return report
+
+
+def tranche1_record_problems(root: Path, record: Any) -> list[str]:
+    """已落盘的退化核对记录是否仍然可信（二次返工 V2-P0-2）：结构（``verdict`` / ``identical`` / 组集合恰为 g1 / g2 / g3）+ 它绑定的每一个输入文件
+    当前的 SHA-256 与记录严格一致。旧记录没有 ``inputs`` 时就地重做一次核对（不落盘）：仍为 IDENTICAL 才算可信。返回问题清单，空 = 可信。"""
+    if not isinstance(record, dict):
+        return ["退化核对记录不是一个 JSON 对象"]
+    problems: list[str] = []
+    if record.get("verdict") != "IDENTICAL" or not record.get("identical") or sorted(record.get("groups") or {}) != ["g1", "g2", "g3"]:
+        problems.append(f"退化核对记录不是 IDENTICAL（verdict={record.get('verdict')!r}，组 {sorted(record.get('groups') or {})}）")
+    try:
+        current = tranche1_inputs(root)
+    except ValueError as error:
+        return [*problems, str(error)]
+    bound = record.get("inputs")
+    if isinstance(bound, dict) and bound:
+        changed = sorted(key for key in set(bound) | set(current) if bound.get(key) != current.get(key))
+        if changed:
+            problems.append(f"退化核对记录绑定的是另一份输入（SHA-256 不符：{changed[:6]}{'…' if len(changed) > 6 else ''}）——基线或核对格在记录落盘后被改过")
+    else:
+        live = check_tranche1(root, log=lambda _line: None)
+        if live["verdict"] != "IDENTICAL":
+            problems.append("退化核对记录没有绑定输入摘要，且就地重做的核对不是 IDENTICAL")
+    return problems
+
+
+def check_tranche1_record(root: Path, path: str = TRANCHE1_CHECK_PATH) -> dict[str, Any]:
+    """修订 01 Part B P0-2 → 二次返工 V2-P0-2：Track 1A 的退化核对记录必须在、结构合格，且**当前磁盘上**双方 ``summary.json`` 与全部
+    ``fills`` / ``ledger`` 的 SHA-256 与记录严格一致（旧记录没有摘要时就地重做核对），否则抛 :class:`ValueError`（前置核对非 IDENTICAL
+    不得出正式判定）。返回核验通过的记录。"""
     record_path = root / path
     if not record_path.is_file():
         raise ValueError(f"退化核对记录 {path} 不在（缺证），拒绝生成报告")
     record = _load_json(record_path)
-    if record.get("verdict") != "IDENTICAL" or not record.get("identical") or sorted(record.get("groups") or {}) != ["g1", "g2", "g3"]:
-        raise ValueError(f"退化核对记录 {path} 不是 IDENTICAL（verdict={record.get('verdict')!r}，组 {sorted(record.get('groups') or {})}），拒绝生成报告")
+    problems = tranche1_record_problems(root, record)
+    if problems:
+        raise ValueError(f"退化核对记录 {path} 不再可信：{'；'.join(problems)}，拒绝生成报告")
+    if not (isinstance(record.get("inputs"), dict) and record["inputs"]):
+        record = {**check_tranche1(root, log=lambda _line: None), "legacy_record_recomputed": True}
     return record
+
+
+def fast_fit_problems(record: Any) -> list[str]:
+    """逐位对账记录（``fast_fit_parity.json``）是否有效（二次返工 V2-P1-3）：三对对账都是 ``ALL IDENTICAL`` 且 pkl 字节比较真做了、两侧耗时都是
+    有限正数、计时门种子齐全且字段齐全；返回问题清单（空 = 有效）。"""
+    if not isinstance(record, Mapping) or not record:
+        return ["记录为空或不成器"]
+    problems: list[str] = []
+    parity = record.get("parity") or []
+    if len(parity) != 3:
+        problems.append(f"对账条目 {len(parity)} 条 ≠ 3")
+    for item in parity:
+        if item.get("verdict") != FAST_FIT_REQUIRED_VERDICT or item.get("pkl_compared") is not True:
+            problems.append(f"{item.get('model')}（{item.get('path')}）: verdict={item.get('verdict')!r}，pkl_compared={item.get('pkl_compared')!r}")
+        for key in ("mode_b_seconds", "mode_c_seconds"):
+            value = item.get(key)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or value <= 0:
+                problems.append(f"{item.get('model')}: {key}={value!r} 不是有限正数")
+    timing = record.get("timing_gate") or {}
+    if timing.get("t_proj_6ph_hours") is None or not timing.get("branch") or timing.get("seeds_complete") is not True:
+        problems.append("计时门字段缺失或种子 / 折不全")
+    return problems
 
 
 def _p32_world(root: Path) -> Any:
@@ -948,10 +1134,18 @@ def build_p32_report(
                          or abs(float(matrix_boot["ci_level"]) - settings["confidence"]) > 1e-12):
         raise ValueError(f"矩阵登记的 Bootstrap 设置 {matrix_boot} 与报告用的 {settings} 不同")
     windows = {str(key): [str(v) for v in pair] for key, pair in matrix["physical_diagnostics"]["reversal_windows"].items()}
-    mandatory = ["REGIME_D", "BL_28_R1", "MH_7030", "LGBM", "MLP", "p32_tranche1_check", *TRANCHE_GATE_CELLS, "p32_tranche3_raw", *SELLOFF_GATE_CELLS, "p32_selloff_open50_raw", "p32_selloff_open50_mh", *SMALL_CELLS]
+    mandatory = [*MANDATORY_P32]  # 二次返工 V2-P1-3：ASYM / TCN 与全部必跑派生格都在必跑清单里，strict 模式缺任一即抛错
     missing = [code for code in mandatory if not landed(root, code)]
     if missing and strict:
         raise FileNotFoundError(f"阶段三十二的必跑产物还没落盘：{missing}")
+    if fast_fit is not None:
+        ff = dict(fast_fit)
+    else:
+        ff = _load_json(root / FAST_FIT_RECORD) if (root / FAST_FIT_RECORD).is_file() else {}
+    if strict:  # 二次返工 V2-P1-3：逐位对账记录不在 / 无效即抛错（注入的同样核验），不静默回退成空字典
+        problems = fast_fit_problems(ff)
+        if problems:
+            raise ValueError(f"逐位对账记录 {FAST_FIT_RECORD} 不在或无效（strict 模式不回退成空字典）：" + "；".join(problems[:6]))
     if strict:  # 修订 01 Part B P0-2 fail-closed：前置核对必须 IDENTICAL，消费的每一个格都要过完成标记 + SHA-256 校验
         check_tranche1_record(root)
         for code, obj in OBJECTS.items():
@@ -1055,7 +1249,6 @@ def build_p32_report(
     scanned = {run["run_id"] for run in scan_data["included"]}
     gate7_codes = {name: name for name in ("p23_lgbm_base_v2", "p23_mlp_base_v2", ce.P32_ASYM_RUN, ce.P32_TCN_RUN) if name in scanned}
     gate7 = c21.gate7_facts(scan_data, pool, gate7_codes) if gate7_codes else {}
-    ff = fast_fit if fast_fit is not None else (_load_json(root / FAST_FIT_RECORD) if (root / FAST_FIT_RECORD).is_file() else {})
     data: dict[str, Any] = {
         "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": seal["sealed"], "seal_right_boundaries": seal["right_boundaries"],
         "window": {"ai": c24.AI_WINDOW, "dev_end": DEV_END}, "boot": settings, "reversal_windows": windows,

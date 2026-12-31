@@ -21,7 +21,13 @@
    "summary_hash_differences": [],
    "summary_hash_identical": true,
    "pkl_fields": [
-    "fingerprint"
+    "rows",
+    "pred",
+    "alt",
+    "diag",
+    "params",
+    "sq",
+    "sq_alt"
    ],
    "pkl_n_differences": 0,
    "pkl_differences": [],
@@ -29,7 +35,8 @@
    "verdict": "ALL IDENTICAL",
    "pkl_compared": true,
    "peak_gpu_mb_b": 105.3359375,
-   "peak_gpu_mb_c": 105.3359375
+   "peak_gpu_mb_c": 105.3359375,
+   "problems": []
   },
   {
    "model": "p32_tcn_ca",
@@ -51,7 +58,13 @@
    "summary_hash_differences": [],
    "summary_hash_identical": true,
    "pkl_fields": [
-    "fingerprint"
+    "rows",
+    "pred",
+    "alt",
+    "diag",
+    "params",
+    "sq",
+    "sq_alt"
    ],
    "pkl_n_differences": 0,
    "pkl_differences": [],
@@ -59,7 +72,8 @@
    "verdict": "ALL IDENTICAL",
    "pkl_compared": true,
    "peak_gpu_mb_b": 1099.65869140625,
-   "peak_gpu_mb_c": 1099.65869140625
+   "peak_gpu_mb_c": 1099.65869140625,
+   "problems": []
   },
   {
    "model": "p32_tcn_ca",
@@ -81,7 +95,13 @@
    "summary_hash_differences": [],
    "summary_hash_identical": true,
    "pkl_fields": [
-    "fingerprint"
+    "rows",
+    "pred",
+    "alt",
+    "diag",
+    "params",
+    "sq",
+    "sq_alt"
    ],
    "pkl_n_differences": 0,
    "pkl_differences": [],
@@ -89,8 +109,25 @@
    "verdict": "ALL IDENTICAL",
    "pkl_compared": true,
    "peak_gpu_mb_b": 1305.1552734375,
-   "peak_gpu_mb_c": 1305.1552734375
+   "peak_gpu_mb_c": 1305.1552734375,
+   "problems": []
   }
+ ],
+ "required_summary_hash_keys": [
+  "rows",
+  "pred",
+  "alt",
+  "diag",
+  "params"
+ ],
+ "required_pkl_items": [
+  "rows",
+  "pred",
+  "alt",
+  "diag",
+  "params",
+  "sq",
+  "sq_alt"
  ],
  "timing_gate": {
   "config": "tcn_ca，6 相位 trade_phases [0, 4, 8, 12, 16, 20]，TRADING_FAST_FIT=1，机器空闲，3 个进程各跑折 0 / 10 / 20 × 种子 42 / 1042 / 2042 × 2 轮",
@@ -121,6 +158,7 @@
   "t_proj_6ph_hours": 57.773185224660324,
   "branch_a_max_hours": 6.5,
   "branch": "Branch B（trade_phases: [0]）",
+  "seeds_complete": true,
   "peak_gpu_mb_max": 1419.8740234375,
   "gpu_note": "3 进程 6 相位时显存 5,810 / 6,144 MiB、GPU 利用率 72%（nvidia-smi 2026-12-30 03:22），单进程单折对照折 10 每 2 轮 40.4 秒",
   "branch_b_single_process_fold10_two_epoch_seconds": 16.005333423614502,

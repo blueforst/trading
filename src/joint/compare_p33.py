@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 
 from ..config import REPO_ROOT
 from ..indep_ai import cells as ce
@@ -50,6 +51,8 @@ CONTINUOUS_RUN_OF: dict[tuple[str, str], str] = {
 }
 TIERS: tuple[tuple[str, str], ...] = (("0.0800%", "0.08% Taker"), ("maker", "0.03% Maker"), ("vip0", "0.02% VIP0 Maker"))
 T2_TIERS: tuple[tuple[str, str], ...] = (("0.0800%", "0.08% Taker"), ("maker_002", "0.02% Maker"))
+T2_TAGS: tuple[str, ...] = tuple(tag for tag, _ in T2_TIERS)  # 读数必需的费率档键名（登记方案驱动的核验按它逐档要求）
+GATE_CAPITALS: tuple[int, ...] = (1000, 2000)  # K_SC_AI33 登记的判定资金档（$1k / $2k × 两档费率）；$3k 只登记落盘、不进判定
 SIX_PHASE_MEDIAN_MIN = 1.176  # K_SC_AI33 登记常数（= REGIME_D 的六时点中位）
 SIX_PHASE_WORST_MIN = 0.959  # K_SC_AI33 登记常数（= REGIME_D 的六时点最差）
 JOINT_THRESHOLDS: dict[str, float] = {"margin_ratio": 0.40, "deleverage_max": 3, "mdd_recent": -0.125, "mdd_5y": -0.135, "rejected_share": 0.03, "perp_edge": 0.05}
@@ -130,7 +133,9 @@ def _daily_returns(block: Mapping[str, Any]) -> list[float]:
 
 
 def _matrix_problems(matrix: Mapping[str, Any]) -> list[str]:
-    """矩阵的完整核验：恰 16 场、每场每档日收益与登记日历逐日相同、累计保守修正带恒等式、AI 腿统计来自引擎。"""
+    """矩阵的完整核验：恰 16 场、每场每档日收益与登记日历逐日相同、累计保守修正带恒等式、AI 腿统计来自引擎。二次返工 V2-P0-2 / P0-4：另强校验每条记录
+    的内部字段与外层字典键严格一致（``id`` / ``run_id_of(window, strategy, capital, profile)`` / ``carry_enabled == (strategy != "perp")``），纯永续
+    ``perp`` 档三档费率（含 VIP0）的 ``carry_pnl`` 全为 0——同窗口同资金档的 ``q3`` 与 ``perp`` 整份记录互换（保留原字典键）必须被拦下。"""
     runs = matrix.get("runs") or {}
     problems: list[str] = []
     if set(runs) != set(MATRIX_RUN_IDS):
@@ -144,6 +149,31 @@ def _matrix_problems(matrix: Mapping[str, Any]) -> list[str]:
             continue
         if str(rec.get("right_boundary", "")) > DEV_END:
             problems.append(f"{rid} 的 right_boundary={rec.get('right_boundary')} > {DEV_END}")
+        # V2-P0-4：记录内容必须与外层键一致（互换整份记录时内部字段对不上键）
+        try:
+            rebuilt = run_id_of(str(rec["window"]), str(rec["strategy"]), int(rec["capital"]), str(rec["profile"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            problems.append(f"{rid} 的 window / strategy / capital / profile 字段缺失或不成器（{exc}）")
+        else:
+            if str(rec.get("id")) != rid:
+                problems.append(f"{rid} 的 id 字段是 {rec.get('id')!r}，与外层键不同（记录被互换或改写）")
+            if rebuilt != rid:
+                problems.append(f"{rid} 的内容字段拼出的是 {rebuilt}（window={rec.get('window')!r} strategy={rec.get('strategy')!r} capital={rec.get('capital')!r} profile={rec.get('profile')!r}），与外层键不同")
+            if str(rec.get("strategy")) not in STRATEGIES:
+                problems.append(f"{rid} 的 strategy {rec.get('strategy')!r} 不是 {STRATEGIES}")
+            perp = str(rec.get("strategy")) == "perp"
+            if not isinstance(rec.get("carry_enabled"), bool) or rec["carry_enabled"] != (not perp):
+                problems.append(f"{rid} 的 carry_enabled={rec.get('carry_enabled')!r}，与 strategy={rec.get('strategy')!r} 不一致（纯永续必须 false、含现货必须 true）")
+            if perp:
+                for tier, _ in TIERS:
+                    for group in GROUPS:
+                        try:
+                            value = _tier_block(rec, tier, group).get("carry_pnl")
+                        except KeyError as exc:
+                            problems.append(f"{rid} 缺键 {exc}")
+                            continue
+                        if not isinstance(value, (int, float)) or isinstance(value, bool) or float(value) != 0.0:
+                            problems.append(f"{rid} 组 {group} 档 {tier} 的 carry_pnl={value!r}：纯永续档必须全为 0.0")
         try:
             for group in GROUPS:
                 for tier, _ in TIERS:
@@ -170,8 +200,67 @@ def _verify_matrix(matrix: Mapping[str, Any]) -> None:
         raise ValueError("filter_matrix.json 核验失败：" + "；".join(problems[:8]))
 
 
+def registry_requirements(cell_id: str) -> dict[str, Any]:
+    """登记方案（:func:`src.indep_ai.cells.p33_find_cell`）：这一格**必须**落盘的资金档 ``capitals``、费率档（``T2_TIERS`` 都在 ``cell.tiers`` 里）、
+    集成组 ``GROUPS`` 与决策时点 ``HOURS``。只有登记里只跑 ``$2k`` 的 ``p33_ai_short80_regd`` 不含 ``$1k``；读数一律从这里取，不在读数处跳过 ``None``。"""
+    cell = ce.p33_find_cell(cell_id)
+    return {
+        "cell_id": cell_id, "capitals": tuple(int(capital) for capital in cell.capitals), "tiers": T2_TAGS,
+        "groups": tuple(cell.groups) if cell.groups else GROUPS, "hours": HOURS if cell.phases else (),
+        "model_tiers": tuple(cell.tiers),
+    }
+
+
+def registry_problems(cell_id: str, summary: Mapping[str, Any]) -> list[str]:
+    """一格汇总相对登记方案的缺证清单（二次返工 V2-P0-4）：缺任一登记资金档 / 费率档 / 集成组 / 时点，或多出未登记的资金档，都是问题。
+    调用方拿到非空清单必须抛 :class:`ValueError`——严禁跳过缺失项继续算最差时点或缩减检查项数（删掉 ``$1k`` 与三组 ``20 UTC`` 曾把候选从 FAIL 翻成 PASS）。"""
+    need = registry_requirements(cell_id)
+    problems: list[str] = []
+    if str(summary.get("cell") or "") != cell_id:
+        problems.append(f"{cell_id} 汇总的 cell 字段是 {summary.get('cell')!r}")
+    groups = summary.get("groups") or {}
+    if not isinstance(groups, Mapping) or set(groups) != set(need["groups"]):
+        problems.append(f"{cell_id} 的集成组 {sorted(groups) if isinstance(groups, Mapping) else type(groups).__name__} ≠ 登记 {sorted(need['groups'])}")
+    missing_tiers = [tier for tier in need["tiers"] if tier not in need["model_tiers"]]
+    if missing_tiers:
+        problems.append(f"{cell_id} 登记的费率档 {need['model_tiers']} 不包含读数必需的 {missing_tiers}")
+    for group in need["groups"]:
+        block = groups.get(group) if isinstance(groups, Mapping) else None
+        levels = (block or {}).get("levels") if isinstance(block, Mapping) else None
+        absent = [tier for tier in need["tiers"] if not isinstance(levels, Mapping) or tier not in levels]
+        if absent:
+            problems.append(f"{cell_id} 组 {group} 缺登记费率档 {absent}")
+        if need["hours"]:
+            phases = (block or {}).get("phases") if isinstance(block, Mapping) else None
+            absent_hours = [hour for hour in need["hours"] if not isinstance(phases, Mapping) or not isinstance(phases.get(hour), Mapping)
+                            or not isinstance((phases[hour] or {}).get("metrics"), Mapping) or (phases[hour]["metrics"] or {}).get("sharpe") is None]
+            if absent_hours:
+                problems.append(f"{cell_id} 组 {group} 缺登记决策时点 {absent_hours}（或该时点没有夏普）")
+    caps = summary.get("constrained")
+    caps = caps if isinstance(caps, Mapping) else {}
+    missing_caps = [str(capital) for capital in need["capitals"] if str(capital) not in caps]
+    if missing_caps:
+        problems.append(f"{cell_id} 缺登记资金档 {missing_caps}（登记方案 capitals={list(need['capitals'])}；只有 p33_ai_short80_regd 登记为只跑 $2k）")
+    extra_caps = sorted(set(caps) - {str(capital) for capital in need["capitals"]})
+    if extra_caps:
+        problems.append(f"{cell_id} 多出未登记的资金档 {extra_caps}")
+    for capital in need["capitals"]:
+        part = caps.get(str(capital)) if isinstance(caps, Mapping) else None
+        part_groups = (part or {}).get("groups") if isinstance(part, Mapping) else None
+        for group in need["groups"]:
+            block = part_groups.get(group) if isinstance(part_groups, Mapping) else None
+            levels = (block or {}).get("levels") if isinstance(block, Mapping) else None
+            absent = [tier for tier in need["tiers"] if not isinstance(levels, Mapping) or tier not in levels]
+            if absent:
+                problems.append(f"{cell_id} 资金档 {capital} U 组 {group} 缺登记费率档 {absent}")
+            if not isinstance(block, Mapping) or not isinstance(block.get("execution"), Mapping):
+                problems.append(f"{cell_id} 资金档 {capital} U 组 {group} 缺离散执行的拒单统计（execution）")
+    return problems
+
+
 def load_track2(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """读 Track 2A / 2B 的十个格：每一格先过 :func:`compare_p32.verify_landed_cell`（完成标记 + 三件套 + 明细 SHA-256），否则拒绝读取。"""
+    """读 Track 2A / 2B 的十个格：每一格先过 :func:`compare_p32.verify_landed_cell`（完成标记 + 三件套 + 明细 SHA-256），否则拒绝读取；
+    读入后立刻按登记方案核验必需的资金档 / 费率档 / 组 / 时点（:func:`registry_problems`），缺任一项拒绝（二次返工 V2-P0-4）。"""
     t2a: dict[str, dict[str, Any]] = {}
     t2b: dict[str, dict[str, Any]] = {}
     for cell_id in T2A_CELLS:
@@ -180,7 +269,116 @@ def load_track2(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[s
     for cell_id in T2B_CELLS:
         folder = cp.verify_landed_cell(root, ce.P33_T2B_DIR, cell_id)
         t2b[cell_id] = _load_json(folder / "summary.json")
+    problems = [problem for cell_id, summary in (*t2a.items(), *t2b.items()) for problem in registry_problems(cell_id, summary)]
+    if problems:
+        raise ValueError("Track 2 的格相对登记方案缺证：" + "；".join(problems[:8]))
     return t2a, t2b
+
+
+def track2_trust(root: Path) -> dict[str, dict[str, Any]]:
+    """十个 Track 2 格的可信状态（二次返工 V2-P1-1）：三件套是否通过 SHA-256、明细清单是否在并核验通过（历史格的标记可能不含 ``details``）、
+    清单是否为事后补记及其说明。报告的输入核验一行必须按这里读到的**实际状态**措辞。"""
+    return {
+        **{cid: cp.landed_cell_trust(root, ce.P33_T2A_DIR, cid) for cid in T2A_CELLS},
+        **{cid: cp.landed_cell_trust(root, ce.P33_T2B_DIR, cid) for cid in T2B_CELLS},
+    }
+
+
+DETAIL_TOL = 1e-8  # 明细 CSV 往返（有限位十进制）带来的舍入在 1e-12 量级；按 1e-8 × max(1, |x|) 判一致
+
+
+def _close(a: Any, b: Any) -> bool:
+    try:
+        x, y = float(a), float(b)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(x) and math.isfinite(y) and abs(x - y) <= DETAIL_TOL * max(1.0, abs(x), abs(y))
+
+
+def _ledger_level_problems(ledger: Any, level: Mapping[str, Any], what: str, *, capital: float | None) -> list[str]:
+    """账本 CSV 各列之和与汇总基准档登记的聚合读数逐项一致：手续费 / 价格损益 / 资金费；``traded_multiple`` = Σ traded（受限档再除以资金）。"""
+    problems = []
+    for key, column in (("sum_fees", "fees"), ("sum_price_pnl", "price_pnl"), ("sum_funding", "funding_pnl")):
+        if column not in ledger.columns:
+            problems.append(f"{what} 的账本没有 {column} 列")
+        elif not _close(float(ledger[column].sum()), level.get(key)):
+            problems.append(f"{what} 的账本 {column} 之和 {float(ledger[column].sum())!r} ≠ 汇总的 {key}={level.get(key)!r}")
+    if "traded" in ledger.columns:
+        traded = float(ledger["traded"].sum()) / (capital if capital else 1.0)
+        if not _close(traded, level.get("traded_multiple")):
+            problems.append(f"{what} 的账本 traded 之和（÷资金）{traded!r} ≠ 汇总的 traded_multiple={level.get('traded_multiple')!r}")
+    return problems
+
+
+def _fills_fee_problems(fills: Any, level: Mapping[str, Any], what: str) -> list[str]:
+    """成交明细的手续费之和与汇总登记的 sum_fees 一致（成交与账本两份明细互相印证）。"""
+    if "fee" not in fills.columns:
+        return [f"{what} 的成交明细没有 fee 列"]
+    total = float(fills["fee"].sum())
+    return [] if _close(total, level.get("sum_fees")) else [f"{what} 的成交明细 fee 之和 {total!r} ≠ 汇总的 sum_fees={level.get('sum_fees')!r}"]
+
+
+def detail_summary_problems(cell_id: str, summary: Mapping[str, Any], detail: Path) -> list[str]:
+    """明细与**封存汇总**的交叉核验（二次返工 V2-P1-1：给历史格补记明细清单时的验真依据）。逐组：连续路径的 ``ledger_<组>.csv`` 各列之和、
+    ``fills_<组>.csv`` 的手续费之和必须等于汇总基准档（``0.0800%``）登记的 ``sum_fees`` / ``sum_price_pnl`` / ``sum_funding`` / ``traded_multiple``；
+    落了受限明细的资金档（``*_k<资金>.csv``）同样与 ``constrained`` 的基准档登记一致。汇总本身已由完成标记的 SHA-256 锁定，所以这是把明细
+    绑定到封存汇总上的独立证据；任一项不符即返回问题清单（空 = 通过）。"""
+    cell = ce.p33_find_cell(cell_id)
+    problems: list[str] = []
+    for group in GROUPS:
+        ledger_path, fills_path = detail / f"ledger_{group}.csv", detail / f"fills_{group}.csv"
+        if not ledger_path.is_file() or not fills_path.is_file():
+            problems.append(f"{cell_id} 组 {group} 缺连续路径的 ledger / fills 明细")
+            continue
+        try:
+            level = summary["groups"][group]["levels"][ce.P33_PRIMARY]
+            problems += _ledger_level_problems(pl.read_csv(ledger_path), level, f"{cell_id} 组 {group} 连续", capital=None)
+            problems += _fills_fee_problems(pl.read_csv(fills_path), level, f"{cell_id} 组 {group} 连续")
+            for capital in cell.capitals:
+                fills_k = detail / f"fills_{group}_k{capital}.csv"
+                if not fills_k.is_file():
+                    continue  # 受限明细只落最小资金档（p33_run_cell 的登记行为）
+                level_k = summary["constrained"][str(capital)]["groups"][group]["levels"][ce.P33_PRIMARY]
+                what = f"{cell_id} 组 {group} 受限 {capital} U"
+                ledger_k = detail / f"ledger_{group}_k{capital}.csv"
+                if ledger_k.is_file():
+                    problems += _ledger_level_problems(pl.read_csv(ledger_k), level_k, what, capital=float(capital))
+                problems += _fills_fee_problems(pl.read_csv(fills_k), level_k, what)
+        except (KeyError, TypeError) as exc:
+            problems.append(f"{cell_id} 组 {group} 的汇总缺少交叉核验需要的登记（{exc}）")
+    return problems
+
+
+BACKFILL_METHOD = "明细与封存汇总交叉核验：逐组 ledger 各列之和 / fills 手续费之和 / traded_multiple（受限档 ÷ 资金）与完成标记锁定的 summary.json 基准档登记一致（容差 1e-8 × max(1, |x|)）"
+TRACK2_DETAIL_CELLS: tuple[tuple[str, str, str], ...] = tuple(
+    (cid, ce.P33_T2A_DIR, ce.P33_T2A_DETAIL) for cid in T2A_CELLS
+) + tuple((cid, ce.P33_T2B_DIR, ce.P33_T2B_DETAIL) for cid in T2B_CELLS)
+
+
+def backfill_detail_manifests(root: Path, cells: Sequence[tuple[str, str, str]] = TRACK2_DETAIL_CELLS, *, note: str) -> dict[str, Any]:
+    """给历史格补记明细清单（二次返工 V2-P1-1）：``cells`` 是 ``(格 id, 入库目录, 明细目录)``；每一格先过三件套核验，再做 :func:`detail_summary_problems`
+    的交叉核验，**全部通过才写**（任一格不通过：一个字节不写、抛 :class:`ValueError`）；已有清单的格原样跳过。"""
+    pending: list[tuple[str, Path, Path]] = []
+    skipped: list[str] = []
+    problems: list[str] = []
+    for cell_id, folder, detail_dir in cells:
+        trust = cp.landed_cell_trust(root, folder, cell_id)
+        if trust["details"] == cp.DETAIL_VERIFIED:
+            skipped.append(cell_id)
+            continue
+        detail = root / detail_dir / cell_id
+        summary = _load_json(trust["cell_dir"] / "summary.json")
+        found = detail_summary_problems(cell_id, summary, detail)
+        problems += found
+        if not found:
+            pending.append((cell_id, trust["cell_dir"], detail))
+    if problems:
+        raise ValueError("明细与封存汇总的交叉核验没有全部通过，一个清单都不补记：" + "；".join(problems[:8]))
+    out: dict[str, Any] = {"skipped_already_registered": skipped, "registered": {}, "method": BACKFILL_METHOD, "note": note}
+    for cell_id, runs, detail in pending:
+        extra = ce.register_detail_manifest(root, runs, detail, note=note, method=BACKFILL_METHOD)
+        out["registered"][cell_id] = {"n_details": len(extra["details"]), "detail_dir": extra["detail_dir"], "at": extra["detail_manifest_backfill"]["at"]}
+    return out
 
 
 def load_continuous(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
@@ -196,12 +394,17 @@ def load_continuous(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, st
     return out, inputs
 
 
-def _seal_check(summaries: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def _seal_check(summaries: Mapping[str, Mapping[str, Any]], registry: Mapping[str, str] | None = None) -> dict[str, Any]:
     """封存核验（修订 01 Part B P1-2 完整日历）：每个汇总的评估窗必须是登记的开发窗之一；逐组、逐档（含各资金档的受限格与 VIP0 档）的
-    日收益日期向量都与该窗的登记日历逐日相同——拒绝空序列、截断、缺日、重复、乱序，以及把 ``2026-06-01`` 藏在序列任意位置的越界。"""
+    日收益日期向量都与该窗的登记日历逐日相同——拒绝空序列、截断、缺日、重复、乱序，以及把 ``2026-06-01`` 藏在序列任意位置的越界。
+
+    ``registry``（二次返工 V2-P0-4）：``{汇总代号: 登记格 id}``——登记过的格另按登记方案核验必需的资金档 / 费率档 / 组 / 时点
+    （:func:`registry_problems`），缺任一项记为封存核验问题。"""
     problems: list[str] = []
     right: dict[str, str] = {}
     for code, summary in summaries.items():
+        if registry and code in registry:
+            problems.extend(registry_problems(registry[code], summary))
         window = summary.get("window") or {}
         end = str(window.get("end") or window.get("oos_end") or "")[:10]
         right[code] = end
@@ -238,27 +441,56 @@ def _median(values: Sequence[Any]) -> float | None:
     return float(np.median(clean)) if clean else None
 
 
-def _group_median(summary: Mapping[str, Any], tag: str, key: str = "sharpe") -> float | None:
-    return _median([(summary.get("groups") or {}).get(g, {}).get("levels", {}).get(tag, {}).get("metrics", {}).get(key) for g in GROUPS])
+def _group_median(summary: Mapping[str, Any], tag: str, key: str = "sharpe") -> float:
+    """三组读数的中位；任一组缺这一档 / 这一指标直接抛 :class:`ValueError`（二次返工 V2-P0-4：不靠 ``_median`` 跳过 ``None`` 少算一组）。"""
+    values = []
+    for g in GROUPS:
+        value = ((summary.get("groups") or {}).get(g, {}).get("levels", {}).get(tag, {}) or {}).get("metrics", {}).get(key)
+        if value is None or not math.isfinite(float(value)):
+            raise ValueError(f"{summary.get('cell')} 组 {g} 档 {tag} 的 {key} 缺失或不是有限数（{value!r}），拒绝读数")
+        values.append(float(value))
+    return float(np.median(values))
 
 
-def _t2_facts(summary: Mapping[str, Any], tag: str = "0.0800%") -> dict[str, Any]:
-    """一个格在基准档的读数。六时点中位 / 最差（返工单 R2-2）：先按时点取三组中位，再跨六个时点取中位 / 最小。"""
-    groups = summary.get("groups") or {}
-    present = [g for g in GROUPS if g in groups]
-    by_hour = {h: _median([(groups[x].get("phases") or {}).get(h, {}).get("metrics", {}).get("sharpe") for x in present]) for h in HOURS}
+def _t2_facts(summary: Mapping[str, Any], cell_id: str, tag: str = "0.0800%") -> dict[str, Any]:
+    """一个格在基准档的读数。六时点中位 / 最差（返工单 R2-2）：先按时点取三组中位，再跨六个时点取中位 / 最小。
+
+    二次返工 V2-P0-4：``cell_id`` 必须是登记的格；读数前先按登记方案核验（:func:`registry_problems`）——缺任一登记组 / 时点 / 费率档直接抛
+    :class:`ValueError`，不跳过 ``None`` 继续算（旧写法把缺失的时点 / 组从 ``present`` 里剔掉，最差时点与检查项数随之缩水）。"""
+    problems = registry_problems(cell_id, summary)
+    if problems:
+        raise ValueError(f"{cell_id} 相对登记方案缺证，拒绝读数：" + "；".join(problems[:6]))
+    groups = summary["groups"]
+    present = list(GROUPS)
+
+    def sharpe_of(block: Mapping[str, Any] | None, what: str) -> float:
+        value = ((block or {}).get("metrics") or {}).get("sharpe")
+        if value is None or not math.isfinite(float(value)):
+            raise ValueError(f"{cell_id} 的 {what} 没有有限夏普（{value!r}），拒绝读数")
+        return float(value)
+
+    by_hour = {h: _median([sharpe_of(groups[x]["phases"][h], f"组 {x} 时点 {h}") for x in present]) for h in HOURS}
     hourly = [v for v in by_hour.values() if v is not None]
-    rejected = [(groups[x].get("execution") or {}).get(tag, {}).get("rejected", {}).get("share_of_requested") for x in present]
-    if all(v is None for v in rejected):
-        # 连续数量路径的 summary 不在 groups[*].execution 里落拒单统计（那是受限格的键）；全表统一取受限格 1,000 U（没有时取 2,000 U）
-        caps = summary.get("constrained") or {}
-        part = (caps.get("1000") or caps.get("2000") or {}).get("groups", {})
-        rejected = [((part.get(x) or {}).get("execution") or {}).get(tag, {}).get("rejected", {}).get("share_of_requested") for x in GROUPS if x in part]
+    # 拒单统计只来自登记的受限格（连续数量路径的 groups[*] 不落 execution）：取判定资金档里最先登记的一档；登记方案没有资金档的格（Phase 32 收口
+    # 遗产的四个格）没有这项读数，如实记 None 并写明原因——不在读数处临时挑一个落了的资金档。
+    need = registry_requirements(cell_id)
+    rejected: list[float] = []
+    rejected_capital = next((capital for capital in GATE_CAPITALS if capital in need["capitals"]), need["capitals"][0] if need["capitals"] else None)
+    if rejected_capital is not None:
+        part = summary["constrained"][str(rejected_capital)]["groups"]
+        for x in present:
+            value = ((part[x].get("execution") or {}).get(tag, {}) or {}).get("rejected", {}).get("share_of_requested")
+            if value is None or not math.isfinite(float(value)):
+                raise ValueError(f"{cell_id} 资金档 {rejected_capital} U 组 {x} 档 {tag} 的拒单占比缺失或不是有限数（{value!r}），拒绝读数")
+            rejected.append(float(value))
     return {
         "sharpe": _group_median(summary, tag), "mdd": _group_median(summary, tag, "max_drawdown"), "ann_return": _group_median(summary, tag, "ann_return"),
         "phases_by_hour": by_hour, "phases_median": _median(hourly), "phases_min": min(hourly) if hourly else None,
-        "rejected_share": _median(rejected), "rank_ic": _median([groups[x].get("rank_ic") for x in present]),
-        "sharpe_by_group": {x: groups[x]["levels"][tag]["metrics"]["sharpe"] for x in present if tag in groups[x].get("levels", {})},
+        "rejected_share": _median(rejected) if rejected else None,
+        "rejected_share_capital": rejected_capital,
+        "rejected_share_note": f"取自登记的 {rejected_capital} U 受限格" if rejected_capital is not None else "登记方案没有受限格（capitals=()），没有这项读数",
+        "rank_ic": _median([groups[x].get("rank_ic") for x in present]),
+        "sharpe_by_group": {x: groups[x]["levels"][tag]["metrics"]["sharpe"] for x in present},
         "n_groups": len(present),
     }
 
@@ -321,44 +553,79 @@ def _paired(left: Mapping[str, Any], right: Mapping[str, Any], settings: Mapping
     return ec.paired_block_bootstrap(_daily_of(left), _daily_of(right), block_days=settings["block_days"], n_boot=settings["n_boot"], seed=settings["seed"], confidence=settings["confidence"])
 
 
-def _med_cap(block: Mapping[str, Any], tag: str, key: str = "sharpe") -> float | None:
-    return _median([(block.get(g) or {}).get("levels", {}).get(tag, {}).get("metrics", {}).get(key) for g in GROUPS])
+def _med_cap(block: Mapping[str, Any], tag: str, key: str = "sharpe") -> float:
+    """一个资金档三组读数的中位；任一组缺这一档 / 这一指标直接抛 :class:`ValueError`（二次返工 V2-P0-4）。"""
+    values = []
+    for g in GROUPS:
+        value = ((block.get(g) or {}).get("levels", {}).get(tag, {}) or {}).get("metrics", {}).get(key)
+        if value is None or not math.isfinite(float(value)):
+            raise ValueError(f"资金档组 {g} 档 {tag} 的 {key} 缺失或不是有限数（{value!r}），拒绝读数")
+        values.append(float(value))
+    return float(np.median(values))
 
 
-def _gate_t2(candidate: Mapping[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
-    """K_SC_AI33（docs/PHASE33_REGISTER.md 0.5；返工单 R2 修正符号、六时点与 LOYO）。"""
+def _rejected_share(block: Mapping[str, Any], tag: str, what: str) -> float:
+    """一个资金档三组 AI 腿被拒名义占比的中位；任一组缺统计直接抛 :class:`ValueError`。"""
+    values = []
+    for g in GROUPS:
+        value = ((block.get(g) or {}).get("execution") or {}).get(tag, {})
+        value = (value.get("rejected") or {}).get("share_of_requested") if isinstance(value, Mapping) else None
+        if value is None or not math.isfinite(float(value)):
+            raise ValueError(f"{what} 组 {g} 档 {tag} 的被拒名义占比缺失或不是有限数（{value!r}），拒绝读数")
+        values.append(float(value))
+    return float(np.median(values))
+
+
+def _gate_t2(candidate: Mapping[str, Any], base: Mapping[str, Any], *, cell_id: str, base_id: str = BASE_T2) -> dict[str, Any]:
+    """K_SC_AI33（docs/PHASE33_REGISTER.md 0.5；返工单 R2 修正符号、六时点与 LOYO）。
+
+    二次返工 V2-P0-4：候选与基准先各过一遍登记核验（:func:`registry_problems`），缺任一登记资金档 / 费率档 / 组 / 时点直接抛 :class:`ValueError`；
+    判定用的资金档是 K_SC_AI33 登记的 :data:`GATE_CAPITALS` 与格登记资金档的交集（Track 2A 五格都是 ``$1k / $2k``，只有登记里只跑 ``$2k`` 的
+    ``p33_ai_short80_regd`` 不含 ``$1k``），每个判定资金档 × 两档费率各一项「严格优于基准」，``$1k`` 另有一项被拒名义占比。
+    ``n_checks`` 随结果落盘，与登记推出的 ``expected_checks`` 必须相等（T2A 九项、short80 六项）。"""
+    for what, summary, cid in (("候选", candidate, cell_id), ("基准", base, base_id)):
+        problems = registry_problems(cid, summary)
+        if problems:
+            raise ValueError(f"{what} {cid} 相对登记方案缺证，拒绝判定：" + "；".join(problems[:6]))
+    need = registry_requirements(cell_id)
+    capitals = tuple(capital for capital in GATE_CAPITALS if capital in need["capitals"])
+    if 2000 not in capitals:
+        raise ValueError(f"{cell_id} 的登记资金档 {list(need['capitals'])} 不含判定的 $2k")
     checks: list[dict[str, Any]] = []
-    caps = candidate.get("constrained") or {}
-    has_1k = "1000" in caps
-    cand_2k, base_1k, base_2k = caps["2000"]["groups"], base["constrained"]["1000"]["groups"], base["constrained"]["2000"]["groups"]
-    cand_1k = caps["1000"]["groups"] if has_1k else None
-    for capital, cand_b, base_b in (("1000", cand_1k, base_1k), ("2000", cand_2k, base_2k)):
-        if cand_b is None:
-            continue  # 只跑了 $2k 币安过滤的格（p33_ai_short80_regd）：$1k 项不适用
+    caps, base_caps = candidate["constrained"], base["constrained"]
+    for capital in capitals:
+        cand_b, base_b = caps[str(capital)]["groups"], base_caps[str(capital)]["groups"]
         for tag, name in T2_TIERS:
             c, b = _med_cap(cand_b, tag), _med_cap(base_b, tag)
-            checks.append({"name": f"{capital} U {name} 严格优于基准", "ok": c is not None and b is not None and c > b + 1e-12, "value": c, "reference": b, "delta": None if c is None or b is None else c - b})
+            checks.append({"name": f"{capital} U {name} 严格优于基准", "ok": c > b + 1e-12, "value": c, "reference": b, "delta": c - b})
+    cand_2k, base_2k = caps["2000"]["groups"], base_caps["2000"]["groups"]
     d2 = _med_cap(cand_2k, "0.0800%") - _med_cap(base_2k, "0.0800%")
     # 返工单 R2-1：max_drawdown 为负数，cand − base 为正 = 回撤更浅 = 改善（旧版写成 base − cand，改善 / 恶化判反）；删去未登记的 c > 1.0
     mdd_imp = _med_cap(cand_2k, "0.0800%", "max_drawdown") - _med_cap(base_2k, "0.0800%", "max_drawdown")
     ok_delta = d2 >= 0.05 or (mdd_imp >= 0.01 and d2 >= 0.0)
     checks.append({"name": "2k 0.08% ΔSharpe ≥ +0.05 或 MDD 改善 ≥ 1.0% 且夏普不降", "ok": bool(ok_delta), "value": d2, "mdd_improvement": mdd_imp,
                    "threshold": {"delta_sharpe": 0.05, "mdd_improvement": 0.01}})
-    cont = _t2_facts(candidate)
+    cont = _t2_facts(candidate, cell_id)
     checks.append({"name": f"连续 6 时点中位 ≥ {SIX_PHASE_MEDIAN_MIN}", "ok": cont["phases_median"] is not None and cont["phases_median"] >= SIX_PHASE_MEDIAN_MIN, "value": cont["phases_median"], "threshold": SIX_PHASE_MEDIAN_MIN, "phases_by_hour": cont["phases_by_hour"]})
     checks.append({"name": f"连续 6 时点最差 ≥ {SIX_PHASE_WORST_MIN}", "ok": cont["phases_min"] is not None and cont["phases_min"] >= SIX_PHASE_WORST_MIN, "value": cont["phases_min"], "threshold": SIX_PHASE_WORST_MIN})
-    rej_b = _median([(base_1k.get(g) or {}).get("execution", {}).get("0.0800%", {}).get("rejected", {}).get("share_of_requested") for g in GROUPS])
-    if cand_1k is not None:
-        rej_c = _median([(cand_1k.get(g) or {}).get("execution", {}).get("0.0800%", {}).get("rejected", {}).get("share_of_requested") for g in GROUPS])
-        checks.append({"name": "1k 被拒名义占比 < 3.0% 且低于基准", "ok": rej_c is not None and rej_b is not None and rej_c < JOINT_THRESHOLDS["rejected_share"] and rej_c < rej_b, "value": rej_c, "reference": rej_b, "threshold": JOINT_THRESHOLDS["rejected_share"]})
+    if 1000 in capitals:  # 只有登记里含 $1k 的格才有这一项（登记方案里只跑 $2k 的 p33_ai_short80_regd 不含）
+        rej_c = _rejected_share(caps["1000"]["groups"], "0.0800%", f"{cell_id} 1000 U")
+        rej_b = _rejected_share(base_caps["1000"]["groups"], "0.0800%", f"{base_id} 1000 U")
+        checks.append({"name": "1k 被拒名义占比 < 3.0% 且低于基准", "ok": rej_c < JOINT_THRESHOLDS["rejected_share"] and rej_c < rej_b, "value": rej_c, "reference": rej_b, "threshold": JOINT_THRESHOLDS["rejected_share"]})
     # 返工单 R2-3：剔除 Δ_year 最大的同一年份；连续与 $2,000 U 两口径都披露、都要求 ≥ 0
     loyo_cont = loyo_after_drop_best(_daily_of(candidate), _daily_of(base))
     cand_2k_daily, base_2k_daily = _daily_of_cap(candidate, 2000), _daily_of_cap(base, 2000)
-    loyo_2k = None if cand_2k_daily is None or base_2k_daily is None else loyo_after_drop_best(cand_2k_daily, base_2k_daily)
-    ok_loyo = loyo_cont["loyo_delta"] >= 0.0 and (loyo_2k is None or loyo_2k["loyo_delta"] >= 0.0)
+    if cand_2k_daily is None or base_2k_daily is None:
+        raise ValueError(f"{cell_id} / {base_id} 的 2k U 受限格没有基准档日收益，LOYO 无法计算")
+    loyo_2k = loyo_after_drop_best(cand_2k_daily, base_2k_daily)
+    ok_loyo = loyo_cont["loyo_delta"] >= 0.0 and loyo_2k["loyo_delta"] >= 0.0
     checks.append({"name": "剔除 Δ_year 最大单年后的 LOYO ΔSharpe ≥ 0.0（连续与 2k U）", "ok": bool(ok_loyo), "continuous": {"dropped_year": loyo_cont["dropped_year"], "loyo_delta": loyo_cont["loyo_delta"], "max_delta_year": loyo_cont["max_delta_year"]},
-                   "cap_2000": None if loyo_2k is None else {"dropped_year": loyo_2k["dropped_year"], "loyo_delta": loyo_2k["loyo_delta"], "max_delta_year": loyo_2k["max_delta_year"]}})
-    return {"checks": checks, "n_passed": sum(bool(c["ok"]) for c in checks), "passed": all(bool(c["ok"]) for c in checks),
+                   "cap_2000": {"dropped_year": loyo_2k["dropped_year"], "loyo_delta": loyo_2k["loyo_delta"], "max_delta_year": loyo_2k["max_delta_year"]}})
+    expected_checks = len(capitals) * len(T2_TAGS) + 4 + (1 if 1000 in capitals else 0)
+    if len(checks) != expected_checks:
+        raise AssertionError(f"{cell_id} 的检查项 {len(checks)} ≠ 登记方案推出的 {expected_checks}")
+    return {"checks": checks, "n_checks": len(checks), "expected_checks": expected_checks, "registered_capitals": list(need["capitals"]), "gate_capitals": list(capitals),
+            "n_passed": sum(bool(c["ok"]) for c in checks), "passed": all(bool(c["ok"]) for c in checks),
             "six_phase": {"median": cont["phases_median"], "min": cont["phases_min"], "by_hour": cont["phases_by_hour"]},
             "loyo": {"continuous": loyo_cont, "cap_2000": loyo_2k}, "mdd_improvement": mdd_imp, "delta_2k": d2}
 
@@ -369,14 +636,28 @@ def _conservative(block: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return corrected if isinstance(corrected, Mapping) else None
 
 
-def _conservative_med(rec: Mapping[str, Any], tier: str, key: str) -> float | None:
-    """累计修正后的保守指标（跨组中位）；某组资不抵债（``conservative`` 为空）时该组不参与。"""
-    values = []
+def _conservative_med(rec: Mapping[str, Any], tier: str, key: str) -> dict[str, Any]:
+    """累计修正后的保守指标（跨组中位）。二次返工 V2-P1-4：任一组资不抵债（``insolvent`` 为真 / ``conservative`` 读数为空）即如实记
+    ``any_insolvent`` 与破产组名单，``median`` 只描述幸存组——胜负判定（:func:`_joint_gate`）在 ``any_insolvent`` 时不得靠幸存组的夏普判胜。"""
+    values: list[float] = []
+    insolvent_groups: list[str] = []
+    missing: list[str] = []
     for g in GROUPS:
         corrected = _conservative(_tier_block(rec, tier, g))
-        part = (corrected or {}).get("conservative")
-        values.append(None if not isinstance(part, Mapping) else part.get(key))
-    return _median(values)
+        if corrected is None:
+            missing.append(g)
+            continue
+        if corrected.get("insolvent") is True:
+            insolvent_groups.append(g)
+            continue
+        part = corrected.get("conservative")
+        value = part.get(key) if isinstance(part, Mapping) else None
+        if value is None or not math.isfinite(float(value)):
+            missing.append(g)
+        else:
+            values.append(float(value))
+    return {"median": float(np.median(values)) if values else None, "any_insolvent": bool(insolvent_groups), "insolvent_groups": insolvent_groups,
+            "missing_groups": missing, "n_groups": len(values)}
 
 
 def _ai_rejected_share(rec: Mapping[str, Any], tier: str) -> float | None:
@@ -386,6 +667,14 @@ def _ai_rejected_share(rec: Mapping[str, Any], tier: str) -> float | None:
         requested = float(stats.get("requested_notional") or 0.0)
         values.append(float(stats["rejected_notional"]) / requested if requested > 0.0 else None)
     return _median(values)
+
+
+def _win_cell(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
+    """累计修正保守夏普的逐格胜负（二次返工 V2-P1-4）：任一方任一组资不抵债 → ``adjudicable`` 为假、``win`` 为假（不靠仅剩幸存组的夏普判胜）；
+    ``q3`` / ``perp`` 只在中位读数存在时给出数值。"""
+    adjudicable = not a["any_insolvent"] and not b["any_insolvent"] and a["median"] is not None and b["median"] is not None and not a["missing_groups"] and not b["missing_groups"]
+    return {"q3": a["median"], "perp": b["median"], "win": bool(adjudicable and b["median"] > a["median"]), "adjudicable": bool(adjudicable),
+            "any_insolvent": bool(a["any_insolvent"] or b["any_insolvent"]), "insolvent_groups": {"q3": a["insolvent_groups"], "perp": b["insolvent_groups"]}}
 
 
 def _joint_gate(matrix: Mapping[str, Any]) -> dict[str, Any]:
@@ -405,7 +694,7 @@ def _joint_gate(matrix: Mapping[str, Any]) -> dict[str, Any]:
         q3_1k, perp_1k = pair(window, 1000)
         for tier, name in pair_tiers:
             a, b = _conservative_med(q3_1k, tier, "sharpe"), _conservative_med(perp_1k, tier, "sharpe")
-            conservative_wins.append({"window": window, "tier": name, "q3": a, "perp": b, "win": a is not None and b is not None and b > a})
+            conservative_wins.append({**_win_cell(a, b), "window": window, "tier": name})
         for capital in (1000, 2000):
             q3, perp = pair(window, capital)
             for tier, name in pair_tiers:
@@ -486,11 +775,12 @@ def _joint_gate(matrix: Mapping[str, Any]) -> dict[str, Any]:
         for tier, name in TIERS:
             a = {"sharpe": _conservative_med(q3, tier, "sharpe"), "ann_return": _conservative_med(q3, tier, "ann_return")}
             b = {"sharpe": _conservative_med(perp, tier, "sharpe"), "ann_return": _conservative_med(perp, tier, "ann_return")}
-            conservative.append({"window": window, "capital": capital, "profile": profile, "tier": name, "q3": a, "perp": b,
-                                 "win": a["sharpe"] is not None and b["sharpe"] is not None and b["sharpe"] > a["sharpe"]})
+            conservative.append({**_win_cell(a["sharpe"], b["sharpe"]), "window": window, "capital": capital, "profile": profile, "tier": name, "q3": a, "perp": b})
     wins = sum(1 for item in conservative if item["win"])
+    not_adjudicable = sum(1 for item in conservative if not item["adjudicable"])
     return {"criteria": criteria, "n_passed": sum(1 for c in criteria if c["ok"]), "passed": all(c["ok"] for c in criteria), "thresholds": thresholds,
-            "conservative": {"cells": conservative, "wins": wins, "losses": sum(1 for item in conservative if not item["win"]), "n": len(conservative)}}
+            "conservative": {"cells": conservative, "wins": wins, "losses": sum(1 for item in conservative if item["adjudicable"] and not item["win"]),
+                             "not_adjudicable": not_adjudicable, "any_insolvent": any(item["any_insolvent"] for item in conservative), "n": len(conservative)}}
 
 
 def sub_pool_rank_ic(world: Any, worlds: Any, run: str, *, k: int = EX_TOP_K, groups: Sequence[str] = GROUPS) -> dict[str, Any]:
@@ -618,8 +908,9 @@ def worst_short_legs_of(root: Path, world: Any, cells: Mapping[str, Mapping[str,
         legs = []
         for group in GROUPS:
             path = root / detail_dirs[code] / code / f"fills_{group}.csv"
-            if path.is_file():
-                legs.extend(cp._legs_net(dense, ce.p32_read_detail(path)))
+            if not path.is_file():
+                raise ValueError(f"{code} 组 {group} 的成交明细 {path.relative_to(root).as_posix()} 不在：空头持仓段体检缺证，拒绝静默少算一组")
+            legs.extend(cp._legs_net(dense, ce.p32_read_detail(path)))
         out[code] = cp.worst_short_legs(legs, equity)
     return out
 
@@ -650,9 +941,10 @@ def build_p33_report(
             inputs[path.relative_to(root).as_posix()] = _sha256(path)
     continuous, cont_inputs = load_continuous(root)
     inputs.update(cont_inputs)
+    trust = track2_trust(root)  # 二次返工 V2-P1-1：每个格的三件套 / 明细清单实际核验状态随报告落盘，措辞按实际状态来
 
     # 封存核验：Track 2 格 + 连续联合运行 + 矩阵（逐组逐档完整日历）
-    seal = _seal_check({**t2a, **t2b, **continuous})
+    seal = _seal_check({**t2a, **t2b, **continuous}, registry={cid: cid for cid in (*T2A_CELLS, *T2B_CELLS)})  # V2-P0-4：登记过的格另按登记方案核验资金档 / 费率档 / 组 / 时点
     for rid, rec in matrix["runs"].items():
         for tier, _ in TIERS:
             for group in GROUPS:
@@ -663,10 +955,10 @@ def build_p33_report(
         raise ValueError(f"封存核验失败：{seal['problems'][:5]}")
 
     base = t2a[BASE_T2]
-    gates = {cid: _gate_t2(t2a[cid], base) for cid in T2A_CELLS if cid != BASE_T2}
-    gates["p33_ai_short80_regd"] = _gate_t2(t2b["p33_ai_short80_regd"], base)
-    base_six = _t2_facts(base)
-    tcn_facts = _t2_facts(t2b["p33_tcn_zscore"])
+    gates = {cid: _gate_t2(t2a[cid], base, cell_id=cid) for cid in T2A_CELLS if cid != BASE_T2}
+    gates["p33_ai_short80_regd"] = _gate_t2(t2b["p33_ai_short80_regd"], base, cell_id="p33_ai_short80_regd")
+    base_six = _t2_facts(base, BASE_T2)
+    tcn_facts = _t2_facts(t2b["p33_tcn_zscore"], "p33_tcn_zscore")
     tcn_bar = {"passed": tcn_facts["sharpe"] is not None and tcn_facts["sharpe"] >= 1.0, "sharpe": tcn_facts["sharpe"], "threshold": 1.00}
     candidates_passed = [cid for cid, g in gates.items() if g["passed"]]
     joint_gate = _joint_gate(matrix)
@@ -736,11 +1028,17 @@ def build_p33_report(
         for code in ("p32_mlp_asym_sqgate", "p32_mlp_asym_unif_short"):  # 阶段三十二的 M3 / CTRL（同一 world，只读各自明细目录）
             legs = [leg for part in cp.fills_of(root, code).values() for leg in cp._legs_net(world.dense, part)]
             orth["worst_short"][code] = cp.worst_short_legs(legs, float(cp.load_summaries(root, [code])[code]["rules"]["initial_equity"]))
+        # 二次返工 V2-P1-1：依赖明细的 worst_short 诊断逐格标注明细是否经过清单哈希核验（阶段三十二的明细目录没有清单 → 如实标未核验）
+        orth["worst_short_detail_trust"] = {code: (trust[code]["details"] if code in trust else "阶段三十二明细目录无清单核验") for code in orth["worst_short"]}
 
     data: dict[str, Any] = {
         "created_at": created, "stage": STAGE, "gate_1": gate_1, "gate_1_note": gate_1_note, "sealed": seal["sealed"], "seal_problems": seal["problems"], "seal_right_boundaries": seal["right_boundaries"],
         "window": {"dev_end": DEV_END}, "boot": settings, "matrix_n_runs": len(matrix["runs"]), "inputs": inputs,
-        "t2a": {cid: _t2_facts(s) for cid, s in t2a.items()}, "t2b": {cid: _t2_facts(s) for cid, s in t2b.items()},
+        "input_trust": {"cells": {cid: {key: value for key, value in item.items() if key != "cell_dir"} for cid, item in trust.items()},
+                        "details_verified": sorted(cid for cid, item in trust.items() if item["details"] == cp.DETAIL_VERIFIED),
+                        "legacy_manifest": sorted(cid for cid, item in trust.items() if item["details"] == cp.DETAIL_LEGACY), "backfill_method": BACKFILL_METHOD},
+        "t2a": {cid: _t2_facts(s, cid) for cid, s in t2a.items()}, "t2b": {cid: _t2_facts(s, cid) for cid, s in t2b.items()},
+        "registry": {cid: {key: list(value) if isinstance(value, tuple) else value for key, value in registry_requirements(cid).items()} for cid in (*T2A_CELLS, *T2B_CELLS)},
         "gates": gates, "base_six_phase": {"median": base_six["phases_median"], "min": base_six["phases_min"], "by_hour": base_six["phases_by_hour"],
                                            "registered": {"median": SIX_PHASE_MEDIAN_MIN, "min": SIX_PHASE_WORST_MIN}},
         "tcn_bar": tcn_bar, "joint_gate": joint_gate, "bootstrap": boot_out, "bootstrap_by_group": {"p33_blend_asym_orth_regd - p33_ai_base_sc": boot_by_group},
@@ -768,7 +1066,9 @@ def _matrix_table(matrix: Mapping[str, Any]) -> list[dict[str, Any]]:
                 item[side]["carry_pnl"] = _median([_tier_block(rec, tier, g).get("carry_pnl") for g in GROUPS])
                 item[side]["ai_rejected_share"] = _ai_rejected_share(rec, tier)
                 item[side]["residual_hours"] = _median([((_tier_block(rec, tier, g).get("filter_audit") or {}).get("ai", {}).get("total") or {}).get("residual_hours") for g in GROUPS])
-                item[side]["conservative"] = {key: _conservative_med(rec, tier, key) for key in ("sharpe", "ann_return", "max_drawdown", "total_return")}
+                conservative = {key: _conservative_med(rec, tier, key) for key in ("sharpe", "ann_return", "max_drawdown", "total_return")}
+                item[side]["conservative"] = {key: part["median"] for key, part in conservative.items()}
+                item[side]["conservative_insolvent_groups"] = sorted({group for part in conservative.values() for group in part["insolvent_groups"]})
                 item[side]["removed_share_of_total_pnl"] = _median([(_conservative(_tier_block(rec, tier, g)) or {}).get("removed_share_of_total_pnl") for g in GROUPS])
             item["delta"] = None if item["perp"]["sharpe"] is None or item["q3"]["sharpe"] is None else item["perp"]["sharpe"] - item["q3"]["sharpe"]
             table.append(item)
@@ -874,10 +1174,36 @@ def _answers(data: Mapping[str, Any]) -> list[str]:
     return [a1, a2, a3, a4]
 
 
+def _trust_line(data: Mapping[str, Any]) -> str:
+    """输入核验一行按读到的**实际**可信状态措辞（二次返工 V2-P1-1）：完成标记不含明细清单的历史格绝不能被写成「含明细」。"""
+    cells = data["input_trust"]["cells"]
+    verified = [cid for cid, item in cells.items() if item["details"] == cp.DETAIL_VERIFIED]
+    legacy = [cid for cid, item in cells.items() if item["details"] == cp.DETAIL_LEGACY]
+    backfilled = [cid for cid in verified if cells[cid]["detail_manifest_backfill"]]
+    n_files = sum(int(item["n_details"]) for item in cells.values())
+    text = f"Track 2 {len(cells)} 格全部通过完成标记 + 三件套 SHA-256"
+    if len(verified) == len(cells):
+        text += f"，明细清单 SHA-256 全部核验通过（{len(verified)} / {len(cells)} 格、{n_files} 个明细文件，文件集合 / 大小 / 哈希与标记严格一致）"
+        if backfilled:
+            whom = f"全部 {len(backfilled)} 个历史格" if len(backfilled) == len(cells) else f"{len(backfilled)} 个历史格（{', '.join(backfilled)}）"
+            text += f"；其中{whom}的完成标记原不含明细清单，清单为二次返工补记：补记前逐格做{BACKFILL_METHOD}，全部一致才写入标记，自补记时刻起冻结后续变动"
+    else:
+        text += f"；明细清单核验通过 {len(verified)} / {len(cells)} 格；{len(legacy)} 个历史格（{', '.join(legacy)}）的完成标记不含明细清单——三件套通过 SHA-256，明细未核验"
+    # 依赖明细的 worst_short 诊断读四格：Track 2 的格来自上面的清单核验；Phase 32 的明细目录没有清单，如实写「未经清单核验」
+    trust = data["orth"].get("worst_short_detail_trust") or {}
+    unverified = sorted(code for code, state in trust.items() if state != cp.DETAIL_VERIFIED)
+    if legacy:
+        text += "，依赖明细的 `worst_short` 诊断对这些格标注「未核验明细哈希」"
+    if trust:
+        text += (f"。依赖明细的 `worst_short` 诊断读的 {len(trust)} 格明细全部经清单核验" if not unverified
+                 else f"。依赖明细的 `worst_short` 诊断：Track 2 的格读的是清单核验过的明细；Phase 32 的 {', '.join(unverified)} 明细目录没有清单（阶段三十二落盘器不登记明细哈希），按入库原件读取、未经清单核验")
+    return text
+
+
 def render_p33(data: Mapping[str, Any]) -> str:
     lines = ["# 阶段三十三 千 U 级纯永续实盘化与小资金专属增益 · 横向对比", "",
              f"- 生成时间 {data['created_at']}；Gate 1：{data['gate_1']}（{data['gate_1_note'] or '—'}）；封存核验 {'零越界（全部日收益序列与登记日历逐日相同）' if data['sealed'] else '未通过'}（右边界 ≤ {data['window']['dev_end']}）。",
-             f"- 输入核验：Track 2 十格全部通过完成标记 + SHA-256（含明细）；矩阵 {data['matrix_n_runs']} 场逐档完整日历；{len(data['inputs'])} 个输入文件的 SHA-256 见 `comparison.json` 的 `inputs`。", ""]
+             f"- 输入核验：{_trust_line(data)}；矩阵 {data['matrix_n_runs']} 场逐档完整日历；{len(data['inputs'])} 个输入文件的 SHA-256 见 `comparison.json` 的 `inputs`。", ""]
     lines += ["## 一页决策摘要（千 U 实盘 4 问）", ""]
     for line in data["answers"]:
         lines += [line, ""]
@@ -1005,10 +1331,12 @@ def _section_orth(data: Mapping[str, Any]) -> list[str]:
         ]
         lines += [*_table(("子集", "AUROC p_sq", "AUROC p_sq_orth", "Brier p_sq", "Brier p_sq_orth", "Top-10% Lift p_sq", "Top-10% Lift p_sq_orth"), rows), ""]
         ws = data["orth"].get("worst_short") or {}
-        rows = [(code, _n(item.get("mean_loss"), "+.1f"), _n(item.get("n_legs"), ".0f"), _n(item.get("n_symbols"), ".0f"), _n(item.get("n_events"), ".0f"), _n(item.get("n_short"), ".0f"), _n(item.get("short_net_bp"), "+.1f"))
+        trust = data["orth"].get("worst_short_detail_trust") or {}
+        rows = [(code, _n(item.get("mean_loss"), "+.1f"), _n(item.get("n_legs"), ".0f"), _n(item.get("n_symbols"), ".0f"), _n(item.get("n_events"), ".0f"), _n(item.get("n_short"), ".0f"), _n(item.get("short_net_bp"), "+.1f"),
+                 "清单核验通过" if trust.get(code) == cp.DETAIL_VERIFIED else ("无清单（阶段三十二），未核验" if code in trust else "—"))
                 for code, item in ws.items() if item]
-        lines += ["空头持仓段最差 1%（完整段净贡献，初始净值 bp）：", "",
-                  *_table(("格", "最差 1% 平均损益", "段数", "币种数", "独立事件数", "空头段总数", "空头段合计"), rows), ""]
+        lines += ["空头持仓段最差 1%（完整段净贡献，初始净值 bp；最后一列 = 这一格的明细文件是否经完成标记里的明细清单核验）：", "",
+                  *_table(("格", "最差 1% 平均损益", "段数", "币种数", "独立事件数", "空头段总数", "空头段合计", "明细清单"), rows), ""]
         scale = sq.get("median") or {}
         lines += ["门控因子尺度（说明 `mean_factor_short_pred` 为什么只有 1% 量级）：", "",
                   f"- 因子 ``f = 1 − κ·clip((p_orth − τ_k) / (1 − τ_k), 0, 1)``，κ = 0.75，τ_k 为更早各折有效残差的 80% 分位（跨组中位 {_n(scale.get('thresholds_median'), '.4f')}）。残差 ``p_orth`` 的量级远小于 1（有效行 |p_orth| 中位 {_n(scale.get('abs_p_orth_median_valid'), '.4f')}），"
@@ -1042,9 +1370,11 @@ def _section_joint(data: Mapping[str, Any]) -> list[str]:
             rows.append((item["name"], text, "✓" if item["ok"] else "✗"))
         lines += [*_table(("判据", "读数", "过"), rows), ""]
     cons = jg["conservative"]
+    insolvent_note = f"；{cons['not_adjudicable']} 格因任一组修正后资不抵债不可判（不靠幸存组判胜）" if cons.get("not_adjudicable") else ""
     lines += [f"- 汇总：五项通过 {jg['n_passed']} / {len(jg['criteria'])} → `K_SMALLCAP_JOINT33` **{'通过' if jg['passed'] else '不通过'}**；Track 2 过 `K_SC_AI33` 候选：{jg['track2_passed'] or '无'}。", "",
-              f"- 累计修正 `conservative_equity` 胜负（{cons['n']} 格 = 8 个格 × 三档费率，保守夏普 Q_v3_perp > Q_v3 记胜）：Q_v3_perp {cons['wins']} 胜 / {cons['losses']} 负。", ""]
-    rows = [(item["window"], _cell_label(item["capital"], item["profile"]), item["tier"], _n(item["q3"]["sharpe"], ".3f"), _n(item["q3"]["ann_return"], ".2%"), _n(item["perp"]["sharpe"], ".3f"), _n(item["perp"]["ann_return"], ".2%"), "胜" if item["win"] else "负")
-            for item in cons["cells"]]
+              f"- 累计修正 `conservative_equity` 胜负（{cons['n']} 格 = 8 个格 × 三档费率，保守夏普 Q_v3_perp > Q_v3 记胜）：Q_v3_perp {cons['wins']} 胜 / {cons['losses']} 负{insolvent_note}。", ""]
+    rows = [(item["window"], _cell_label(item["capital"], item["profile"]), item["tier"], _n(item["q3"]["sharpe"]["median"], ".3f"), _n(item["q3"]["ann_return"]["median"], ".2%"),
+             _n(item["perp"]["sharpe"]["median"], ".3f"), _n(item["perp"]["ann_return"]["median"], ".2%"),
+             "胜" if item["win"] else ("负" if item["adjudicable"] else "不可判（资不抵债）")) for item in cons["cells"]]
     lines += [*_table(("窗口", "资金", "费率", "保守 Q_v3 夏普", "保守 Q_v3 年化", "保守 perp 夏普", "保守 perp 年化", "胜负"), rows), ""]
     return lines

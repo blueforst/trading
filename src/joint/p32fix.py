@@ -113,12 +113,73 @@ def build_p32fix(root: Path | str | None = None, *, world: Any = None, created_a
     data["fixes"]["short_isolation"] = _short_isolation(dense, root, world_obj, params=params)
 
     # ---- 修复 5：单位 / 标题口径 ----
+    # 二次返工第三节 2：不能只印两句定义——对每一个 Track 1B 格 × 参照、逐组，在触发日上实际计算并并列「日收益率差直接相加」与
+    # 「乘日初净值的初始净值贡献」两种单位（对象 = 格 − 参照；分组 = g1 / g2 / g3；单位 = bp = ×1e4）
+    summaries = cp.load_summaries(root, sorted({code for pair in cp.SELLOFF_REFERENCE.items() for code in pair}))
+    two_units: dict[str, Any] = {}
+    for code, ref in cp.SELLOFF_REFERENCE.items():
+        if code in summaries and ref in summaries:
+            two_units[f"{code} − {ref}"] = trigger_day_two_units(
+                cp.daily_of(summaries[code]), cp.daily_of(summaries[ref]), cp.ledger_of(root, code), cp.ledger_of(root, ref), days,
+                initial_equity=float(summaries[code]["rules"]["initial_equity"]),
+            )
     data["fixes"]["units"] = {
         "trigger_day_delta": "日收益率直接相加（bp = ×1e4），不带日初净值权重",
         "initial_nav_contribution": "乘日初净值的初始净值贡献（bp），另列",
         "trigger_days_label": "365 触发日（153 V 日 + 212 非 V 触发日；含 2021-03-01 / 03-02 两天）",
+        "table_definition": ("对象 = 格 − 参照（格 / 参照各自的和另列）；分组 = g1 / g2 / g3；单位 = bp = ×1e4。直接相加 = Σ_触发日 r_d；"
+                             "初始净值贡献 = Σ_触发日 E_{d−1}·r_d = Σ_触发日 (E_d − E_{d−1})，E 取账本每日最后小时的权益、首日前值取 initial_equity；"
+                             "NAV 恒等式 = max |E_{d−1}·r_d − (E_d − E_{d−1})|（汇总 daily_returns 与账本权益的一致性，应 ≤ 1e-12）"),
+        "trigger_day_table": two_units,
     }
     return {"markdown": render_p32fix(data), "data": _jsonable(data)}
+
+
+def _daily_nav(ledger: pl.DataFrame) -> tuple[list[str], np.ndarray]:
+    """账本（逐小时 ``timestamp`` / ``equity``）→ 每个 UTC 自然日最后小时的权益：``([ISO 日期], E)``。"""
+    if ledger.height == 0:
+        return [], np.zeros(0, dtype=np.float64)
+    dates = ledger["timestamp"].dt.date()
+    is_last = (dates != dates.shift(-1)).fill_null(True).to_numpy()
+    return [day.isoformat() for day in dates.filter(is_last).to_list()], np.asarray(ledger["equity"].to_numpy(), dtype=np.float64)[is_last]
+
+
+def trigger_day_two_units(
+    daily_cell: Mapping[str, tuple[Sequence[str], Any]], daily_ref: Mapping[str, tuple[Sequence[str], Any]],
+    ledger_cell: Mapping[str, pl.DataFrame], ledger_ref: Mapping[str, pl.DataFrame], days: Mapping[str, Any], *, initial_equity: float,
+) -> dict[str, Any]:
+    """修订 5（二次返工第三节 2）：触发日上「日收益率差直接相加」与「乘日初净值的初始净值贡献」的逐组对照。
+
+    * 直接相加：``Σ_触发日 r_d``（``r`` 取汇总登记的 ``daily_returns``，与 :func:`compare_p32._trigger_day_delta` 同一口径），单位 bp；
+    * 初始净值贡献：``Σ_触发日 (E_d − E_{d−1})``（``E`` 取账本每日最后小时的权益，首日前值取 ``initial_equity``），单位 bp；
+    * 两者各自给格 / 参照 / 差三列；另记触发日的日初净值范围与 NAV 恒等式最大绝对误差（``E_{d−1}·r_d`` 对 ``E_d − E_{d−1}``）。"""
+    flags = np.zeros(len(days["dates"]), dtype=bool)
+    for i, on in enumerate(days["trigger"]):
+        flags[i] = bool(on)
+    out: dict[str, Any] = {"n_trigger_days": int(flags.sum()), "groups": {}}
+    for group, (dates_c, returns_c) in daily_cell.items():
+        if group not in daily_ref or group not in ledger_cell or group not in ledger_ref:
+            continue
+        dates_r, returns_r = daily_ref[group]
+        if [str(d)[:10] for d in dates_r] != [str(d)[:10] for d in dates_c]:
+            raise ValueError(f"{group} 的日收益日期向量与参照不一致")
+        nav_dates_c, nav_c = _daily_nav(ledger_cell[group])
+        nav_dates_r, nav_r = _daily_nav(ledger_ref[group])
+        if nav_dates_c != [str(d)[:10] for d in dates_c] or nav_dates_r != nav_dates_c:
+            raise ValueError(f"{group} 的账本日权益日期与汇总日收益日期不一致")
+        rc, rr = np.asarray(returns_c, dtype=np.float64)[flags], np.asarray(returns_r, dtype=np.float64)[flags]
+        prev_c, prev_r = np.r_[initial_equity, nav_c[:-1]], np.r_[initial_equity, nav_r[:-1]]
+        delta_c, delta_r = (nav_c - prev_c)[flags], (nav_r - prev_r)[flags]
+        identity = float(np.max(np.abs(prev_c[flags] * rc - delta_c))) if rc.size else 0.0
+        if identity > 1e-9:
+            raise AssertionError(f"{group}：汇总 daily_returns 与账本权益对不上（E_{{d−1}}·r_d 对 E_d − E_{{d−1}} 的最大绝对误差 {identity:.3e}）")
+        out["groups"][group] = {
+            "direct_sum_bp": {"cell": math.fsum(rc) * 1e4, "ref": math.fsum(rr) * 1e4, "delta": math.fsum(rc - rr) * 1e4},
+            "nav_contribution_bp": {"cell": math.fsum(delta_c) * 1e4, "ref": math.fsum(delta_r) * 1e4, "delta": math.fsum(delta_c - delta_r) * 1e4},
+            "nav_start_min": float(min(prev_c[flags].min(), prev_r[flags].min())), "nav_start_max": float(max(prev_c[flags].max(), prev_r[flags].max())),
+            "nav_identity_max_abs": identity,
+        }
+    return out
 
 
 def ledger_hourly_legs(dense: bt.DensePanel, fills: pl.DataFrame, start_hour: int, end_hour: int) -> list[dict[str, Any]]:
@@ -487,7 +548,16 @@ def render_p32fix(data: Mapping[str, Any]) -> str:
             lines.append(f"| `{code}`（{item['mode']}） | {g} | {x['max_gross_leverage']:.4f}（{_f(x['engine_max_mtm_leverage'], '.4f')}） | {x['mean_short']:.4f} | {x['mean_long']:.4f} | {x['tail_mean_short']:.4f} | {x['tail_mean_long']:.4f} | "
                          f"{x['normal_mean_short']:.4f}（{_f(x['exposure_ratio_normal'], '.3f')}） | {_f(x['normal_day_short_pnl'], '+.2f')} / {_f(x['normal_day_short_pnl_base'], '+.2f')} | {_f(x['normal_day_short_pnl_retention'], '.3f')} |")
     lines += ["", "## 修订 5 · 单位与日期口径", f"- {data['fixes']['units']['trigger_day_delta']}；{data['fixes']['units']['initial_nav_contribution']}。",
-              f"- 触发日标题统一为：{data['fixes']['units']['trigger_days_label']}。", ""]
+              f"- 触发日标题统一为：{data['fixes']['units']['trigger_days_label']}。",
+              f"- 对照表口径：{data['fixes']['units']['table_definition']}。", "",
+              "| 对象（格 − 参照） | 组 | 触发日数 | 日收益率差直接相加（bp）：格 / 参照 / 差 | 乘日初净值的初始净值贡献（bp）：格 / 参照 / 差 | 触发日日初净值范围 | NAV 恒等式最大绝对误差 |",
+              "|:---|:---:|---:|---:|---:|---:|---:|"]
+    for pair, block in data["fixes"]["units"].get("trigger_day_table", {}).items():
+        for g, x in block["groups"].items():
+            direct, nav = x["direct_sum_bp"], x["nav_contribution_bp"]
+            lines.append(f"| `{pair}` | {g} | {block['n_trigger_days']} | {direct['cell']:+.1f} / {direct['ref']:+.1f} / {direct['delta']:+.1f} | "
+                         f"{nav['cell']:+.1f} / {nav['ref']:+.1f} / {nav['delta']:+.1f} | {x['nav_start_min']:.3f} ~ {x['nav_start_max']:.3f} | {x['nav_identity_max_abs']:.1e} |")
+    lines.append("")
     return "\n".join(lines)
 
 

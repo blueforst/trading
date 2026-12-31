@@ -334,12 +334,12 @@ def test_discrete_execution_per_symbol_filters_strict_and_fallback():
 # 四、K33-4 / K33-5 · exclude_top_adv_k 的因果与退池、short_weight_scale 的端到端行为
 # ======================================================================================
 def _held_at(fills: pl.DataFrame, when: datetime) -> set[str]:
-    """由成交明细还原 ``when`` 之前的净持仓：数量不为 0 的合约。"""
+    """由成交明细还原 ``when`` 之前的净持仓：数量不为 0 的合约（二次返工第三节 3：按 ``QTY_TOLERANCE`` 判零——Linux Polars 下已平仓合约会留 1-ULP 尾差）。"""
     if fills.height == 0:
         return set()
     before = fills.filter(pl.col("time") < when)
     return set(
-        before.group_by("symbol").agg(pl.col("qty_delta").sum().alias("net")).filter(pl.col("net") != 0.0)["symbol"].to_list()
+        before.group_by("symbol").agg(pl.col("qty_delta").sum().alias("net")).filter(pl.col("net").abs() > bt.QTY_TOLERANCE)["symbol"].to_list()
     )
 
 
@@ -517,14 +517,16 @@ def _as_groups(dates: list[str], returns: list[float]) -> dict[str, tuple[list[s
 
 
 def _t2_summary(*, daily: dict[str, tuple[list[str], list[float]]], phases: dict[str, list[float]], cap_sharpe: float, cap_mdd: float, cap_rejected: float,
-                sharpe_cont: float = 1.5, mdd_cont: float = -0.10, caps: tuple[int, ...] = (1000, 2000), rank_ic: float = 0.1) -> dict:
-    """一个阶段三十三 Track 2 格的合成汇总（连续 + 受限资金档；每档带日收益）。"""
+                sharpe_cont: float = 1.5, mdd_cont: float = -0.10, caps: tuple[int, ...] = (1000, 2000, 3000), rank_ic: float = 0.1,
+                cell: str = "p33_ai_no_halfstep") -> dict:
+    """一个阶段三十三 Track 2 格的合成汇总（连续 + 受限资金档；每档带日收益）。二次返工 V2-P0-4：``_gate_t2`` / ``_t2_facts`` 按登记方案核验，
+    所以合成汇总必须铺满登记的资金档（T2A 三档）/ 费率档 / 组 / 时点，``cell`` 必须是登记的格 id。"""
     dates, returns = daily["g1"]
     levels = {tag: {"metrics": {"sharpe": sharpe_cont, "max_drawdown": mdd_cont, "ann_return": 0.3, "total_return": 0.5}, "daily_dates": dates, "daily_returns": returns} for tag in T2_TAGS}
     groups = {g: {"levels": levels, "phases": {str(h): {"metrics": {"sharpe": phases[g][i]}} for i, h in enumerate(cp33.HOURS)}, "rank_ic": rank_ic} for g in cp33.GROUPS}
     cap_levels = {tag: {"metrics": {"sharpe": cap_sharpe, "max_drawdown": cap_mdd, "ann_return": 0.3, "total_return": 0.5}, "daily_dates": dates, "daily_returns": returns} for tag in T2_TAGS}
     constrained = {str(cap): {"profile": "binance_usdm", "capital": float(cap), "groups": {g: {"levels": cap_levels, "execution": {tag: {"rejected": {"share_of_requested": cap_rejected}} for tag in ("0.0800%", "maker_002")}} for g in cp33.GROUPS}} for cap in caps}
-    return {"cell": "synthetic", "stage": "阶段三十三", "track": "2a", "label": None, "prediction_run": ce.P33_BLEND_RUN, "rules_source": "x.yaml", "primary_tag": "0.0800%", "tier": {}, "switches": {},
+    return {"cell": cell, "stage": "阶段三十三", "track": "2a", "label": None, "prediction_run": ce.P33_BLEND_RUN, "rules_source": "x.yaml", "primary_tag": "0.0800%", "tier": {}, "switches": {},
             "cost": {}, "window": {"start": "2021-03-01T00:00:00+00:00", "end": "2026-05-31T23:00:00+00:00"}, "rules": {"initial_equity": 1.0, "max_gross_leverage": 1.0, "exclude_top_adv_k": 0},
             "groups": groups, "constrained": constrained, "rank_ic": rank_ic, "orth": {}, "path_switch": {}, "sources": {}}
 
@@ -539,22 +541,23 @@ def test_compare_p33_gate_t2_mdd_sign_phases_and_loyo():
     base = _t2_summary(daily=base_daily, phases=PHASES_SYNTH, cap_sharpe=1.60, cap_mdd=-0.126, cap_rejected=0.02)
     # (a) 回撤 -12.6% → -10.6%：cand − base = +0.02 = 改善；ΔSharpe = 0 → 走「MDD 改善 ≥ 1.0% 且夏普不降」分支，判过
     better = _t2_summary(daily=cand_daily, phases=PHASES_SYNTH, cap_sharpe=1.60, cap_mdd=-0.106, cap_rejected=0.01)
-    gate = cp33._gate_t2(better, base)
+    gate = cp33._gate_t2(better, base, cell_id="p33_ai_no_halfstep", base_id="p33_ai_no_halfstep")
+    assert gate["n_checks"] == gate["expected_checks"] == 9 and gate["gate_capitals"] == [1000, 2000]
     check = next(c for c in gate["checks"] if "MDD 改善" in c["name"])
     assert check["mdd_improvement"] == pytest.approx(0.02, abs=1e-12) and check["value"] == pytest.approx(0.0, abs=1e-12) and check["ok"] is True
     assert gate["mdd_improvement"] == pytest.approx(0.02, abs=1e-12)
     # (b) 回撤 -12.6% → -14.6%：cand − base = -0.02 = 恶化，夏普也不降 → 判不过（旧版符号写反会把它判成过）
     worse = _t2_summary(daily=cand_daily, phases=PHASES_SYNTH, cap_sharpe=1.60, cap_mdd=-0.146, cap_rejected=0.01)
-    gate = cp33._gate_t2(worse, base)
+    gate = cp33._gate_t2(worse, base, cell_id="p33_ai_no_halfstep", base_id="p33_ai_no_halfstep")
     check = next(c for c in gate["checks"] if "MDD 改善" in c["name"])
     assert check["mdd_improvement"] == pytest.approx(-0.02, abs=1e-12) and check["ok"] is False
     # 规格书未登记的 c > 1.0 已删：候选 2k 0.08% 夏普 0.90 对基准 0.80 严格优于，四条配对判据都过（不因绝对水平 < 1 被判负）
     low = _t2_summary(daily=cand_daily, phases=PHASES_SYNTH, cap_sharpe=0.90, cap_mdd=-0.10, cap_rejected=0.001)
     base_low = _t2_summary(daily=base_daily, phases=PHASES_SYNTH, cap_sharpe=0.80, cap_mdd=-0.126, cap_rejected=0.02)
-    pairs = [c for c in cp33._gate_t2(low, base_low)["checks"] if "严格优于基准" in c["name"]]
+    pairs = [c for c in cp33._gate_t2(low, base_low, cell_id="p33_ai_no_halfstep", base_id="p33_ai_no_halfstep")["checks"] if "严格优于基准" in c["name"]]
     assert len(pairs) == 4 and all(c["ok"] for c in pairs)
     # (c) 六时点：先按时点取三组中位 → 每个时点都是 2.0 → 中位 2.0、最差 2.0；不是「三组各自中位的中位」2.75、更不是「18 格全局最小」0.5
-    facts = cp33._t2_facts(better)
+    facts = cp33._t2_facts(better, "p33_ai_no_halfstep")
     assert facts["phases_by_hour"] == {h: 2.0 for h in cp33.HOURS}
     assert facts["phases_median"] == pytest.approx(2.0) and facts["phases_min"] == pytest.approx(2.0)
     assert np.median([np.median(v) for v in PHASES_SYNTH.values()]) == pytest.approx(2.75) and min(min(v) for v in PHASES_SYNTH.values()) == 0.5
@@ -568,7 +571,7 @@ def test_compare_p33_gate_t2_mdd_sign_phases_and_loyo():
     assert lo["delta_year"]["2024"] == pytest.approx(0.5, abs=0.01) and lo["delta_year"]["2023"] == pytest.approx(0.5, abs=0.01)
     assert lo["loyo_delta"] == pytest.approx(lo["cand_loyo"]["2022"] - lo["base_loyo"]["2022"], abs=1e-12)
     assert lo["loyo_by_year"]["2024"] > lo["loyo_delta"] > 0.0  # 若按绝对最优年 2024 剔，差会更大——证明剔的不是它
-    gate = cp33._gate_t2(better, base)
+    gate = cp33._gate_t2(better, base, cell_id="p33_ai_no_halfstep", base_id="p33_ai_no_halfstep")
     loyo_check = next(c for c in gate["checks"] if "LOYO" in c["name"])
     assert loyo_check["continuous"]["dropped_year"] == "2022" and loyo_check["cap_2000"]["dropped_year"] == "2022"
     assert loyo_check["continuous"]["loyo_delta"] == pytest.approx(lo["loyo_delta"], abs=1e-12) and loyo_check["cap_2000"]["loyo_delta"] == pytest.approx(lo["loyo_delta"], abs=1e-12)

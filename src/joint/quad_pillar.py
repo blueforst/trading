@@ -1001,11 +1001,12 @@ class _SmallcapFilterAudit:
         if identity_error > self.IDENTITY_TOL:
             raise AssertionError(f"保守修正的累计剔除 {cumulative!r} 与被拦交易净盈亏合计 {removed_total!r} 不等（误差 {identity_error}）")
         corrected_arr = np.asarray(corrected, dtype=np.float64)
-        insolvent = bool(np.any(corrected_arr <= 0.0))
+        insolvent = bool(np.any(corrected_arr <= 0.0))  # 只说修正序列：原始读数是否破产由它自己的序列判断（二次返工 V2-P1-4）
         original_arr = np.asarray(daily, dtype=np.float64)
 
         def metrics(series: np.ndarray) -> dict[str, Any]:
-            if insolvent or series.size == 0:
+            # 二次返工 V2-P1-4：按**传入序列自身**判断破产——修正序列资不抵债时不得顺带把正常的 ``original`` 指标也置空
+            if bool(np.any(series <= 0.0)) or series.size == 0:
                 return {"total_return": None, "ann_return": None, "sharpe": None, "max_drawdown": None}
             prev = np.r_[initial_equity, series[:-1]]
             returns = series / prev - 1.0

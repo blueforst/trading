@@ -6,8 +6,8 @@
 失败即非零退出且不覆盖上一版正式报告。
 
 用法：
-    uv run python scripts/compare_phase33.py --record-tests outputs/_gate1/p33.json -- -m "not historical" -n 3 --dist loadgroup -q
-    uv run python scripts/compare_phase33.py --gate-1 passed --test-record outputs/_gate1/p33.json
+    uv run python scripts/compare_phase33.py --record-tests outputs/_gate1/p33_rework2.json -- -m "not historical" -n 3 --dist loadgroup -q
+    uv run python scripts/compare_phase33.py --gate-1 passed --test-record outputs/_gate1/p33_rework2.json
     uv run python scripts/compare_phase33.py --gate-1 unknown --gate-1-note "<依据原文>"
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from src.indep_ai import eval_common as ec  # noqa: E402
 from src.joint import compare_p33 as cp33  # noqa: E402
 
 RECORD_TOOL = "scripts/compare_phase33.py --record-tests"
-CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase33_smallcap.py", "tests/test_phase32_hardening.py")  # 返工 01：新测试文件进必测范围
+CRITICAL_GLOBS: tuple[str, ...] = (*previous.CRITICAL_GLOBS, "tests/test_phase33_smallcap.py", "tests/test_phase32_hardening.py", "tests/test_phase33_rework2.py")  # 返工 01 / 二次返工 V2：新测试文件进必测范围
 
 
 def summary_text(data: dict[str, Any]) -> list[str]:

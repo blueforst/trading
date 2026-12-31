@@ -122,9 +122,9 @@ def test_the_completion_marker_is_written_last_and_only_after_the_artifacts_are_
     seen: list[list[str]] = []
     real_seal = ce._seal_cell
 
-    def seal(folder: Path) -> Path:
+    def seal(folder: Path, extra: dict[str, Any] | None = None) -> Path:  # 与真函数 _seal_cell(runs, extra=None) 同签名（二次返工 V2-P1-1：recover_cell 也经它写回明细清单）
         seen.append(sorted(path.name for path in folder.iterdir()))  # 写完成标记的那一刻目录里已经有什么
-        return real_seal(folder)
+        return real_seal(folder, extra)
 
     monkeypatch.setattr(ce, "_seal_cell", seal)
     runs = tmp_path / ce.RUNS_DIR / summary["cell"]

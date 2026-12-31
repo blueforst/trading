@@ -17,5 +17,37 @@
   "sha256": "7244bfd3f519d1dffea8fc010ceccd3319bfb34dcb9db635dec570ab36989817",
   "size": 1401685
  },
- "sealed_at": "2026-12-30T12:15:44+00:00"
+ "sealed_at": "2026-12-30T12:15:44+00:00",
+ "details": {
+  "fills_g1.csv": {
+   "sha256": "7c22df293264a8e7a8a37882e9345a69ca614908250ba1ea10d21b4e20cc92ed",
+   "size": 906619
+  },
+  "fills_g2.csv": {
+   "sha256": "2f72fee8e24d070efeeb41caf87c4b34afe7a5919ad6a0be2355b8e288b0c04e",
+   "size": 929183
+  },
+  "fills_g3.csv": {
+   "sha256": "cf1d963563cfaacc337b9febc57ec496222782dc83966a05a6c2575f40a906fc",
+   "size": 893691
+  },
+  "ledger_g1.csv": {
+   "sha256": "d8274785a42c791960f3ed6a7d8049ce46f05978a48f60119e2fd07d0691dbbd",
+   "size": 6096577
+  },
+  "ledger_g2.csv": {
+   "sha256": "49103776d0857381d2839d0f2e20b7da44733e81786b58c188ee268195759be7",
+   "size": 6089006
+  },
+  "ledger_g3.csv": {
+   "sha256": "436cec624e4c0f48a98128520b76104bb46ec220f5c062bde13d67179c8c596c",
+   "size": 6076785
+  }
+ },
+ "detail_dir": "outputs/p33_p32_closure_cells/p33_tcn_zscore",
+ "detail_manifest_backfill": {
+  "at": "2026-12-31T11:15:24+00:00",
+  "note": "二次返工 V2-P1-1：历史格（原子落盘器之前入库）的明细清单补记；补记前逐格与封存汇总交叉核验通过",
+  "method": "明细与封存汇总交叉核验：逐组 ledger 各列之和 / fills 手续费之和 / traded_multiple（受限档 ÷ 资金）与完成标记锁定的 summary.json 基准档登记一致（容差 1e-8 × max(1, |x|)）"
+ }
 }

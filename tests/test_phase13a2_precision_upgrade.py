@@ -1122,7 +1122,7 @@ def test_the_p13a2_compare_cli_writes_both_reports_and_prints_the_verdicts(lande
     root, _ = landed_p13a2
     assert compare_cli(["--root", str(root), "--gate-1", "passed", "--gate-1-note", "1234 passed"]) == 0
     out = root / cp.P13A2_OUT_DIR
-    assert sorted(path.name for path in out.iterdir()) == ["comparison.json", "comparison.md"]
+    assert sorted(path.name for path in out.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     data = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
     assert data["gate_1"] == "passed" and data["gate_1_note"] == "1234 passed" and data["promotion"]["nominated"] == ["P13A2_S1"]
     assert "series" not in json.dumps(data) and "daily_returns" not in json.dumps(data)  # 进 JSON 的部分不带逐组日收益序列

@@ -895,11 +895,12 @@ def write_cell_atomic(root: Path, runs: Path, detail: Path, summary: Mapping[str
         try:
             for name, frame in details.items():
                 frame.write_csv(tmp_detail / f"{name}.csv")
+            detail_digests = _detail_digests(tmp_detail)  # 明细清单在切换之前就算好并随生成依据落盘（二次返工 V2-P1-1）
             _write_atomic(tmp_runs / "summary.json", json.dumps(summary, ensure_ascii=False, indent=1, default=_jsonable) + "\n")
             _write_atomic(
                 tmp_runs / SOURCE_MARK,
-                json.dumps({"cell": cell, "source": _digest(tmp_runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
-                           ensure_ascii=False, indent=1) + "\n",
+                json.dumps({"cell": cell, "source": _digest(tmp_runs / "summary.json"), "written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                            "details": detail_digests, "detail_dir": detail_dir}, ensure_ascii=False, indent=1) + "\n",
             )
             (tmp_runs / "summary.md").write_text(markdown, encoding="utf-8", newline="\n")
             (tmp_runs / "config_snapshot.yaml").write_text(snapshot, encoding="utf-8", newline="\n")
@@ -911,25 +912,82 @@ def write_cell_atomic(root: Path, runs: Path, detail: Path, summary: Mapping[str
             raise
         _switch_directory(tmp_detail, detail)
         _switch_directory(tmp_runs, runs)
-        sealed = _seal_cell(runs, {"details": _detail_digests(detail), "detail_dir": detail_dir})
+        sealed = _seal_cell(runs, {"details": detail_digests, "detail_dir": detail_dir})
         landing.rmdir()  # 两个子目录都已改名挪走，只剩空壳
         return sealed
+
+
+def detail_manifest_problems(detail: Path, recorded: Mapping[str, Any]) -> list[str]:
+    """明细目录与登记清单（``{文件名: {sha256, size}}``）是否严格一致：文件集合相同、每个文件的 SHA-256 与大小相同。返回问题清单（空 = 一致）。"""
+    if not isinstance(recorded, dict) or not recorded:
+        return ["登记的明细清单为空或不成器"]
+    if not detail.is_dir():
+        return [f"明细目录 {detail.as_posix()} 不在"]
+    on_disk = _detail_digests(detail)
+    problems = [f"明细 {name}（完成依据里登记过）不在" for name in sorted(set(recorded) - set(on_disk))]
+    problems += [f"明细 {name} 不在登记清单里（落盘之后多出来的文件）" for name in sorted(set(on_disk) - set(recorded))]
+    problems += [f"明细 {name} 与登记的 SHA-256 / 大小不符（落盘之后被改过）" for name in sorted(set(recorded) & set(on_disk)) if recorded[name] != on_disk[name]]
+    return problems
 
 
 def recover_cell(root: Path, matrix: Mapping[str, Any], runs: Path) -> Path:
     """从**验证过的** ``summary.json`` 恢复渲染缺 / 不成器的报告与配置快照，再补完成标记——不重跑正式实验（阶段二十二-FIX P1-3 → 返工 03）。
 
     只有 ``recoverable`` 的格可以恢复：:func:`cell_state` 已经确认源结果与登记一致。重复恢复是幂等的：只补缺的那几件，已有的派生文件
-    与 ``summary.json`` 一个字节不动。"""
+    与 ``summary.json`` 一个字节不动。
+
+    二次返工 V2-P1-1：恢复持有与写格同一把锁（:func:`cell_lock_path`）；生成依据 ``_source.json`` 里登记了明细清单的格（原子落盘器写的），
+    先逐件核对明细目录与清单严格一致（中断之后被改过的明细直接拒绝、不补完成标记），再把同一份清单写回 ``_complete.json``——中断恢复
+    不再丢失明细校验。"""
     state = cell_state(runs)
     if state["state"] != STATE_RECOVERABLE:
         raise ValueError(f"{runs} 的状态是 {state['state']}（{state.get('marker')}），不是 {STATE_RECOVERABLE}：不能恢复")
-    summary = json.loads((runs / "summary.json").read_text(encoding="utf-8"))
-    if any(problem.startswith("summary.md") for problem in state["missing"]):
-        (runs / "summary.md").write_text(cell_markdown(summary), encoding="utf-8", newline="\n")
-    if any(problem.startswith("config_snapshot.yaml") for problem in state["missing"]):
-        (runs / "config_snapshot.yaml").write_text(cell_snapshot(root, matrix, summary), encoding="utf-8", newline="\n")
-    return _seal_cell(runs)
+    written = json.loads((runs / SOURCE_MARK).read_text(encoding="utf-8"))
+    detail_dir = written.get("detail_dir") if isinstance(written, Mapping) else None
+    lock_dir = Path(str(detail_dir)).parent.as_posix() if isinstance(detail_dir, str) and detail_dir else DETAIL_DIR  # 没有登记明细目录的（阶段二十二分步落盘的格）用公用明细根
+    with exclusive_lock(cell_lock_path(root, lock_dir, runs.name), who=f"recover_cell[{runs.name}]"):
+        state = cell_state(runs)  # 拿到锁之后再判一次状态
+        if state["state"] != STATE_RECOVERABLE:
+            raise ValueError(f"{runs} 的状态是 {state['state']}（{state.get('marker')}），不是 {STATE_RECOVERABLE}：不能恢复")
+        extra: dict[str, Any] = {}
+        if isinstance(detail_dir, str) and detail_dir:
+            if not isinstance(written.get("details"), dict) or not written["details"]:
+                raise ValueError(f"{runs.as_posix()} 的生成依据登记了明细目录却没有明细清单：明细校验无从恢复，不补完成标记")
+            problems = detail_manifest_problems(root / detail_dir, written["details"])
+            if problems:
+                raise ValueError(f"{runs.as_posix()} 的明细与生成依据登记的清单不符（中断之后被改过），不补完成标记：" + "；".join(problems[:6]))
+            extra = {"details": written["details"], "detail_dir": detail_dir}
+        summary = json.loads((runs / "summary.json").read_text(encoding="utf-8"))
+        if any(problem.startswith("summary.md") for problem in state["missing"]):
+            (runs / "summary.md").write_text(cell_markdown(summary), encoding="utf-8", newline="\n")
+        if any(problem.startswith("config_snapshot.yaml") for problem in state["missing"]):
+            (runs / "config_snapshot.yaml").write_text(cell_snapshot(root, matrix, summary), encoding="utf-8", newline="\n")
+        return _seal_cell(runs, extra)
+
+
+def register_detail_manifest(root: Path, runs: Path, detail: Path, *, note: str, method: str) -> dict[str, Any]:
+    """给**历史格**补记明细清单（二次返工 V2-P1-1）：原子落盘器出现之前入库的格，完成标记里只有三件套的摘要、没有 ``details``；调用方必须先
+    用独立依据交叉核验过明细可信（例如明细与封存汇总的逐组聚合逐位一致），再调本函数把 ``details`` / ``detail_dir`` 与补记说明一起写进
+    ``_source.json`` 与 ``_complete.json``（两份都原子写；三件套的摘要原样不动，入库的 summary / 报告 / 快照一个字节不碰）。之后
+    :func:`verify_landed_cell` 与 :func:`cell_state` 对明细的核验与原子落盘的格完全相同。已有清单的格拒绝重复补记。"""
+    state = cell_state(runs)
+    if state["state"] != STATE_COMPLETED or state.get("marker") != "sealed":
+        raise ValueError(f"{runs.as_posix()} 的状态是 {state['state']}（{state.get('marker')}）：只有完成标记在且三件套完好的格才能补记明细清单")
+    marker = json.loads((runs / COMPLETE_MARK).read_text(encoding="utf-8"))
+    if isinstance(marker.get("details"), dict) and marker["details"]:
+        raise FileExistsError(f"{runs.as_posix()} 的完成标记已经有明细清单，拒绝重复补记")
+    detail_dir = detail.relative_to(root).as_posix()
+    digests = _detail_digests(detail)
+    if not digests:
+        raise ValueError(f"{detail.as_posix()} 里没有任何明细文件")
+    backfill = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "note": note, "method": method}
+    extra = {"details": digests, "detail_dir": detail_dir, "detail_manifest_backfill": backfill}
+    with exclusive_lock(cell_lock_path(root, detail.parent.relative_to(root).as_posix(), runs.name), who=f"register_detail_manifest[{runs.name}]"):
+        written = json.loads((runs / SOURCE_MARK).read_text(encoding="utf-8")) if (runs / SOURCE_MARK).is_file() else None
+        if written is not None:
+            _write_atomic(runs / SOURCE_MARK, json.dumps({**written, **extra}, ensure_ascii=False, indent=1) + "\n")
+        _write_atomic(runs / COMPLETE_MARK, json.dumps({**marker, **extra}, ensure_ascii=False, indent=1) + "\n")
+    return extra
 
 
 def write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:

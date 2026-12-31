@@ -45,7 +45,7 @@ from src.indep_ai import cells as ce
 from src.indep_ai import pipeline as ai
 from src.joint import compare_p32 as cp
 from src.joint import compare_p33 as cp33
-from tests.p33_synthetic import synthetic_matrix
+from tests.p33_synthetic import registered_t2_summary, synthetic_matrix
 
 WINDOW_FULL = {"start": "2021-03-01T00:00:00+00:00", "end": "2026-05-31T23:00:00+00:00", "n_days": 1918, "n_folds": 21}
 
@@ -132,7 +132,7 @@ def test_p01_assert_member_fingerprints_nine_members_one_different_raises() -> N
 def test_p01_fold_cache_open_uses_the_given_fingerprint_and_never_recomputes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[Any] = []
 
-    def fake_world_fingerprint(world: Any, params: Any, flags: Any, *extra: Any) -> str:
+    def fake_world_fingerprint(world: Any, params: Any, flags: Any = ()) -> str:  # 签名与真函数一致：二次返工 V2-P0-1 查实旧替身的 *extra 吞掉了 run_indep_ai 传错的第 4 个位置参数
         calls.append(flags)
         return "computed" * 4
 
@@ -321,12 +321,12 @@ def test_p02_verify_landed_cell_passes_then_rejects_any_single_byte_tamper(lande
         assert cp.verify_landed_cell(root, ce.P33_T2A_DIR, "p33_ai_base_sc") == runs
     saved = (detail / "fills_g1.csv").read_bytes()
     _flip_byte(detail / "fills_g1.csv")
-    with pytest.raises(ValueError, match="明细 fills_g1.csv 与完成标记的 SHA-256 / 大小不符"):
+    with pytest.raises(ValueError, match="明细 fills_g1.csv 与登记的 SHA-256 / 大小不符"):
         cp.verify_landed_cell(root, ce.P33_T2A_DIR, "p33_ai_base_sc")
     assert cp.verify_landed_cell(root, ce.P33_T2A_DIR, "p33_ai_base_sc", details=False) == runs  # 显式不核明细时只核三件套
     (detail / "fills_g1.csv").write_bytes(saved)
     (detail / "ledger_g1.csv").unlink()
-    with pytest.raises(ValueError, match="缺明细 ledger_g1.csv"):
+    with pytest.raises(ValueError, match="明细 ledger_g1.csv（完成依据里登记过）不在"):
         cp.verify_landed_cell(root, ce.P33_T2A_DIR, "p33_ai_base_sc")
     (runs / ce.COMPLETE_MARK).unlink()
     with pytest.raises(ValueError, match="落盘状态是 recoverable"):
@@ -334,9 +334,10 @@ def test_p02_verify_landed_cell_passes_then_rejects_any_single_byte_tamper(lande
 
 
 def _t2_tree(root: Path) -> None:
+    """十格按登记方案铺满（二次返工 V2-P0-4：compare_p33 读入时按登记核验资金档 / 费率档 / 组 / 时点，最小汇总不再能通过读入）。"""
     for cell_id in (*cp33.T2A_CELLS, *cp33.T2B_CELLS):
         cell = ce.p33_find_cell(cell_id)
-        summary = _p33_summary(cell_id)
+        summary = registered_t2_summary(cell_id)
         summary["track"] = cell.track
         _landed(root, root / cell.directory / cell_id, root / cell.detail_dir / cell_id, summary, ce.p33_cell_markdown(summary))
 
@@ -428,9 +429,10 @@ def test_p02_run_phase32_cells_refuses_to_run_without_a_valid_tranche1_record(tm
 
 
 def _bench(bench: Path, *, pkl: str = "identical", drop_seed: int | None = None, drop_summary: str | None = None) -> None:
+    """合成 bench 产物：汇总指纹用真 bench 的五个键名，pkl 是真 bench 的七元指纹元组（二次返工 V2-P0-3 按显式契约校验完整性）。"""
     bench.mkdir(parents=True, exist_ok=True)
     seed, fold = ffr.PARITY_SEED, ffr.PARITY_FOLD
-    fingerprints = {"rows": "r", "pred": "p", "pred_alt": "a", "grad": "g", "params": "n", "squeeze": "s"}
+    fingerprints = {"rows": "r", "pred": "p", "alt": "a", "diag": "g", "params": "n"}
     tag_map: dict[str, Any] = {}
     for model in ffr.MODELS:
         for tag_b, tag_c, _ in ffr.PARITY_TAGS[model]:
@@ -441,9 +443,10 @@ def _bench(bench: Path, *, pkl: str = "identical", drop_seed: int | None = None,
             for mode, tag in (("B", tag_b), ("C", tag_c)):
                 if pkl == "missing":
                     continue
-                payload = {"weights": np.zeros(4), "squeeze": np.full(6, 0.5), "grad": {"g": 1.0}}
+                probs = None if not ffr.PKL_REQUIRES_PROBABILITY[model] else np.full(12, 0.5)
+                payload = (np.arange(12), np.zeros(12), np.ones(12), {"best_epoch": 1}, {"head.weight": ("f4", (4,), b"\x00" * 16)}, probs, probs)
                 if pkl == "differ" and mode == "C":
-                    payload["weights"] = np.ones(4)
+                    payload = (payload[0], np.ones(12), *payload[2:])
                 name = f"fp_{model}_{mode}_{tag}_{seed}_fold{fold}.pkl"
                 with (bench / name).open("wb") as handle:
                     pickle.dump(payload, handle)
@@ -612,9 +615,9 @@ def test_p12_key_aligned_correlations_are_row_order_invariant_and_need_all_18_ce
     assert max(abs(partial["cells"][k]["full"] - partial2["cells"][k]["full"]) for k in partial["cells"]) < 1e-12
     assert partial["recent"]["n_cells"] == 18 and partial["early"]["n_cells"] == 0  # 合成数据全在 2024-01（近期段）
     _write_predictions(tmp_path, "probe", np.random.default_rng(1), drop_hour=4)  # 探针的 g2 缺一个时点 → 只凑齐 17 格 → 两处都拒绝出判决
-    with pytest.raises(ValueError, match="只凑齐 17 / 18"):
+    with pytest.raises(ValueError, match="不对称"):  # 二次返工 V2-P1-2：两侧主键集合不对称先被拦下（缺 360 条），不再等到凑格时才报 17 / 18
         cp.prediction_corr_18(tmp_path, runs)
-    with pytest.raises(ValueError, match="只凑齐 17 / 18"):
+    with pytest.raises(ValueError, match="不对称"):
         cp.partial_rank_18(tmp_path, "probe", ("ctrl",))
     _write_predictions(tmp_path, "probe", np.random.default_rng(1))
     path = tmp_path / ce.LOCAL_ROOT / "ctrl" / "predictions_g1.parquet"
@@ -622,7 +625,7 @@ def test_p12_key_aligned_correlations_are_row_order_invariant_and_need_all_18_ce
     for broken, message in (
         (pl.concat([frame, frame[:1]]), "有重复"),  # 重键
         (frame.with_columns(pl.when(pl.int_range(pl.len()) == 3).then(float("nan")).otherwise(pl.col("y_hat")).alias("y_hat")), "非有限值"),  # 非有限预测
-        (frame[:100], "与探针不一致"),  # 缺键
+        (frame[:100], "与探针不对称"),  # 缺键
     ):
         broken.write_parquet(path)
         with pytest.raises(ValueError, match=message):

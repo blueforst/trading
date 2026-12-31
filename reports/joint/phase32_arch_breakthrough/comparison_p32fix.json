@@ -1,5 +1,5 @@
 {
- "created_at": "2026-12-30T18:46:22.106840+00:00",
+ "created_at": "2026-12-31T11:17:33.313980+00:00",
  "stage": "阶段三十二 修订 01（P32-FIX）",
  "old_report_untouched": true,
  "fixes": {
@@ -9257,7 +9257,210 @@
   "units": {
    "trigger_day_delta": "日收益率直接相加（bp = ×1e4），不带日初净值权重",
    "initial_nav_contribution": "乘日初净值的初始净值贡献（bp），另列",
-   "trigger_days_label": "365 触发日（153 V 日 + 212 非 V 触发日；含 2021-03-01 / 03-02 两天）"
+   "trigger_days_label": "365 触发日（153 V 日 + 212 非 V 触发日；含 2021-03-01 / 03-02 两天）",
+   "table_definition": "对象 = 格 − 参照（格 / 参照各自的和另列）；分组 = g1 / g2 / g3；单位 = bp = ×1e4。直接相加 = Σ_触发日 r_d；初始净值贡献 = Σ_触发日 E_{d−1}·r_d = Σ_触发日 (E_d − E_{d−1})，E 取账本每日最后小时的权益、首日前值取 initial_equity；NAV 恒等式 = max |E_{d−1}·r_d − (E_d − E_{d−1})|（汇总 daily_returns 与账本权益的一致性，应 ≤ 1e-12）",
+   "trigger_day_table": {
+    "p32_selloff_open50_raw − BL_28_R1": {
+     "n_trigger_days": 365,
+     "groups": {
+      "g1": {
+       "direct_sum_bp": {
+        "cell": -135.76805393627046,
+        "ref": 609.1474956936771,
+        "delta": -744.9155496299476
+       },
+       "nav_contribution_bp": {
+        "cell": -881.0142095984053,
+        "ref": -9.494291358664864,
+        "delta": -871.5199182397404
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.0017084167363266,
+       "nav_identity_max_abs": 2.8622937353617317e-16
+      },
+      "g2": {
+       "direct_sum_bp": {
+        "cell": 211.85149169206997,
+        "ref": -52.318694343121976,
+        "delta": 264.17018603519193
+       },
+       "nav_contribution_bp": {
+        "cell": -783.5274678020787,
+        "ref": -1211.0173071985876,
+        "delta": 427.4898393965087
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.1589781072796534,
+       "nav_identity_max_abs": 3.46077333457373e-16
+      },
+      "g3": {
+       "direct_sum_bp": {
+        "cell": 663.5341201814126,
+        "ref": 1271.3810979427842,
+        "delta": -607.8469777613715
+       },
+       "nav_contribution_bp": {
+        "cell": 149.8220872355782,
+        "ref": 959.6735384346599,
+        "delta": -809.8514511990818
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.1960739551524457,
+       "nav_identity_max_abs": 3.0314292742694704e-16
+      }
+     }
+    },
+    "p32_selloff_open50_regd − REGIME_D": {
+     "n_trigger_days": 365,
+     "groups": {
+      "g1": {
+       "direct_sum_bp": {
+        "cell": 304.5703354294249,
+        "ref": 524.9836477248871,
+        "delta": -220.41331229546213
+       },
+       "nav_contribution_bp": {
+        "cell": 246.8615531112328,
+        "ref": 455.2451628008414,
+        "delta": -208.38360968960856
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 2.61038365160881,
+       "nav_identity_max_abs": 2.502338614096544e-16
+      },
+      "g2": {
+       "direct_sum_bp": {
+        "cell": 353.5599580775672,
+        "ref": 448.10252886758326,
+        "delta": -94.54257079001604
+       },
+       "nav_contribution_bp": {
+        "cell": 58.19902566165158,
+        "ref": 51.30821423068532,
+        "delta": 6.890811430966259
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 2.9957646506380264,
+       "nav_identity_max_abs": 2.983724378680108e-16
+      },
+      "g3": {
+       "direct_sum_bp": {
+        "cell": 987.5570392289201,
+        "ref": 1479.161874240189,
+        "delta": -491.60483501126896
+       },
+       "nav_contribution_bp": {
+        "cell": 1218.9198980047645,
+        "ref": 1717.5522787453313,
+        "delta": -498.6323807405668
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.024990117959694,
+       "nav_identity_max_abs": 3.13768108717305e-16
+      }
+     }
+    },
+    "p32_selloff_open00_regd − REGIME_D": {
+     "n_trigger_days": 365,
+     "groups": {
+      "g1": {
+       "direct_sum_bp": {
+        "cell": 74.86542833294641,
+        "ref": 524.9836477248871,
+        "delta": -450.1182193919406
+       },
+       "nav_contribution_bp": {
+        "cell": -164.1441580264247,
+        "ref": 455.2451628008414,
+        "delta": -619.389320827266
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 2.61038365160881,
+       "nav_identity_max_abs": 2.38524477946811e-16
+      },
+      "g2": {
+       "direct_sum_bp": {
+        "cell": 118.36701060421339,
+        "ref": 448.10252886758326,
+        "delta": -329.7355182633699
+       },
+       "nav_contribution_bp": {
+        "cell": -271.1992451573364,
+        "ref": 51.30821423068532,
+        "delta": -322.50745938802174
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 2.9957646506380264,
+       "nav_identity_max_abs": 2.888314587501384e-16
+      },
+      "g3": {
+       "direct_sum_bp": {
+        "cell": -140.8482482535478,
+        "ref": 1479.161874240189,
+        "delta": -1620.0101224937368
+       },
+       "nav_contribution_bp": {
+        "cell": -411.504259131934,
+        "ref": 1717.5522787453313,
+        "delta": -2129.0565378772653
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.024990117959694,
+       "nav_identity_max_abs": 2.7885679876327174e-16
+      }
+     }
+    },
+    "p32_selloff_open50_mh − MH_7030": {
+     "n_trigger_days": 365,
+     "groups": {
+      "g1": {
+       "direct_sum_bp": {
+        "cell": 1444.0858393194899,
+        "ref": 1875.0619555614135,
+        "delta": -430.9761162419234
+       },
+       "nav_contribution_bp": {
+        "cell": 1774.74003519976,
+        "ref": 2272.5614311146282,
+        "delta": -497.82139591486805
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 2.9744922396541704,
+       "nav_identity_max_abs": 2.931682674400804e-16
+      },
+      "g2": {
+       "direct_sum_bp": {
+        "cell": 1015.208970603697,
+        "ref": 834.0158519770902,
+        "delta": 181.19311862660692
+       },
+       "nav_contribution_bp": {
+        "cell": 1252.1386758307917,
+        "ref": 788.56477733112,
+        "delta": 463.57389849967177
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.071720888281286,
+       "nav_identity_max_abs": 3.0813025742038036e-16
+      },
+      "g3": {
+       "direct_sum_bp": {
+        "cell": 480.3828050966985,
+        "ref": 352.8899559846199,
+        "delta": 127.49284911207859
+       },
+       "nav_contribution_bp": {
+        "cell": 914.3164790302549,
+        "ref": 526.0504736274596,
+        "delta": 388.2660054027953
+       },
+       "nav_start_min": 1.0,
+       "nav_start_max": 3.255181884648127,
+       "nav_identity_max_abs": 3.200564813177209e-16
+      }
+     }
+    }
+   }
   }
  }
 }

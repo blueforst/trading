@@ -2534,19 +2534,45 @@ def ensemble_predictions(table: SampleTable, members: Sequence[dict[str, Any]], 
     return out
 
 
-def assert_member_fingerprints(members: Mapping[Any, Mapping[str, Any]], seeds: Sequence[Any], *, what: str) -> str | None:
-    """修订 01 Part B P0-1：集成组装前强断言全部参与集成的成员种子的 ``fold_cache.fingerprint`` 严格完全一致——有的成员没有完成标记登记
-    （复用预测 / 没开折缓存）而有的有、或任两个指纹不同，直接抛 :class:`RuntimeError`；全部没有登记返回 ``None``，否则返回那个共同指纹。"""
+def assert_member_fingerprints(
+    members: Mapping[Any, Mapping[str, Any]], seeds: Sequence[Any], *, what: str, expected: str | None = None,
+) -> str | None:
+    """修订 01 Part B P0-1 → 二次返工 V2-P0-1：集成组装前强断言**全部**参与集成的成员种子的 ``fold_cache.fingerprint`` 严格完全一致。
+
+    * 有的成员没有完成标记登记（复用预测 / 没开折缓存）而有的有 → :class:`RuntimeError`（混合来源）；
+    * 任一个登记的指纹不是非空字符串（缺键 / ``None`` / 空串 / 全空白 / 非字符串）→ :class:`RuntimeError`（旧写法 ``str(...)`` 把 ``None`` 转成
+      ``"None"``，九个成员同缺也被放行）；
+    * ``expected`` 给出时（开折缓存的新训练：:func:`run_indep_ai` 启动时锁定的一次性输入指纹）每个登记都必须等于它，全部成员都没有登记同样拒绝；
+    * 全部没有登记且没有 ``expected``（关缓存 / ``--reuse-preds``）返回 ``None``，否则返回那个共同指纹。"""
     marks = {seed: (members[seed] or {}).get("fold_cache") for seed in seeds}
     present = {seed: bool(item) for seed, item in marks.items()}
     if not any(present.values()):
+        if expected is not None:
+            raise RuntimeError(f"{what}：本次运行锁定了输入指纹 {expected[:8]}，但成员 {sorted(seeds)} 都没有按折完成标记登记（fold_cache.fingerprint）——新训练必须有登记，拒绝集成")
         return None
     if not all(present.values()):
         raise RuntimeError(f"{what}：成员 {sorted(seed for seed, has in present.items() if not has)} 没有按折完成标记登记，而其余成员有——混合来源，拒绝集成")
-    prints = {seed: str((marks[seed] or {}).get("fingerprint")) for seed in seeds}
+    prints: dict[Any, str] = {}
+    for seed in seeds:
+        value = (marks[seed] or {}).get("fingerprint")
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"{what}：成员 {seed} 的 fold_cache.fingerprint 不是非空字符串（{value!r}）——缺失 / None / 空串 / 非字符串一律拒绝，不再被 str() 转成 'None' 放行")
+        prints[seed] = value
     if len(set(prints.values())) != 1:
         raise RuntimeError(f"{what}：成员的 fold_cache.fingerprint 不一致（{prints}）——一次运行里出现了混合输入指纹，拒绝集成")
-    return next(iter(prints.values()))
+    common = next(iter(prints.values()))
+    if expected is not None and common != expected:
+        raise RuntimeError(f"{what}：成员登记的输入指纹 {common[:8]} 与启动时锁定的 {expected[:8]} 不同（运行中途改了源码或参数，或成员来自另一个实验），拒绝集成")
+    return common
+
+
+def assert_all_seed_fingerprints(
+    members_by_seed: Mapping[Any, Mapping[str, Any]], seeds: Sequence[Any], *, kind: str, fingerprints: Mapping[str, str],
+) -> str | None:
+    """二次返工 V2-P0-1：集成组装前对**每个模型的全部预期种子**（不只逐个 3 种子小组）做一次全局一致断言，并校验等于启动时锁定的
+    ``fingerprints[kind]``——三个小组各自内部一致、组与组之间却是 ``AAA / BBB / CCC`` 的混合指纹同样被拦下。"""
+    expected = fingerprints.get(kind)
+    return assert_member_fingerprints(members_by_seed, seeds, what=f"{kind} 的全部 {len(seeds)} 个种子", expected=expected)
 
 
 # --------------------------------------------------------------------------------------
@@ -4144,7 +4170,7 @@ def run_indep_ai(
         kinds = BLEND_MEMBERS if params.model_kind == tr.BLEND else (params.model_kind,)
         for kind in kinds:
             sub = params if kind == params.model_kind else dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
-            fingerprints[kind] = world_fingerprint(world, sub, read_only, params.feature_importance)
+            fingerprints[kind] = world_fingerprint(world, sub, flags=(read_only, params.feature_importance))  # 二次返工 V2-P0-1：flags 必须按关键字给（旧写法多传一个位置参数，开缓存的新训练在首折前 TypeError）
         con.print(f"      输入指纹一次性锁定：{ {kind: value[:8] for kind, value in fingerprints.items()} }（全部种子 / 折沿用）")
     if params.ensemble_groups is None:
         runs = (
@@ -4164,6 +4190,7 @@ def run_indep_ai(
                 for seed in params.seeds
             }
         )
+        assert_all_seed_fingerprints({int(seed): run for seed, run in runs.items()}, params.seeds, kind=params.model_kind, fingerprints=fingerprints)
     elif blend_groups:  # 阶段二十三 Track 2：两个源运行同一集成组的组级预测 → 截面 Z-score 50 / 50 融合，每组一条账本
         left_source, left_groups, left_info = blend_groups[0]
         right_source, right_groups, right_info = blend_groups[1]
@@ -4194,6 +4221,8 @@ def run_indep_ai(
                     members[(kind, seed)] = seed_predictions(
                         world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, fingerprint=fingerprints.get(kind),
                     )
+        for kind in BLEND_MEMBERS:  # 二次返工 V2-P0-1：每个子模型的全部种子先做一次全局断言（不逐个 3 种子小组放行）
+            assert_all_seed_fingerprints({seed: members[(kind, seed)] for seed in params.seeds}, params.seeds, kind=kind, fingerprints=fingerprints)
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
             for kind in BLEND_MEMBERS:  # 修订 01 Part B P0-1：每个子模型的成员指纹都必须一致
                 assert_member_fingerprints({seed: members[(kind, seed)] for seed in group}, group, what=f"集成组 {rep}（{kind}）")
@@ -4204,6 +4233,8 @@ def run_indep_ai(
                 {
                     "seed": seed, "model": kind, "source": members[(kind, seed)]["source"],
                     "n_predictions": int(np.asarray(members[(kind, seed)]["rows"]).size), "rank_ic": _member_rank_ic(world.table, members[(kind, seed)]),
+                    # 与单模型路径同一写法：只有开了折缓存才登记（关闭时摘要与返工前逐字节相同）
+                    **({"fold_cache": members[(kind, seed)]["fold_cache"]} if members[(kind, seed)].get("fold_cache") is not None else {}),
                 }
                 for kind in BLEND_MEMBERS for seed in group
             ]
@@ -4233,6 +4264,7 @@ def run_indep_ai(
                 for seed in params.seeds
             }
         )
+        assert_all_seed_fingerprints(members, params.seeds, kind=params.model_kind, fingerprints=fingerprints)  # 二次返工 V2-P0-1：全部种子一次全局断言 + 等于锁定指纹
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
             assert_member_fingerprints(members, group, what=f"集成组 {rep}")  # 修订 01 Part B P0-1：成员指纹不一致直接 RuntimeError
             ensemble = ensemble_predictions(world.table, [members[seed] for seed in group], seeds=group)

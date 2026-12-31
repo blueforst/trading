@@ -4,5 +4,61 @@
   "sha256": "9cd00646ac2c99fcda568cc020f12058898a27fe24717c3f999a579af0c5edef",
   "size": 6138419
  },
- "written_at": "2026-12-30T12:14:42+00:00"
+ "written_at": "2026-12-30T12:14:42+00:00",
+ "details": {
+  "fills_g1.csv": {
+   "sha256": "aa50017c15680ef36ee315524a96d0434e6127a8bf100520940d051657a48ee1",
+   "size": 911186
+  },
+  "fills_g1_k1000.csv": {
+   "sha256": "7a23b51fd80a5d8425e090673b6998146d2698915305bbfc38db1f12c18403bb",
+   "size": 788786
+  },
+  "fills_g2.csv": {
+   "sha256": "cc73d390f89ce73ba734df8cee945aedf4c617cc8a66e44b33dca393138bba27",
+   "size": 950793
+  },
+  "fills_g2_k1000.csv": {
+   "sha256": "7990f77325a8d4ccc0720ad152b7322897d16f6b2d53c2e50a0064757d98682e",
+   "size": 801217
+  },
+  "fills_g3.csv": {
+   "sha256": "b8880a1798d27a98dcb8b4119639f6d1324cd4d6969fee01ca66855c2794f5ee",
+   "size": 959705
+  },
+  "fills_g3_k1000.csv": {
+   "sha256": "87ecfe223a9d120623a76b6abab69df12c89c51f8781f2141145938ab2836d32",
+   "size": 824883
+  },
+  "ledger_g1.csv": {
+   "sha256": "37db14df77f975c44723f1f6a232455f6e1b20534dd077302942989a087bb847",
+   "size": 5992405
+  },
+  "ledger_g1_k1000.csv": {
+   "sha256": "450776352c6ac64999958607902ace91d73395f5ee89cfdaca3005f0466fef38",
+   "size": 5800781
+  },
+  "ledger_g2.csv": {
+   "sha256": "7ca8178369b5a103d7702c781a510288acc0859a91ad6d6c7e7d9d725290d88d",
+   "size": 6030378
+  },
+  "ledger_g2_k1000.csv": {
+   "sha256": "f41ba9616a3fee57cf48cc089e29a872f60ef15cc0810c6d166e6772d1efe014",
+   "size": 5840748
+  },
+  "ledger_g3.csv": {
+   "sha256": "fb76eb206519396d46c2e6668e4397f75e2c244d47448cfbd5bdac6bbc64eb67",
+   "size": 6031444
+  },
+  "ledger_g3_k1000.csv": {
+   "sha256": "9b9aee1842fb6b6b651b81c3a826b82cb1ff7071744f3bf1e949754720116569",
+   "size": 5849499
+  }
+ },
+ "detail_dir": "outputs/p33_smallcap_cells/p33_ai_no_halfstep",
+ "detail_manifest_backfill": {
+  "at": "2026-12-31T11:15:24+00:00",
+  "note": "二次返工 V2-P1-1：历史格（原子落盘器之前入库）的明细清单补记；补记前逐格与封存汇总交叉核验通过",
+  "method": "明细与封存汇总交叉核验：逐组 ledger 各列之和 / fills 手续费之和 / traded_multiple（受限档 ÷ 资金）与完成标记锁定的 summary.json 基准档登记一致（容差 1e-8 × max(1, |x|)）"
+ }
 }
