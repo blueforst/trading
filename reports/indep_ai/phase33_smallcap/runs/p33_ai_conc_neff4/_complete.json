@@ -1,0 +1,77 @@
+{
+ "artifacts": {
+  "summary.json": {
+   "sha256": "b9c8e3bd24ac10e546c3a841e896c917601ea31cf54bdac0207a4b42cb12d608",
+   "size": 6142836
+  },
+  "summary.md": {
+   "sha256": "d000267a5d9f4bcf1ae0a8d644eb839684809b71d7d3a9d4c9fa9fbc030f9869",
+   "size": 2124
+  },
+  "config_snapshot.yaml": {
+   "sha256": "87aa93b11f5c640442a92a1e8d6f204ea71336577f41da86c7e6e1bd42f89b93",
+   "size": 6377
+  }
+ },
+ "source": {
+  "sha256": "b9c8e3bd24ac10e546c3a841e896c917601ea31cf54bdac0207a4b42cb12d608",
+  "size": 6142836
+ },
+ "sealed_at": "2026-12-30T11:40:55+00:00",
+ "details": {
+  "fills_g1.csv": {
+   "sha256": "24f833eba502b17c42c9da6956c6c5a381f3fdb446ac49156a0c58dd91653ff6",
+   "size": 948602
+  },
+  "fills_g1_k1000.csv": {
+   "sha256": "8a1d32b1d6efb9798524effce8b183383fd9a29d83a2755789bba0c427432599",
+   "size": 818152
+  },
+  "fills_g2.csv": {
+   "sha256": "cae736e0256cd274b0805cdac63dd1b5799e1eaf61e328c6f188f8ab122d5d60",
+   "size": 1010625
+  },
+  "fills_g2_k1000.csv": {
+   "sha256": "25648982f020d62334bcdda265fa6f250f4f66de7c32a9c4c23e55d5e447edbb",
+   "size": 855861
+  },
+  "fills_g3.csv": {
+   "sha256": "dce910b225e32c45cbdfc40dbd9dbef9ef172185f5b9b4ee581b8d78bbed4ed5",
+   "size": 1051743
+  },
+  "fills_g3_k1000.csv": {
+   "sha256": "c5417bc483cfb8554d50db758645b2d4b3c790a295ad041d77aa496d93db5cea",
+   "size": 876059
+  },
+  "ledger_g1.csv": {
+   "sha256": "5281b7edbf1ffcaa25d37ecd23fe1133ea4efb7fbd34438ff104278248ad6de2",
+   "size": 5988889
+  },
+  "ledger_g1_k1000.csv": {
+   "sha256": "c1157a0846d7afb5f150f902b4d7f3e3c8422a76aa5445b680bc887997c85635",
+   "size": 5807449
+  },
+  "ledger_g2.csv": {
+   "sha256": "012d121ca0eff7b5b1ab1ca283199c9e50c81d99039aabf34031e316690c964d",
+   "size": 6025525
+  },
+  "ledger_g2_k1000.csv": {
+   "sha256": "fe72a1e2757e7347ea81d65c833eb546f390b328b36e497789c4c51793ce2328",
+   "size": 5841449
+  },
+  "ledger_g3.csv": {
+   "sha256": "048b641e42bd40f46f173c3c5e5c67b593d99ab002c647584be81c953d190b48",
+   "size": 6028879
+  },
+  "ledger_g3_k1000.csv": {
+   "sha256": "ad52a233691e3c47ae121181435c434bf61879e54b92fb629ece4a34ec1e869e",
+   "size": 5848342
+  }
+ },
+ "detail_dir": "outputs/p33_smallcap_cells/p33_ai_conc_neff4",
+ "detail_manifest_backfill": {
+  "at": "2026-12-31T11:15:23+00:00",
+  "note": "二次返工 V2-P1-1：历史格（原子落盘器之前入库）的明细清单补记；补记前逐格与封存汇总交叉核验通过",
+  "method": "明细与封存汇总交叉核验：逐组 ledger 各列之和 / fills 手续费之和 / traded_multiple（受限档 ÷ 资金）与完成标记锁定的 summary.json 基准档登记一致（容差 1e-8 × max(1, |x|)）"
+ }
+}

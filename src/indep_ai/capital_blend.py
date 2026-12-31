@@ -403,9 +403,10 @@ def run_blend(
     filter_fallback = [0, 0]  # [回看窗口有缺失、沿用原决策的次数, 其中按已有费率本会被拦截的次数]
     counts: dict[str, int] = dict.fromkeys(bt.COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative else None  # 阶段十九 P0：四个保守场景的只读统计
-    discrete = None if not rules.phase22 else ex.DiscreteExecution(ex.ExecRules(  # 离散数量成交（开关关闭时不存在）
+    discrete = None if not rules.discrete else ex.DiscreteExecution(ex.ExecRules(  # 离散数量成交（开关关闭时不存在）
         rules.min_notional, rules.qty_step, rules.margin_rate, not rules.min_notional_strict, rules.min_notional_strict, rules.net_exposure_cap,
-        rules.max_gross_leverage,
+        rules.max_gross_leverage, symbol_filters=bt.exchange_filters(rules.exchange_filter_profile),
+        filter_default=bt.exchange_filter_default(rules.exchange_filter_profile),
     ))
     watch = discrete if discrete is not None else (  # 连续数量路径上的事后敞口观测（与 A / B 同一时点、同一决策权益）
         ex.DiscreteExecution(ex.ExecRules(0.0, None, None, True, False, rules.net_exposure_cap, rules.max_gross_leverage)) if rules.execution_watch else None

@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import polars as pl
@@ -149,6 +149,11 @@ class QuadParams:
     extra_cfg: tuple[dict[str, Any], ...] = ()  # 每条扩展腿的原始配置段（写快照用）
     extra_budget: tuple[str, ...] = ()  # 每条扩展腿的预算标签（"0.60x"，与 trading 段五个预算键互相核对）
     extra_sha256: tuple[dict[str, str], ...] = ()  # 每条扩展腿钉住的 {组代号: SHA-256}（缺省空 = 只登记不核对）
+    # 阶段三十三（全部默认关闭 / 缺省 = 阶段三十二逐字节相同）：
+    carry_enabled: bool = True  # carry.enabled：false = 跳过 Carry 全部 6 个钩子（纯永续 3 支柱 Q_v3_perp）
+    smallcap_filter_profile: str | None = None  # 逐币交易所过滤器档案（规则腿只读审计 + AI 腿离散过滤器）
+    vip0_maker_cost: cb.CarryCost | None = None  # cost.maker_vip0：0.02% VIP0 触价 Maker 档（额外读数）
+    vip0_cta_maker_cost: cp.MakerCost | None = None
 
     @property
     def run_id(self) -> str:
@@ -207,6 +212,37 @@ def _pop_margin_guard(cfg: dict[str, Any]) -> tuple[dict[str, Any], qp.MarginGua
     for key in GUARD_KEYS:
         account.pop(key, None)
     return out, guard if guard.active else None
+
+
+def _pop_carry_enabled(cfg: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """阶段三十三 Track 1A：取出 ``carry.enabled``（缺省 ``true``）；原配置不被改动。"""
+    out = copy.deepcopy(cfg)
+    carry = out.get("carry") if isinstance(out.get("carry"), dict) else None
+    raw = True
+    if isinstance(carry, dict):
+        raw = carry.pop("enabled", True)
+    if not isinstance(raw, bool):
+        raise ValueError(f"carry.enabled 只能是 true / false，得到 {raw!r}")
+    return out, raw
+
+
+def _pop_maker_vip0(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, float] | None]:
+    """阶段三十三 Track 1B（口径 K33-2）：取出可选的 ``cost.maker_vip0`` 档（缺省 None = 不跑 VIP0 读数）。"""
+    out = copy.deepcopy(cfg)
+    cost = out.get("cost") if isinstance(out.get("cost"), dict) else None
+    raw = cost.pop("maker_vip0", None) if isinstance(cost, dict) else None
+    if raw is None:
+        return out, None
+    if not isinstance(raw, dict):
+        raise ValueError("cost.maker_vip0 必须是映射（perp_one_way / spot_one_way / perp_taker_one_way / spot_taker_one_way）")
+    allowed = ("perp_one_way", "spot_one_way", "perp_taker_one_way", "spot_taker_one_way")
+    unknown = sorted(set(raw) - set(allowed))
+    if unknown:
+        raise ValueError(f"cost.maker_vip0 含不认识的键: {unknown}")
+    values = {key: float(raw.get(key, 0.0)) for key in allowed}
+    if min(values.values()) < 0.0:
+        raise ValueError("cost.maker_vip0 的费率必须 >= 0")
+    return out, values
 
 
 def _check_keys(mapping: Any, allowed: Sequence[str], name: str) -> dict[str, Any]:
@@ -298,9 +334,15 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
     每个条目由 :func:`_load_xai_entry` 解析校验。阶段二十七的 ``carry.account.spot_collateral_ratio``（缺省 ``0.0``）由
     :func:`src.joint.quad_p27.pop_phase27_keys` 取出后剩下的段才交给 Carry 的解析器。
     """
-    top = _check_keys(cfg, (*TRI_KEYS, "ai", "panel_variant", "extra_ai_legs"), "配置顶层")
+    top = _check_keys(cfg, (*TRI_KEYS, "ai", "panel_variant", "extra_ai_legs", "smallcap_filter_profile"), "配置顶层")
     section = _check_keys(top.get("ai"), (*AI_SECTION_KEYS, *sorted(AI_CONFIG_KEYS)), "ai 段")
+    smallcap_profile = top.get("smallcap_filter_profile")
+    if smallcap_profile is not None:
+        from . import exchange_filters as _xf
+        _xf.check_profile(smallcap_profile)
     stripped, guard = _pop_margin_guard(cfg)
+    stripped, carry_enabled = _pop_carry_enabled(stripped)  # 阶段三十三 Track 1A：缺省 true = 原路径
+    stripped, vip0 = _pop_maker_vip0(stripped)  # 阶段三十三 Track 1B：VIP0 0.02% Maker 档缺省 None
     stripped, netting, maker_model = q24.pop_phase24_keys(stripped)  # 阶段二十四 Track 3：两个新键缺省关闭
     stripped, spot_ratio = q27.pop_phase27_keys(stripped)  # 阶段二十七 Track 3：统一保证金参考键缺省关闭
     group_preds = section.get("group_preds_mode", False)
@@ -341,7 +383,8 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
             raise ValueError("ai.enabled 为 false 时不应给出 ai.execution_delay_hours（不挂 AI 腿就没有可以延迟的指令）")
         return QuadParams(
             tri=tri, ai=None, reuse_preds=(), cfg_ai=dict(section), guard=guard, internal_netting=netting, maker_fill_model=maker_model,
-            spot_collateral_ratio=spot_ratio,
+            spot_collateral_ratio=spot_ratio, carry_enabled=carry_enabled, smallcap_filter_profile=smallcap_profile,
+            vip0_maker_cost=_vip0_carry_cost(vip0), vip0_cta_maker_cost=_vip0_cta_cost(vip0),
         )
     ai_cfg = {key: value for key, value in section.items() if key not in AI_SECTION_KEYS}
     if not sources:
@@ -395,7 +438,24 @@ def load_quad_params(cfg: dict[str, Any], *, run_id: str | None = None) -> QuadP
         internal_netting=netting, maker_fill_model=maker_model, spot_collateral_ratio=spot_ratio,
         extra_ai=tuple(extra), extra_sources=tuple(extra_sources),
         extra_cfg=tuple(extra_cfg), extra_budget=tuple(extra_budget), extra_sha256=tuple(extra_sha),
+        carry_enabled=carry_enabled, smallcap_filter_profile=smallcap_profile,
+        vip0_maker_cost=_vip0_carry_cost(vip0), vip0_cta_maker_cost=_vip0_cta_cost(vip0),
     )
+
+
+def _vip0_carry_cost(vip0: dict[str, float] | None) -> cb.CarryCost | None:
+    if vip0 is None:
+        return None
+    return cb.CarryCost(
+        fee_perp_one_way=vip0["perp_one_way"], spot_fee_multiple=1.0, fee_perp_taker_one_way=vip0["perp_taker_one_way"],
+        fee_spot_one_way=vip0["spot_one_way"], fee_spot_taker_one_way=vip0["spot_taker_one_way"],
+    )
+
+
+def _vip0_cta_cost(vip0: dict[str, float] | None) -> cp.MakerCost | None:
+    if vip0 is None:
+        return None
+    return cp.MakerCost(fee_one_way=vip0["perp_one_way"], fee_taker_one_way=vip0["perp_taker_one_way"])
 
 
 def _has_maker_tier(cfg: dict[str, Any]) -> bool:
@@ -421,6 +481,12 @@ def config_line(params: QuadParams) -> str:
         )
     if params.spot_collateral_ratio != 0.0:
         carry_extra += f"；统一保证金现货质押折算 {params.spot_collateral_ratio:.0%}（只读情景参考）"
+    if not params.carry_enabled:  # 阶段三十三 Track 1A（默认 true 时不写，报告抬头逐字节不变）
+        carry_extra += "；Carry 已关闭（carry.enabled: false，纯永续 3 支柱 Q_v3_perp）"
+    if params.smallcap_filter_profile is not None:  # 阶段三十三 Track 1B
+        carry_extra += f"；逐币交易所过滤器 {params.smallcap_filter_profile}（AI 腿离散成交 + 规则腿只读审计）"
+    if params.vip0_maker_cost is not None:
+        carry_extra += f"；VIP0 0.02% 触价 Maker 读数 {params.vip0_maker_cost.fee_perp_one_way:.2%}"
     if params.ai is None:
         return line + carry_extra + "；AI 腿未挂载（ai.enabled: false）"
     rules = params.ai.rules
@@ -716,6 +782,7 @@ def quad_level(
     cta_fee_taker: float | None = None, oi_cost: float | None = None, oi_fee_taker: float | None = None, tag: str = "stress",
     guard: qp.MarginGuard | None = None, netting: bool = False, fill_model: qp.BarTouchFillModel | None = None,
     extra_ai_legs: Sequence[tuple[str, qp.AiLeg]] = (), spot_collateral_ratio: float = 0.0, regime_overlay: Any = None,
+    carry_enabled: bool = True, smallcap_filter_profile: str | None = None,
 ) -> tq.TriLevel:
     """用给定费率跑一遍四支柱统一账户回放并计算绩效指标；逐小时账务恒等式不成立时直接报错（账本有问题，结论作废）。
 
@@ -729,11 +796,13 @@ def quad_level(
         inputs["cta"], tri.cta, inputs["carry"], tri.carry, carry_cost, inputs["oi"], tri.oi, cta_cost=cta_cost, cta_fee_taker=cta_fee_taker,
         oi_cost=oi_cost, oi_fee_taker=oi_fee_taker, ai=ai_leg, guard=guard, netting=netting, fill_model=fill_model, extra_ai_legs=extra_ai_legs,
         spot_collateral_ratio=spot_collateral_ratio, regime_overlay=regime_overlay,
+        carry_enabled=carry_enabled, smallcap_filter_profile=smallcap_filter_profile,
     )
     initial = tri.carry.account.initial_equity
     check = qp.quad_account_check(result.ledger, initial_equity=initial)
     netting_tol = qp.netting_identity_tol(result.ledger.height, float(result.ledger["equity"][-1]) / initial)  # 近期窗上恒等于 NETTING_TOL（口径 K26-17）
-    if max(check.values()) > a0.RECONSTRUCTION_TOL or check.get("max_netting_identity_error", 0.0) > netting_tol:
+    scale = max(1.0, float(initial))  # 阶段三十三 Track 1B：千 U 资金档的账本以 USDT 计价，同一 1e-13 相对容差按初始资金放大（1.0 时逐位不变）
+    if max(check.values()) / scale > a0.RECONSTRUCTION_TOL or check.get("max_netting_identity_error", 0.0) / scale > netting_tol:
         raise RuntimeError(f"四支柱账户的逐小时账务恒等式不成立：{check}（轧差恒等式上限 {netting_tol:.3e}）")
     metrics = cm.evaluate(
         result.timestamps, result.equity, inputs["cta"].btc_ret, initial_equity=initial, periods_per_year=tri.carry.periods_per_year
@@ -771,6 +840,7 @@ def replay_tiers(
             inputs, tri, cost.at(cost.fee_perp_one_way), ai_leg=main, cta_cost=cost.fee_perp_one_way,
             oi_cost=cost.fee_perp_one_way, guard=params.guard, netting=netting, extra_ai_legs=extras,
             spot_collateral_ratio=params.spot_collateral_ratio, regime_overlay=rule_overlay,
+            carry_enabled=params.carry_enabled, smallcap_filter_profile=params.smallcap_filter_profile,
         )}, None
     levels = {}
     for level in cost.all_levels:
@@ -778,6 +848,7 @@ def replay_tiers(
         levels[level] = quad_level(
             inputs, tri, cost.at(level), ai_leg=main, cta_cost=level, oi_cost=level, guard=params.guard, netting=netting, extra_ai_legs=extras,
             spot_collateral_ratio=params.spot_collateral_ratio, regime_overlay=rule_overlay,
+            carry_enabled=params.carry_enabled, smallcap_filter_profile=params.smallcap_filter_profile,
         )
     maker_cost, maker_cta = cost.maker_cost, tri.cta_maker_cost
     if maker_cost is None or maker_cta is None:
@@ -787,9 +858,36 @@ def replay_tiers(
         inputs, tri, maker_cost, ai_leg=main, cta_cost=maker_cta.fee_one_way,
         cta_fee_taker=maker_cta.fee_taker_one_way, oi_cost=maker_cta.fee_one_way, oi_fee_taker=maker_cta.fee_taker_one_way, tag="maker",
         guard=params.guard, netting=netting, fill_model=fill_model, extra_ai_legs=extras, spot_collateral_ratio=params.spot_collateral_ratio,
-        regime_overlay=rule_overlay,
+        regime_overlay=rule_overlay, carry_enabled=params.carry_enabled, smallcap_filter_profile=params.smallcap_filter_profile,
     )
     return levels, maker
+
+
+def replay_vip0(
+    inputs: dict[str, Any], params: QuadParams, ai_in: AiInputs | None, unit: str, *,
+    fill_model: qp.BarTouchFillModel | None = None, xai: Sequence[XaiUnit] = (), rule_overlay: Any = None,
+) -> tq.TriLevel | None:
+    """阶段三十三 Track 1B（口径 K33-2）：VIP0 0.02% 触价 Maker 档的额外单档完整重放（``cost.maker_vip0`` 缺省时 None）。
+    全部常数来自配置（不调参）；规则三腿与 AI 腿的紧急平仓费率沿用该档的 Taker 费率，触价模型与常规 Maker 档同一个。"""
+    if params.vip0_maker_cost is None or params.vip0_cta_maker_cost is None:
+        return None
+    tri = params.tri
+    vip0, cta_cost = params.vip0_maker_cost, params.vip0_cta_maker_cost
+    main = None if ai_in is None else make_leg(
+        ai_in.params, ai_in, unit, bt.CostSpec(cta_cost.fee_one_way, cta_cost.fee_taker_one_way, bt.MAKER),
+        execution_delay_hours=params.execution_delay_hours, regime_scale=None if ai_in is None else ai_in.regime,
+    )
+    extras = tuple(
+        (one.name, make_leg(one.settings, one.inputs, unit, bt.CostSpec(cta_cost.fee_one_way, cta_cost.fee_taker_one_way, bt.MAKER), regime_scale=one.inputs.regime, name=one.name))
+        for one in xai
+    )
+    return quad_level(
+        inputs, tri, vip0, ai_leg=main, cta_cost=cta_cost.fee_one_way, cta_fee_taker=cta_cost.fee_taker_one_way,
+        oi_cost=cta_cost.fee_one_way, oi_fee_taker=cta_cost.fee_taker_one_way, tag="maker_vip0",
+        guard=params.guard, netting=params.internal_netting, fill_model=fill_model, extra_ai_legs=extras,
+        spot_collateral_ratio=params.spot_collateral_ratio, regime_overlay=rule_overlay,
+        carry_enabled=params.carry_enabled, smallcap_filter_profile=params.smallcap_filter_profile,
+    )
 
 
 def _spread(values: Sequence[Any]) -> dict[str, Any]:
@@ -923,6 +1021,10 @@ def unit_block(levels: dict[str, tq.TriLevel], maker: tq.TriLevel | None, *, lev
             block["ai_legs_detail"] = detail
         if result.fill_model is not None:  # 阶段二十四 Track 3 (C)：触价撮合模型的逐腿披露（只有挂了模型的那一档才有）
             block["maker_fill_model"] = result.fill_model
+        if result.filter_audit is not None:  # 阶段三十三 Track 1B：规则腿过滤器只读审计（profile 打开时才有）
+            block["filter_audit"] = result.filter_audit
+            if result.ai_execution is not None:
+                block["ai_execution"] = result.ai_execution
         out["levels"][tag] = block
     return out
 
@@ -1112,6 +1214,7 @@ def build_summary(
     stress: dict[str, dict[str, Any]] | None, oi_windows: Sequence[tuple[datetime, datetime]] | None, oi_source: dict[str, Any] | None,
     flat: Sequence[tuple[int, int]], elapsed: float, listing: pl.DataFrame | None, window_kind: dict[str, str] | None = None,
     xai: Sequence[XaiUnit] = (), rule_regime: dict[str, Any] | None = None,
+    vip0: Mapping[str, tq.TriLevel] | None = None,
 ) -> dict[str, Any]:
     """一次运行的汇总字典（``summary.json`` 的内容）。
 
@@ -1209,6 +1312,31 @@ def build_summary(
         }
         summary["ai_legs_detail"] = blocks[median_unit]["levels"][base_tag].get("ai_legs_detail")  # 主腿单独 + 各扩展腿 + 相关矩阵（基准档中位单元）
     summary["groups"] = blocks
+    if vip0 is not None:  # 阶段三十三 Track 1B：VIP0 0.02% 触价 Maker 档的读数（配置了 cost.maker_vip0 才有这个键）
+        vip_blocks: dict[str, Any] = {}
+        for unit in units:
+            level = vip0[unit]
+            res = level.result
+            blk: dict[str, Any] = {
+                "cost_perp_one_way": level.cost_perp_one_way, "metrics": {key: level.metrics.get(key) for key in LEVEL_METRICS},
+                "n_trades": {
+                    "cta": cp.closed_trades(res.cta_result.trades).height, "carry": lv.closed_trades(res.carry_result.trades).height,
+                    "oi": ov.closed_trades(res.oi_result.trades).height, "ai": None if res.ai_result is None else int(res.ai_result.counts["n_fills"]),
+                },
+                "pillars": qp.quad_attribution(res.ledger, initial_equity=initial),
+                "account": account_block(level, leverage=leverage),
+                "daily": daily_series(level, initial_equity=initial),
+            }
+            if res.ai_result is not None:
+                blk["ai_leg"] = ai_leg_block(res, n_months=tri.n_months)
+            if res.filter_audit is not None:
+                blk["filter_audit"] = res.filter_audit
+            if res.ai_execution is not None:
+                blk["ai_execution"] = res.ai_execution
+            if res.fill_model is not None:
+                blk["maker_fill_model"] = res.fill_model
+            vip_blocks[unit] = blk
+        summary["vip0_maker"] = {"cost_perp_one_way": params.vip0_maker_cost.fee_perp_one_way if params.vip0_maker_cost else None, "groups": vip_blocks}
     account_keys = ACCOUNT_SPREAD_KEYS + (ACCOUNT_AI_KEYS if ai_in is not None else ())
     if params.guard is not None:  # 阶段十二-B：降杠杆统计的跨集成组中位数与最小 ~ 最大（未开启时键集不变）
         account_keys += tuple(key for key in blocks[units[0]]["levels"][base_tag]["account"] if key.startswith("deleverage_"))
@@ -1330,6 +1458,15 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
         resolved["maker_fill_model"] = params.maker_fill_model
     if params.spot_collateral_ratio != 0.0:  # 阶段二十七 Track 3：Classic（0.0）时不写，快照与阶段二十六逐字节相同
         resolved["spot_collateral_ratio"] = params.spot_collateral_ratio
+    if not params.carry_enabled:  # 阶段三十三 Track 1A：缺省 true 时不写，快照与阶段三十二逐字节相同
+        resolved["carry_enabled"] = False
+    if params.smallcap_filter_profile is not None:  # 阶段三十三 Track 1B
+        resolved["smallcap_filter_profile"] = params.smallcap_filter_profile
+    if params.vip0_maker_cost is not None:  # 阶段三十三 Track 1B（口径 K33-2）
+        resolved["maker_vip0"] = {
+            "perp_one_way": params.vip0_maker_cost.fee_perp_one_way, "spot_one_way": params.vip0_maker_cost.spot_one_way,
+            "perp_taker_one_way": params.vip0_maker_cost.perp_taker_one_way, "spot_taker_one_way": params.vip0_maker_cost.spot_taker_one_way,
+        }
     document = {
         "note": "config 为运行时读取的原始配置；resolved 为解析后的全部参数（cta / carry / oi_rev 三段分别经各分支的解析器校验，ai 段经 AI 线解析；"
                 "冒烟运行时 resolved 是缩短后的合成日历）",
@@ -1534,6 +1671,14 @@ def run_phase12a_quad(
         bars = inputs["carry"].bars
         fill_model = qp.build_bar_touch_model(perp, spot, start=bars.start, n_hours=bars.n_hours)
     runs = {unit: replay_tiers(inputs, params, ai_in, unit, only_base=only_base, fill_model=fill_model, xai=xai, rule_overlay=rule_overlay) for unit in params.units}
+    vip0_runs: dict[str, tq.TriLevel] | None = None  # 阶段三十三 Track 1B：VIP0 0.02% 触价 Maker 单档读数（配置了才跑）
+    if params.vip0_maker_cost is not None and not only_base:
+        con.print("      VIP0 0.02% 触价 Maker 档（cost.maker_vip0）：额外单档完整重放 ...")
+        vip0_runs = {}
+        for unit in params.units:
+            one = replay_vip0(inputs, params, ai_in, unit, fill_model=fill_model, xai=xai, rule_overlay=rule_overlay)
+            if one is not None:
+                vip0_runs[unit] = one
     zero, replays, oi_windows, oi_source = None, None, None, None  # replays 是压力重放的结果（别与开关参数 stress 重名）
     flat: tuple[tuple[int, int], ...] = ()
     if not params.enabled:
@@ -1563,6 +1708,7 @@ def run_phase12a_quad(
     summary = build_summary(
         params, inputs, runs, smoke=smoke, info=info, ai_in=ai_in, zero=zero, stress=replays, oi_windows=oi_windows, oi_source=oi_source,
         flat=flat, elapsed=time.perf_counter() - started, listing=listing, window_kind=window_kind, xai=xai, rule_regime=rule_regime,
+        vip0=vip0_runs,
     )
     summary["elapsed_sec"] = time.perf_counter() - started
     con.print(f"总用时 {summary['elapsed_sec']:.1f}s")
@@ -1597,6 +1743,6 @@ __all__ = [
     "STAGE_P12B", "STAGE_P25", "STAGE_P26", "STAGE_P27", "STAGE_P28", "STAGE_P29", "STAGE_P30", "T3_ASVOL", "XAI_BUDGET_BASE", "XAI_MAX_LEGS", "XAI_SECTION_KEYS",
     "AiInputs", "Markets", "QuadParams", "XaiUnit", "account_block", "ai_cost", "ai_inputs", "ai_leg_block", "build_summary", "config_line",
     "EARLY_BLIND_WINDOW_KIND", "STAGE_P14", "daily_series", "data_info", "deleverage_account_keys", "flat_hours", "load_markets", "load_quad_params", "make_leg", "oi_top2_windows",
-    "quad_level", "replay_tiers", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",
+    "quad_level", "replay_tiers", "replay_vip0", "rule_inputs", "run_phase12a_quad", "save_outputs", "save_report", "snapshot", "smoke_windows",
     "stress_replays", "synthetic_markets", "tier_tag", "unit_block", "xai_legs_inputs", "zero_regression",
 ]

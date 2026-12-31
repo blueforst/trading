@@ -343,10 +343,14 @@ def test_p32_yearly_loyo_and_seal_check():
     assert out["years"]["2021"]["n_days"] == 280 and out["loyo"]["2021"]["mean_sharpe"] != out["loyo"]["2022"]["mean_sharpe"]
     diff = cp.diff_yearly(out, out)
     assert all(abs(v) < 1e-12 for v in diff["loyo"].values())
-    summary = {"window": {"end": "2026-05-31T23:00:00+00:00"}, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": ["2026-05-30", "2026-05-31"]}}}}}
+    # 修订 01 Part B P1-2：封存核验升级为完整日历核验——正例必须恰是登记的开发日历（1,918 天），截断 / 乱序 / 首部藏 2026-06-01 一律拒绝
+    full = cp.expected_calendar("full")
+    summary = {"window": {"start": "2021-03-01T00:00:00+00:00", "end": "2026-05-31T23:00:00+00:00"}, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": full}}}}}
     assert cp._seal_check({"a": summary})["sealed"]
-    bad = {"window": {"end": "2026-05-31T23:00:00+00:00"}, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": ["2026-05-31", "2026-06-01"]}}}}}
+    bad = {"window": {"start": "2021-03-01T00:00:00+00:00", "end": "2026-05-31T23:00:00+00:00"}, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": ["2026-05-31", "2026-06-01"]}}}}}
     assert not cp._seal_check({"a": bad})["sealed"]
+    assert not cp._seal_check({"a": {**summary, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": full[:-2]}}}}}})["sealed"]
+    assert not cp._seal_check({"a": {**summary, "groups": {"g1": {"levels": {"0.0800%": {"daily_dates": ["2026-06-01", *full[1:]]}}}}}})["sealed"]
 
 
 def test_p32_leg_table_pnl_and_bucket_audit_on_synthetic_fills():
@@ -426,7 +430,8 @@ def test_p32_partial_rank_18_splits_by_decision_timestamp_not_by_day(tmp_path):
     for group, run in (("g1", "probe"), ("g2", "probe"), ("g3", "probe"), ("g1", "ctrl"), ("g2", "ctrl"), ("g3", "ctrl")):
         n_members = 12
         frame = pl.DataFrame({
-            "timestamp": [s for s in stamps for _ in range(n_members)], "y_true": rng.standard_normal(len(stamps) * n_members),
+            "timestamp": [s for s in stamps for _ in range(n_members)], "symbol": [f"S{m}" for _ in stamps for m in range(n_members)],
+            "fold": [0] * (len(stamps) * n_members), "y_true": rng.standard_normal(len(stamps) * n_members),
             "y_hat": rng.standard_normal(len(stamps) * n_members),
         })
         (tmp_path / ce.LOCAL_ROOT / run).mkdir(parents=True, exist_ok=True)

@@ -995,7 +995,7 @@ def test_compare_phase14_script_stays_in_indep_ai_and_prints_key_lines(landed_p1
     assert T13.script_roots("compare_phase14_g2.py") <= T13.SHARED | {"src.indep_ai"} and "src.indep_ai" in T13.script_roots("compare_phase14_g2.py")
     assert cli(["--root", str(root), "--gate-1", "passed", "--gate-1-note", "1500 passed"]) == 0
     out = root / cp.P14_OUT_DIR
-    assert sorted(p.name for p in out.iterdir()) == ["comparison.json", "comparison.md"]
+    assert sorted(p.name for p in out.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     data = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
     assert all("daily" not in block and "series" not in block for block in data["runs"].values())
     assert "daily_returns" not in json.dumps(data["runs"])

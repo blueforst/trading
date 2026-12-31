@@ -18,7 +18,9 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import math
 import re
 from collections.abc import Sequence
@@ -29,7 +31,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from ..config import DEV_SEALED_FROM, UTC
+from ..config import DEV_SEALED_FROM, REPO_ROOT, UTC
 from . import backtester as bt
 from .dsr import (  # noqa: F401  DSR 评估：与阶段无关的评估函数原样 re-export（dsr 不反向导入本模块）
     deflated_sharpe_ratio,
@@ -382,11 +384,72 @@ def _gate_text(gate_1: str, gate_1_note: str) -> str:
     return f"{GATE_1_LABELS[gate_1]}（{gate_1}{'；' + gate_1_note if gate_1_note else ''}）"
 
 
+REPORT_VERSION_FILE = "comparison.version.json"  # 配对元信息 / 版本指针：report_version + json_sha256 + markdown_sha256（二次返工 V2-P1-3）
+
+
+def _publish_lock(out_dir: Path) -> Any:
+    """报告目录的发布锁（同目录互斥），锁文件放在 ``outputs/_report_locks/`` 下（按目录路径取摘要命名，不往入库的报告目录里留锁文件）；
+    锁本体复用写格的 ``exclusive_lock``（延迟导入：``cells`` 反向依赖 ``pipeline``，不能在本模块顶层导入）。"""
+    from . import cells as ce
+
+    digest = hashlib.sha256(os.path.normcase(str(out_dir.resolve())).encode("utf-8")).hexdigest()[:16]
+    return ce.exclusive_lock(Path(REPO_ROOT) / ce.LOCAL_ROOT / "_report_locks" / f"{digest}.lock", who=f"write_report[{out_dir.name}]")
+
+
+def verify_report_pair(out_dir: Path) -> dict[str, Any]:
+    """核验一份已发布报告的两个文件是否属于同一次发布：版本指针 ``comparison.version.json`` 在时，``comparison.json`` / ``comparison.md`` 的 SHA-256
+    必须都与它相同（``paired`` 为真 / 假）；指针不在（历史报告）时 ``pointer`` 为假、``paired`` 为 ``None``——如实说「无从核对」，不假称一致。"""
+    pointer = out_dir / REPORT_VERSION_FILE
+    if not pointer.is_file():
+        return {"pointer": False, "paired": None, "report_version": None}
+    try:
+        record = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return {"pointer": True, "paired": False, "error": f"版本指针读不出（{error}）"}
+    paired = True
+    for name, key in (("comparison.json", "json_sha256"), ("comparison.md", "markdown_sha256")):
+        path = out_dir / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != record.get(key):
+            paired = False
+    return {"pointer": True, "paired": paired, "report_version": record.get("report_version"), "published_at": record.get("published_at")}
+
+
 def write_report(report: dict[str, Any], out_dir: Path) -> Path:
-    """写一张报告的 ``comparison.md`` / ``comparison.json``，返回 Markdown 的路径。"""
+    """写一张报告的 ``comparison.md`` / ``comparison.json``，返回 Markdown 的路径（阶段三十三 P0-3：先写临时文件再 os.replace 原子替换，
+    读方永远不会看到半截的报告）。
+
+    二次返工 V2-P1-3：整次发布在同目录发布锁下进行；两份临时文件写完先各算 SHA-256，先替换 JSON、再替换 Markdown——第二步失败即把 JSON
+    回滚到上一版（没有上一版就删掉），不留「新 JSON + 旧 Markdown」的撕裂态；最后原子写入版本指针 :data:`REPORT_VERSION_FILE`
+    （``report_version`` / ``json_sha256`` / ``markdown_sha256``），:func:`verify_report_pair` 据此核验两个文件属于同一次发布。"""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "comparison.md").write_text(report["markdown"], encoding="utf-8", newline="\n")
-    (out_dir / "comparison.json").write_text(json.dumps(jsonable(report["data"]), ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    md_text, json_text = report["markdown"], json.dumps(jsonable(report["data"]), ensure_ascii=False, indent=2)
+    md_sha, json_sha = hashlib.sha256(md_text.encode("utf-8")).hexdigest(), hashlib.sha256(json_text.encode("utf-8")).hexdigest()
+    with _publish_lock(out_dir):
+        md_tmp, json_tmp = out_dir / f"comparison.md.{os.getpid()}.writing", out_dir / f"comparison.json.{os.getpid()}.writing"
+        md_target, json_target = out_dir / "comparison.md", out_dir / "comparison.json"
+        previous_tmp = out_dir / f"comparison.json.{os.getpid()}.previous"
+        try:
+            md_tmp.write_text(md_text, encoding="utf-8", newline="\n")
+            json_tmp.write_text(json_text, encoding="utf-8", newline="\n")
+            if json_target.is_file():
+                previous_tmp.write_bytes(json_target.read_bytes())  # 上一版 JSON 留一份，第二步失败时原子换回去
+            os.replace(json_tmp, json_target)
+            try:
+                os.replace(md_tmp, md_target)
+            except BaseException:
+                if previous_tmp.is_file():
+                    os.replace(previous_tmp, json_target)
+                else:
+                    json_target.unlink(missing_ok=True)
+                raise
+        finally:
+            for tmp in (md_tmp, json_tmp, previous_tmp):
+                tmp.unlink(missing_ok=True)
+        version = {"report_version": hashlib.sha256(f"{json_sha}:{md_sha}".encode("ascii")).hexdigest()[:16], "json_sha256": json_sha, "markdown_sha256": md_sha,
+                   "published_at": datetime.now(UTC).isoformat(timespec="seconds")}
+        version_tmp = out_dir / f"{REPORT_VERSION_FILE}.{os.getpid()}.writing"
+        version_tmp.write_text(json.dumps(version, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        os.replace(version_tmp, out_dir / REPORT_VERSION_FILE)
     return out_dir / "comparison.md"
 
 

@@ -64,7 +64,7 @@ import re
 import sys
 import time
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -213,6 +213,7 @@ STAGE_P28 = "阶段二十八 零重训信号层大小周期融合、14 维跨尺
 STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则宏观 / 衍生品择时、跨体制组合杠铃、R1_B3 跨市场 Regime 缩放与 Q_v3 条件运行"  # run.name 以 p29_ 开头的运行：运行名前缀优先（docs/PHASE29_REGISTER.md 口径 K29-22；只改报告抬头的标注）
 STAGE_P30 = "阶段三十 架构重构第一弹：外审缺陷清零、慢入快出不对称执行、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行"  # run.name 以 p30_ 开头的运行：运行名前缀优先（docs/PHASE30_REGISTER.md；只改报告抬头的标注）
 STAGE_P32 = "阶段三十二 纯架构突破旗舰轮：多批分时与暴跌防线、多空解耦与挤空风控、原始序列 TCN 第三家族"  # run.name 以 p32_ 开头的运行：运行名前缀优先（docs/PHASE32_REGISTER.md；只改报告抬头的标注）
+STAGE_P33 = "阶段三十三 千 U 纯永续实盘化与小资金专属增益（纯永续 3 支柱 / 逐币币安过滤器 / 弃大市值与空头缩放 / p_sq 正交化 / tcn cs_zscore）"  # run.name 以 p33_ 开头的运行：运行名前缀优先（docs/PHASE33_REGISTER.md；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
@@ -240,6 +241,11 @@ FOLD_CACHE_FORMAT = 3  # 按折完成标记的文件内格式：2 = 带文件内
 RETIRED_FORMATS: tuple[int, ...] = (2,)  # 已知的旧格式（没有内容哈希）：不报错，移到 legacy_unknown/ 保留、不再续用
 LEGACY_CACHE_DIR = "legacy_unknown"  # fold_cache/legacy_unknown/：旧版来源不明的标记单独保留，禁止静默续接
 STALE_CACHE_DIR = "stale"  # fold_cache/stale/：输入指纹不同的标记（参数改过的另一个实验）移到这里
+REQUIRED_CACHE_ARRAYS: dict[tuple[str, bool], tuple[str, ...]] = {  # 修订 01 Part B P1-1：按 (model.kind, 并行选轮) 声明的按折完成标记必需数组
+    (ASYM_LS, False): ("squeeze",),  # mlp_asym_ls 的测试段挤空概率（主检查点）
+    (ASYM_LS, True): ("squeeze", "squeeze_alt"),  # 并行选轮（select_by_trade / cs_loss）时另必含对照检查点的挤空概率
+}
+PROBABILITY_ARRAYS: tuple[str, ...] = ("squeeze", "squeeze_alt")  # 必须是与测试段行号等长、全有限、落在 [0, 1] 的一维 float64
 PHASE_RUN_ID = re.compile(r"^p(\d+)(?:[a-z]+\d*)?_")  # run.name 的阶段号：p12a_ / p13a_ / p13a2_ 这类带字母、数字后缀的阶段名都认
 CRASH_GUARD_KEYS: tuple[str, ...] = ("enabled", "drop_24h", "drawdown_72h", "depeg")  # trading.crash_guard 里允许的键
 REUSE_SECTIONS: tuple[str, ...] = ("data", "universe", "folds", "window", "model", "seeds")  # --reuse-preds 逐键核对的六段配置
@@ -489,6 +495,12 @@ class AiParams:
                 + (f"、数量步长 {rules.qty_step:g}" if rules.qty_step is not None else "") + (f"、保证金率 {rules.margin_rate:g}" if rules.margin_rate is not None else "")
                 + "；成交之后按实际持仓复核净敞口与总名义）"
             )
+        if rules.exchange_filter_profile is not None:  # 阶段三十三 Track 1B 逐币交易所过滤器（默认关闭）
+            switches.append(f"逐币交易所过滤器（档案 {rules.exchange_filter_profile}；离散成交按逐币 minNotional / stepSize，只减仓 reduceOnly 豁免）")
+        if rules.exclude_top_adv_k > 0:  # 阶段三十三 Track 2A（默认关闭）
+            switches.append(f"月初剔除 ADV 前 {rules.exclude_top_adv_k} 名（严格因果 30d adv_rank；已持仓退池）")
+        if float(rules.short_weight_scale) != 1.0:  # 阶段三十三 Track 2B（默认关闭）
+            switches.append(f"空头初始权重 × {rules.short_weight_scale:g}（map_targets 之前；多头与平仓不变）")
         if rules.phase_budget is not None:  # 阶段二十二 P0-C 的 B（默认关闭：关闭时这一行不存在）
             switches.append(f"六时点组合账户（{' / '.join(f'{hour:02d}' for hour in rules.phase_budget)} UTC；{bt.PHASE_BUDGET_RULE}）")
         if rules.resize_fraction is not None:  # 阶段二十二 P0-C 的 D
@@ -1730,8 +1742,10 @@ def _training_execution_modules(params: AiParams) -> tuple[str, ...]:
     names = ["cost_aware.py", "backtester.py"]
     if params.rules.order_risk_review:
         names.append("order_review.py")
-    if params.rules.phase22:
+    if params.rules.discrete:
         names.append("execution.py")
+        if params.rules.exchange_filter_profile is not None:
+            names.append("exchange_filters.py")
     return tuple(names)
 
 
@@ -1776,7 +1790,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if not params.rules.phase20:  # 阶段二十的弱信号滤网：关闭时两个键都不计入，指纹逐位不变
         rules.pop("weak_entry_filter_quantile", None)
         rules.pop("weak_entry_filter_lookback_days", None)
-    if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变
+    if not params.rules.phase22:  # 阶段二十二 P0-B 的离散数量成交：关闭时五个键都不计入，指纹逐位不变（exchange_filter_profile 另有自己的键）
         for key in bt.PHASE22_TRADING_KEYS:
             rules.pop(key, None)
     if not params.rules.execution_watch:  # 阶段二十二-FIX 返工 08 的事后敞口观测：关闭时不计入，指纹逐位不变
@@ -1800,6 +1814,12 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     if params.rules.selloff_open_fraction is None:
         for key in ("selloff_open_fraction", "selloff_btc_7d_thresh"):
             rules.pop(key, None)
+    if params.rules.exchange_filter_profile is None:  # 阶段三十三 Track 1B：关闭时不计入，指纹逐位不变
+        rules.pop("exchange_filter_profile", None)
+    if params.rules.exclude_top_adv_k == 0:  # 阶段三十三 Track 2A：关闭时不计入，指纹逐位不变
+        rules.pop("exclude_top_adv_k", None)
+    if float(params.rules.short_weight_scale) == 1.0:  # 阶段三十三 Track 2B：关闭时不计入，指纹逐位不变
+        rules.pop("short_weight_scale", None)
     folds_declared = dataclasses.asdict(params.folds)
     if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2 的指数时间衰减：关闭时不计入，指纹逐位不变（口径 K30-6）
         for key in PHASE30_FOLD_KEYS:
@@ -1953,6 +1973,31 @@ def fold_marker_problems(
     return problems
 
 
+def required_cache_arrays(params: AiParams) -> tuple[str, ...]:
+    """修订 01 Part B P1-1：按 ``(model.kind, 并行选轮)`` 显式声明的按折完成标记必需数组——``mlp_asym_ls`` 必含 ``squeeze``（主检查点的测试段
+    挤空概率），并行选轮（``select_by_trade`` / ``cs_loss``）时另含 ``squeeze_alt``；其余模型没有必需数组。读回时缺任一数组、或数组不是与
+    测试段行号等长的有限概率（落在 ``[0, 1]``），一律判 cache miss 拒绝复用（移到 ``stale/``、重新训练）。"""
+    return REQUIRED_CACHE_ARRAYS.get((params.model_kind, bool(params.parallel_selection)), ())
+
+
+def _required_array_problem(data: Mapping[str, Any], name: str, rows: Any) -> str | None:
+    """必需数组 ``name`` 的校验（修订 01 Part B P1-1）：缺失 / 不是与测试段行号等长的一维 float64 / 含非有限值 / 概率落在 ``[0, 1]`` 之外
+    → 返回问题描述；合格返回 ``None``。写入前与读回时同一套。"""
+    values = data.get(name)
+    if values is None:
+        return f"缺必需数组 {name}（这一类模型的完成标记必须带它）"
+    array = np.asarray(values)
+    if array.ndim != 1 or array.shape[0] != np.asarray(rows).size:
+        return f"必需数组 {name} 不是与测试段行号等长的一维数组（形状 {array.shape}）"
+    if array.dtype != np.float64:
+        return f"必需数组 {name} 不是 float64（{array.dtype.str}）"
+    if not bool(np.isfinite(array).all()):
+        return f"必需数组 {name} 含非有限值"
+    if name in PROBABILITY_ARRAYS and (float(array.min()) < 0.0 or float(array.max()) > 1.0):
+        return f"必需数组 {name} 落在 [0, 1] 之外（最小 {float(array.min())}、最大 {float(array.max())}）"
+    return None
+
+
 @dataclass(frozen=True)
 class FoldCache:
     """按 ``(种子, 折)`` 落盘的完成标记（阶段十五-B 任务书 0.3：支持断点续跑）。
@@ -1972,17 +2017,20 @@ class FoldCache:
     expected: tuple[np.ndarray, ...] = ()  # 各折测试段的样本表行号；直接构造而没有给出时只做文件内自洽校验
     windows: tuple[tuple[datetime, datetime], ...] = ()  # 各折测试段的首末决策时点
     alt_required: bool = False  # 本次运行并行选轮：每个标记都必须带对照预测
+    required_arrays: tuple[str, ...] = ()  # 修订 01 Part B P1-1：按 (model.kind, 并行选轮) 声明的必需数组（见 required_cache_arrays）；缺任一或校验失败 = cache miss
     retired: list[str] = field(default_factory=list)  # 本次运行被移走的标记（原因逐条），调用方打印并登记
 
     @classmethod
-    def open(cls, out_dir: Path | None, world: World, params: AiParams, *flags: Any) -> FoldCache | None:
+    def open(cls, out_dir: Path | None, world: World, params: AiParams, *flags: Any, fingerprint: str | None = None) -> FoldCache | None:
+        """``fingerprint`` 给出时直接沿用（修订 01 Part B P0-1：一次运行只算一次输入指纹、透传给全部种子 / 折，不中途重读源码产生混合指纹）；
+        没给时才在这里现算。"""
         if out_dir is None or not getattr(params, "fold_cache", False) or params.run_id.startswith("smoke_"):
             return None
         return cls(
-            folder=out_dir / FOLD_CACHE_DIR, fingerprint=world_fingerprint(world, params, flags),
+            folder=out_dir / FOLD_CACHE_DIR, fingerprint=world_fingerprint(world, params, flags) if fingerprint is None else str(fingerprint),
             expected=tuple(split_indices(world.table, world.codes, int(fold.index))[2] for fold in world.folds),
             windows=tuple((fold.test_start, fold.test_end) for fold in world.folds),
-            alt_required=bool(params.parallel_selection),
+            alt_required=bool(params.parallel_selection), required_arrays=required_cache_arrays(params),
         )
 
     def path(self, seed: int, fold: int) -> Path:
@@ -2038,6 +2086,11 @@ class FoldCache:
         )
         if problems:
             raise ValueError(f"按折完成标记 {self.path(seed, fold).as_posix()} 未通过完整性校验，拒绝续用：" + "；".join(problems) + "；请把它移出后重跑")
+        for name in self.required_arrays:  # 修订 01 Part B P1-1：必需数组缺失或不是等长的有限 [0, 1] 概率 → 判 cache miss（移到 stale/、重新训练），绝不带着残缺标记复用
+            problem = _required_array_problem(data, name, data["rows"])
+            if problem:
+                self._retire(seed, fold, meta, STALE_CACHE_DIR, problem)
+                return None
         return data
 
     def load(self, seed: int, fold: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
@@ -2079,7 +2132,14 @@ class FoldCache:
             if np.asarray(squeeze).shape != (rows.size,) or not np.all(np.isfinite(np.asarray(squeeze, dtype=np.float64))):
                 raise ValueError("按折完成标记的挤空概率必须是与测试段同行数的一维有限数组，拒绝落盘")
             if squeeze_alt is not None and np.asarray(squeeze_alt).shape != (rows.size,):
-                raise ValueError("按折完成标记的并行检查点挤空概率必须与测试段同行数，拒绝落盘")
+                raise ValueError("按折完成标记的并行检查点挤空概率必须与测试段同行数")
+        for name in self.required_arrays:  # 修订 01 Part B P1-1：这一类模型必需的数组没有产出、或不是等长的有限 [0, 1] 概率，拒绝落盘（否则下次启动必然 cache miss）
+            problem = _required_array_problem(
+                {"rows": rows, "squeeze": None if squeeze is None else np.asarray(squeeze, dtype=np.float64), "squeeze_alt": None if squeeze_alt is None else np.asarray(squeeze_alt, dtype=np.float64)},
+                name, rows,
+            )
+            if problem:
+                raise ValueError(f"按折完成标记 {final.as_posix()} 写入前校验不通过，拒绝落盘：{problem}")
         pred = np.asarray(pred, dtype=np.float64)
         payload: dict[str, Any] = {
             "rows": rows, "pred": pred, "row": np.array(text), "fingerprint": np.array(self.fingerprint),
@@ -2129,9 +2189,12 @@ class FoldCache:
 
 def seed_predictions(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
-    telemetry: bool = False, importance: bool = False, aux_labels: dict[str, np.ndarray] | None = None,
+    telemetry: bool = False, importance: bool = False, aux_labels: dict[str, np.ndarray] | None = None, fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测：``{rows, pred, fold_ids, training, source}``。
+
+    ``fingerprint``（修订 01 Part B P0-1）：一次运行只算一次的输入指纹，由 :func:`run_indep_ai` 透传给全部种子 / 折；没给时
+    :meth:`FoldCache.open` 才现算。
 
     ``reused`` 给出时（:func:`load_reused_predictions` 已校验的 ``{rows, pred, fold_ids, training, source}``）跳过训练，
     直接用源运行的样本外预测；``telemetry`` 为真（阶段十一只读诊断）时 TCN 的逐折训练诊断另带最佳训练轮上的 ``train_loss``；
@@ -2145,7 +2208,7 @@ def seed_predictions(
     squeeze_all, squeeze_alt_all = [], []  # 阶段三十二 Track 2：测试段挤空概率（主 / 并行检查点；其余模型恒为 None）
     hits = trained = 0  # 阶段二十二-FIX P0-3：按折完成标记的命中 / 重新训练计数（随种子结果登记）
     retired: list[str] = []
-    cache = FoldCache.open(out_dir, world, params, telemetry, importance)  # run.fold_cache 开启时才有；否则 None（原代码路径）
+    cache = FoldCache.open(out_dir, world, params, telemetry, importance, fingerprint=fingerprint)  # run.fold_cache 开启时才有；否则 None（原代码路径）
     for k in range(len(world.folds)):
         hit = None if cache is None else cache.load(seed, k)
         if cache is not None and cache.retired:  # 不再续用的标记已移走：原因逐条打印，不静默
@@ -2196,6 +2259,9 @@ def seed_predictions(
     if squeeze_all and all(item is not None for item in squeeze_all):  # 阶段三十二 Track 2（mlp_asym_ls）：与 pred 同行序的挤空概率
         out["squeeze_prob"] = np.concatenate(squeeze_all)
         out["squeeze_prob_alt"] = None if any(item is None for item in squeeze_alt_all) else np.concatenate(squeeze_alt_all)
+    elif any(name in required_cache_arrays(params) for name in PROBABILITY_ARRAYS):  # 修订 01 Part B P1-1：这一类模型必须有挤空概率，缺了就是残缺（不静默省略）
+        missing = [k for k, item in enumerate(squeeze_all) if item is None]
+        raise RuntimeError(f"seed {seed}：{params.model_kind} 的挤空概率在折 {missing} 缺失（命中了残缺的按折完成标记或训练函数未返回），拒绝拼装")
     if cache is not None:  # 阶段二十二-FIX P0-3：完成标记的使用情况随种子结果登记（没有完成标记的运行不带这个键）
         out["fold_cache"] = {"format": FOLD_CACHE_FORMAT, "fingerprint": cache.fingerprint, "hits": hits, "trained": trained, "retired": retired}
     return out
@@ -2376,7 +2442,7 @@ def evaluate_predictions(
         run["weak_entry_filter_events"] = replayed["weak_entry_filter_events"]
     if params.rules.selloff:  # 阶段三十二 Track 1B：基准档的逐笔暴跌防线事件（363 日账单用；各档计数已在 levels 里）
         run["selloff_events"] = replayed["selloff_events"]
-    if params.rules.phase22:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
+    if params.rules.discrete:  # 阶段二十二 P0-B / 阶段三十三 Track 1B：基准档的逐笔离散成交事件（只读对账用；各档计数已在 levels 里）
         run["execution_events"] = replayed["execution_events"]
         run["execution_watch"] = replayed["execution_watch"]  # 阶段二十二-FIX P1-1：结算之后仍超限的小时（各档计数已在 levels 里；逐小时明细另存 outputs/）
     if read_only:  # 只读诊断 #1：基准档的全部新开仓与反手新腿按开仓决策时刻的历史方向资金费负担分桶（规格书 2.4）
@@ -2390,7 +2456,7 @@ def evaluate_predictions(
 def run_seed(
     world: World, params: AiParams, seed: int, *, con: Console, out_dir: Path | None = None, reused: dict[str, Any] | None = None,
     telemetry: bool = False, read_only: bool = False, flat_windows: Sequence[tuple[datetime, datetime]] = (), importance: bool = False,
-    aux_labels: dict[str, np.ndarray] | None = None,
+    aux_labels: dict[str, np.ndarray] | None = None, fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """一个种子的 12 折滚动训练 → 拼接样本外预测 → 5 档成本 + 6 相位重放 → 诊断。
 
@@ -2398,7 +2464,8 @@ def run_seed(
     直接用源运行的样本外预测做同样的重放与诊断。
     """
     member = seed_predictions(
-        world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance, aux_labels=aux_labels
+        world, params, seed, con=con, out_dir=out_dir, reused=reused, telemetry=telemetry, importance=importance, aux_labels=aux_labels,
+        fingerprint=fingerprint,
     )
     run = evaluate_predictions(world, params, member, read_only=read_only, flat_windows=flat_windows)
     if member.get("fold_cache") is not None:  # 阶段二十二-FIX P0-3：按折完成标记的命中 / 重新训练 / 隔离情况随这个种子的登记进汇总
@@ -2456,10 +2523,56 @@ def ensemble_predictions(table: SampleTable, members: Sequence[dict[str, Any]], 
         "source": None,
     }
     for extra in ("squeeze_prob", "squeeze_prob_alt"):  # 阶段三十二 Track 2：成员都带挤空概率时按同一行置换等权平均（其余模型没有这个键）
-        if all(member.get(extra) is not None for member in members):
-            parts = [np.asarray(member[extra], dtype=np.float64)[order] for member, order in zip(members, orders, strict=True)]
-            out[extra] = np.array([math.fsum(part[k] for part in parts) / len(parts) for k in range(len(reference))], dtype=np.float64)
+        present = [member.get(extra) is not None for member in members]
+        if not any(present):
+            continue
+        if not all(present):  # 修订 01 Part B P1-1：集成阶段缺任一成员概率直接报错，不静默省略
+            missing = [seed for seed, has in zip(seeds, present, strict=True) if not has]
+            raise RuntimeError(f"集成拒绝：成员 {missing} 缺 {extra}（这一组其余成员都有），不静默省略地拼装")
+        parts = [np.asarray(member[extra], dtype=np.float64)[order] for member, order in zip(members, orders, strict=True)]
+        out[extra] = np.array([math.fsum(part[k] for part in parts) / len(parts) for k in range(len(reference))], dtype=np.float64)
     return out
+
+
+def assert_member_fingerprints(
+    members: Mapping[Any, Mapping[str, Any]], seeds: Sequence[Any], *, what: str, expected: str | None = None,
+) -> str | None:
+    """修订 01 Part B P0-1 → 二次返工 V2-P0-1：集成组装前强断言**全部**参与集成的成员种子的 ``fold_cache.fingerprint`` 严格完全一致。
+
+    * 有的成员没有完成标记登记（复用预测 / 没开折缓存）而有的有 → :class:`RuntimeError`（混合来源）；
+    * 任一个登记的指纹不是非空字符串（缺键 / ``None`` / 空串 / 全空白 / 非字符串）→ :class:`RuntimeError`（旧写法 ``str(...)`` 把 ``None`` 转成
+      ``"None"``，九个成员同缺也被放行）；
+    * ``expected`` 给出时（开折缓存的新训练：:func:`run_indep_ai` 启动时锁定的一次性输入指纹）每个登记都必须等于它，全部成员都没有登记同样拒绝；
+    * 全部没有登记且没有 ``expected``（关缓存 / ``--reuse-preds``）返回 ``None``，否则返回那个共同指纹。"""
+    marks = {seed: (members[seed] or {}).get("fold_cache") for seed in seeds}
+    present = {seed: bool(item) for seed, item in marks.items()}
+    if not any(present.values()):
+        if expected is not None:
+            raise RuntimeError(f"{what}：本次运行锁定了输入指纹 {expected[:8]}，但成员 {sorted(seeds)} 都没有按折完成标记登记（fold_cache.fingerprint）——新训练必须有登记，拒绝集成")
+        return None
+    if not all(present.values()):
+        raise RuntimeError(f"{what}：成员 {sorted(seed for seed, has in present.items() if not has)} 没有按折完成标记登记，而其余成员有——混合来源，拒绝集成")
+    prints: dict[Any, str] = {}
+    for seed in seeds:
+        value = (marks[seed] or {}).get("fingerprint")
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"{what}：成员 {seed} 的 fold_cache.fingerprint 不是非空字符串（{value!r}）——缺失 / None / 空串 / 非字符串一律拒绝，不再被 str() 转成 'None' 放行")
+        prints[seed] = value
+    if len(set(prints.values())) != 1:
+        raise RuntimeError(f"{what}：成员的 fold_cache.fingerprint 不一致（{prints}）——一次运行里出现了混合输入指纹，拒绝集成")
+    common = next(iter(prints.values()))
+    if expected is not None and common != expected:
+        raise RuntimeError(f"{what}：成员登记的输入指纹 {common[:8]} 与启动时锁定的 {expected[:8]} 不同（运行中途改了源码或参数，或成员来自另一个实验），拒绝集成")
+    return common
+
+
+def assert_all_seed_fingerprints(
+    members_by_seed: Mapping[Any, Mapping[str, Any]], seeds: Sequence[Any], *, kind: str, fingerprints: Mapping[str, str],
+) -> str | None:
+    """二次返工 V2-P0-1：集成组装前对**每个模型的全部预期种子**（不只逐个 3 种子小组）做一次全局一致断言，并校验等于启动时锁定的
+    ``fingerprints[kind]``——三个小组各自内部一致、组与组之间却是 ``AAA / BBB / CCC`` 的混合指纹同样被拦下。"""
+    expected = fingerprints.get(kind)
+    return assert_member_fingerprints(members_by_seed, seeds, what=f"{kind} 的全部 {len(seeds)} 个种子", expected=expected)
 
 
 # --------------------------------------------------------------------------------------
@@ -3240,6 +3353,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE32_TRADING_KEYS:  # 阶段三十二 Track 1 的新键同理（多批 × Regime 兼容 / 因果暴跌防线；默认关闭时快照与阶段三十一及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE33_TRADING_KEYS:  # 阶段三十三的新键同理（默认关闭时快照与阶段三十二及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）
         if declared["universe"].get(key, 1) in (None, 1):
             sections["universe"].pop(key, None)
@@ -3864,11 +3980,14 @@ def _seed_worker(job: dict[str, Any]) -> dict[Any, dict[str, Any]]:
     con.print(f"      读取面板并构造样本（worker {job['index']}：种子 {list(job['seeds'])}）...")
     world = with_label_horizon(build_world(params, smoke=smoke), params)
     out: dict[Any, dict[str, Any]] = {}
+    fingerprints = job.get("fingerprints") or {}  # 修订 01 Part B P0-1：主进程算好的一次性输入指纹（按模型种类），子进程只沿用、不重算
     if job["kind"] == "blend":
         for kind in BLEND_MEMBERS:
             sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
             for seed in job["seeds"]:
-                out[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
+                out[(kind, seed)] = seed_predictions(
+                    world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, fingerprint=fingerprints.get(kind),
+                )
         return out
     aux_labels = None
     if params.model_kind in (mlp.MLP_MULTITASK, TCN_DUAL, csa.CS_ATTN, *P32_MODEL_KINDS):  # 辅助标签与种子无关：与主进程一样一次算好、全部种子共用（逐位相同）
@@ -3877,18 +3996,19 @@ def _seed_worker(job: dict[str, Any]) -> dict[Any, dict[str, Any]]:
         if job["kind"] == "single":
             out[seed] = run_seed(
                 world, params, seed, con=con, out_dir=out_dir, telemetry=read_only, read_only=read_only, flat_windows=flat_windows,
-                importance=params.feature_importance, aux_labels=aux_labels,
+                importance=params.feature_importance, aux_labels=aux_labels, fingerprint=fingerprints.get(params.model_kind),
             )
         else:
             out[seed] = seed_predictions(
-                world, params, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, aux_labels=aux_labels
+                world, params, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, aux_labels=aux_labels,
+                fingerprint=fingerprints.get(params.model_kind),
             )
     return out
 
 
 def parallel_seeds(
     cfg: dict[str, Any], params: AiParams, *, smoke: bool, workers: int, kind: str, save: bool = True, read_only: bool = False,
-    flat_windows: Sequence[tuple[datetime, datetime]] = (),
+    flat_windows: Sequence[tuple[datetime, datetime]] = (), fingerprints: Mapping[str, str] | None = None,
 ) -> dict[Any, dict[str, Any]]:
     """阶段二十一 P0：把 ``run.seeds`` 按 :func:`seed_slices` 切段，交给 ``ProcessPoolExecutor``（显式 ``spawn``，Windows 兼容）并行训练，
     结果按原始种子顺序合并。``kind``：``"ensemble"`` = 集成成员的样本外预测、``"single"`` = 单模型路径的整场（训练 + 重放）、
@@ -3898,7 +4018,7 @@ def parallel_seeds(
     parts = seed_slices(params.seeds, workers)
     jobs = [
         {"cfg": cfg, "run_id": params.run_id, "smoke": smoke, "seeds": part, "kind": kind, "save": save, "read_only": read_only,
-         "flat_windows": tuple(flat_windows), "index": index}
+         "flat_windows": tuple(flat_windows), "index": index, "fingerprints": dict(fingerprints or {})}  # P0-1：一次性输入指纹随作业下发
         for index, part in enumerate(parts, 1)
     ]
     merged: dict[Any, dict[str, Any]] = {}
@@ -4043,11 +4163,21 @@ def run_indep_ai(
             "（只读重建样本后训练；结果按原始种子顺序合并）"
         )
     runs: dict[str, Any] = {}
+    # 修订 01 Part B P0-1：一次运行只在这里算一次输入指纹（按模型种类；没有训练、没开折缓存或冒烟时不算），透传给全部种子 / 折 / 子进程，
+    # 集成组装前再强断言全部成员的 fold_cache.fingerprint 严格一致——源码在运行中途被改动也不会拼出混合指纹的集成
+    fingerprints: dict[str, str] = {}
+    if save and getattr(params, "fold_cache", False) and not params.run_id.startswith("smoke_") and not sources and not reused_groups and not blend_groups:
+        kinds = BLEND_MEMBERS if params.model_kind == tr.BLEND else (params.model_kind,)
+        for kind in kinds:
+            sub = params if kind == params.model_kind else dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
+            fingerprints[kind] = world_fingerprint(world, sub, flags=(read_only, params.feature_importance))  # 二次返工 V2-P0-1：flags 必须按关键字给（旧写法多传一个位置参数，开缓存的新训练在首折前 TypeError）
+        con.print(f"      输入指纹一次性锁定：{ {kind: value[:8] for kind, value in fingerprints.items()} }（全部种子 / 折沿用）")
     if params.ensemble_groups is None:
         runs = (
             {
                 str(seed): run for seed, run in parallel_seeds(
                     cfg, params, smoke=smoke, workers=workers, kind="single", save=save, read_only=read_only, flat_windows=flat_windows,
+                    fingerprints=fingerprints,
                 ).items()
             }
             if parallel
@@ -4055,10 +4185,12 @@ def run_indep_ai(
                 str(seed): run_seed(
                     world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only, read_only=read_only,
                     flat_windows=flat_windows, importance=params.feature_importance, aux_labels=aux_labels,
+                    fingerprint=fingerprints.get(params.model_kind),
                 )
                 for seed in params.seeds
             }
         )
+        assert_all_seed_fingerprints({int(seed): run for seed, run in runs.items()}, params.seeds, kind=params.model_kind, fingerprints=fingerprints)
     elif blend_groups:  # 阶段二十三 Track 2：两个源运行同一集成组的组级预测 → 截面 Z-score 50 / 50 融合，每组一条账本
         left_source, left_groups, left_info = blend_groups[0]
         right_source, right_groups, right_info = blend_groups[1]
@@ -4079,15 +4211,21 @@ def run_indep_ai(
             )
     elif params.model_kind == tr.BLEND:  # 阶段十三-A：两个子模型各按种子取齐样本外预测，逐组各自等权平均、去均值后 50% + 50% 合成
         members: dict[tuple[str, int], dict[str, Any]] = (
-            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="blend", save=save, read_only=read_only) if parallel else {}
+            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="blend", save=save, read_only=read_only, fingerprints=fingerprints) if parallel else {}
         )
         if not parallel:
             for kind in BLEND_MEMBERS:
                 sub = dataclasses.replace(params, model_kind=kind, model_params=getattr(params.model_params, kind))
                 con.print(f"      {MODEL_LABELS[kind]}：{len(params.seeds)} 个种子 × {len(world.folds)} 折 ...")
                 for seed in params.seeds:
-                    members[(kind, seed)] = seed_predictions(world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance)
+                    members[(kind, seed)] = seed_predictions(
+                        world, sub, seed, con=con, out_dir=out_dir, telemetry=read_only, importance=params.feature_importance, fingerprint=fingerprints.get(kind),
+                    )
+        for kind in BLEND_MEMBERS:  # 二次返工 V2-P0-1：每个子模型的全部种子先做一次全局断言（不逐个 3 种子小组放行）
+            assert_all_seed_fingerprints({seed: members[(kind, seed)] for seed in params.seeds}, params.seeds, kind=kind, fingerprints=fingerprints)
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
+            for kind in BLEND_MEMBERS:  # 修订 01 Part B P0-1：每个子模型的成员指纹都必须一致
+                assert_member_fingerprints({seed: members[(kind, seed)] for seed in group}, group, what=f"集成组 {rep}（{kind}）")
             averaged = {kind: ensemble_predictions(world.table, [members[(kind, seed)] for seed in group], seeds=group) for kind in BLEND_MEMBERS}
             blend = blend_predictions(world.table, averaged[tr.LGBM], averaged[tr.CATBOOST])
             runs[rep] = evaluate_predictions(world, params, blend, read_only=read_only, flat_windows=flat_windows)
@@ -4095,6 +4233,8 @@ def run_indep_ai(
                 {
                     "seed": seed, "model": kind, "source": members[(kind, seed)]["source"],
                     "n_predictions": int(np.asarray(members[(kind, seed)]["rows"]).size), "rank_ic": _member_rank_ic(world.table, members[(kind, seed)]),
+                    # 与单模型路径同一写法：只有开了折缓存才登记（关闭时摘要与返工前逐字节相同）
+                    **({"fold_cache": members[(kind, seed)]["fold_cache"]} if members[(kind, seed)].get("fold_cache") is not None else {}),
                 }
                 for kind in BLEND_MEMBERS for seed in group
             ]
@@ -4116,15 +4256,17 @@ def run_indep_ai(
             con.print(f"      集成组 {rep}：复用组级等权平均预测（{ensemble['rows'].size:,} 行）→ 一条账本")
     else:  # 阶段十一：先取齐每个成员种子的样本外预测，再逐组做原始预测等权平均（主键校验不过就报错，不会带着错位的预测往下走）
         members = (
-            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="ensemble", save=save, read_only=read_only)
+            parallel_seeds(cfg, params, smoke=smoke, workers=workers, kind="ensemble", save=save, read_only=read_only, fingerprints=fingerprints)
             if parallel
             else {
                 seed: seed_predictions(world, params, seed, con=con, out_dir=out_dir, reused=reused.get(seed), telemetry=read_only,
-                                       importance=params.feature_importance, aux_labels=aux_labels)
+                                       importance=params.feature_importance, aux_labels=aux_labels, fingerprint=fingerprints.get(params.model_kind))
                 for seed in params.seeds
             }
         )
+        assert_all_seed_fingerprints(members, params.seeds, kind=params.model_kind, fingerprints=fingerprints)  # 二次返工 V2-P0-1：全部种子一次全局断言 + 等于锁定指纹
         for rep, group in zip(params.repetitions, params.ensemble_groups, strict=True):
+            assert_member_fingerprints(members, group, what=f"集成组 {rep}")  # 修订 01 Part B P0-1：成员指纹不一致直接 RuntimeError
             ensemble = ensemble_predictions(world.table, [members[seed] for seed in group], seeds=group)
             runs[rep] = evaluate_predictions(world, params, ensemble, read_only=read_only, flat_windows=flat_windows)
             if ensemble.get("squeeze_prob") is not None:  # 阶段三十二 Track 2：组级等权平均的挤空概率随账本落盘（squeeze_probs_<组>.parquet）
@@ -4203,10 +4345,14 @@ def run_indep_ai(
         summary["stage"] = STAGE_P28
     if params.run_name.startswith("p29_"):  # 阶段二十九：运行名前缀优先于开关标签（口径 K29-22；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P29
+    if params.run_name.startswith("p33_"):  # 阶段三十三：运行名前缀优先
+        summary["stage"] = STAGE_P33
     if params.run_name.startswith("p30_"):  # 阶段三十：运行名前缀优先于开关标签（旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P30
     if params.run_name.startswith("p32_"):  # 阶段三十二：运行名前缀优先于开关标签（docs/PHASE32_REGISTER.md；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P32
+    if params.run_name.startswith("p33_"):  # 阶段三十三：运行名前缀优先于开关标签（docs/PHASE33_REGISTER.md；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P33
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started

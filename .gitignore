@@ -44,3 +44,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# ===== 阶段三十三返工：矩阵文件的独占锁（空文件，留在盘上不删）=====
+/reports/joint/phase33_smallcap_perp/.filter_matrix.lock

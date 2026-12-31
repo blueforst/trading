@@ -1,6 +1,6 @@
 # DSR 历史体检 · Phase 9 ~ 22（Deflated Sharpe Ratio，Bailey & López de Prado 2014）
 
-- 生成时间：2026-12-30 01:14 UTC（`scripts/audit_dsr_history.py`，只读入库汇总与配置快照，不重跑、不调参、不改任何阈值）。
+- 生成时间：2026-12-30 18:57 UTC（`scripts/audit_dsr_history.py`，只读入库汇总与配置快照，不重跑、不调参、不改任何阈值）。
 - 窗口性质：历史研究对照窗——21 折开发验证窗 `2021-03-01 ~ 2026-05-31` 按 AGENTS.md 第 6 节属于开发与内部验证池，本报告只是开发期的只读统计体检，不是未见样本外的证据，不构成提名或晋级判定。
 - 封存红线：封存盲测集（`2026-06-01` 起）与实盘前瞻封存区（`2026-12-01` 起）一个字节都没有读；配置快照不是 21 折开发窗的入库汇总（Phase 9 ~ 12 的 12 折旧汇总、Phase 12-B 盲测汇总）一个字节都没有打开（第 5 节）。
 - 口径：全部在非年化的日频夏普口径下计算，年化净夏普 = 日频夏普 × √365 只用于展示（第 6 节）。
@@ -229,7 +229,7 @@
 | T1-db06 | `p20_t1_db06` | g2 | 1.136 | +0.152 | 11.56 | 0.9954 | 0.9674 | 0.5180 | 通过 |
 | T1-db06 | `p20_t1_db06` | g3 | 1.067 | -0.128 | 7.00 | 0.9924 | 0.9531 | 0.4549 | 通过 |
 
-## 5. 未纳入清单（60 个目录；有 summary.json 的一律未打开）
+## 5. 未纳入清单（62 个目录；有 summary.json 的一律未打开）
 
 本审计自己的输出目录 `dsr_audit` 不参与扫描；其余每个目录先看 `config_snapshot.yaml`，快照认定不是 21 折开发窗的，`summary.json` 一个字节都不打开。
 
@@ -293,6 +293,8 @@
 | `phase32_selloff` | 无 summary.json（不是一场运行的入库目录） |
 | `phase32_tcn` | 无 summary.json（不是一场运行的入库目录） |
 | `phase32_tranche` | 无 summary.json（不是一场运行的入库目录） |
+| `phase33_p32_closure` | 无 summary.json（不是一场运行的入库目录） |
+| `phase33_smallcap` | 无 summary.json（不是一场运行的入库目录） |
 | `phase9_ai_round1` | 无 summary.json（不是一场运行的入库目录） |
 | `phase9_sample_inventory` | 无 summary.json（不是一场运行的入库目录） |
 

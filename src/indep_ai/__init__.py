@@ -94,7 +94,7 @@ docs/PHASE10_AI_R15_SPEC.md）。
 """
 
 __all__ = ["backtester", "batch2_features", "batch3_features", "blend", "capital_blend", "cells", "compare_p16", "compare_p17", "compare_p18", "compare_p19", "compare_p20", "compare_p21",
-           "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "execution",
+           "compare_p22", "compare_p23", "compare_p9", "cost_aware", "cs_loss", "dataset", "decision_reward", "divergence", "dsr", "eval_common", "exchange_filters", "execution",
            "exposure_audit", "grid_5m", "models_asym_ls", "models_cs_attn", "models_film_ctx", "models_mlp", "models_multiscale", "models_tcn", "models_tcn_ca", "models_tcn_dual", "models_tree",
            "multi_horizon", "multiscale_features",
            "order_review", "pipeline",

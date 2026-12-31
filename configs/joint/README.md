@@ -112,3 +112,14 @@
 触发时的机械路径（本轮没有走到）：`scripts/run_phase30_track4.py --plan` 列出触发清单与每一场的落盘状态；`--make-configs` 以 `p29_q3_barbell.yaml`（近期窗）/ `p26_q_v2_5y.yaml`（5 年窗）为模板，把 AI 腿的 `reuse_preds` 换成胜者格的预测源、`folds` 换成该源的折网格（63 折月度源 → 近期窗 30 折 / 5 年窗 63 折；21 折季度源 → 10 / 21），只给胜出的 Regime / 路径 D / 慢入快出键；启动 `uv run python scripts/run_phase12a_quad.py --config configs/joint/<名称>.yaml --run-id <名称> --no-stress`（串行，一个联合进程建世界时十几 GB）。
 
 横向对比与容量审计：`scripts/compare_phase30.py --gate-1 passed --test-record outputs/_gate1/p30.json --capacity-audit` → `reports/joint/phase30_arch_v3_adaptation_exec/comparison.{md,json}` 与 `capacity_audit.{md,json}`（五条晋级门禁只在有触发的近期窗候选时判定；容量对象 = 近期窗 0.08% 档净夏普最高的 `Q_v4`，没有则回落 `p29_q3_barbell`）。只描述，不触发盲测解封。
+
+## 阶段三十三：千 U 级纯永续实盘化与 Track 1A 连续双窗对照（4 份新配置）
+
+登记在 `docs/PHASE33_REGISTER.md`（口径 K33-1 ~ K33-3）。四份配置都由 `scripts/run_phase33_joint.py` 按 `docs/phase33_matrix.yaml` 的窗口 / 策略在两份模板上显式登记：
+
+| 配置（`configs/joint/<名称>.yaml`） | 说明 |
+| :--- | :--- |
+| `p33_q3_perp_recent` | 近期窗（913 天，2023-12-01 ~ 2026-05-31）纯永续 3 支柱 `Q_v3_perp`：`carry.enabled: false`（零现货、零资金费、100% 现金留 USDT 保证金池），其余（哑铃底座、盘后全永续腿保证金警戒、内部轧差、1H 触价回退 Maker、VIP0 档 `cost.maker_vip0`）与 `Q_v3` 一致 |
+| `p33_q3_perp_5y` | 5 年窗（1,918 天，2021-03-01 ~ 2026-05-31）同构 `Q_v3_perp` |
+| `p33_q3_vip0_recent` | 近期窗 `Q_v3`（含 Carry）+ `cost.maker_vip0`（0.02% 触价 Maker 读数；与 `p33_q3_perp_recent` 公平对照） |
+| `p33_q3_vip0_5y` | 5 年窗 `Q_v3` + `cost.maker_vip0` |

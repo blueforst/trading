@@ -75,7 +75,7 @@ LOCKED_TRADING: dict[str, Any] = {
 }
 P10_SWITCH_KEYS = {"run.name", "window.label_mode", *(f"trading.{key}" for key in LOCKED_TRADING)}
 SHARED = {"src", "src.config", "src.data", "src.judge"}
-INDEP_MODULES = {"__init__.py", "backtester.py", "batch2_features.py", "batch3_features.py", "blend.py", "capital_blend.py", "cells.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p22.py", "compare_p23.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "divergence.py", "dsr.py", "execution.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_asym_ls.py", "models_cs_attn.py", "models_film_ctx.py", "models_mlp.py", "models_multiscale.py", "models_tcn.py", "models_tcn_ca.py", "models_tcn_dual.py", "models_tree.py", "multi_horizon.py", "multiscale_features.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
+INDEP_MODULES = {"__init__.py", "backtester.py", "batch2_features.py", "batch3_features.py", "blend.py", "capital_blend.py", "cells.py", "compare_p16.py", "compare_p17.py", "compare_p18.py", "compare_p19.py", "compare_p20.py", "compare_p21.py", "compare_p22.py", "compare_p23.py", "compare_p9.py", "cost_aware.py", "cs_loss.py", "dataset.py", "decision_reward.py", "divergence.py", "dsr.py", "exchange_filters.py", "execution.py", "eval_common.py", "exposure_audit.py", "grid_5m.py", "models_asym_ls.py", "models_cs_attn.py", "models_film_ctx.py", "models_mlp.py", "models_multiscale.py", "models_tcn.py", "models_tcn_ca.py", "models_tcn_dual.py", "models_tree.py", "multi_horizon.py", "multiscale_features.py", "order_review.py", "pipeline.py", "reject_model.py", "report.py", "train_schedule.py", "turnover.py", "universe.py"}
 START, N_HOURS = ai.SMOKE_PANEL["start"], ai.SMOKE_PANEL["n_hours"]
 FIT_START, OOS_START, OOS_END = ai.SMOKE_FIT_START, ai.SMOKE_OOS_START, ai.SMOKE_OOS_END
 CUTOFFS = (dt.datetime(2024, 7, 5, 12, tzinfo=UTC), dt.datetime(2024, 8, 1, 4, tzinfo=UTC), dt.datetime(2024, 9, 12, 20, tzinfo=UTC))
@@ -1376,7 +1376,7 @@ def test_equal_vol_blend_hand_case():
 def test_compare_cli_writes_both_files_and_prints_the_verdicts(landed: Path, capsys):
     assert compare_cli(["--root", str(landed), "--gate-1", "passed", "--gate-1-note", "999 passed"]) == 0
     folder = landed / cp.P10_OUT_DIR
-    assert folder.as_posix().endswith("reports/indep_ai/phase10_ai_r15") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md"]
+    assert folder.as_posix().endswith("reports/indep_ai/phase10_ai_r15") and sorted(path.name for path in folder.iterdir()) == ["comparison.json", "comparison.md", "comparison.version.json"]  # 二次返工 V2-P1-3：配对发布的版本指针
     markdown = (folder / "comparison.md").read_text(encoding="utf-8")
     saved = json.loads((folder / "comparison.json").read_text(encoding="utf-8"))
     lines = markdown.splitlines()

@@ -90,7 +90,11 @@ def watch_frame(watch: list[dict[str, Any]]) -> pl.DataFrame:
 
 @dataclass(frozen=True)
 class ExecRules:
-    """离散成交的参数（全部来自 ``TradingRules``；``partial`` 只给单测：新增风险部分只成交这个比例，余量撤销、不追单）。"""
+    """离散成交的参数（全部来自 ``TradingRules``；``partial`` 只给单测：新增风险部分只成交这个比例，余量撤销、不追单）。
+
+    阶段三十三 Track 1B（口径 K33-3）：``symbol_filters`` 给出时按合约查逐币 ``(min_notional, qty_step)``（映射里的值只需有
+    ``min_notional`` / ``qty_step`` 两个属性，联合层交换过滤器模块的 ``SymbolFilter`` 即满足；本模块不导入交换层）；映射里
+    没有的合约取 ``filter_default``（再没有就退回全局 ``min_notional`` / ``qty_step``）。默认 ``None`` 时与阶段二十二逐字节相同。"""
 
     min_notional: float
     qty_step: float | None
@@ -101,6 +105,8 @@ class ExecRules:
     gross_cap: float
     partial: float = 1.0
     tol: float = 1e-12
+    symbol_filters: Mapping[str, Any] | None = None
+    filter_default: tuple[float, float | None] | None = None
 
     def __post_init__(self) -> None:
         if self.min_notional < 0.0 or not 0.0 < self.partial <= 1.0:
@@ -111,6 +117,9 @@ class ExecRules:
             raise ValueError("margin_rate 必须 > 0 或为 None")
         if self.min_notional_strict and self.min_notional <= 0.0:
             raise ValueError("min_notional_strict 只在 min_notional > 0 时有意义")
+        if self.filter_default is not None:
+            if self.filter_default[0] < 0.0 or (self.filter_default[1] is not None and not (self.filter_default[1] > 0.0 and math.isfinite(self.filter_default[1]))):
+                raise ValueError("filter_default 必须是 (min_notional >= 0, qty_step > 0 或 None)")
 
 
 def split_order(current: float, target: float) -> tuple[float, float]:
@@ -136,7 +145,14 @@ def notional_of(quantity: float, price: float) -> float:
     return abs(quantity) * price
 
 
+def _priced_by(leg: Mapping[str, Any]) -> str:
+    """一笔离散成交的计价口径标签：按 ``terms_of`` 的撮合结果——触价 Maker 成交记 ``open``，回退到收盘价记 ``close``（返工单 R4-2：
+    之前四处入账硬编码 ``open``，成交明细里的 ``priced_by`` 与实际成交价对不上；只改标签，不改任何数量或金额）。"""
+    return "open" if leg.get("at_open", True) else "close"
+
+
 def _sign(value: float) -> int:
+    value = float(value)  # numpy 标量：布尔相减在 numpy 2.x 下会报错，先转 Python float
     return (value > 0.0) - (value < 0.0)
 
 
@@ -147,11 +163,52 @@ class DiscreteExecution:
         self.rules = rules
         self.counts: dict[str, float] = dict.fromkeys(EXECUTION_COUNT_KEYS, 0.0)
         self.events: list[tuple] = []
+        self.by_symbol: dict[str, dict[str, Any]] = {}
         self.watch: list[dict[str, Any]] = []  # 阶段二十二-FIX P1-1：结算之后仍超限的那些小时的观测行（全部成交与拒单之后）
         self._over_hours = 0  # 连续超限的小时数
         self.coverage = {"hours_total": 0, "hours_observed": 0, "hours_skipped": 0}  # 阶段二十二-FIX 返工 08：观测覆盖（窗口内的小时数 / 量过的 / 因权益不为正没量的）
         self._hour = {"reduce_rejected": 0, "frozen": 0, "infeasible": 0}  # 本小时的上下文：被拒的只减仓腿 / 缺线顺延的指令 / 复核压不回去
         self.notes: list[tuple[float, str | None]] = []  # 与成交明细逐行对齐：(请求的数量变动, 执行标记)；回测器直接入账的成交记 (NaN, None)
+
+    def _filter(self, symbol: str) -> tuple[float, float | None]:
+        """这个合约在这一档上的 ``(min_notional, qty_step)``：逐币映射命中取它，否则取档的默认值，再否则取全局参数。"""
+        table = self.rules.symbol_filters
+        if table is not None:
+            hit = table.get(symbol)
+            if hit is not None:
+                step = getattr(hit, "qty_step", None)
+                return float(hit.min_notional), None if step is None else float(step)
+            if self.rules.filter_default is not None:
+                return float(self.rules.filter_default[0]), self.rules.filter_default[1]
+        return float(self.rules.min_notional), self.rules.qty_step
+
+    def _sym(self, symbol: str) -> dict[str, Any]:
+        if symbol not in self.by_symbol:
+            self.by_symbol[symbol] = {
+                "n_orders": 0, "n_filled": 0, "n_rejected_min_notional": 0, "n_rejected_min_notional_reduce": 0,
+                "rejected_notional": 0.0, "rounded_notional_lost": 0.0, "step_dev_notional": [], "residual_hours": 0,
+            }
+        return self.by_symbol[symbol]
+
+    def symbol_stats(self) -> dict[str, dict[str, Any]]:
+        """逐合约的离散过滤统计：拒单笔数 / 被拒名义 / 步长量化偏差（名义绝对值，USDT）的中位 / P95 / 最大 / 残仓小时。"""
+        import numpy as np
+
+        out: dict[str, dict[str, Any]] = {}
+        for symbol, item in sorted(self.by_symbol.items()):
+            dev = np.asarray(item["step_dev_notional"], dtype=np.float64) if item["step_dev_notional"] else np.array([], dtype=np.float64)
+            out[symbol] = {
+                "n_orders": int(item["n_orders"]), "n_filled": int(item["n_filled"]),
+                "n_rejected_min_notional": int(item["n_rejected_min_notional"]),
+                "n_rejected_min_notional_reduce": int(item["n_rejected_min_notional_reduce"]),
+                "rejected_notional": float(item["rejected_notional"]), "rounded_notional_lost": float(item["rounded_notional_lost"]),
+                "n_step_rounded": int(dev.size),
+                "step_dev_median": float(np.median(dev)) if dev.size else None,
+                "step_dev_p95": float(np.percentile(dev, 95)) if dev.size else None,
+                "step_dev_max": float(dev.max()) if dev.size else None,
+                "residual_hours": int(item["residual_hours"]),
+            }
+        return out
 
     def over(self, net: float, gross: float) -> bool:
         return (self.rules.net_cap is not None and abs(net) > self.rules.net_cap + self.rules.tol) or gross > self.rules.gross_cap + self.rules.tol
@@ -177,11 +234,17 @@ class DiscreteExecution:
         if reason == REASON_MIN_NOTIONAL_REDUCE:
             self._hour["reduce_rejected"] += 1
         self.counts["rejected_notional"] += notional_of(qty, leg["price"])
+        if reason in (REASON_MIN_NOTIONAL, REASON_MIN_NOTIONAL_REDUCE):
+            sym = self._sym(leg["symbol"])
+            key = "n_rejected_min_notional" if reason == REASON_MIN_NOTIONAL else "n_rejected_min_notional_reduce"
+            sym[key] += 1
+            sym["rejected_notional"] += notional_of(qty, leg["price"])
 
     def fill_hour(
         self, i: int, now: Any, orders: Sequence[tuple[int, Any]], positions: Mapping[int, Any], equity_dec: float, fee_rate: float, *,
         symbol_of: Callable[[int], str], open_of: Callable[[int], float], mark_of: Callable[[int], float], validation_price: Callable[[int], float],
         book: Callable[..., None], flows: list[float], frozen: int = 0,
+        terms_of: Callable[[int, int], tuple[float, float, bool]] | None = None,
     ) -> int:
         """这一小时可成交的指令（``orders`` = ``[(合约, _Order)]``，缺线的已剔除；同一合约只保留最后一版指令，与回测器的挂单字典同一
         语义）：先只减仓、再新增风险，最后成交之后复核。成交经 ``book(pos, 合约, 动作, 价格, 成交后数量, 费率, 计价口径, 权重, flows)``
@@ -192,36 +255,54 @@ class DiscreteExecution:
         reduce_legs, new_legs = [], []
         for j, order in sorted({j: order for j, order in orders}.items()):
             price, current = open_of(j), positions[j].qty
-            target = order.target_notional / price  # 连续数量下的目标持仓
+            target = order.target_notional / price  # 连续数量下的目标持仓（触价回退会按成交价重算）
             if abs((target - current) * price) <= NOTIONAL_EPS:  # 目标与现状无差的指令不产生成交（与连续路径同一阈值）
                 continue
+            rate_leg, at_open_leg = fee_rate, True
+            if terms_of is not None:  # 阶段三十三 Track 1B：逐腿的触价撮合（Maker 回退按 close 价、Taker 费率；目标数量按成交价重算）
+                side_est = 1 if target > current else -1
+                price, rate_leg, at_open_leg = terms_of(j, side_est)
+                target = order.target_notional / price
+                if abs((target - current) * price) <= NOTIONAL_EPS:
+                    continue
             reduce_qty, new_qty = split_order(current, target)
             self.counts["n_exec_orders"] += 1
-            leg = dict(j=j, order=order, symbol=symbol_of(j), price=price, current=current, target=target, validation=validation_price(j))
+            symbol = symbol_of(j)
+            min_notional_sym, step_sym = self._filter(symbol)
+            sym = self._sym(symbol)
+            sym["n_orders"] += 1
+            leg = dict(
+                j=j, order=order, symbol=symbol, price=price, current=current, target=target, validation=validation_price(j),
+                min_notional=min_notional_sym, qty_step=step_sym, rate=rate_leg, at_open=at_open_leg,
+            )
             if reduce_qty != 0.0:  # 只减仓：离零取整但不超过持仓（残仓保持对齐、只会多减不会少减）；反手的平旧部分随开新一起处理
-                rounded, held = abs(round_step(reduce_qty, rules.qty_step, toward_zero=False)), abs(current)
+                rounded, held = abs(round_step(reduce_qty, step_sym, toward_zero=False)), abs(current)
                 close = min(rounded, held)
-                if rules.qty_step is not None and abs(rounded - held) <= CLOSE_SNAP_REL * held:
+                if step_sym is not None and abs(rounded - held) <= CLOSE_SNAP_REL * held:
                     # 有步长时全平的封顶要封得干净：步长整数倍 × 步长的浮点误差可能让取整结果比持仓小几个 ulp（留下 1e-15 的残仓，被当成仍持仓）。
                     # 没有步长（只按最小名义过滤的受限格）时取整就是原数量，这里一个字节都不动——已落盘的受限格逐位不变
                     close = held
                 leg["close_qty"] = math.copysign(close, reduce_qty)
                 leg["close_req"] = reduce_qty
+                if step_sym is not None:
+                    sym["step_dev_notional"].append(abs(reduce_qty - leg["close_qty"]) * price)
             if new_qty != 0.0:  # 新增风险：向零取整（反手的开新部分同样），单测里可以只成交一部分
-                rounded = round_step(new_qty, rules.qty_step, toward_zero=True)
+                rounded = round_step(new_qty, step_sym, toward_zero=True)
                 if rules.partial < 1.0:
-                    rounded = round_step(rounded * rules.partial, rules.qty_step, toward_zero=True)
+                    rounded = round_step(rounded * rules.partial, step_sym, toward_zero=True)
                 leg["qty"], leg["req"] = rounded, new_qty
+                if step_sym is not None:
+                    sym["step_dev_notional"].append(abs(new_qty - rounded) * price)
             (new_legs if "qty" in leg else reduce_legs).append(leg)
         self.counts["n_exec_legs"] += len(reduce_legs) + len(new_legs)
         fills = 0
         for leg in reduce_legs:
-            fills += self._fill_reduce(i, now, leg, positions, book, fee_rate, flows)
+            fills += self._fill_reduce(i, now, leg, positions, book, leg.get("rate", fee_rate), flows)
         opened = []
         for leg in new_legs:  # 新增风险逐腿裁决：步长 / 最小名义 / 保证金，再看只减仓之后账户是否已经超限
             j = leg["j"]
-            if "close_qty" in leg and rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < rules.min_notional:
-                self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])  # 不豁免时反手的平旧部分下不了单：整张反手作废
+            if "close_qty" in leg and rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < float(leg.get("min_notional", rules.min_notional)):
+                self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])  # 不豁免时反手的平旧部分下不了单：整张反手作废（门槛取该合约的逐币值，返工单 R4-1）
                 continue
             admitted = self._admit_new(i, now, leg, positions, equity_dec)
             if admitted and self._worsens(leg, positions, equity_dec, mark_of):  # 账户已超限而这一腿会加重超限：阻止这一小时的新增风险并记录原因
@@ -230,13 +311,13 @@ class DiscreteExecution:
                 self.counts["rejected_notional"] += notional_of(leg["qty"], leg["price"])
                 admitted = False
             if not admitted and "close_qty" in leg:  # 反手的新腿下不了单：平旧部分照常成交（先减风险）
-                fills += self._close_only(i, now, leg, positions, book, fee_rate, flows)
+                fills += self._close_only(i, now, leg, positions, book, leg.get("rate", fee_rate), flows)
                 continue
             if admitted:
-                fills += self._fill_new(i, now, leg, positions, book, fee_rate, flows)
+                fills += self._fill_new(i, now, leg, positions, book, leg.get("rate", fee_rate), flows)
                 opened.append(leg)
         fills += self._review_after_fills(i, now, opened, positions, equity_dec, mark_of, book, fee_rate, flows)
-        self._observe_exposure(i, now, positions, equity_dec, mark_of, len(opened), before_over=before is not None and self.over(*before))
+        self._observe_exposure(i, now, positions, equity_dec, mark_of, len(opened), before_over=before is not None and self.over(*before), symbol_of=symbol_of)
         return fills
 
     def observe_hour(
@@ -250,6 +331,7 @@ class DiscreteExecution:
 
     def _observe_exposure(
         self, i: int, now: Any, positions: Mapping[int, Any], equity: float, mark_of: Callable[[int], float], opened: int, *, before_over: bool,
+        symbol_of: Callable[[int], str] | None = None,
     ) -> None:
         """阶段二十二-FIX P1-1：全部成交与拒单结算之后的**全账户**事后敞口观测（只记账，不改任何成交、不补成交）。
 
@@ -262,6 +344,10 @@ class DiscreteExecution:
             self.coverage["hours_skipped"] += 1
             return
         self.coverage["hours_observed"] += 1
+        if symbol_of is not None and rules.symbol_filters is not None:  # 阶段三十三 Track 1B：残仓小时（期末仍持仓且名义低于该币 minNotional 的小时数）
+            for j, pos in positions.items():
+                if pos.qty != 0.0 and abs(pos.qty) * abs(mark_of(j)) < self._filter(symbol_of(j))[0]:
+                    self._sym(symbol_of(j))["residual_hours"] += 1
         net, gross = self.exposure(positions, equity, mark_of)
         over_net = rules.net_cap is not None and abs(net) > rules.net_cap + rules.tol
         over_gross = gross > rules.gross_cap + rules.tol
@@ -312,12 +398,15 @@ class DiscreteExecution:
             self._event(i, now, leg, LEG_NEW, ACTION_ROUNDED, REASON_QTY_STEP, leg["req"], 0.0)
             self.counts["n_rounded_to_zero"] += 1
             self.counts["rounded_notional_lost"] += notional_of(leg["req"], leg["price"])
+            self._sym(leg["symbol"])["rounded_notional_lost"] += notional_of(leg["req"], leg["price"])
             return False
         self.counts["rounded_notional_lost"] += notional_of(leg["req"] - leg["qty"], leg["price"])
+        self._sym(leg["symbol"])["rounded_notional_lost"] += notional_of(leg["req"] - leg["qty"], leg["price"])
+        cap_notional = float(leg.get("min_notional", rules.min_notional))
         request = notional_of(leg["qty"], leg["validation"])
-        drift = (request < rules.min_notional) != (notional_of(leg["qty"], leg["price"]) < rules.min_notional)
+        drift = (request < cap_notional) != (notional_of(leg["qty"], leg["price"]) < cap_notional)
         self.counts["n_drift_differs"] += int(drift)
-        if request < rules.min_notional:
+        if request < cap_notional:
             self._reject(i, now, leg, LEG_NEW, REASON_MIN_NOTIONAL, leg["qty"], drift=drift)
             return False
         if rules.margin_rate is not None:
@@ -336,27 +425,30 @@ class DiscreteExecution:
     def _fill_reduce(self, i: int, now: Any, leg: dict[str, Any], positions: Mapping[int, Any], book: Callable[..., None], fee_rate: float, flows: list[float]) -> int:
         """只减仓的一腿：``reduce_exempt`` 下不受最小名义约束；``min_notional_strict`` 时低于门槛即被拒，残仓留在账上继续盯市。"""
         rules, j = self.rules, leg["j"]
-        if rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < rules.min_notional:
+        if rules.min_notional_strict and notional_of(leg["close_qty"], leg["validation"]) < float(leg.get("min_notional", rules.min_notional)):
             self._reject(i, now, leg, LEG_REDUCE, REASON_MIN_NOTIONAL_REDUCE, leg["close_qty"])
             return 0
         after = positions[j].qty + leg["close_qty"]
-        book(positions[j], j, leg["order"].kind, leg["price"], leg["target"] if leg["close_qty"] == leg["close_req"] else after, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, leg["order"].kind, leg["price"], leg["target"] if leg["close_qty"] == leg["close_req"] else after, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["close_req"], None))
+        self._sym(leg["symbol"])["n_filled"] += 1
         return 1
 
     def _close_only(self, i: int, now: Any, leg: dict[str, Any], positions: Mapping[int, Any], book: Callable[..., None], fee_rate: float, flows: list[float]) -> int:
         """反手的新腿下不了单：只成交平旧部分（只减仓，``reduce_exempt`` 下不受最小名义约束；不豁免时整张反手已在之前作废）。"""
         j = leg["j"]
-        book(positions[j], j, EXIT_FLIP, leg["price"], 0.0, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, EXIT_FLIP, leg["price"], 0.0, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["close_req"], None))
+        self._sym(leg["symbol"])["n_filled"] += 1
         return 1
 
     def _fill_new(self, i: int, now: Any, leg: dict[str, Any], positions: Mapping[int, Any], book: Callable[..., None], fee_rate: float, flows: list[float]) -> int:
         """新增风险的一腿入账：反手（平旧 + 开新都成立）仍记一笔 ``reverse``，目标与连续数量账本相同。"""
         j, current = leg["j"], positions[leg["j"]].qty
         after = leg["target"] if leg["qty"] == leg["req"] else current + leg["qty"] + leg.get("close_qty", 0.0)
-        book(positions[j], j, leg["order"].kind, leg["price"], after, fee_rate, "open", leg["order"].weight, flows)
+        book(positions[j], j, leg["order"].kind, leg["price"], after, fee_rate, _priced_by(leg), leg["order"].weight, flows)
         self.notes.append((leg["req"] + leg.get("close_req", 0.0), None))
+        self._sym(leg["symbol"])["n_filled"] += 1
         return 1
 
     def _review_after_fills(
@@ -406,15 +498,15 @@ class DiscreteExecution:
             below, cut_notional = [], 0.0  # 不豁免时这一点减仓下不了单的腿；这一轮实际减掉的名义
             for leg in executable:  # 份额按这一轮开始时的需求等比分配（同轮各腿用同一个 need）
                 share = need * notional_of(left[id(leg)], leg["price"]) / total
-                cut = min(abs(round_step(math.copysign(share / leg["price"], left[id(leg)]), rules.qty_step, toward_zero=False)), abs(left[id(leg)]))
+                cut = min(abs(round_step(math.copysign(share / leg["price"], left[id(leg)]), leg.get("qty_step", rules.qty_step), toward_zero=False)), abs(left[id(leg)]))
                 if cut <= 0.0:
                     continue
-                if rules.min_notional_strict and notional_of(cut, leg["validation"]) < rules.min_notional:
+                if rules.min_notional_strict and notional_of(cut, leg["validation"]) < float(leg.get("min_notional", rules.min_notional)):
                     below.append(leg)
                     continue
                 cut_qty = math.copysign(cut, -left[id(leg)])
                 j = leg["j"]
-                book(positions[j], j, RISK_REDUCE, leg["price"], positions[j].qty + cut_qty, fee_rate, "open", 0.0, flows)
+                book(positions[j], j, RISK_REDUCE, leg["price"], positions[j].qty + cut_qty, leg.get("rate", fee_rate), _priced_by(leg), 0.0, flows)
                 self.notes.append((cut_qty, "post_fill"))
                 left[id(leg)] += cut_qty
                 cut_notional += notional_of(cut_qty, leg["price"])

@@ -25,21 +25,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import polars as pl
-
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.config import REPO_ROOT  # noqa: E402
 from src.indep_ai import cells as ce  # noqa: E402
+from src.joint import compare_p32 as cp  # noqa: E402
 
-P32_TRANCHE1 = "p32_tranche1_check"
-P32_REGIME_D = "p23_blend_best_regime_d"
-P32_REGIME_D_DIR = "reports/indep_ai/phase23_orthogonal_alpha/runs"
-P32_REGIME_D_DETAIL = "outputs/p23_cells"
-P32_CHECK_PATH = "reports/indep_ai/phase32_tranche/tranche1_check.json"
+P32_TRANCHE1 = cp.TRANCHE1_CELL
+P32_REGIME_D = cp.OBJECTS["REGIME_D"]["id"]
+P32_REGIME_D_DIR = cp.OBJECTS["REGIME_D"]["folder"]
+P32_REGIME_D_DETAIL = Path(cp.OBJECTS["REGIME_D"]["fills"]).parent.as_posix()  # 明细目录的父目录（不含格代号，与旧用法 root / DETAIL / 格 拼接一致）
+P32_CHECK_PATH = cp.TRANCHE1_CHECK_PATH
 
 
 def every_cell(matrix: dict[str, Any], *, small: bool = True, r2: bool = True, asym_best: str | None = "dir") -> list[ce.Cell32]:
@@ -78,63 +76,9 @@ def landed(root: Path, cell: ce.Cell32) -> str:
     return ce.cell_state(root / ce.P32_TRACK_DIRS[cell.track] / "runs" / cell.id)["state"]
 
 
-def _diff(a: Any, b: Any, path: str, out: list[str]) -> None:
-    """已入库 REGIME_D 汇总里有、且两份都有的键逐项比较（数值键按位相同）；B 路径多出的键（``phase22c``）单独列出。"""
-    if isinstance(a, dict) and isinstance(b, dict):
-        for key in a:
-            if key not in b:
-                out.append(f"{path}.{key}: 缺")
-            else:
-                _diff(a[key], b[key], f"{path}.{key}", out)
-    elif isinstance(a, list) and isinstance(b, list):
-        if len(a) != len(b):
-            out.append(f"{path}: 长度 {len(a)} ≠ {len(b)}")
-        else:
-            for i, (x, y) in enumerate(zip(a, b, strict=True)):
-                _diff(x, y, f"{path}[{i}]", out)
-    elif isinstance(a, float) and isinstance(b, float):
-        if not (a == b or (np.isnan(a) and np.isnan(b))):
-            out.append(f"{path}: {a!r} ≠ {b!r}")
-    elif a != b:
-        out.append(f"{path}: {a!r} ≠ {b!r}")
-
-
 def check_tranche1(root: Path, *, log: Any = print) -> dict[str, Any]:
-    """Track 1A 的精确退化核对：``p32_tranche1_check``（多批 ``[0]`` + ``phase_budget_allow_regime_resize`` + R0_DEF + D 0.50）必须与已入库的
-    ``REGIME_D``（A 路径 + 同一 Regime 与 D）逐位相同——5 档成本的全部汇总键（已入库汇总里有的）、基准档的逐单成交与账本。"""
-    mine = json.loads((root / ce.P32_TRACK_DIRS["1a"] / "runs" / P32_TRANCHE1 / "summary.json").read_text(encoding="utf-8"))
-    ref = json.loads((root / P32_REGIME_D_DIR / P32_REGIME_D / "summary.json").read_text(encoding="utf-8"))
-    report: dict[str, Any] = {"cell": P32_TRANCHE1, "reference": f"{P32_REGIME_D_DIR}/{P32_REGIME_D}/summary.json", "tolerance": "bit-identical", "groups": {}, "identical": True}
-    for group, block in mine["groups"].items():
-        entry: dict[str, Any] = {"n_differences": 0, "differences": [], "extra_keys": {}}
-        for tag, level in ref["groups"][group]["levels"].items():
-            diffs: list[str] = []
-            _diff(level, block["levels"][tag], f"levels[{tag}]", diffs)
-            entry["n_differences"] += len(diffs)
-            entry["differences"].extend(diffs[:50])
-            entry["extra_keys"][tag] = sorted(set(block["levels"][tag]) - set(level))
-        mine_fills = pl.read_csv(root / ce.LOCAL_ROOT / ce.P32_TRACK_DETAILS["1a"] / P32_TRANCHE1 / f"fills_{group}.csv")
-        ref_fills = pl.read_csv(root / P32_REGIME_D_DETAIL / P32_REGIME_D / f"fills_{group}.csv")
-        common = [name for name in ref_fills.columns if name in mine_fills.columns]
-        same_fills = mine_fills.height == ref_fills.height and ref_fills.select(common).equals(mine_fills.select(common))
-        mine_ledger = pl.read_csv(root / ce.LOCAL_ROOT / ce.P32_TRACK_DETAILS["1a"] / P32_TRANCHE1 / f"ledger_{group}.csv")
-        ref_ledger = pl.read_csv(root / P32_REGIME_D_DETAIL / P32_REGIME_D / f"ledger_{group}.csv")
-        common_l = [name for name in ref_ledger.columns if name in mine_ledger.columns]
-        same_ledger = mine_ledger.height == ref_ledger.height and ref_ledger.select(common_l).equals(mine_ledger.select(common_l))
-        entry.update({
-            "n_fills": int(ref_fills.height), "n_fills_mine": int(mine_fills.height), "fills_identical": bool(same_fills),
-            "fills_extra_columns": sorted(set(mine_fills.columns) - set(ref_fills.columns)), "n_ledger": int(ref_ledger.height),
-            "ledger_identical": bool(same_ledger), "ledger_extra_columns": sorted(set(mine_ledger.columns) - set(ref_ledger.columns)),
-        })
-        entry["identical"] = entry["n_differences"] == 0 and same_fills and same_ledger
-        entry["max_abs_diff_daily_returns_08"] = float(
-            np.max(np.abs(np.asarray(block["levels"]["0.0800%"]["daily_returns"]) - np.asarray(ref["groups"][group]["levels"]["0.0800%"]["daily_returns"])))
-        )
-        report["groups"][group] = entry
-        report["identical"] &= bool(entry["identical"])
-        log(f"  {group}: 汇总差异 {entry['n_differences']} 项，成交 {entry['n_fills']} / {entry['n_fills_mine']} 笔 {'逐位相同' if same_fills else '不同'}，账本 {'逐位相同' if same_ledger else '不同'}")
-    report["verdict"] = "IDENTICAL" if report["identical"] else "DIFFERENT"
-    return report
+    """退化核对本体住在 :func:`src.joint.compare_p32.check_tranche1`（二次返工 V2-P0-2：完整列集合 + 双方 summary / fills / ledger 的 SHA-256 进记录）。"""
+    return cp.check_tranche1(root, log=log)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,24 +102,44 @@ def main(argv: list[str] | None = None) -> int:
             state = landed(root, cell)
             log(f"{cell.track:>2}  {cell.id:<40} {state:<11} {cell.label}")
         return 0
-    if args.check_tranche1:
+    def _degradation_gate() -> dict[str, Any]:
+        """P0-2 fail-closed：退化核对无条件阻断（不接受 --force 绕过；完整预期组集合 / 全部基线列 / 行数 / 数值任一不符即停）。"""
         report = check_tranche1(root, log=log if args.verbose else lambda _line: None)
-        (root / P32_CHECK_PATH).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-        log(f"退化核对：{report['verdict']}")
-        return 0 if report["identical"] else 2
+        (root / P32_CHECK_PATH).parent.mkdir(parents=True, exist_ok=True)  # 干净检出里可能还没有这个目录
+        ce._write_atomic(root / P32_CHECK_PATH, json.dumps(report, ensure_ascii=False, indent=1) + "\n")  # 二次返工 V2-P0-2：原子写，不留半截记录
+        if not report["identical"] or sorted(report.get("groups", {})) != ["g1", "g2", "g3"] or report.get("verdict") != "IDENTICAL":
+            raise SystemExit(2)
+        log(f"退化核对：{report['verdict']}（记录绑定 {len(report['inputs'])} 个输入文件的 SHA-256）")
+        return report
+
+    if args.check_tranche1:
+        _degradation_gate()
+        return 0
     cells = select(matrix, args)
     pending = [cell for cell in cells if landed(root, cell) == ce.STATE_MISSING]
+    blocked = [cell.id for cell in cells if landed(root, cell) not in (ce.STATE_MISSING, ce.STATE_COMPLETED)]
+    if blocked:
+        raise SystemExit(f"以下格落盘状态不是 completed（fail-closed，拒绝覆写或混用）：{blocked}")
+    # 修订 01 Part B P0-2 → 二次返工 V2-P0-2：已落盘的退化核对记录先核验——结构合格 + 它绑定的每个输入文件当前 SHA-256 与记录一致
+    # （基线或核对格在记录落盘后被改过即 fail-closed）。记录缺失 / 不可信时只有两条路：核对格已落盘 → 先补做核对；
+    # 本次选中的格里有核对格 → 首次建格，先单独落地它再立刻核对。在核对 IDENTICAL 之前严禁运行任何其余格。
+    record_path = root / P32_CHECK_PATH
+    problems = ["退化核对记录缺失（缺证）"] if not record_path.is_file() else cp.tranche1_record_problems(root, json.loads(record_path.read_text(encoding="utf-8")))
+    if problems:
+        log(f"退化核对记录不可信：{'；'.join(problems)}")
+        tranche1 = next((cell for cell in every_cell(matrix) if cell.id == P32_TRANCHE1), None)
+        assert tranche1 is not None
+        if landed(root, tranche1) == ce.STATE_COMPLETED:  # 核对格已落盘、只是记录缺失 / 过期：先补做核对，通过才继续（不论本次选了哪些格）
+            _degradation_gate()
+        elif tranche1 not in pending:  # 既没有可信记录、本次也不会落地核对格：退出 2，一个格都不跑
+            raise SystemExit(2)
     log(f"Phase 32 零重训格：{len(cells)} 个登记，{len(pending)} 个待跑")
     worlds = ce.P32Worlds(root)
     started = time.perf_counter()
     for cell in pending:
-        if cell.id == P32_TRANCHE1:  # 退化核对先行：不通过（且没有 --force）就停，后面的格不跑
+        if cell.id == P32_TRANCHE1:  # 退化核对先行：无条件阻断（P0-2）
             ce.p32_land_cell(root, cell, worlds, log=log if args.verbose else lambda _line: None)
-            report = check_tranche1(root, log=log)
-            (root / P32_CHECK_PATH).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            log(f"退化核对：{report['verdict']}")
-            if not report["identical"] and not args.force:
-                raise SystemExit(2)
+            _degradation_gate()
             continue
         ce.p32_land_cell(root, cell, worlds, log=log if args.verbose else lambda _line: None)
         log(f"[{cell.id}] 已落盘（累计 {(time.perf_counter() - started) / 60:.1f} 分钟）")
