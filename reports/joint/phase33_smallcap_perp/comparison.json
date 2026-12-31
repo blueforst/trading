@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-31T12:43:57.792552+00:00",
+  "created_at": "2026-12-31T13:23:16.875431+00:00",
   "stage": "阶段三十三 千 U 级纯永续实盘化与小资金专属增益 · 横向对比与一页决策摘要",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3136 个测试全部完成：3136 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1221 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 1fde1099425a（开始、结束与消费时都是这个提交且工作区干净，2026-12-31T12:10:39+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase33.py --record-tests 产出",
+  "gate_1_note": "uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3136 个测试全部完成：3136 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1221 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 4b060fc8ef39（开始、结束与消费时都是这个提交且工作区干净，2026-12-31T12:49:08+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase33.py --record-tests 产出",
   "sealed": true,
   "seal_problems": [],
   "seal_right_boundaries": {
