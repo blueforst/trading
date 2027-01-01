@@ -1,8 +1,8 @@
 {
-  "created_at": "2027-01-01T04:41:29.340739+00:00",
+  "created_at": "2027-01-01T16:35:40.630615+00:00",
   "stage": "阶段三十四 15 小时旗舰实盘与架构双轨轮 · 千 U 执行破壁 × 第二代正交 AI × 离线模拟盘 v2 · 横向对比与一页决策摘要",
   "gate_1": "passed",
-  "gate_1_note": "uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3200 个测试全部完成：3200 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1285 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 42b1f9847972（开始、结束与消费时都是这个提交且工作区干净，2027-01-01T04:08:35+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase34.py --record-tests 产出",
+  "gate_1_note": "uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3216 个测试全部完成：3216 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1301 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 8ba8beebaaf9（开始、结束与消费时都是这个提交且工作区干净，2027-01-01T16:01:10+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase34.py --record-tests 产出",
   "sealed": true,
   "seal_right_boundaries": {
     "ai_cells": "2026-05-31",
@@ -23,12 +23,12 @@
     "docs/phase34_matrix.yaml": "66d286c49c78bc13b96e6439e29f9c0fc98bf50539e88605537c2b2af21e3b87",
     "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_base/summary.json": "0d2e6a3f217ccc6fd8ffac7e89ccff7345c83f4b8ae4eaded92b87b8d78b841d",
     "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_ex_btc1/summary.json": "b0ae8171cb1d54079db6198fdfb07692f224db3d80d67a8613049a5e56d44911",
-    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_skip_u/summary.json": "d178290e45236be3c98dc68e045e60c54b7ed6b2ac56ff929ee4330a83bce131",
-    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_realloc_u/summary.json": "2749f7125c1935c0561e376fbab0348d39e6e1ac8f24066b535b36976d9422b1",
-    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_sifo_skip_u/summary.json": "1b3da74bb5f43d2abbc80641be0f52ec7fa9214fb38ce7d15c23023f8738413a",
-    "reports/joint/phase34_smallcap_orth_paperv2/exec_matrix.json": "2fee2380c7eb6656ddd9553310bc0063f554309552ef7224e535bb0ccf8ae8c8",
+    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_skip_u/summary.json": "47bff2237262fb750d2c166b578b7d419d4cd4e754de31ee240fb94526391488",
+    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_realloc_u/summary.json": "c0619de4a95c59ebebc61678b3557188ff18815596a4677b03eda82c5d84a046",
+    "reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_sifo_skip_u/summary.json": "69cf532add797a9bf007591507a27e070ed3eff560b5daf9b044ba0e423470bb",
+    "reports/joint/phase34_smallcap_orth_paperv2/exec_matrix.json": "d13ed97089664e41f2576eda871e9c105fbe7d274ce0c8b47a21e775b9793ae4",
     "reports/joint/phase33_smallcap_perp/filter_matrix.json": "3037ac9b0dc612f90aa5f8cd5f03e74e897a3fb9fd58ea02e14a7248ad715629",
-    "reports/joint/phase34_smallcap_orth_paperv2/fast_fit_parity_p34.json": "8e0a07deb3f54d3d04c84b3cfaf98532a27f6a189e0d410ef4f78c7f9b3ec361",
+    "reports/joint/phase34_smallcap_orth_paperv2/fast_fit_parity_p34.json": "733bd8d0be3322da43bb32425c9cb7c84546e30133fd1f4ef8a4b9005ee0cfdd",
     "reports/indep_ai/p34_lgbm_36d_res/summary.json": "90108d1a1e25fd1b61ad08e76143ce68f912d873aad953bf250b33e1a47af6b8",
     "reports/indep_ai/p34_lgbm_36d_res/config_snapshot.yaml": "7cd03daaf167b6b102cc73afc511751ed43a1fb656b3f63b6c8707728f988d0e",
     "reports/indep_ai/p34_lgbm_28d_vorth/summary.json": "e984c8e8f5a8a6b024acc903fe7aa42253d15687155ac9daf02b2e9bf0c76168",
@@ -283,107 +283,110 @@
         "constrained": {
           "1000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.51346537553379,
-              "maker_002": 1.711741829549026
+              "0.0800%": 1.4744395724152892,
+              "maker_002": 1.7151950618606646
             },
             "mdd": {
-              "0.0800%": -0.12137366331264687,
-              "maker_002": -0.12181367438017732
+              "0.0800%": -0.13148279895549286,
+              "maker_002": -0.12322429149395397
             },
             "rejected_share": {
-              "0.0800%": 0.02606262453320165,
-              "maker_002": 0.030592815853785763
+              "0.0800%": 6.904606989701671e-09,
+              "maker_002": 0.0
             },
             "residual_hours": {
-              "0.0800%": 9208.0,
-              "maker_002": 9778.0
+              "0.0800%": 9182.0,
+              "maker_002": 10160.0
             },
             "btc_skips": {
-              "0.0800%": 262.0,
-              "maker_002": 243.0
+              "0.0800%": 279.0,
+              "maker_002": 240.0
             },
             "guard_counts_median": {
-              "n_skip_open": 263.0,
-              "n_degrade_reverse": 0.0,
-              "n_skip_resize": 1057.0,
-              "n_late_suppress": 112.0,
+              "n_skip_open": 279.0,
+              "n_degrade_reverse": 1.0,
+              "n_skip_resize": 509.0,
+              "n_late_suppress": 4.0,
+              "n_post_review_suppress": 112.0,
               "n_undetermined": 0.0
             }
           },
           "1000_binance_usdm_u10": {
             "sharpe": {
-              "0.0800%": 1.5173763538661678,
-              "maker_002": 1.7135079192571419
+              "0.0800%": 1.5275092809263706,
+              "maker_002": 1.730062999545861
             },
             "mdd": {
-              "0.0800%": -0.12131874909057427,
-              "maker_002": -0.12065478475041924
+              "0.0800%": -0.1288001482732395,
+              "maker_002": -0.12298063868519327
             },
             "rejected_share": {
-              "0.0800%": 0.030309849274959964,
-              "maker_002": 0.03446241828138407
+              "0.0800%": 4.594605714948912e-05,
+              "maker_002": 3.998130218108839e-05
             },
             "residual_hours": {
-              "0.0800%": 10482.0,
-              "maker_002": 10788.0
+              "0.0800%": 9830.0,
+              "maker_002": 11118.0
             },
             "btc_skips": {
-              "0.0800%": 257.0,
-              "maker_002": 233.0
+              "0.0800%": 276.0,
+              "maker_002": 238.0
             },
             "guard_counts_median": {
-              "n_skip_open": 267.0,
+              "n_skip_open": 295.0,
               "n_degrade_reverse": 1.0,
-              "n_skip_resize": 1328.0,
-              "n_late_suppress": 166.0,
+              "n_skip_resize": 516.0,
+              "n_late_suppress": 4.0,
+              "n_post_review_suppress": 159.0,
               "n_undetermined": 0.0
             }
           },
           "2000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.5653718083066974,
-              "maker_002": 1.7373922624546618
+              "0.0800%": 1.5952364304062232,
+              "maker_002": 1.7471827218382003
             },
             "mdd": {
-              "0.0800%": -0.12437898551887738,
-              "maker_002": -0.12178374166687411
+              "0.0800%": -0.12508696159426524,
+              "maker_002": -0.1237290707276606
             },
             "rejected_share": {
-              "0.0800%": 0.04507294075933429,
-              "maker_002": 0.04241198552063268
+              "0.0800%": 1.8761670008794783e-08,
+              "maker_002": 0.0
             },
             "residual_hours": {
-              "0.0800%": 6162.0,
-              "maker_002": 5293.0
+              "0.0800%": 4631.0,
+              "maker_002": 4042.0
             },
             "btc_skips": {
-              "0.0800%": 40.0,
-              "maker_002": 38.0
+              "0.0800%": 39.0,
+              "maker_002": 39.0
             },
             "guard_counts_median": {
-              "n_skip_open": 37.0,
+              "n_skip_open": 36.0,
               "n_degrade_reverse": 3.0,
-              "n_skip_resize": 917.0,
-              "n_late_suppress": 86.0,
+              "n_skip_resize": 630.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 63.0,
               "n_undetermined": 0.0
             }
           },
           "3000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.6314955042163657,
-              "maker_002": 1.7361194209281388
+              "0.0800%": 1.5769536196919138,
+              "maker_002": 1.7434298206353498
             },
             "mdd": {
-              "0.0800%": -0.12539422726508687,
-              "maker_002": -0.126321839356217
+              "0.0800%": -0.12495928034766957,
+              "maker_002": -0.12456124085411058
             },
             "rejected_share": {
-              "0.0800%": 0.025558992747487155,
-              "maker_002": 0.024233671386110815
+              "0.0800%": 0.0,
+              "maker_002": 1.878690784782026e-08
             },
             "residual_hours": {
-              "0.0800%": 1706.0,
-              "maker_002": 1243.0
+              "0.0800%": 1202.0,
+              "maker_002": 966.0
             },
             "btc_skips": {
               "0.0800%": 9.0,
@@ -392,27 +395,28 @@
             "guard_counts_median": {
               "n_skip_open": 8.0,
               "n_degrade_reverse": 1.0,
-              "n_skip_resize": 687.0,
-              "n_late_suppress": 77.0,
+              "n_skip_resize": 368.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 67.0,
               "n_undetermined": 0.0
             }
           },
           "10000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.6316093179727613,
-              "maker_002": 1.7890472916060884
+              "0.0800%": 1.6173427213853662,
+              "maker_002": 1.7916048139493546
             },
             "mdd": {
-              "0.0800%": -0.12545724734543673,
-              "maker_002": -0.12508041049561291
+              "0.0800%": -0.1260898147502696,
+              "maker_002": -0.12531084767158085
             },
             "rejected_share": {
-              "0.0800%": 0.0002797406200462932,
-              "maker_002": 0.00027959097199977654
+              "0.0800%": 0.0,
+              "maker_002": 0.0
             },
             "residual_hours": {
               "0.0800%": 0.0,
-              "maker_002": 20.0
+              "maker_002": 1.0
             },
             "btc_skips": {
               "0.0800%": 0.0,
@@ -421,8 +425,9 @@
             "guard_counts_median": {
               "n_skip_open": 0.0,
               "n_degrade_reverse": 0.0,
-              "n_skip_resize": 233.0,
-              "n_late_suppress": 15.0,
+              "n_skip_resize": 0.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 24.0,
               "n_undetermined": 0.0
             }
           }
@@ -448,107 +453,110 @@
         "constrained": {
           "1000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.5238567630062778,
-              "maker_002": 1.7479040942322956
+              "0.0800%": 1.584547688894309,
+              "maker_002": 1.7345114683390062
             },
             "mdd": {
-              "0.0800%": -0.12363918388822703,
-              "maker_002": -0.12295316538077872
+              "0.0800%": -0.12755586528929352,
+              "maker_002": -0.12327173623456877
             },
             "rejected_share": {
-              "0.0800%": 0.024606580727740298,
-              "maker_002": 0.03137515336766422
+              "0.0800%": 8.006445314295081e-09,
+              "maker_002": 6.772347093588961e-09
             },
             "residual_hours": {
-              "0.0800%": 8692.0,
-              "maker_002": 10957.0
+              "0.0800%": 8314.0,
+              "maker_002": 9255.0
             },
             "btc_skips": {
-              "0.0800%": 258.0,
-              "maker_002": 234.0
+              "0.0800%": 275.0,
+              "maker_002": 237.0
             },
             "guard_counts_median": {
-              "n_skip_open": 259.0,
-              "n_degrade_reverse": 0.0,
-              "n_skip_resize": 1081.0,
-              "n_late_suppress": 118.0,
+              "n_skip_open": 275.0,
+              "n_degrade_reverse": 1.0,
+              "n_skip_resize": 548.0,
+              "n_late_suppress": 5.0,
+              "n_post_review_suppress": 110.0,
               "n_undetermined": 0.0
             }
           },
           "1000_binance_usdm_u10": {
             "sharpe": {
-              "0.0800%": 1.5234180453805,
-              "maker_002": 1.7454343142788173
+              "0.0800%": 1.6140321025352315,
+              "maker_002": 1.7306926956973208
             },
             "mdd": {
-              "0.0800%": -0.1244544130510844,
-              "maker_002": -0.1207350445637434
+              "0.0800%": -0.12742881739500533,
+              "maker_002": -0.12330538657113976
             },
             "rejected_share": {
-              "0.0800%": 0.025631184173403234,
-              "maker_002": 0.03366574613429402
+              "0.0800%": 3.750834249506921e-05,
+              "maker_002": 6.827970835729549e-09
             },
             "residual_hours": {
-              "0.0800%": 9237.0,
-              "maker_002": 10861.0
+              "0.0800%": 9500.0,
+              "maker_002": 10962.0
             },
             "btc_skips": {
-              "0.0800%": 281.0,
-              "maker_002": 231.0
+              "0.0800%": 262.0,
+              "maker_002": 251.0
             },
             "guard_counts_median": {
-              "n_skip_open": 300.0,
-              "n_degrade_reverse": 2.0,
-              "n_skip_resize": 1295.0,
-              "n_late_suppress": 156.0,
+              "n_skip_open": 270.0,
+              "n_degrade_reverse": 3.0,
+              "n_skip_resize": 573.0,
+              "n_late_suppress": 7.0,
+              "n_post_review_suppress": 149.0,
               "n_undetermined": 0.0
             }
           },
           "2000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.5871691939307067,
-              "maker_002": 1.7556458243873005
+              "0.0800%": 1.5909253549871167,
+              "maker_002": 1.7475294294145662
             },
             "mdd": {
-              "0.0800%": -0.125669015069375,
-              "maker_002": -0.12283122555640458
+              "0.0800%": -0.12471758146281575,
+              "maker_002": -0.1237281831052176
             },
             "rejected_share": {
-              "0.0800%": 0.04400282897143825,
-              "maker_002": 0.04243497055725791
+              "0.0800%": 1.8624285887249552e-08,
+              "maker_002": 0.0
             },
             "residual_hours": {
-              "0.0800%": 6019.0,
-              "maker_002": 4982.0
+              "0.0800%": 4710.0,
+              "maker_002": 4001.0
             },
             "btc_skips": {
-              "0.0800%": 40.0,
-              "maker_002": 36.0
+              "0.0800%": 37.0,
+              "maker_002": 37.0
             },
             "guard_counts_median": {
-              "n_skip_open": 37.0,
+              "n_skip_open": 35.0,
               "n_degrade_reverse": 3.0,
-              "n_skip_resize": 882.0,
-              "n_late_suppress": 86.0,
+              "n_skip_resize": 624.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 62.0,
               "n_undetermined": 0.0
             }
           },
           "3000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.6300520335338577,
-              "maker_002": 1.7861107287776063
+              "0.0800%": 1.5752611000576975,
+              "maker_002": 1.7309076399959324
             },
             "mdd": {
-              "0.0800%": -0.12469862450693014,
-              "maker_002": -0.12406289961623818
+              "0.0800%": -0.12496055745184975,
+              "maker_002": -0.12451856323689492
             },
             "rejected_share": {
-              "0.0800%": 0.026044958427216363,
-              "maker_002": 0.02356990431155345
+              "0.0800%": 0.0,
+              "maker_002": 0.0
             },
             "residual_hours": {
-              "0.0800%": 1586.0,
-              "maker_002": 1219.0
+              "0.0800%": 1196.0,
+              "maker_002": 986.0
             },
             "btc_skips": {
               "0.0800%": 9.0,
@@ -557,27 +565,28 @@
             "guard_counts_median": {
               "n_skip_open": 8.0,
               "n_degrade_reverse": 1.0,
-              "n_skip_resize": 689.0,
-              "n_late_suppress": 67.0,
+              "n_skip_resize": 363.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 68.0,
               "n_undetermined": 0.0
             }
           },
           "10000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.6316093179727613,
-              "maker_002": 1.7890472916060884
+              "0.0800%": 1.6173427213853662,
+              "maker_002": 1.7916048139493546
             },
             "mdd": {
-              "0.0800%": -0.12545724734543673,
-              "maker_002": -0.12508041049561291
+              "0.0800%": -0.1260898147502696,
+              "maker_002": -0.12531084767158085
             },
             "rejected_share": {
-              "0.0800%": 0.0002797406200462932,
-              "maker_002": 0.00027959097199977654
+              "0.0800%": 0.0,
+              "maker_002": 0.0
             },
             "residual_hours": {
               "0.0800%": 0.0,
-              "maker_002": 20.0
+              "maker_002": 1.0
             },
             "btc_skips": {
               "0.0800%": 0.0,
@@ -586,8 +595,9 @@
             "guard_counts_median": {
               "n_skip_open": 0.0,
               "n_degrade_reverse": 0.0,
-              "n_skip_resize": 233.0,
-              "n_late_suppress": 15.0,
+              "n_skip_resize": 0.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 24.0,
               "n_undetermined": 0.0
             }
           }
@@ -613,117 +623,121 @@
         "constrained": {
           "1000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.455602768485665,
-              "maker_002": 1.5857869042155865
+              "0.0800%": 1.4727517483512997,
+              "maker_002": 1.6189132657472967
             },
             "mdd": {
-              "0.0800%": -0.11535203591347976,
-              "maker_002": -0.11924538734556744
+              "0.0800%": -0.12261484509195064,
+              "maker_002": -0.11546520342981226
             },
             "rejected_share": {
-              "0.0800%": 0.045615576390684594,
-              "maker_002": 0.05197351618111352
+              "0.0800%": 0.0,
+              "maker_002": 1.72738064002001e-05
             },
             "residual_hours": {
-              "0.0800%": 1601.0,
-              "maker_002": 1862.0
+              "0.0800%": 1451.0,
+              "maker_002": 1518.0
             },
             "btc_skips": {
-              "0.0800%": 429.0,
-              "maker_002": 387.0
+              "0.0800%": 629.0,
+              "maker_002": 591.0
             },
             "guard_counts_median": {
-              "n_skip_open": 431.0,
+              "n_skip_open": 666.0,
               "n_degrade_reverse": 0.0,
-              "n_skip_resize": 595.0,
-              "n_late_suppress": 83.0,
+              "n_skip_resize": 192.0,
+              "n_late_suppress": 11.0,
+              "n_post_review_suppress": 79.0,
               "n_undetermined": 0.0
             }
           },
           "1000_binance_usdm_u10": {
             "sharpe": {
-              "0.0800%": 1.4078441986011074,
-              "maker_002": 1.5957919859155938
+              "0.0800%": 1.4497449793828623,
+              "maker_002": 1.6592975981468756
             },
             "mdd": {
-              "0.0800%": -0.11256498002641813,
-              "maker_002": -0.10982432438745038
+              "0.0800%": -0.11374733850741015,
+              "maker_002": -0.11398333143653283
             },
             "rejected_share": {
-              "0.0800%": 0.052630949726693854,
-              "maker_002": 0.054675800333603135
+              "0.0800%": 3.91720296602333e-05,
+              "maker_002": 6.0113485987239884e-05
             },
             "residual_hours": {
-              "0.0800%": 3699.0,
-              "maker_002": 3530.0
+              "0.0800%": 3701.0,
+              "maker_002": 3409.0
             },
             "btc_skips": {
-              "0.0800%": 429.0,
-              "maker_002": 392.0
+              "0.0800%": 629.0,
+              "maker_002": 589.0
             },
             "guard_counts_median": {
-              "n_skip_open": 444.0,
-              "n_degrade_reverse": 3.0,
-              "n_skip_resize": 781.0,
-              "n_late_suppress": 109.0,
+              "n_skip_open": 799.0,
+              "n_degrade_reverse": 1.0,
+              "n_skip_resize": 202.0,
+              "n_late_suppress": 14.0,
+              "n_post_review_suppress": 126.0,
               "n_undetermined": 0.0
             }
           },
           "2000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.4457153308330126,
-              "maker_002": 1.6515912908409915
+              "0.0800%": 1.530906820971924,
+              "maker_002": 1.6201283199595269
             },
             "mdd": {
-              "0.0800%": -0.11831263862089847,
-              "maker_002": -0.11166579024835943
+              "0.0800%": -0.11575279149088602,
+              "maker_002": -0.11564813567269683
             },
             "rejected_share": {
-              "0.0800%": 0.07902311874693983,
-              "maker_002": 0.07580793970351041
+              "0.0800%": 0.0,
+              "maker_002": 6.485592318773565e-07
             },
             "residual_hours": {
-              "0.0800%": 6105.0,
-              "maker_002": 5578.0
+              "0.0800%": 3742.0,
+              "maker_002": 4565.0
             },
             "btc_skips": {
-              "0.0800%": 76.0,
-              "maker_002": 66.0
+              "0.0800%": 280.0,
+              "maker_002": 253.0
             },
             "guard_counts_median": {
-              "n_skip_open": 76.0,
-              "n_degrade_reverse": 1.0,
-              "n_skip_resize": 787.0,
-              "n_late_suppress": 85.0,
+              "n_skip_open": 281.0,
+              "n_degrade_reverse": 0.0,
+              "n_skip_resize": 541.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 76.0,
               "n_undetermined": 0.0
             }
           },
           "3000_binance_usdm": {
             "sharpe": {
-              "0.0800%": 1.5121600487110023,
-              "maker_002": 1.6694401628758884
+              "0.0800%": 1.5057298753112072,
+              "maker_002": 1.6511328602032715
             },
             "mdd": {
-              "0.0800%": -0.12751579926255507,
-              "maker_002": -0.12030787932081632
+              "0.0800%": -0.12895373027536472,
+              "maker_002": -0.11512208114645672
             },
             "rejected_share": {
-              "0.0800%": 0.050349033403842385,
-              "maker_002": 0.04726132485616716
+              "0.0800%": 2.6935183974533492e-06,
+              "maker_002": 2.272099644630771e-06
             },
             "residual_hours": {
-              "0.0800%": 1438.0,
-              "maker_002": 1125.0
+              "0.0800%": 1468.0,
+              "maker_002": 929.0
             },
             "btc_skips": {
-              "0.0800%": 14.0,
-              "maker_002": 13.0
+              "0.0800%": 84.0,
+              "maker_002": 79.0
             },
             "guard_counts_median": {
-              "n_skip_open": 14.0,
+              "n_skip_open": 83.0,
               "n_degrade_reverse": 1.0,
-              "n_skip_resize": 668.0,
-              "n_late_suppress": 57.0,
+              "n_skip_resize": 460.0,
+              "n_late_suppress": 0.0,
+              "n_post_review_suppress": 71.0,
               "n_undetermined": 0.0
             }
           }
@@ -751,19 +765,19 @@
         "checks": [
           {
             "name": "$1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75%",
-            "ok": false,
-            "value": 0.02606262453320165,
+            "ok": true,
+            "value": 6.904606989701671e-09,
             "reference": 0.07948126857225775,
-            "drop_ratio": 0.6720909844373246,
+            "drop_ratio": 0.9999999131291295,
             "threshold": 0.02,
             "drop_threshold": 0.75
           },
           {
             "name": "$1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70%",
             "ok": false,
-            "value": 9208.0,
+            "value": 9182.0,
             "reference": 11896.0,
-            "drop_ratio": 0.2259583053127101,
+            "drop_ratio": 0.2281439139206456,
             "drop_threshold": 0.7
           },
           {
@@ -771,23 +785,23 @@
             "ok": false,
             "tiers": {
               "1000 0.0800%": {
-                "cand": 1.51346537553379,
+                "cand": 1.4744395724152892,
                 "base": 1.5607727824563908
               },
               "1000 maker_002": {
-                "cand": 1.711741829549026,
+                "cand": 1.7151950618606646,
                 "base": 1.7814468676345603
               },
               "2000 0.0800%": {
-                "cand": 1.5653718083066974,
+                "cand": 1.5952364304062232,
                 "base": 1.6111652667766174
               },
               "2000 maker_002": {
-                "cand": 1.7373922624546618,
+                "cand": 1.7471827218382003,
                 "base": 1.7203632868086176
               }
             },
-            "delta_1k_08": -0.047307406922600936,
+            "delta_1k_08": -0.08633321004110162,
             "threshold": {
               "max_loss": 0.03,
               "min_delta_1k_08": 0.0
@@ -810,7 +824,7 @@
             },
             "btc_recovery": {
               "status": "registered",
-              "btc_skips_1k": 262.0,
+              "btc_skips_1k": 279.0,
               "btc_skips_10k": 0.0,
               "drop_ratio": 1.0,
               "ok": true
@@ -826,13 +840,13 @@
             "ok": false,
             "cap_2000": {
               "dropped_year": "2024",
-              "loyo_delta": -0.05436167420997129,
-              "max_delta_year": 0.10522856205253084
+              "loyo_delta": -0.004046378533478112,
+              "max_delta_year": 0.09845835082820464
             },
             "cap_1000": {
               "dropped_year": "2024",
-              "loyo_delta": -0.07025966274491013,
-              "max_delta_year": 0.2769102404306668
+              "loyo_delta": -0.09721585938741106,
+              "max_delta_year": 0.2221771411603629
             },
             "threshold": {
               "cap_2000": -0.02,
@@ -842,7 +856,7 @@
         ],
         "n_checks": 5,
         "expected_checks": 5,
-        "n_passed": 0,
+        "n_passed": 1,
         "passed": false,
         "facts": {
           "candidate": {
@@ -851,107 +865,110 @@
             "constrained": {
               "1000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.51346537553379,
-                  "maker_002": 1.711741829549026
+                  "0.0800%": 1.4744395724152892,
+                  "maker_002": 1.7151950618606646
                 },
                 "mdd": {
-                  "0.0800%": -0.12137366331264687,
-                  "maker_002": -0.12181367438017732
+                  "0.0800%": -0.13148279895549286,
+                  "maker_002": -0.12322429149395397
                 },
                 "rejected_share": {
-                  "0.0800%": 0.02606262453320165,
-                  "maker_002": 0.030592815853785763
+                  "0.0800%": 6.904606989701671e-09,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
-                  "0.0800%": 9208.0,
-                  "maker_002": 9778.0
+                  "0.0800%": 9182.0,
+                  "maker_002": 10160.0
                 },
                 "btc_skips": {
-                  "0.0800%": 262.0,
-                  "maker_002": 243.0
+                  "0.0800%": 279.0,
+                  "maker_002": 240.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 263.0,
-                  "n_degrade_reverse": 0.0,
-                  "n_skip_resize": 1057.0,
-                  "n_late_suppress": 112.0,
+                  "n_skip_open": 279.0,
+                  "n_degrade_reverse": 1.0,
+                  "n_skip_resize": 509.0,
+                  "n_late_suppress": 4.0,
+                  "n_post_review_suppress": 112.0,
                   "n_undetermined": 0.0
                 }
               },
               "1000_binance_usdm_u10": {
                 "sharpe": {
-                  "0.0800%": 1.5173763538661678,
-                  "maker_002": 1.7135079192571419
+                  "0.0800%": 1.5275092809263706,
+                  "maker_002": 1.730062999545861
                 },
                 "mdd": {
-                  "0.0800%": -0.12131874909057427,
-                  "maker_002": -0.12065478475041924
+                  "0.0800%": -0.1288001482732395,
+                  "maker_002": -0.12298063868519327
                 },
                 "rejected_share": {
-                  "0.0800%": 0.030309849274959964,
-                  "maker_002": 0.03446241828138407
+                  "0.0800%": 4.594605714948912e-05,
+                  "maker_002": 3.998130218108839e-05
                 },
                 "residual_hours": {
-                  "0.0800%": 10482.0,
-                  "maker_002": 10788.0
+                  "0.0800%": 9830.0,
+                  "maker_002": 11118.0
                 },
                 "btc_skips": {
-                  "0.0800%": 257.0,
-                  "maker_002": 233.0
+                  "0.0800%": 276.0,
+                  "maker_002": 238.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 267.0,
+                  "n_skip_open": 295.0,
                   "n_degrade_reverse": 1.0,
-                  "n_skip_resize": 1328.0,
-                  "n_late_suppress": 166.0,
+                  "n_skip_resize": 516.0,
+                  "n_late_suppress": 4.0,
+                  "n_post_review_suppress": 159.0,
                   "n_undetermined": 0.0
                 }
               },
               "2000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.5653718083066974,
-                  "maker_002": 1.7373922624546618
+                  "0.0800%": 1.5952364304062232,
+                  "maker_002": 1.7471827218382003
                 },
                 "mdd": {
-                  "0.0800%": -0.12437898551887738,
-                  "maker_002": -0.12178374166687411
+                  "0.0800%": -0.12508696159426524,
+                  "maker_002": -0.1237290707276606
                 },
                 "rejected_share": {
-                  "0.0800%": 0.04507294075933429,
-                  "maker_002": 0.04241198552063268
+                  "0.0800%": 1.8761670008794783e-08,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
-                  "0.0800%": 6162.0,
-                  "maker_002": 5293.0
+                  "0.0800%": 4631.0,
+                  "maker_002": 4042.0
                 },
                 "btc_skips": {
-                  "0.0800%": 40.0,
-                  "maker_002": 38.0
+                  "0.0800%": 39.0,
+                  "maker_002": 39.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 37.0,
+                  "n_skip_open": 36.0,
                   "n_degrade_reverse": 3.0,
-                  "n_skip_resize": 917.0,
-                  "n_late_suppress": 86.0,
+                  "n_skip_resize": 630.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 63.0,
                   "n_undetermined": 0.0
                 }
               },
               "3000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.6314955042163657,
-                  "maker_002": 1.7361194209281388
+                  "0.0800%": 1.5769536196919138,
+                  "maker_002": 1.7434298206353498
                 },
                 "mdd": {
-                  "0.0800%": -0.12539422726508687,
-                  "maker_002": -0.126321839356217
+                  "0.0800%": -0.12495928034766957,
+                  "maker_002": -0.12456124085411058
                 },
                 "rejected_share": {
-                  "0.0800%": 0.025558992747487155,
-                  "maker_002": 0.024233671386110815
+                  "0.0800%": 0.0,
+                  "maker_002": 1.878690784782026e-08
                 },
                 "residual_hours": {
-                  "0.0800%": 1706.0,
-                  "maker_002": 1243.0
+                  "0.0800%": 1202.0,
+                  "maker_002": 966.0
                 },
                 "btc_skips": {
                   "0.0800%": 9.0,
@@ -960,27 +977,28 @@
                 "guard_counts_median": {
                   "n_skip_open": 8.0,
                   "n_degrade_reverse": 1.0,
-                  "n_skip_resize": 687.0,
-                  "n_late_suppress": 77.0,
+                  "n_skip_resize": 368.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 67.0,
                   "n_undetermined": 0.0
                 }
               },
               "10000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.6316093179727613,
-                  "maker_002": 1.7890472916060884
+                  "0.0800%": 1.6173427213853662,
+                  "maker_002": 1.7916048139493546
                 },
                 "mdd": {
-                  "0.0800%": -0.12545724734543673,
-                  "maker_002": -0.12508041049561291
+                  "0.0800%": -0.1260898147502696,
+                  "maker_002": -0.12531084767158085
                 },
                 "rejected_share": {
-                  "0.0800%": 0.0002797406200462932,
-                  "maker_002": 0.00027959097199977654
+                  "0.0800%": 0.0,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
                   "0.0800%": 0.0,
-                  "maker_002": 20.0
+                  "maker_002": 1.0
                 },
                 "btc_skips": {
                   "0.0800%": 0.0,
@@ -989,8 +1007,9 @@
                 "guard_counts_median": {
                   "n_skip_open": 0.0,
                   "n_degrade_reverse": 0.0,
-                  "n_skip_resize": 233.0,
-                  "n_late_suppress": 15.0,
+                  "n_skip_resize": 0.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 24.0,
                   "n_undetermined": 0.0
                 }
               }
@@ -1130,19 +1149,19 @@
         "checks": [
           {
             "name": "$1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75%",
-            "ok": false,
-            "value": 0.024606580727740298,
+            "ok": true,
+            "value": 8.006445314295081e-09,
             "reference": 0.07948126857225775,
-            "drop_ratio": 0.6904103171759263,
+            "drop_ratio": 0.9999998992662616,
             "threshold": 0.02,
             "drop_threshold": 0.75
           },
           {
             "name": "$1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70%",
             "ok": false,
-            "value": 8692.0,
+            "value": 8314.0,
             "reference": 11896.0,
-            "drop_ratio": 0.26933422999327505,
+            "drop_ratio": 0.30110961667787495,
             "drop_threshold": 0.7
           },
           {
@@ -1150,23 +1169,23 @@
             "ok": false,
             "tiers": {
               "1000 0.0800%": {
-                "cand": 1.5238567630062778,
+                "cand": 1.584547688894309,
                 "base": 1.5607727824563908
               },
               "1000 maker_002": {
-                "cand": 1.7479040942322956,
+                "cand": 1.7345114683390062,
                 "base": 1.7814468676345603
               },
               "2000 0.0800%": {
-                "cand": 1.5871691939307067,
+                "cand": 1.5909253549871167,
                 "base": 1.6111652667766174
               },
               "2000 maker_002": {
-                "cand": 1.7556458243873005,
+                "cand": 1.7475294294145662,
                 "base": 1.7203632868086176
               }
             },
-            "delta_1k_08": -0.036916019450113025,
+            "delta_1k_08": 0.023774906437918242,
             "threshold": {
               "max_loss": 0.03,
               "min_delta_1k_08": 0.0
@@ -1189,7 +1208,7 @@
             },
             "btc_recovery": {
               "status": "registered",
-              "btc_skips_1k": 258.0,
+              "btc_skips_1k": 275.0,
               "btc_skips_10k": 0.0,
               "drop_ratio": 1.0,
               "ok": true
@@ -1204,14 +1223,14 @@
             "name": "剔除 Δ_year 最大单年后 $2k LOYO ΔSharpe ≥ -0.02 且 $1k LOYO ΔSharpe ≥ 0.0",
             "ok": false,
             "cap_2000": {
-              "dropped_year": "2023",
-              "loyo_delta": -0.0237182800606468,
-              "max_delta_year": 0.12851221530794255
+              "dropped_year": "2024",
+              "loyo_delta": 0.007888162537067256,
+              "max_delta_year": 0.09727127945594272
             },
             "cap_1000": {
               "dropped_year": "2024",
-              "loyo_delta": -0.06412079271257243,
-              "max_delta_year": 0.2775688285259642
+              "loyo_delta": -0.009389637354985325,
+              "max_delta_year": 0.19127627128889302
             },
             "threshold": {
               "cap_2000": -0.02,
@@ -1221,7 +1240,7 @@
         ],
         "n_checks": 5,
         "expected_checks": 5,
-        "n_passed": 0,
+        "n_passed": 1,
         "passed": false,
         "facts": {
           "candidate": {
@@ -1230,107 +1249,110 @@
             "constrained": {
               "1000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.5238567630062778,
-                  "maker_002": 1.7479040942322956
+                  "0.0800%": 1.584547688894309,
+                  "maker_002": 1.7345114683390062
                 },
                 "mdd": {
-                  "0.0800%": -0.12363918388822703,
-                  "maker_002": -0.12295316538077872
+                  "0.0800%": -0.12755586528929352,
+                  "maker_002": -0.12327173623456877
                 },
                 "rejected_share": {
-                  "0.0800%": 0.024606580727740298,
-                  "maker_002": 0.03137515336766422
+                  "0.0800%": 8.006445314295081e-09,
+                  "maker_002": 6.772347093588961e-09
                 },
                 "residual_hours": {
-                  "0.0800%": 8692.0,
-                  "maker_002": 10957.0
+                  "0.0800%": 8314.0,
+                  "maker_002": 9255.0
                 },
                 "btc_skips": {
-                  "0.0800%": 258.0,
-                  "maker_002": 234.0
+                  "0.0800%": 275.0,
+                  "maker_002": 237.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 259.0,
-                  "n_degrade_reverse": 0.0,
-                  "n_skip_resize": 1081.0,
-                  "n_late_suppress": 118.0,
+                  "n_skip_open": 275.0,
+                  "n_degrade_reverse": 1.0,
+                  "n_skip_resize": 548.0,
+                  "n_late_suppress": 5.0,
+                  "n_post_review_suppress": 110.0,
                   "n_undetermined": 0.0
                 }
               },
               "1000_binance_usdm_u10": {
                 "sharpe": {
-                  "0.0800%": 1.5234180453805,
-                  "maker_002": 1.7454343142788173
+                  "0.0800%": 1.6140321025352315,
+                  "maker_002": 1.7306926956973208
                 },
                 "mdd": {
-                  "0.0800%": -0.1244544130510844,
-                  "maker_002": -0.1207350445637434
+                  "0.0800%": -0.12742881739500533,
+                  "maker_002": -0.12330538657113976
                 },
                 "rejected_share": {
-                  "0.0800%": 0.025631184173403234,
-                  "maker_002": 0.03366574613429402
+                  "0.0800%": 3.750834249506921e-05,
+                  "maker_002": 6.827970835729549e-09
                 },
                 "residual_hours": {
-                  "0.0800%": 9237.0,
-                  "maker_002": 10861.0
+                  "0.0800%": 9500.0,
+                  "maker_002": 10962.0
                 },
                 "btc_skips": {
-                  "0.0800%": 281.0,
-                  "maker_002": 231.0
+                  "0.0800%": 262.0,
+                  "maker_002": 251.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 300.0,
-                  "n_degrade_reverse": 2.0,
-                  "n_skip_resize": 1295.0,
-                  "n_late_suppress": 156.0,
+                  "n_skip_open": 270.0,
+                  "n_degrade_reverse": 3.0,
+                  "n_skip_resize": 573.0,
+                  "n_late_suppress": 7.0,
+                  "n_post_review_suppress": 149.0,
                   "n_undetermined": 0.0
                 }
               },
               "2000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.5871691939307067,
-                  "maker_002": 1.7556458243873005
+                  "0.0800%": 1.5909253549871167,
+                  "maker_002": 1.7475294294145662
                 },
                 "mdd": {
-                  "0.0800%": -0.125669015069375,
-                  "maker_002": -0.12283122555640458
+                  "0.0800%": -0.12471758146281575,
+                  "maker_002": -0.1237281831052176
                 },
                 "rejected_share": {
-                  "0.0800%": 0.04400282897143825,
-                  "maker_002": 0.04243497055725791
+                  "0.0800%": 1.8624285887249552e-08,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
-                  "0.0800%": 6019.0,
-                  "maker_002": 4982.0
+                  "0.0800%": 4710.0,
+                  "maker_002": 4001.0
                 },
                 "btc_skips": {
-                  "0.0800%": 40.0,
-                  "maker_002": 36.0
+                  "0.0800%": 37.0,
+                  "maker_002": 37.0
                 },
                 "guard_counts_median": {
-                  "n_skip_open": 37.0,
+                  "n_skip_open": 35.0,
                   "n_degrade_reverse": 3.0,
-                  "n_skip_resize": 882.0,
-                  "n_late_suppress": 86.0,
+                  "n_skip_resize": 624.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 62.0,
                   "n_undetermined": 0.0
                 }
               },
               "3000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.6300520335338577,
-                  "maker_002": 1.7861107287776063
+                  "0.0800%": 1.5752611000576975,
+                  "maker_002": 1.7309076399959324
                 },
                 "mdd": {
-                  "0.0800%": -0.12469862450693014,
-                  "maker_002": -0.12406289961623818
+                  "0.0800%": -0.12496055745184975,
+                  "maker_002": -0.12451856323689492
                 },
                 "rejected_share": {
-                  "0.0800%": 0.026044958427216363,
-                  "maker_002": 0.02356990431155345
+                  "0.0800%": 0.0,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
-                  "0.0800%": 1586.0,
-                  "maker_002": 1219.0
+                  "0.0800%": 1196.0,
+                  "maker_002": 986.0
                 },
                 "btc_skips": {
                   "0.0800%": 9.0,
@@ -1339,27 +1361,28 @@
                 "guard_counts_median": {
                   "n_skip_open": 8.0,
                   "n_degrade_reverse": 1.0,
-                  "n_skip_resize": 689.0,
-                  "n_late_suppress": 67.0,
+                  "n_skip_resize": 363.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 68.0,
                   "n_undetermined": 0.0
                 }
               },
               "10000_binance_usdm": {
                 "sharpe": {
-                  "0.0800%": 1.6316093179727613,
-                  "maker_002": 1.7890472916060884
+                  "0.0800%": 1.6173427213853662,
+                  "maker_002": 1.7916048139493546
                 },
                 "mdd": {
-                  "0.0800%": -0.12545724734543673,
-                  "maker_002": -0.12508041049561291
+                  "0.0800%": -0.1260898147502696,
+                  "maker_002": -0.12531084767158085
                 },
                 "rejected_share": {
-                  "0.0800%": 0.0002797406200462932,
-                  "maker_002": 0.00027959097199977654
+                  "0.0800%": 0.0,
+                  "maker_002": 0.0
                 },
                 "residual_hours": {
                   "0.0800%": 0.0,
-                  "maker_002": 20.0
+                  "maker_002": 1.0
                 },
                 "btc_skips": {
                   "0.0800%": 0.0,
@@ -1368,8 +1391,9 @@
                 "guard_counts_median": {
                   "n_skip_open": 0.0,
                   "n_degrade_reverse": 0.0,
-                  "n_skip_resize": 233.0,
-                  "n_late_suppress": 15.0,
+                  "n_skip_resize": 0.0,
+                  "n_late_suppress": 0.0,
+                  "n_post_review_suppress": 24.0,
                   "n_undetermined": 0.0
                 }
               }
@@ -1515,11 +1539,11 @@
       "gates": {
         "p34_exec_skip_u": {
           "passed": false,
-          "n_passed": 0
+          "n_passed": 1
         },
         "p34_exec_realloc_u": {
           "passed": false,
-          "n_passed": 0
+          "n_passed": 1
         }
       }
     },
@@ -1562,34 +1586,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 2.3325833638153086,
-            "mdd": -0.11392364145634815,
-            "ann_return": 0.4238918624259982,
-            "min_margin_ratio": 0.8503367872215688,
+            "sharpe": 2.355646194598337,
+            "mdd": -0.11215369908624695,
+            "ann_return": 0.43961709460045517,
+            "min_margin_ratio": 0.8467095849198942,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.010668806612851993,
-            "ai_residual_hours": 109.0,
-            "identity_error": 5.329070518200751e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 116.0,
+            "identity_error": 2.1316282072803006e-14
           },
           "maker": {
-            "sharpe": 2.409133735997143,
-            "mdd": -0.11041031412289803,
-            "ann_return": 0.44007392054274885,
-            "min_margin_ratio": 0.830600689603495,
+            "sharpe": 2.4181391794438825,
+            "mdd": -0.11249098860892226,
+            "ann_return": 0.45284396696046336,
+            "min_margin_ratio": 0.8465200197407056,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.009177320969359514,
-            "ai_residual_hours": 118.0,
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 121.0,
             "identity_error": 7.105427357601002e-15
           },
           "vip0": {
-            "sharpe": 2.4585691104690235,
-            "mdd": -0.11215251274861937,
-            "ann_return": 0.45206194732199667,
-            "min_margin_ratio": 0.8366924735619252,
+            "sharpe": 2.413920429565522,
+            "mdd": -0.11178756652512056,
+            "ann_return": 0.4512344297613011,
+            "min_margin_ratio": 0.8366340828512282,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.009728871263881476,
-            "ai_residual_hours": 116.0,
-            "identity_error": 7.105427357601002e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 145.0,
+            "identity_error": 1.4210854715202004e-14
           }
         }
       },
@@ -1601,34 +1625,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 2.288141883085858,
-            "mdd": -0.11415560475761166,
-            "ann_return": 0.4126830919809703,
-            "min_margin_ratio": 0.8469109618013054,
+            "sharpe": 2.354654495446373,
+            "mdd": -0.11260616668503731,
+            "ann_return": 0.4251439112912434,
+            "min_margin_ratio": 0.845861194384901,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.014047160279780922,
-            "ai_residual_hours": 127.0,
-            "identity_error": 1.1546319456101628e-14
-          },
-          "maker": {
-            "sharpe": 2.392267290515405,
-            "mdd": -0.11157569096618658,
-            "ann_return": 0.4361156904358978,
-            "min_margin_ratio": 0.8373988713644785,
-            "deleverage": 0.0,
-            "ai_rejected_share": 0.012647440875452018,
-            "ai_residual_hours": 132.0,
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 140.0,
             "identity_error": 1.0658141036401503e-14
           },
-          "vip0": {
-            "sharpe": 2.401294100691109,
-            "mdd": -0.10846467654752523,
-            "ann_return": 0.43823094241360305,
-            "min_margin_ratio": 0.8493413032646538,
+          "maker": {
+            "sharpe": 2.404720418287961,
+            "mdd": -0.11075604777256232,
+            "ann_return": 0.44899445494600054,
+            "min_margin_ratio": 0.850901323185559,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.014747836038960016,
-            "ai_residual_hours": 141.0,
-            "identity_error": 7.105427357601002e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 154.0,
+            "identity_error": 4.440892098500626e-15
+          },
+          "vip0": {
+            "sharpe": 2.452967668425703,
+            "mdd": -0.11024399018632436,
+            "ann_return": 0.4611960687923795,
+            "min_margin_ratio": 0.8503925393495059,
+            "deleverage": 0.0,
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 156.0,
+            "identity_error": 4.440892098500626e-15
           }
         }
       },
@@ -1640,34 +1664,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 2.3753266729757967,
-            "mdd": -0.11067195885413306,
-            "ann_return": 0.4258807910504947,
-            "min_margin_ratio": 0.8278254475518405,
+            "sharpe": 2.36735917820872,
+            "mdd": -0.11420156754167654,
+            "ann_return": 0.4250271587756951,
+            "min_margin_ratio": 0.8536980588488664,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.05684848034123239,
-            "ai_residual_hours": 219.0,
-            "identity_error": 1.7763568394002505e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 139.0,
+            "identity_error": 3.552713678800501e-15
           },
           "maker": {
-            "sharpe": 2.434999013914233,
-            "mdd": -0.11040300760562138,
-            "ann_return": 0.439588636327217,
-            "min_margin_ratio": 0.8282710820503502,
+            "sharpe": 2.400779755732251,
+            "mdd": -0.11250464168414775,
+            "ann_return": 0.43019209147226567,
+            "min_margin_ratio": 0.8284398373614872,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.050489281883214165,
-            "ai_residual_hours": 179.0,
-            "identity_error": 3.552713678800501e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 137.0,
+            "identity_error": 0.0
           },
           "vip0": {
-            "sharpe": 2.4544131172920016,
-            "mdd": -0.10974995272214372,
-            "ann_return": 0.4434492372944272,
-            "min_margin_ratio": 0.8285811882362516,
+            "sharpe": 2.4792187818196756,
+            "mdd": -0.11065660690589563,
+            "ann_return": 0.44641670262651845,
+            "min_margin_ratio": 0.8532337118041561,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.049855723478635657,
-            "ai_residual_hours": 170.0,
-            "identity_error": 3.552713678800501e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 148.0,
+            "identity_error": 0.0
           }
         }
       },
@@ -1679,34 +1703,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 1.8440187604480556,
-            "mdd": -0.12892897403316317,
-            "ann_return": 0.338542194715415,
-            "min_margin_ratio": 0.6514862430680555,
+            "sharpe": 1.8259546666914142,
+            "mdd": -0.12487428154237123,
+            "ann_return": 0.3329008099463766,
+            "min_margin_ratio": 0.6551891191115131,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04420979752659004,
-            "ai_residual_hours": 564.0,
-            "identity_error": 7.105427357601002e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 445.0,
+            "identity_error": 1.7763568394002505e-15
           },
           "maker": {
-            "sharpe": 1.900592750692552,
-            "mdd": -0.1331170782004344,
-            "ann_return": 0.349043514679924,
-            "min_margin_ratio": 0.6492296705304024,
+            "sharpe": 1.8635096976727274,
+            "mdd": -0.1255827915879576,
+            "ann_return": 0.3414536726457922,
+            "min_margin_ratio": 0.6541434763665362,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04464135658243673,
-            "ai_residual_hours": 544.0,
-            "identity_error": 3.9968028886505635e-15
+            "ai_rejected_share": 1.2082563453710115e-06,
+            "ai_residual_hours": 440.0,
+            "identity_error": 3.552713678800501e-15
           },
           "vip0": {
-            "sharpe": 1.94992065582948,
-            "mdd": -0.1256970581942225,
-            "ann_return": 0.3634974542828535,
-            "min_margin_ratio": 0.6577654234086606,
+            "sharpe": 1.8894595888367238,
+            "mdd": -0.12702946572481733,
+            "ann_return": 0.34578676420757515,
+            "min_margin_ratio": 0.6303487216942064,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04701244351398927,
-            "ai_residual_hours": 533.0,
-            "identity_error": 1.7763568394002505e-15
+            "ai_rejected_share": 1.9173778355813033e-06,
+            "ai_residual_hours": 435.0,
+            "identity_error": 3.552713678800501e-15
           }
         }
       },
@@ -1718,33 +1742,33 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 1.837246010809057,
-            "mdd": -0.13061350874473243,
-            "ann_return": 0.3349293254534351,
-            "min_margin_ratio": 0.6397760289520602,
+            "sharpe": 1.7881087355909289,
+            "mdd": -0.12584311755831135,
+            "ann_return": 0.32466602173501014,
+            "min_margin_ratio": 0.6531180065118306,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04322434468035439,
-            "ai_residual_hours": 595.0,
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 496.0,
             "identity_error": 7.105427357601002e-15
           },
           "maker": {
-            "sharpe": 1.9293627419180281,
-            "mdd": -0.13316199376934068,
-            "ann_return": 0.35384144921443417,
-            "min_margin_ratio": 0.6537346631230143,
+            "sharpe": 1.8901335865447715,
+            "mdd": -0.12771776690796754,
+            "ann_return": 0.34689721299806964,
+            "min_margin_ratio": 0.6513096477165446,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04461982044197375,
-            "ai_residual_hours": 559.0,
-            "identity_error": 7.105427357601002e-15
+            "ai_rejected_share": 2.7616809223848752e-05,
+            "ai_residual_hours": 438.0,
+            "identity_error": 3.552713678800501e-15
           },
           "vip0": {
-            "sharpe": 1.9420545286451552,
-            "mdd": -0.1306409500191975,
-            "ann_return": 0.35970972664098544,
-            "min_margin_ratio": 0.6431381983557747,
+            "sharpe": 1.924922561195043,
+            "mdd": -0.12537881684703256,
+            "ann_return": 0.35120772455024585,
+            "min_margin_ratio": 0.6513375214231152,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04461038589246053,
-            "ai_residual_hours": 528.0,
+            "ai_rejected_share": 2.693581161447165e-05,
+            "ai_residual_hours": 475.0,
             "identity_error": 7.105427357601002e-15
           }
         }
@@ -1757,34 +1781,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 1.8190973478090602,
-            "mdd": -0.1364024748731053,
-            "ann_return": 0.3312407370459802,
-            "min_margin_ratio": 0.6371196364991258,
+            "sharpe": 1.790408631988367,
+            "mdd": -0.13247265664751295,
+            "ann_return": 0.32392366799849714,
+            "min_margin_ratio": 0.6311517425265091,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.03496135963189675,
-            "ai_residual_hours": 296.0,
-            "identity_error": 8.881784197001252e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 254.0,
+            "identity_error": 5.329070518200751e-15
           },
           "maker": {
-            "sharpe": 1.9123429089924715,
-            "mdd": -0.13273915950488102,
-            "ann_return": 0.3509408170811186,
-            "min_margin_ratio": 0.634356726425004,
+            "sharpe": 1.925535701810574,
+            "mdd": -0.13166333950971276,
+            "ann_return": 0.3502162283088064,
+            "min_margin_ratio": 0.6316442868618174,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.030785447147146355,
-            "ai_residual_hours": 286.0,
-            "identity_error": 1.7763568394002505e-15
+            "ai_rejected_share": 1.6796941767134896e-08,
+            "ai_residual_hours": 207.0,
+            "identity_error": 3.552713678800501e-15
           },
           "vip0": {
-            "sharpe": 1.9074935015252095,
-            "mdd": -0.13604134595578476,
-            "ann_return": 0.35295347039865543,
-            "min_margin_ratio": 0.6353214920924352,
+            "sharpe": 1.9484407363391323,
+            "mdd": -0.13147508986885637,
+            "ann_return": 0.3594619388463278,
+            "min_margin_ratio": 0.6244240055673033,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.030136057263242446,
-            "ai_residual_hours": 224.0,
-            "identity_error": 3.552713678800501e-15
+            "ai_rejected_share": 1.7889241380376156e-08,
+            "ai_residual_hours": 192.0,
+            "identity_error": 4.440892098500626e-15
           }
         }
       },
@@ -1796,34 +1820,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 2.398026734083543,
-            "mdd": -0.11244526007490974,
-            "ann_return": 0.4364367913756029,
-            "min_margin_ratio": 0.8586982343469249,
+            "sharpe": 2.3682000768223266,
+            "mdd": -0.11445888792831072,
+            "ann_return": 0.43828623044201565,
+            "min_margin_ratio": 0.84746844052914,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.011525896913246831,
-            "ai_residual_hours": 101.0,
-            "identity_error": 3.552713678800501e-15
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 113.0,
+            "identity_error": 1.0658141036401503e-14
           },
           "maker": {
-            "sharpe": 2.4124061063897644,
-            "mdd": -0.11090058033750416,
-            "ann_return": 0.44013391214241904,
-            "min_margin_ratio": 0.8464075180563314,
+            "sharpe": 2.417291061210797,
+            "mdd": -0.11254441401504212,
+            "ann_return": 0.45017295774178967,
+            "min_margin_ratio": 0.8442045039618477,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.010241823907224577,
-            "ai_residual_hours": 132.0,
-            "identity_error": 1.0658141036401503e-14
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 142.0,
+            "identity_error": 7.105427357601002e-15
           },
           "vip0": {
-            "sharpe": 2.5036173813944917,
-            "mdd": -0.1098867051489828,
-            "ann_return": 0.4684005051642999,
-            "min_margin_ratio": 0.8455748696468295,
+            "sharpe": 2.432717785579463,
+            "mdd": -0.11202392490615265,
+            "ann_return": 0.45396447324543754,
+            "min_margin_ratio": 0.84450891750651,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.008962871890366153,
-            "ai_residual_hours": 127.0,
-            "identity_error": 1.0658141036401503e-14
+            "ai_rejected_share": 0.0,
+            "ai_residual_hours": 135.0,
+            "identity_error": 1.7763568394002505e-14
           }
         }
       },
@@ -1835,34 +1859,34 @@
         "right_boundary": "2026-05-31",
         "tiers": {
           "0.0800%": {
-            "sharpe": 1.797341097220773,
-            "mdd": -0.14280965135407386,
-            "ann_return": 0.32659193707415346,
-            "min_margin_ratio": 0.6667067877654087,
+            "sharpe": 1.774430772585966,
+            "mdd": -0.1292714244714861,
+            "ann_return": 0.3192803358470744,
+            "min_margin_ratio": 0.6482327380804945,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04341258962052529,
-            "ai_residual_hours": 542.0,
+            "ai_rejected_share": 2.2933348543959842e-06,
+            "ai_residual_hours": 452.0,
             "identity_error": 7.105427357601002e-15
           },
           "maker": {
-            "sharpe": 1.881870837735781,
-            "mdd": -0.1343014443552868,
-            "ann_return": 0.3425342653859893,
-            "min_margin_ratio": 0.644075411687569,
+            "sharpe": 1.8621638108497722,
+            "mdd": -0.127367572831943,
+            "ann_return": 0.33889752502227033,
+            "min_margin_ratio": 0.6546870552728252,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.04579346840848179,
-            "ai_residual_hours": 564.0,
-            "identity_error": 8.326672684688674e-16
+            "ai_rejected_share": 5.598320577916978e-09,
+            "ai_residual_hours": 449.0,
+            "identity_error": 7.105427357601002e-15
           },
           "vip0": {
-            "sharpe": 1.8983436409686258,
-            "mdd": -0.12980610472214105,
-            "ann_return": 0.3488544211821025,
-            "min_margin_ratio": 0.6548144925311226,
+            "sharpe": 1.9008261776991178,
+            "mdd": -0.12714113644725122,
+            "ann_return": 0.34602875252538245,
+            "min_margin_ratio": 0.6463655141030785,
             "deleverage": 0.0,
-            "ai_rejected_share": 0.048075475060174594,
-            "ai_residual_hours": 525.0,
-            "identity_error": 3.552713678800501e-15
+            "ai_rejected_share": 5.533860109125719e-09,
+            "ai_residual_hours": 405.0,
+            "identity_error": 7.105427357601002e-15
           }
         }
       }
@@ -2107,14 +2131,14 @@
       "checks": [
         {
           "name": "近期与 5Y $1k binance_usdm 0.08% AI 腿被拒名义占比均 < 3.0%",
-          "ok": false,
+          "ok": true,
           "items": {
             "recent": {
-              "rejected_share": 0.010668806612851993,
+              "rejected_share": 0.0,
               "reference": 0.05904521958344764
             },
             "5y": {
-              "rejected_share": 0.04420979752659004,
+              "rejected_share": 0.0,
               "reference": 0.07515211636531571
             }
           },
@@ -2125,14 +2149,14 @@
           "ok": false,
           "items": {
             "recent": {
-              "residual_hours": 109.0,
+              "residual_hours": 116.0,
               "reference": 219.0,
-              "drop_ratio": 0.5022831050228311
+              "drop_ratio": 0.4703196347031964
             },
             "5y": {
-              "residual_hours": 564.0,
+              "residual_hours": 445.0,
               "reference": 617.0,
-              "drop_ratio": 0.08589951377633709
+              "drop_ratio": 0.27876823338735823
             }
           },
           "drop_threshold": 0.7
@@ -2142,147 +2166,147 @@
           "ok": false,
           "items": {
             "recent 1000 0.0800%": {
-              "cand": 2.3325833638153086,
+              "cand": 2.355646194598337,
               "reference": 2.3676895212567635,
-              "delta": -0.035106157441454844
+              "delta": -0.012043326658426334
             },
             "recent 1000 vip0": {
-              "cand": 2.4585691104690235,
+              "cand": 2.413920429565522,
               "reference": 2.4963480604031023,
-              "delta": -0.03777894993407882
+              "delta": -0.08242763083758042
             },
             "recent 2000 0.0800%": {
-              "cand": 2.3753266729757967,
+              "cand": 2.36735917820872,
               "reference": 2.3770517696426294,
-              "delta": -0.0017250966668327372
+              "delta": -0.009692591433909215
             },
             "recent 2000 vip0": {
-              "cand": 2.4544131172920016,
+              "cand": 2.4792187818196756,
               "reference": 2.4616199676424335,
-              "delta": -0.007206850350431893
+              "delta": 0.017598814177242073
             },
             "5y 1000 0.0800%": {
-              "cand": 1.8440187604480556,
+              "cand": 1.8259546666914142,
               "reference": 1.836455875902155,
-              "delta": 0.0075628845459005944
+              "delta": -0.010501209210740825
             },
             "5y 1000 vip0": {
-              "cand": 1.94992065582948,
+              "cand": 1.8894595888367238,
               "reference": 1.9371980675208504,
-              "delta": 0.01272258830862949
+              "delta": -0.04773847868412662
             },
             "5y 2000 0.0800%": {
-              "cand": 1.8190973478090602,
+              "cand": 1.790408631988367,
               "reference": 1.825501891294692,
-              "delta": -0.006404543485631908
+              "delta": -0.03509325930632512
             },
             "5y 2000 vip0": {
-              "cand": 1.9074935015252095,
+              "cand": 1.9484407363391323,
               "reference": 1.9447108092965562,
-              "delta": -0.037217307771346686
+              "delta": 0.003729927042576131
             }
           },
           "threshold": 0.02
         },
         {
           "name": "保证金率 ≥ 40%、降杠杆 ≤ 3、MDD（近期 ≥ −0.125、5Y ≥ −0.135）全部保持过线，累计修正 conservative_equity 恒等式误差 ≤ 1e-9",
-          "ok": false,
+          "ok": true,
           "items": {
             "recent 1000 0.0800%": {
-              "min_margin_ratio": 0.8503367872215688,
+              "min_margin_ratio": 0.8467095849198942,
               "deleverage": 0.0,
-              "mdd": -0.11392364145634815,
+              "mdd": -0.11215369908624695,
               "mdd_floor": -0.125,
-              "identity_error": 5.329070518200751e-15,
+              "identity_error": 2.1316282072803006e-14,
               "ok": true
             },
             "recent 1000 maker": {
-              "min_margin_ratio": 0.830600689603495,
+              "min_margin_ratio": 0.8465200197407056,
               "deleverage": 0.0,
-              "mdd": -0.11041031412289803,
+              "mdd": -0.11249098860892226,
               "mdd_floor": -0.125,
               "identity_error": 7.105427357601002e-15,
               "ok": true
             },
             "recent 1000 vip0": {
-              "min_margin_ratio": 0.8366924735619252,
+              "min_margin_ratio": 0.8366340828512282,
               "deleverage": 0.0,
-              "mdd": -0.11215251274861937,
+              "mdd": -0.11178756652512056,
               "mdd_floor": -0.125,
-              "identity_error": 7.105427357601002e-15,
+              "identity_error": 1.4210854715202004e-14,
               "ok": true
             },
             "recent 2000 0.0800%": {
-              "min_margin_ratio": 0.8278254475518405,
+              "min_margin_ratio": 0.8536980588488664,
               "deleverage": 0.0,
-              "mdd": -0.11067195885413306,
+              "mdd": -0.11420156754167654,
               "mdd_floor": -0.125,
-              "identity_error": 1.7763568394002505e-15,
+              "identity_error": 3.552713678800501e-15,
               "ok": true
             },
             "recent 2000 maker": {
-              "min_margin_ratio": 0.8282710820503502,
+              "min_margin_ratio": 0.8284398373614872,
               "deleverage": 0.0,
-              "mdd": -0.11040300760562138,
+              "mdd": -0.11250464168414775,
               "mdd_floor": -0.125,
-              "identity_error": 3.552713678800501e-15,
+              "identity_error": 0.0,
               "ok": true
             },
             "recent 2000 vip0": {
-              "min_margin_ratio": 0.8285811882362516,
+              "min_margin_ratio": 0.8532337118041561,
               "deleverage": 0.0,
-              "mdd": -0.10974995272214372,
+              "mdd": -0.11065660690589563,
               "mdd_floor": -0.125,
-              "identity_error": 3.552713678800501e-15,
+              "identity_error": 0.0,
               "ok": true
             },
             "5y 1000 0.0800%": {
-              "min_margin_ratio": 0.6514862430680555,
+              "min_margin_ratio": 0.6551891191115131,
               "deleverage": 0.0,
-              "mdd": -0.12892897403316317,
+              "mdd": -0.12487428154237123,
               "mdd_floor": -0.135,
-              "identity_error": 7.105427357601002e-15,
+              "identity_error": 1.7763568394002505e-15,
               "ok": true
             },
             "5y 1000 maker": {
-              "min_margin_ratio": 0.6492296705304024,
+              "min_margin_ratio": 0.6541434763665362,
               "deleverage": 0.0,
-              "mdd": -0.1331170782004344,
+              "mdd": -0.1255827915879576,
               "mdd_floor": -0.135,
-              "identity_error": 3.9968028886505635e-15,
+              "identity_error": 3.552713678800501e-15,
               "ok": true
             },
             "5y 1000 vip0": {
-              "min_margin_ratio": 0.6577654234086606,
+              "min_margin_ratio": 0.6303487216942064,
               "deleverage": 0.0,
-              "mdd": -0.1256970581942225,
+              "mdd": -0.12702946572481733,
               "mdd_floor": -0.135,
-              "identity_error": 1.7763568394002505e-15,
+              "identity_error": 3.552713678800501e-15,
               "ok": true
             },
             "5y 2000 0.0800%": {
-              "min_margin_ratio": 0.6371196364991258,
+              "min_margin_ratio": 0.6311517425265091,
               "deleverage": 0.0,
-              "mdd": -0.1364024748731053,
+              "mdd": -0.13247265664751295,
               "mdd_floor": -0.135,
-              "identity_error": 8.881784197001252e-15,
-              "ok": false
+              "identity_error": 5.329070518200751e-15,
+              "ok": true
             },
             "5y 2000 maker": {
-              "min_margin_ratio": 0.634356726425004,
+              "min_margin_ratio": 0.6316442868618174,
               "deleverage": 0.0,
-              "mdd": -0.13273915950488102,
+              "mdd": -0.13166333950971276,
               "mdd_floor": -0.135,
-              "identity_error": 1.7763568394002505e-15,
+              "identity_error": 3.552713678800501e-15,
               "ok": true
             },
             "5y 2000 vip0": {
-              "min_margin_ratio": 0.6353214920924352,
+              "min_margin_ratio": 0.6244240055673033,
               "deleverage": 0.0,
-              "mdd": -0.13604134595578476,
+              "mdd": -0.13147508986885637,
               "mdd_floor": -0.135,
-              "identity_error": 3.552713678800501e-15,
-              "ok": false
+              "identity_error": 4.440892098500626e-15,
+              "ok": true
             }
           },
           "threshold": {
@@ -2296,7 +2320,7 @@
       ],
       "n_checks": 4,
       "expected_checks": 4,
-      "n_passed": 0,
+      "n_passed": 2,
       "passed": false,
       "primary_mode": "skip_and_reallocate",
       "secondary_mode": "skip_unaffordable"
@@ -2326,10 +2350,10 @@
         "fold": 10,
         "seed": 42,
         "epochs": 2,
-        "bench": "E:/E_workspace/_scratch/p34/bench",
+        "bench": "E:/E_workspace/_scratch/p34/bench_rework",
         "code": {
-          "head": "31b53415291026bf75d526073ab753c7ac2f58f9",
-          "dirty_tracked": true
+          "head": "8eff83018d31e0c59b92cf152119eb241b886764",
+          "dirty_tracked": false
         },
         "pairs": [
           {
@@ -2343,8 +2367,8 @@
             "mode_b_env": "TRADING_FAST_FIT=0",
             "mode_c_env": "TRADING_FAST_FIT=1",
             "config_sha256": "cf1d1c4edfdc906d5e802218a447f0b250b6c6fc98dbe2a391ac262cb704e929",
-            "mode_b_seconds": 105.0133535861969,
-            "mode_c_seconds": 68.43904447555542,
+            "mode_b_seconds": 67.35015320777893,
+            "mode_c_seconds": 42.93005061149597,
             "summary_hash_fields": [
               "alt",
               "diag",
@@ -2368,8 +2392,8 @@
             "pkl_compared": true,
             "peak_gpu_mb_b": 104.39501953125,
             "peak_gpu_mb_c": 104.39501953125,
-            "world_seconds_b": 144.81405782699585,
-            "world_seconds_c": 112.00596928596497,
+            "world_seconds_b": 36.36701512336731,
+            "world_seconds_c": 29.236767292022705,
             "verdict": "ALL IDENTICAL",
             "problems": []
           },
@@ -2384,8 +2408,8 @@
             "mode_b_env": "TRADING_FAST_FIT=0",
             "mode_c_env": "TRADING_FAST_FIT=1",
             "config_sha256": "74d95df46eeb88e9d2c14e11c9412bdf6520f35f582b0a19eb966606cbd379ec",
-            "mode_b_seconds": 86.16700792312622,
-            "mode_c_seconds": 72.43780565261841,
+            "mode_b_seconds": 66.35737252235413,
+            "mode_c_seconds": 41.63786721229553,
             "summary_hash_fields": [
               "alt",
               "diag",
@@ -2409,14 +2433,14 @@
             "pkl_compared": true,
             "peak_gpu_mb_b": 104.38916015625,
             "peak_gpu_mb_c": 104.38916015625,
-            "world_seconds_b": 73.86541032791138,
-            "world_seconds_c": 69.86813378334045,
+            "world_seconds_b": 29.224965810775757,
+            "world_seconds_c": 28.990930795669556,
             "verdict": "ALL IDENTICAL",
             "problems": []
           }
         ],
         "verdict": "ALL IDENTICAL",
-        "created_at": "2027-01-01T02:14:53+0800"
+        "created_at": "2027-01-01T22:57:38+0800"
       },
       "problems": []
     },
@@ -10221,11 +10245,11 @@
         "seed": 20261215,
         "confidence": 0.9,
         "n_series": 6,
-        "left_sharpe": 1.51346537553379,
+        "left_sharpe": 1.4744395724152892,
         "right_sharpe": 1.5607727824563908,
-        "point": -0.047307406922600936,
-        "ci_low": -0.15058851881653332,
-        "ci_high": 0.12161082875327034,
+        "point": -0.08633321004110162,
+        "ci_low": -0.18240598393985763,
+        "ci_high": 0.06776565457922037,
         "excludes_zero": false
       },
       "p34_exec_realloc_u - p34_exec_base（$1k 0.08%）": {
@@ -10235,11 +10259,11 @@
         "seed": 20261215,
         "confidence": 0.9,
         "n_series": 6,
-        "left_sharpe": 1.5238567630062778,
+        "left_sharpe": 1.584547688894309,
         "right_sharpe": 1.5607727824563908,
-        "point": -0.036916019450113025,
-        "ci_low": -0.15399950304267052,
-        "ci_high": 0.14676024072220628,
+        "point": 0.023774906437918242,
+        "ci_low": -0.10648898611467711,
+        "ci_high": 0.15281694332233003,
         "excludes_zero": false
       },
       "p34_exec_realloc_u - p34_exec_skip_u（$1k 0.08%）": {
@@ -10249,11 +10273,11 @@
         "seed": 20261215,
         "confidence": 0.9,
         "n_series": 6,
-        "left_sharpe": 1.5238567630062778,
-        "right_sharpe": 1.51346537553379,
-        "point": 0.010391387472487912,
-        "ci_low": -0.08448344682715263,
-        "ci_high": 0.10102683663080436,
+        "left_sharpe": 1.584547688894309,
+        "right_sharpe": 1.4744395724152892,
+        "point": 0.11010811647901986,
+        "ci_low": -0.028136918508735568,
+        "ci_high": 0.18112758657340383,
         "excludes_zero": false
       },
       "p34_blend_36d_res_regd - REGIME_D（连续 0.08%）": {
@@ -10498,8 +10522,8 @@
         "name": "④ 双影子账本逐小时会计恒等式误差 ≤ 1e-10",
         "ok": true,
         "value": {
-          "q_v3_perp_k1000": 1.1368683772161603e-12,
-          "q_v3_k2000": 2.7284841053187847e-12
+          "q_v3_perp_k1000": 9.094947017729282e-13,
+          "q_v3_k2000": 2.2737367544323206e-12
         },
         "threshold": 1e-10
       },
@@ -10539,13 +10563,13 @@
           "n_existing": 0,
           "n_appended": 48,
           "n_records": 48,
-          "last_hash": "8fad1bde348abb2b4271159a048a0826d757914e2bf3dde94d0affd36288e771"
+          "last_hash": "e3ac58cf800fe075e830ec6ad385f9253371f0c4c8ed3553e9f583c39d3afd78"
         },
         "closed_loop_ok": true,
-        "identity_max_abs_error": 1.1368683772161603e-12,
+        "identity_max_abs_error": 9.094947017729282e-13,
         "identity_ok": true,
-        "manifest_sha256": "ea84b1cdbd4702e377a47d9d042c59c61d86811dafa9a071ab968f63245db392",
-        "last_hash": "8fad1bde348abb2b4271159a048a0826d757914e2bf3dde94d0affd36288e771",
+        "manifest_sha256": "b51cf6abbb3161e87b0558bd0cc9b2a515ea850d3894cb79d61d879cf6b0a311",
+        "last_hash": "e3ac58cf800fe075e830ec6ad385f9253371f0c4c8ed3553e9f583c39d3afd78",
         "train_max_ts": [
           "2024-07-18T20:00:00+00:00",
           "2024-07-18T20:00:00+00:00"
@@ -10564,9 +10588,9 @@
           "workspace": "E:/E_workspace/trading/outputs/_paper_v2/_compare_smoke/q_v3_perp_k1000",
           "n_booked": 48,
           "n_matched": 48,
-          "last_hash": "8fad1bde348abb2b4271159a048a0826d757914e2bf3dde94d0affd36288e771",
+          "last_hash": "e3ac58cf800fe075e830ec6ad385f9253371f0c4c8ed3553e9f583c39d3afd78",
           "appended": 0,
-          "manifest_sha256": "ea84b1cdbd4702e377a47d9d042c59c61d86811dafa9a071ab968f63245db392",
+          "manifest_sha256": "b51cf6abbb3161e87b0558bd0cc9b2a515ea850d3894cb79d61d879cf6b0a311",
           "idempotent": true
         },
         "tamper": {
@@ -10595,13 +10619,13 @@
           "n_existing": 0,
           "n_appended": 48,
           "n_records": 48,
-          "last_hash": "666a0a279694ab7f7f324479261d47dbfc7dbd402c45e112013534ddc46fdb35"
+          "last_hash": "e132a3a4e1f7fb7649c48d05792d141fb49c1996834cd1e6864915951fee8f35"
         },
         "closed_loop_ok": true,
-        "identity_max_abs_error": 2.7284841053187847e-12,
+        "identity_max_abs_error": 2.2737367544323206e-12,
         "identity_ok": true,
-        "manifest_sha256": "d81fcbc24c702789d598c3c1e02b75a197d41e43a9208cbedad89f147cea5348",
-        "last_hash": "666a0a279694ab7f7f324479261d47dbfc7dbd402c45e112013534ddc46fdb35",
+        "manifest_sha256": "667e2840abbd3d79f07871af9fa9fd81d0ea8ce167faf32425753949b00dcecd",
+        "last_hash": "e132a3a4e1f7fb7649c48d05792d141fb49c1996834cd1e6864915951fee8f35",
         "train_max_ts": [
           "2024-07-18T20:00:00+00:00",
           "2024-07-18T20:00:00+00:00"
@@ -10620,9 +10644,9 @@
           "workspace": "E:/E_workspace/trading/outputs/_paper_v2/_compare_smoke/q_v3_k2000",
           "n_booked": 48,
           "n_matched": 48,
-          "last_hash": "666a0a279694ab7f7f324479261d47dbfc7dbd402c45e112013534ddc46fdb35",
+          "last_hash": "e132a3a4e1f7fb7649c48d05792d141fb49c1996834cd1e6864915951fee8f35",
           "appended": 0,
-          "manifest_sha256": "d81fcbc24c702789d598c3c1e02b75a197d41e43a9208cbedad89f147cea5348",
+          "manifest_sha256": "667e2840abbd3d79f07871af9fa9fd81d0ea8ce167faf32425753949b00dcecd",
           "idempotent": true
         },
         "tamper": {
@@ -10640,16 +10664,16 @@
     },
     "smoke_root": "outputs/_paper_v2/_compare_smoke",
     "identity_tol": 1e-10,
-    "identity_worst": 2.7284841053187847e-12,
+    "identity_worst": 2.2737367544323206e-12,
     "n_checks": 5,
     "expected_checks": 5,
     "n_passed": 5,
     "passed": true
   },
   "answers": [
-    "Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` 0 / 5、``skip_and_reallocate`` 0 / 5（都不过线）；联合 ``Q_v3_perp`` 四项 0 / 4（不过线）。$1k binance_usdm 0.08% AI 腿被拒名义占比：基准 7.95% → skip 2.61% / realloc 2.46%（门槛 < 2.0% 且降 ≥ 75%，实际降 67.2% / 69.0%）；残仓小时 11896 → 9208 / 8692（门槛降 ≥ 70%，实际 22.6% / 26.9%）；六时点最差 0.9589 / 0.9589 对门槛 0.959。 联合矩阵主模式（skip_and_reallocate）近期 $1k 被拒 1.07%、5Y 4.42%（门槛 < 3.0%）；残仓小时近期 109 / 50.2%、5Y 564 / 8.6%。 机械选定主模式 = ``skip_and_reallocate``（两候选都过或都不过：取 $1k binance_usdm 0.08% 跨集成组中位净夏普高者（平手取 skip_unaffordable））。",
+    "Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` 1 / 5、``skip_and_reallocate`` 1 / 5（都不过线）；联合 ``Q_v3_perp`` 四项 2 / 4（不过线）。$1k binance_usdm 0.08% AI 腿被拒名义占比：基准 7.95% → skip 0.00% / realloc 0.00%（门槛 < 2.0% 且降 ≥ 75%，实际降 100.0% / 100.0%）；残仓小时 11896 → 9182 / 8314（门槛降 ≥ 70%，实际 22.8% / 30.1%）；六时点最差 0.9589 / 0.9589 对门槛 0.959。 联合矩阵主模式（skip_and_reallocate）近期 $1k 被拒 0.00%、5Y 0.00%（门槛 < 3.0%）；残仓小时近期 116 / 47.0%、5Y 445 / 27.9%。 机械选定主模式 = ``skip_and_reallocate``（两候选都过或都不过：取 $1k binance_usdm 0.08% 跨集成组中位净夏普高者（平手取 skip_unaffordable））。",
     "Q2（Phase 31A Top-8 内生结构增益）：36d 对 28 维基线的净增量——``p34_lgbm_36d_res``（cs_residual，36 维）0.08% 净夏普 1.5873 对 LGBM 1.2479（+0.3393）、六时点中位 1.3620 / 最差 1.1540 对 1.1825 / 0.8657、LOYO ΔSharpe（剔 2024）-0.3017、|ρ(pred, vol_168h)| 0.765、偏秩相关中位 0.0288（正格 18 / 18）；``p34_mlp_36d_res``（cs_residual，36 维）0.08% 净夏普 1.5418 对 MLP 1.2441（+0.2977）、六时点中位 1.2759 / 最差 1.0953 对 1.1904 / 0.8707、LOYO ΔSharpe（剔 2023）-0.2235、|ρ(pred, vol_168h)| 0.746、偏秩相关中位 0.0352（正格 18 / 18）。融合格 ``p34_blend_36d_res_regd`` 对 ``REGIME_D``：0.08% 1.4258 对 1.6438（配对 -0.2180 [-0.6286, +0.3381]，含 0）、六时点中位 1.3194 / 最差 1.0307、LOYO ΔSharpe -0.3349（剔 2024）；分支 A 六项 2 / 6（不过线）。",
     "Q3（``cs_vol_orth`` 打破 ``-vol_168h`` 坍缩）：|ρ(pred, vol_168h)| 截面中位——REGIME_D 0.811、LGBM 0.755、MLP 0.783 → ``p34_lgbm_28d_vorth`` 0.586、``p34_lgbm_36d_vorth`` 0.639、``p34_mlp_36d_vorth`` 0.693、融合格 ``p34_blend_36d_vorth_regd`` 0.707（下降 0.104，门槛 ≥ 0.30）；控制 LGBM + MLP 后的 18 格偏秩相关中位 / 正格：``p34_blend_36d_vorth_regd`` 0.0376 / 18（早期 0.0421、近期 0.0287）；与 REGIME_D 的日收益 |ρ| 0.610、18 格预测相关中位 |ρ| 0.769；REGIME_D 最惨 10% 日（192 天）累计净收益：参照 -87.79%、vorth 融合 -73.03%、70 / 30 叠加 -83.18%（改善 +0.0460）；2023 年夏普：REGIME_D 0.0001、vorth 融合 1.3751、70 / 30 叠加 0.3392。分支 B 机制体检 3 / 4、叠加准入 4 / 5 → 分支 B 不过线。",
-    "Q4（千 U 实盘就绪度与下一步）：离线模拟盘 v2 隔离包 ``K_PAPER_V2_34`` 五项 5 / 5 → 过线；恒等式最大误差 2.73e-12（≤ 1e-10）。Track 2C：未触发（零运行）（分支 A 不过线、分支 B 不过线；触发条件 `branch_A_passed or branch_B_passed`）。现役 ``Q_v3`` 保持卫冕；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变。"
+    "Q4（千 U 实盘就绪度与下一步）：离线模拟盘 v2 隔离包 ``K_PAPER_V2_34`` 五项 5 / 5 → 过线；恒等式最大误差 2.27e-12（≤ 1e-10）。Track 2C：未触发（零运行）（分支 A 不过线、分支 B 不过线；触发条件 `branch_A_passed or branch_B_passed`）。现役 ``Q_v3`` 保持卫冕；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变。"
   ]
 }

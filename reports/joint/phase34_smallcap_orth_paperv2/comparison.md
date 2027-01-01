@@ -1,22 +1,22 @@
 # 阶段三十四 15 小时旗舰实盘与架构双轨轮 · 千 U 执行破壁 × 第二代正交 AI × 离线模拟盘 v2 · 横向对比与一页决策摘要
 
-- 生成时间 2027-01-01T04:41:29.340739+00:00；Gate 1：**通过**（uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3200 个测试全部完成：3200 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1285 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 42b1f9847972（开始、结束与消费时都是这个提交且工作区干净，2027-01-01T04:08:35+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase34.py --record-tests 产出）；封存核验：零越界（开发窗右端 2026-05-31）；配对 Bootstrap：10 天循环区块 × 10,000 次 × 种子 20261215 × 90% 区间。
+- 生成时间 2027-01-01T16:35:40.630615+00:00；Gate 1：**通过**（uv run pytest -m not historical -n 3 --dist loadgroup -q → 应收 3216 个测试全部完成：3216 passed、0 failed、0 error（无跳过）；应收清单出自一次带标记的可信收集，与 pytest 自己的反选计数和仓库源码的静态清点对账一致；逐项结果由测试记录里留档的脱敏 JUnit XML独立重算，与应收 ID、各结果清单、汇总行计数、必测范围逐项相符；其中必测项 1301 个 ID（反泄漏、资金、恢复、封存与记录器自身）全部实际通过；含反泄漏用例 6 条，0 个测试文件整文件属于 historical 层、不在 Gate 1 档；提交 8ba8beebaaf9（开始、结束与消费时都是这个提交且工作区干净，2027-01-01T16:01:10+00:00）；Ruff 恰好只有锁定目录 src/judge/ 既有的 6 条 B905；测试记录 scripts/compare_phase34.py --record-tests 产出）；封存核验：零越界（开发窗右端 2026-05-31）；配对 Bootstrap：10 天循环区块 × 10,000 次 × 种子 20261215 × 90% 区间。
 - 只读已落盘产物重算，不重跑训练、不调参、不改任何阈值；每个格先过完成标记 + 三件套 + 明细 SHA-256 核验，读入后按登记方案（`docs/phase34_matrix.yaml`）核对。
 
 ## 0. 一页决策摘要（四问直答）
 
-1. Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` 0 / 5、``skip_and_reallocate`` 0 / 5（都不过线）；联合 ``Q_v3_perp`` 四项 0 / 4（不过线）。$1k binance_usdm 0.08% AI 腿被拒名义占比：基准 7.95% → skip 2.61% / realloc 2.46%（门槛 < 2.0% 且降 ≥ 75%，实际降 67.2% / 69.0%）；残仓小时 11896 → 9208 / 8692（门槛降 ≥ 70%，实际 22.6% / 26.9%）；六时点最差 0.9589 / 0.9589 对门槛 0.959。 联合矩阵主模式（skip_and_reallocate）近期 $1k 被拒 1.07%、5Y 4.42%（门槛 < 3.0%）；残仓小时近期 109 / 50.2%、5Y 564 / 8.6%。 机械选定主模式 = ``skip_and_reallocate``（两候选都过或都不过：取 $1k binance_usdm 0.08% 跨集成组中位净夏普高者（平手取 skip_unaffordable））。
+1. Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` 1 / 5、``skip_and_reallocate`` 1 / 5（都不过线）；联合 ``Q_v3_perp`` 四项 2 / 4（不过线）。$1k binance_usdm 0.08% AI 腿被拒名义占比：基准 7.95% → skip 0.00% / realloc 0.00%（门槛 < 2.0% 且降 ≥ 75%，实际降 100.0% / 100.0%）；残仓小时 11896 → 9182 / 8314（门槛降 ≥ 70%，实际 22.8% / 30.1%）；六时点最差 0.9589 / 0.9589 对门槛 0.959。 联合矩阵主模式（skip_and_reallocate）近期 $1k 被拒 0.00%、5Y 0.00%（门槛 < 3.0%）；残仓小时近期 116 / 47.0%、5Y 445 / 27.9%。 机械选定主模式 = ``skip_and_reallocate``（两候选都过或都不过：取 $1k binance_usdm 0.08% 跨集成组中位净夏普高者（平手取 skip_unaffordable））。
 2. Q2（Phase 31A Top-8 内生结构增益）：36d 对 28 维基线的净增量——``p34_lgbm_36d_res``（cs_residual，36 维）0.08% 净夏普 1.5873 对 LGBM 1.2479（+0.3393）、六时点中位 1.3620 / 最差 1.1540 对 1.1825 / 0.8657、LOYO ΔSharpe（剔 2024）-0.3017、|ρ(pred, vol_168h)| 0.765、偏秩相关中位 0.0288（正格 18 / 18）；``p34_mlp_36d_res``（cs_residual，36 维）0.08% 净夏普 1.5418 对 MLP 1.2441（+0.2977）、六时点中位 1.2759 / 最差 1.0953 对 1.1904 / 0.8707、LOYO ΔSharpe（剔 2023）-0.2235、|ρ(pred, vol_168h)| 0.746、偏秩相关中位 0.0352（正格 18 / 18）。融合格 ``p34_blend_36d_res_regd`` 对 ``REGIME_D``：0.08% 1.4258 对 1.6438（配对 -0.2180 [-0.6286, +0.3381]，含 0）、六时点中位 1.3194 / 最差 1.0307、LOYO ΔSharpe -0.3349（剔 2024）；分支 A 六项 2 / 6（不过线）。
 3. Q3（``cs_vol_orth`` 打破 ``-vol_168h`` 坍缩）：|ρ(pred, vol_168h)| 截面中位——REGIME_D 0.811、LGBM 0.755、MLP 0.783 → ``p34_lgbm_28d_vorth`` 0.586、``p34_lgbm_36d_vorth`` 0.639、``p34_mlp_36d_vorth`` 0.693、融合格 ``p34_blend_36d_vorth_regd`` 0.707（下降 0.104，门槛 ≥ 0.30）；控制 LGBM + MLP 后的 18 格偏秩相关中位 / 正格：``p34_blend_36d_vorth_regd`` 0.0376 / 18（早期 0.0421、近期 0.0287）；与 REGIME_D 的日收益 |ρ| 0.610、18 格预测相关中位 |ρ| 0.769；REGIME_D 最惨 10% 日（192 天）累计净收益：参照 -87.79%、vorth 融合 -73.03%、70 / 30 叠加 -83.18%（改善 +0.0460）；2023 年夏普：REGIME_D 0.0001、vorth 融合 1.3751、70 / 30 叠加 0.3392。分支 B 机制体检 3 / 4、叠加准入 4 / 5 → 分支 B 不过线。
-4. Q4（千 U 实盘就绪度与下一步）：离线模拟盘 v2 隔离包 ``K_PAPER_V2_34`` 五项 5 / 5 → 过线；恒等式最大误差 2.73e-12（≤ 1e-10）。Track 2C：未触发（零运行）（分支 A 不过线、分支 B 不过线；触发条件 `branch_A_passed or branch_B_passed`）。现役 ``Q_v3`` 保持卫冕；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变。
+4. Q4（千 U 实盘就绪度与下一步）：离线模拟盘 v2 隔离包 ``K_PAPER_V2_34`` 五项 5 / 5 → 过线；恒等式最大误差 2.27e-12（≤ 1e-10）。Track 2C：未触发（零运行）（分支 A 不过线、分支 B 不过线；触发条件 `branch_A_passed or branch_B_passed`）。现役 ``Q_v3`` 保持卫冕；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变。
 
 ### 门禁总表
 
 | 门禁 | 通过项 | 结论 |
 |:---|---:|---:|
-| `K_SC_EXEC34` AI 独立格（`skip_unaffordable`） | 0 / 5 | 不过线 |
-| `K_SC_EXEC34` AI 独立格（`skip_and_reallocate`） | 0 / 5 | 不过线 |
-| `K_SC_EXEC34` 联合 `Q_v3_perp` 四项 | 0 / 4 | 不过线 |
+| `K_SC_EXEC34` AI 独立格（`skip_unaffordable`） | 1 / 5 | 不过线 |
+| `K_SC_EXEC34` AI 独立格（`skip_and_reallocate`） | 1 / 5 | 不过线 |
+| `K_SC_EXEC34` 联合 `Q_v3_perp` 四项 | 2 / 4 | 不过线 |
 | `K_ORTH34_BRANCH_A`（36d 直接升级线） | 2 / 6 | 不过线 |
 | `K_ORTH34_BRANCH_B_STANDALONE`（机制体检） | 3 / 4 | 不过线 |
 | `K_ORTH34_BRANCH_B_OVERLAY`（叠加准入） | 4 / 5 | 不过线 |
@@ -52,15 +52,15 @@
 | `reports/indep_ai/phase34_orth_ai/runs/p34_blend_regd_vorth_7030/summary.json` | 3815c5f9ea83 |
 | `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_base/summary.json` | 0d2e6a3f217c |
 | `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_ex_btc1/summary.json` | b0ae8171cb1d |
-| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_realloc_u/summary.json` | 2749f7125c19 |
-| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_sifo_skip_u/summary.json` | 1b3da74bb5f4 |
-| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_skip_u/summary.json` | d178290e4523 |
+| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_realloc_u/summary.json` | c0619de4a95c |
+| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_sifo_skip_u/summary.json` | 69cf532add79 |
+| `reports/indep_ai/phase34_smallcap_exec/runs/p34_exec_skip_u/summary.json` | 47bff2237262 |
 | `reports/joint/phase33_smallcap_perp/filter_matrix.json` | 3037ac9b0dc6 |
-| `reports/joint/phase34_smallcap_orth_paperv2/exec_matrix.json` | 2fee2380c7eb |
-| `reports/joint/phase34_smallcap_orth_paperv2/fast_fit_parity_p34.json` | 8e0a07deb3f5 |
+| `reports/joint/phase34_smallcap_orth_paperv2/exec_matrix.json` | d13ed9708966 |
+| `reports/joint/phase34_smallcap_orth_paperv2/fast_fit_parity_p34.json` | 733bd8d0be33 |
 
 - 基准核对：`p34_exec_base` 受限档（$1k / $2k / $3k binance_usdm × 0.08% / 0.02% VIP0）与阶段三十三 `p33_ai_base_sc` 逐位相同（38,717 个数值，最大绝对差 0.0）。
-- TRADING_FAST_FIT 逐位对账（GPU 训练前置门禁）：总裁决 `ALL IDENTICAL`，两对 mlp_36d_res = ALL IDENTICAL（pkl 比较 True、0 处不同；B / C 耗时 105.0 / 68.4 秒）, mlp_36d_vorth = ALL IDENTICAL（pkl 比较 True、0 处不同；B / C 耗时 86.2 / 72.4 秒）；记录生成于提交 `31b534152910`（工作树有未提交改动）；复核问题 无。
+- TRADING_FAST_FIT 逐位对账（GPU 训练前置门禁）：总裁决 `ALL IDENTICAL`，两对 mlp_36d_res = ALL IDENTICAL（pkl 比较 True、0 处不同；B / C 耗时 67.4 / 42.9 秒）, mlp_36d_vorth = ALL IDENTICAL（pkl 比较 True、0 处不同；B / C 耗时 66.4 / 41.6 秒）；记录生成于提交 `8eff83018d31`（干净检出）；复核问题 无。
 - 封存：各处登记的右端 {"ai_cells": "2026-05-31", "orth_cells": "2026-05-31", "training_runs": "2026-05-31", "exec_matrix": "2026-05-31", "REGIME_D": "2026-05-31", "t3_reference": "2026-05-31"}（≤ 2026-05-31）；T3 相关性参照：{"status": "ok", "reason": "", "label": null, "source": "outputs/p23_ref_t3_dev/daily_nav.csv"}。
 - `REGIME_D` 参照明细核验状态：manifest_missing。
 
@@ -72,31 +72,31 @@
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `p34_exec_base` | （关闭） | 1.6438 | 1.5608 | 1.7814 | 1.6112 | 7.95% | 11896 | 1.1760 | 0.9589 | — | 55.7× |
 | `p34_exec_ex_btc1` | （关闭） | 1.5105 | 1.5167 | 1.6901 | 1.5195 | 0.49% | 462 | 1.2682 | 0.9115 | — | 54.9× |
-| `p34_exec_skip_u` | skip_unaffordable | 1.6438 | 1.5135 | 1.7117 | 1.5654 | 2.61% | 9208 | 1.1760 | 0.9589 | 0 / 1.6316 | 55.7× |
-| `p34_exec_realloc_u` | skip_and_reallocate | 1.6438 | 1.5239 | 1.7479 | 1.5872 | 2.46% | 8692 | 1.1760 | 0.9589 | 0 / 1.6316 | 55.7× |
-| `p34_exec_sifo_skip_u` | skip_unaffordable | 1.4700 | 1.4556 | 1.5858 | 1.4457 | 4.56% | 1601 | 1.2513 | 0.9304 | — | 39.0× |
+| `p34_exec_skip_u` | skip_unaffordable | 1.6438 | 1.4744 | 1.7152 | 1.5952 | 0.00% | 9182 | 1.1760 | 0.9589 | 0 / 1.6173 | 55.7× |
+| `p34_exec_realloc_u` | skip_and_reallocate | 1.6438 | 1.5845 | 1.7345 | 1.5909 | 0.00% | 8314 | 1.1760 | 0.9589 | 0 / 1.6173 | 55.7× |
+| `p34_exec_sifo_skip_u` | skip_unaffordable | 1.4700 | 1.4728 | 1.6189 | 1.5309 | 0.00% | 1451 | 1.2513 | 0.9304 | — | 39.0× |
 
 ### 2.2 `K_SC_EXEC34` AI 五项（候选对 `p34_exec_base`）
 
-**p34_exec_skip_u**（`skip_unaffordable`）：0 / 5 → 不过线
+**p34_exec_skip_u**（`skip_unaffordable`）：1 / 5 → 不过线
 
 | 检查项 | 结论 | 读数 |
 |:---|---:|---:|
-| $1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75% | FAIL | 0.0261；drop_ratio=0.6721；drop_threshold=0.7500；门槛 0.0200 |
-| $1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70% | FAIL | 9.21e+03；drop_ratio=0.2260；drop_threshold=0.7000 |
-| $1k / $2k × 0.08% / 0.02% Maker 四档中位净夏普均 ≥ base − 0.03，且 $1k 0.08% ≥ base | FAIL | tiers(1000 0.0800%(cand=1.5135; base=1.5608); 1000 maker_002(cand=1.7117; base=1.7814); 2000 0.0800%(cand=1.5654; base=1.6112…); delta_1k_08=-0.0473 |
-| 连续 6 时点中位 ≥ 1.176、最差 ≥ 0.959（且 $10k 档 BTC 自动恢复成交：跳过笔数 = 0 或较 $1k 下降 ≥ 95%） | FAIL | six_phase(by_hour(0=1.6438; 4=1.3568; 8=0.9850; 12=1.0083; 16=0.9589; 20=1.3438); median=1.1760; min=0.9589); btc_recovery(status=registered; btc_skips_1k=262.0000; btc_skips_10k=0.0000; drop_ratio=1.0000; ok=是) |
-| 剔除 Δ_year 最大单年后 $2k LOYO ΔSharpe ≥ -0.02 且 $1k LOYO ΔSharpe ≥ 0.0 | FAIL | cap_2000(dropped_year=2024; loyo_delta=-0.0544; max_delta_year=0.1052); cap_1000(dropped_year=2024; loyo_delta=-0.0703; max_delta_year=0.2769) |
+| $1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75% | PASS | 0.0000；drop_ratio=1.0000；drop_threshold=0.7500；门槛 0.0200 |
+| $1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70% | FAIL | 9.18e+03；drop_ratio=0.2281；drop_threshold=0.7000 |
+| $1k / $2k × 0.08% / 0.02% Maker 四档中位净夏普均 ≥ base − 0.03，且 $1k 0.08% ≥ base | FAIL | tiers(1000 0.0800%(cand=1.4744; base=1.5608); 1000 maker_002(cand=1.7152; base=1.7814); 2000 0.0800%(cand=1.5952; base=1.6112…); delta_1k_08=-0.0863 |
+| 连续 6 时点中位 ≥ 1.176、最差 ≥ 0.959（且 $10k 档 BTC 自动恢复成交：跳过笔数 = 0 或较 $1k 下降 ≥ 95%） | FAIL | six_phase(by_hour(0=1.6438; 4=1.3568; 8=0.9850; 12=1.0083; 16=0.9589; 20=1.3438); median=1.1760; min=0.9589); btc_recovery(status=registered; btc_skips_1k=279.0000; btc_skips_10k=0.0000; drop_ratio=1.0000; ok=是) |
+| 剔除 Δ_year 最大单年后 $2k LOYO ΔSharpe ≥ -0.02 且 $1k LOYO ΔSharpe ≥ 0.0 | FAIL | cap_2000(dropped_year=2024; loyo_delta=-0.0040; max_delta_year=0.0985); cap_1000(dropped_year=2024; loyo_delta=-0.0972; max_delta_year=0.2222) |
 
-**p34_exec_realloc_u**（`skip_and_reallocate`）：0 / 5 → 不过线
+**p34_exec_realloc_u**（`skip_and_reallocate`）：1 / 5 → 不过线
 
 | 检查项 | 结论 | 读数 |
 |:---|---:|---:|
-| $1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75% | FAIL | 0.0246；drop_ratio=0.6904；drop_threshold=0.7500；门槛 0.0200 |
-| $1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70% | FAIL | 8.69e+03；drop_ratio=0.2693；drop_threshold=0.7000 |
-| $1k / $2k × 0.08% / 0.02% Maker 四档中位净夏普均 ≥ base − 0.03，且 $1k 0.08% ≥ base | FAIL | tiers(1000 0.0800%(cand=1.5239; base=1.5608); 1000 maker_002(cand=1.7479; base=1.7814); 2000 0.0800%(cand=1.5872; base=1.6112…); delta_1k_08=-0.0369 |
-| 连续 6 时点中位 ≥ 1.176、最差 ≥ 0.959（且 $10k 档 BTC 自动恢复成交：跳过笔数 = 0 或较 $1k 下降 ≥ 95%） | FAIL | six_phase(by_hour(0=1.6438; 4=1.3568; 8=0.9850; 12=1.0083; 16=0.9589; 20=1.3438); median=1.1760; min=0.9589); btc_recovery(status=registered; btc_skips_1k=258.0000; btc_skips_10k=0.0000; drop_ratio=1.0000; ok=是) |
-| 剔除 Δ_year 最大单年后 $2k LOYO ΔSharpe ≥ -0.02 且 $1k LOYO ΔSharpe ≥ 0.0 | FAIL | cap_2000(dropped_year=2023; loyo_delta=-0.0237; max_delta_year=0.1285); cap_1000(dropped_year=2024; loyo_delta=-0.0641; max_delta_year=0.2776) |
+| $1k binance_usdm 0.08% AI 腿被拒名义占比 < 2.0% 且较基准下降 ≥ 75% | PASS | 0.0000；drop_ratio=1.0000；drop_threshold=0.7500；门槛 0.0200 |
+| $1k binance_usdm 0.08% 残仓小时较基准下降 ≥ 70% | FAIL | 8.31e+03；drop_ratio=0.3011；drop_threshold=0.7000 |
+| $1k / $2k × 0.08% / 0.02% Maker 四档中位净夏普均 ≥ base − 0.03，且 $1k 0.08% ≥ base | FAIL | tiers(1000 0.0800%(cand=1.5845; base=1.5608); 1000 maker_002(cand=1.7345; base=1.7814); 2000 0.0800%(cand=1.5909; base=1.6112…); delta_1k_08=0.0238 |
+| 连续 6 时点中位 ≥ 1.176、最差 ≥ 0.959（且 $10k 档 BTC 自动恢复成交：跳过笔数 = 0 或较 $1k 下降 ≥ 95%） | FAIL | six_phase(by_hour(0=1.6438; 4=1.3568; 8=0.9850; 12=1.0083; 16=0.9589; 20=1.3438); median=1.1760; min=0.9589); btc_recovery(status=registered; btc_skips_1k=275.0000; btc_skips_10k=0.0000; drop_ratio=1.0000; ok=是) |
+| 剔除 Δ_year 最大单年后 $2k LOYO ΔSharpe ≥ -0.02 且 $1k LOYO ΔSharpe ≥ 0.0 | FAIL | cap_2000(dropped_year=2024; loyo_delta=0.0079; max_delta_year=0.0973); cap_1000(dropped_year=2024; loyo_delta=-0.0094; max_delta_year=0.1913) |
 
 - 主 / 次模式机械选定：主 = `skip_and_reallocate`（p34_exec_realloc_u），次 = `skip_unaffordable`；规则：两候选都过或都不过：取 $1k binance_usdm 0.08% 跨集成组中位净夏普高者（平手取 skip_unaffordable）。
 
@@ -104,31 +104,31 @@
 
 | 对照 | ΔSharpe |
 |:---|---:|
-| p34_exec_skip_u - p34_exec_base（$1k 0.08%） | -0.047 [-0.151, +0.122] 跨零 |
-| p34_exec_realloc_u - p34_exec_base（$1k 0.08%） | -0.037 [-0.154, +0.147] 跨零 |
-| p34_exec_realloc_u - p34_exec_skip_u（$1k 0.08%） | +0.010 [-0.084, +0.101] 跨零 |
+| p34_exec_skip_u - p34_exec_base（$1k 0.08%） | -0.086 [-0.182, +0.068] 跨零 |
+| p34_exec_realloc_u - p34_exec_base（$1k 0.08%） | +0.024 [-0.106, +0.153] 跨零 |
+| p34_exec_realloc_u - p34_exec_skip_u（$1k 0.08%） | +0.110 [-0.028, +0.181] 跨零 |
 
 ## 3. Track 1B · 八场纯永续联合矩阵（`Q_v3_perp` + 执行守卫；3 组 × 0.08% Taker / 0.03% Maker / 0.02% VIP0 Maker）
 
 | 场次 | 模式 | 0.08% | 0.03% Maker | 0.02% VIP0 | MDD | AI 被拒占比 | AI 残仓小时 | 最低保证金率 | 降杠杆 | Phase 33 同格：被拒 / 残仓 / 夏普 | 恒等式误差 |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `t34_recent_perp_k1000_binance_usdm_realloc` | skip_and_reallocate | 2.3326 | 2.4091 | 2.4586 | -11.39% | 1.07% | 109 | 85.03% | 0 | 5.90% / 219 / 2.3677 | 5.3e-15 |
-| `t34_recent_perp_k1000_binance_usdm_u10_realloc` | skip_and_reallocate | 2.2881 | 2.3923 | 2.4013 | -11.42% | 1.40% | 127 | 84.69% | 0 | 6.27% / 237 / 2.3398 | 1.2e-14 |
-| `t34_recent_perp_k2000_binance_usdm_realloc` | skip_and_reallocate | 2.3753 | 2.4350 | 2.4544 | -11.07% | 5.68% | 219 | 82.78% | 0 | 5.47% / 192 / 2.3771 | 1.8e-15 |
-| `t34_5y_perp_k1000_binance_usdm_realloc` | skip_and_reallocate | 1.8440 | 1.9006 | 1.9499 | -12.89% | 4.42% | 564 | 65.15% | 0 | 7.52% / 617 / 1.8365 | 7.1e-15 |
-| `t34_5y_perp_k1000_binance_usdm_u10_realloc` | skip_and_reallocate | 1.8372 | 1.9294 | 1.9421 | -13.06% | 4.32% | 595 | 63.98% | 0 | 7.58% / 659 / 1.8060 | 7.1e-15 |
-| `t34_5y_perp_k2000_binance_usdm_realloc` | skip_and_reallocate | 1.8191 | 1.9123 | 1.9075 | -13.64% | 3.50% | 296 | 63.71% | 0 | 3.58% / 211 / 1.8255 | 8.9e-15 |
-| `t34_recent_perp_k1000_binance_usdm_skip` | skip_unaffordable | 2.3980 | 2.4124 | 2.5036 | -11.24% | 1.15% | 101 | 85.87% | 0 | 5.90% / 219 / 2.3677 | 3.6e-15 |
-| `t34_5y_perp_k1000_binance_usdm_skip` | skip_unaffordable | 1.7973 | 1.8819 | 1.8983 | -14.28% | 4.34% | 542 | 66.67% | 0 | 7.52% / 617 / 1.8365 | 7.1e-15 |
+| `t34_recent_perp_k1000_binance_usdm_realloc` | skip_and_reallocate | 2.3556 | 2.4181 | 2.4139 | -11.22% | 0.00% | 116 | 84.67% | 0 | 5.90% / 219 / 2.3677 | 2.1e-14 |
+| `t34_recent_perp_k1000_binance_usdm_u10_realloc` | skip_and_reallocate | 2.3547 | 2.4047 | 2.4530 | -11.26% | 0.00% | 140 | 84.59% | 0 | 6.27% / 237 / 2.3398 | 1.1e-14 |
+| `t34_recent_perp_k2000_binance_usdm_realloc` | skip_and_reallocate | 2.3674 | 2.4008 | 2.4792 | -11.42% | 0.00% | 139 | 85.37% | 0 | 5.47% / 192 / 2.3771 | 3.6e-15 |
+| `t34_5y_perp_k1000_binance_usdm_realloc` | skip_and_reallocate | 1.8260 | 1.8635 | 1.8895 | -12.49% | 0.00% | 445 | 65.52% | 0 | 7.52% / 617 / 1.8365 | 1.8e-15 |
+| `t34_5y_perp_k1000_binance_usdm_u10_realloc` | skip_and_reallocate | 1.7881 | 1.8901 | 1.9249 | -12.58% | 0.00% | 496 | 65.31% | 0 | 7.58% / 659 / 1.8060 | 7.1e-15 |
+| `t34_5y_perp_k2000_binance_usdm_realloc` | skip_and_reallocate | 1.7904 | 1.9255 | 1.9484 | -13.25% | 0.00% | 254 | 63.12% | 0 | 3.58% / 211 / 1.8255 | 5.3e-15 |
+| `t34_recent_perp_k1000_binance_usdm_skip` | skip_unaffordable | 2.3682 | 2.4173 | 2.4327 | -11.45% | 0.00% | 113 | 84.75% | 0 | 5.90% / 219 / 2.3677 | 1.1e-14 |
+| `t34_5y_perp_k1000_binance_usdm_skip` | skip_unaffordable | 1.7744 | 1.8622 | 1.9008 | -12.93% | 0.00% | 452 | 64.82% | 0 | 7.52% / 617 / 1.8365 | 7.1e-15 |
 
-### 3.1 `K_SC_EXEC34` 联合四项：0 / 4 → 不过线
+### 3.1 `K_SC_EXEC34` 联合四项：2 / 4 → 不过线
 
 | 检查项 | 结论 | 读数 |
 |:---|---:|---:|
-| 近期与 5Y $1k binance_usdm 0.08% AI 腿被拒名义占比均 < 3.0% | FAIL | items(recent(rejected_share=0.0107; reference=0.0590); 5y(rejected_share=0.0442; reference=0.0752)) |
-| 近期与 5Y $1k binance_usdm 0.08% AI 残仓小时较 Phase 33 Q_v3_perp 均下降 ≥ 70% | FAIL | items(recent(residual_hours=109.0000; reference=219.0000; drop_ratio=0.5023); 5y(residual_hours=564.0000; reference=617.0000;…); drop_threshold=0.7000 |
-| 双窗 $1k / $2k × 0.08% / 0.02% VIP0 净夏普均 ≥ Q_v3_perp − 0.02 | FAIL | items(recent 1000 0.0800%(cand=2.3326; reference=2.3677; delta=-0.0351); recent 1000 vip0(cand=2.4586; reference=2.4963; delt…) |
-| 保证金率 ≥ 40%、降杠杆 ≤ 3、MDD（近期 ≥ −0.125、5Y ≥ −0.135）全部保持过线，累计修正 conservative_equity 恒等式误差 ≤ 1e-9 | FAIL | items(recent 1000 0.0800%(min_margin_ratio=0.8503; deleverage=0.0000; mdd=-0.1139; mdd_floor=-0.1250; identity_error=0.0000; …) |
+| 近期与 5Y $1k binance_usdm 0.08% AI 腿被拒名义占比均 < 3.0% | PASS | items(recent(rejected_share=0.0000; reference=0.0590); 5y(rejected_share=0.0000; reference=0.0752)) |
+| 近期与 5Y $1k binance_usdm 0.08% AI 残仓小时较 Phase 33 Q_v3_perp 均下降 ≥ 70% | FAIL | items(recent(residual_hours=116.0000; reference=219.0000; drop_ratio=0.4703); 5y(residual_hours=445.0000; reference=617.0000;…); drop_threshold=0.7000 |
+| 双窗 $1k / $2k × 0.08% / 0.02% VIP0 净夏普均 ≥ Q_v3_perp − 0.02 | FAIL | items(recent 1000 0.0800%(cand=2.3556; reference=2.3677; delta=-0.0120); recent 1000 vip0(cand=2.4139; reference=2.4963; delt…) |
+| 保证金率 ≥ 40%、降杠杆 ≤ 3、MDD（近期 ≥ −0.125、5Y ≥ −0.135）全部保持过线，累计修正 conservative_equity 恒等式误差 ≤ 1e-9 | PASS | items(recent 1000 0.0800%(min_margin_ratio=0.8467; deleverage=0.0000; mdd=-0.1122; mdd_floor=-0.1250; identity_error=0.0000; …) |
 
 ## 4. Track 2 · 第二代正交 AI（8 维内生结构特征 × `cs_vol_orth` 标签）
 
@@ -305,8 +305,8 @@
 
 | 模板 | 腿 | 资金 | 回放小时 | 恒等式最大误差 | --replay-booked 幂等 | 篡改拦截：账本 1 字节 / 重放 / 冻结成员 1 字节 / 改配置 | B 账 Maker 成交率 | 链尾哈希 | 训练窗右端 < 封存起点 |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `q_v3_perp_k1000` | cta + oi + ai | $1,000 | 48 | 1.14e-12 | 是 | 拒 / 拒 / 拒 / 拒 | 1.000 | `8fad1bde348abb2b…` | 2024-07-18 < 2026-06-01 |
-| `q_v3_k2000` | cta + carry + oi + ai | $2,000 | 48 | 2.73e-12 | 是 | 拒 / 拒 / 拒 / 拒 | 1.000 | `666a0a279694ab7f…` | 2024-07-18 < 2026-06-01 |
+| `q_v3_perp_k1000` | cta + oi + ai | $1,000 | 48 | 9.09e-13 | 是 | 拒 / 拒 / 拒 / 拒 | 1.000 | `e3ac58cf800fe075…` | 2024-07-18 < 2026-06-01 |
+| `q_v3_k2000` | cta + carry + oi + ai | $2,000 | 48 | 2.27e-12 | 是 | 拒 / 拒 / 拒 / 拒 | 1.000 | `e132a3a4e1f7fb76…` | 2024-07-18 < 2026-06-01 |
 
 - 哈希链记录数 = 回放小时数（各 48）；守卫模式 `skip_and_reallocate`（两份模板）与逐币离散档 `binance_usdm` 经 `exchange_filters` 裁决；A 账 = 0.08% Taker 逐币离散、B 账 = 0.02% VIP0 触价回退 Maker 逐币离散。
 
