@@ -19,10 +19,10 @@
  "fold": 10,
  "seed": 42,
  "epochs": 2,
- "bench": "E:/E_workspace/_scratch/p34/bench",
+ "bench": "E:/E_workspace/_scratch/p34/bench_rework",
  "code": {
-  "head": "31b53415291026bf75d526073ab753c7ac2f58f9",
-  "dirty_tracked": true
+  "head": "8eff83018d31e0c59b92cf152119eb241b886764",
+  "dirty_tracked": false
  },
  "pairs": [
   {
@@ -36,8 +36,8 @@
    "mode_b_env": "TRADING_FAST_FIT=0",
    "mode_c_env": "TRADING_FAST_FIT=1",
    "config_sha256": "cf1d1c4edfdc906d5e802218a447f0b250b6c6fc98dbe2a391ac262cb704e929",
-   "mode_b_seconds": 105.0133535861969,
-   "mode_c_seconds": 68.43904447555542,
+   "mode_b_seconds": 67.35015320777893,
+   "mode_c_seconds": 42.93005061149597,
    "summary_hash_fields": [
     "alt",
     "diag",
@@ -61,8 +61,8 @@
    "pkl_compared": true,
    "peak_gpu_mb_b": 104.39501953125,
    "peak_gpu_mb_c": 104.39501953125,
-   "world_seconds_b": 144.81405782699585,
-   "world_seconds_c": 112.00596928596497,
+   "world_seconds_b": 36.36701512336731,
+   "world_seconds_c": 29.236767292022705,
    "verdict": "ALL IDENTICAL",
    "problems": []
   },
@@ -77,8 +77,8 @@
    "mode_b_env": "TRADING_FAST_FIT=0",
    "mode_c_env": "TRADING_FAST_FIT=1",
    "config_sha256": "74d95df46eeb88e9d2c14e11c9412bdf6520f35f582b0a19eb966606cbd379ec",
-   "mode_b_seconds": 86.16700792312622,
-   "mode_c_seconds": 72.43780565261841,
+   "mode_b_seconds": 66.35737252235413,
+   "mode_c_seconds": 41.63786721229553,
    "summary_hash_fields": [
     "alt",
     "diag",
@@ -102,12 +102,12 @@
    "pkl_compared": true,
    "peak_gpu_mb_b": 104.38916015625,
    "peak_gpu_mb_c": 104.38916015625,
-   "world_seconds_b": 73.86541032791138,
-   "world_seconds_c": 69.86813378334045,
+   "world_seconds_b": 29.224965810775757,
+   "world_seconds_c": 28.990930795669556,
    "verdict": "ALL IDENTICAL",
    "problems": []
   }
  ],
  "verdict": "ALL IDENTICAL",
- "created_at": "2027-01-01T02:14:53+0800"
+ "created_at": "2027-01-01T22:57:38+0800"
 }
