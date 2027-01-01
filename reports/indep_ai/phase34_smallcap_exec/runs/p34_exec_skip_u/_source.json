@@ -1,274 +1,274 @@
 {
  "cell": "p34_exec_skip_u",
  "source": {
-  "sha256": "d178290e45236be3c98dc68e045e60c54b7ed6b2ac56ff929ee4330a83bce131",
-  "size": 6007307
+  "sha256": "47bff2237262fb750d2c166b578b7d419d4cd4e754de31ee240fb94526391488",
+  "size": 6031330
  },
- "written_at": "2026-12-31T17:28:52+00:00",
+ "written_at": "2027-01-01T15:10:09+00:00",
  "details": {
   "afford_g1_k10000_binance_usdm_00800.csv": {
-   "sha256": "029210df2336f360289798f689139cd60deacc1dafb8a2b29fe25ce6e3ed1537",
-   "size": 33957
+   "sha256": "36b9d5ef939eb9cced6d45984eddbf4c7ed077f534737014064590b2038f3f27",
+   "size": 4079
   },
   "afford_g1_k10000_binance_usdm_maker_002.csv": {
-   "sha256": "abc0db81917b03f4feb613770c4482ef0f8d69c05ac9552c0724751a44ed1660",
-   "size": 31699
+   "sha256": "f21beed304d4d4196826ab2875422b24eaa2364e110ec4acbfe9894467717c06",
+   "size": 4670
   },
   "afford_g1_k1000_binance_usdm_00800.csv": {
-   "sha256": "621514b1a7ca0ef3af55dd3b100debe4e63fbf452dd6851851a6496aafb48e18",
-   "size": 187758
+   "sha256": "f3707fa0f16c82b1014b5ad7652de91ca9b84ae2e9fd7240a22bf63ece9bfc91",
+   "size": 118495
   },
   "afford_g1_k1000_binance_usdm_maker_002.csv": {
-   "sha256": "f2516b347c99f92faa1ff0cb6c56f7de0eb862d7da43dc9e6796bc2b36770aa7",
-   "size": 186919
+   "sha256": "6e19354a99c97371bbad4e5a153e46f2c080d4ffe1da89db1cab63647b0cbfba",
+   "size": 119944
   },
   "afford_g1_k1000_binance_usdm_u10_00800.csv": {
-   "sha256": "a5eccbb38880af3e0a4291f2e97db2bee9c07cc2a791cfc531b0943f6d681a2b",
-   "size": 227646
+   "sha256": "fa68bd0aa3664a2696c294e0c0878f067e60707e7c9f6541d0fb702b49e30991",
+   "size": 131403
   },
   "afford_g1_k1000_binance_usdm_u10_maker_002.csv": {
-   "sha256": "386b7cf5690f4837491f60c48b6c2ec2a04ff96ec29e3c1346e59799077f66f7",
-   "size": 222512
+   "sha256": "dbc89e47da1292707079185ac11c13a1875e1b2f130ea200d69d2a9d447573a4",
+   "size": 130794
   },
   "afford_g1_k2000_binance_usdm_00800.csv": {
-   "sha256": "04c7acfa4a365e31c89610fbc4f7426e1ea813acb3bba254ff156ca3e0919207",
-   "size": 132871
+   "sha256": "3c1856137206155894b76a6c47e3403e0b86dd37f765a89de9bab0411f0a4076",
+   "size": 99681
   },
   "afford_g1_k2000_binance_usdm_maker_002.csv": {
-   "sha256": "5f2fcca9347c5b6e7a7e8a65ca33f72e79081655167037ee9667cd5f350aaef9",
-   "size": 130559
+   "sha256": "bab8e6d680d79e2a73eefbab7689df307f2157ec96379c30fd1ad412c3261177",
+   "size": 89505
   },
   "afford_g1_k3000_binance_usdm_00800.csv": {
-   "sha256": "eba5367311bf8795cb8c68f53b6ccb8efcb05fdc1ffb2459cb1fc3897d48d610",
-   "size": 103373
+   "sha256": "024b90d35e8c5555d4d5fa4c3f302f450ae5e96909d1b4a8a4168494e933edbc",
+   "size": 68762
   },
   "afford_g1_k3000_binance_usdm_maker_002.csv": {
-   "sha256": "05adedf84814ff384f3a6652ecabd1d1d3cd48ed5a6ca9dfbd9ecc52dcb7a3aa",
-   "size": 102800
+   "sha256": "455b7616035d753ce1702efe1a328369be0b976339b4cc510da7426f91b0dd32",
+   "size": 59237
   },
   "afford_g2_k10000_binance_usdm_00800.csv": {
-   "sha256": "5129b22d475b3f8bc81eca76124d54248f1a08ea5d0b22adfe8ff13e4959d80b",
-   "size": 31160
+   "sha256": "4edb8730e49dbb6cc1aacae5fec4318323b3a2ec77de4795060e5f223f610028",
+   "size": 3478
   },
   "afford_g2_k10000_binance_usdm_maker_002.csv": {
-   "sha256": "4e79c8e4523d600376d20909d2e26277aaf32e4dffeb8033c5a4680ac4a6a89b",
-   "size": 28046
+   "sha256": "5318dfa7ac54d4cf76fab4c7e7fa4b5f24c99aa967c4b1872d4480680ceb3595",
+   "size": 2876
   },
   "afford_g2_k1000_binance_usdm_00800.csv": {
-   "sha256": "40d6dab2f998e9dd203153e99f38fc043c7770d2cfff4fd662b8f5c55aa110f4",
-   "size": 187985
+   "sha256": "9530e93b70d15582c3f10bf1cc6bb448688a89c1f34f89497fb1120d6be9004d",
+   "size": 125798
   },
   "afford_g2_k1000_binance_usdm_maker_002.csv": {
-   "sha256": "bfcb240e390f643d2cd5e8fe4a7c7d014e87fb4aff8f2a022f516e2605c83c35",
-   "size": 184854
+   "sha256": "ccc7ef28f37740c56942e064c6ae541a1d2ee61795eb1b6494322be11b5fead0",
+   "size": 122711
   },
   "afford_g2_k1000_binance_usdm_u10_00800.csv": {
-   "sha256": "2a9f1a0fafa95079f5296767afede0cb4a36fb55d15315f8974cff205fc9c8de",
-   "size": 228913
+   "sha256": "f9bfb2110996d0c72f9ba6df07bdf340e09ffc82cca9b19f2e0a57427915bd11",
+   "size": 130628
   },
   "afford_g2_k1000_binance_usdm_u10_maker_002.csv": {
-   "sha256": "773baeab51a6eaeeda6341d2f6feaa309458fb5678ce40a44799efbff7120699",
-   "size": 221393
+   "sha256": "37cf176d4f418a4b3ee43713dc347ada33ae3dcac83352aa93f50dcbe2f34836",
+   "size": 122370
   },
   "afford_g2_k2000_binance_usdm_00800.csv": {
-   "sha256": "cee35f55d28a977574ee4aa87576f5ad6aad4e4651707d402c4989b4ac6532dd",
-   "size": 127074
+   "sha256": "f0bc668b81d108ca177d59bd58ff25de289354edd3e248985846c5570edb4323",
+   "size": 96843
   },
   "afford_g2_k2000_binance_usdm_maker_002.csv": {
-   "sha256": "778c6a81a220a20ad62d5b1e1240f00da6b165d5cc2d78b61d0cdfe724f388dd",
-   "size": 114416
+   "sha256": "423bc4d94fde0ff98b44e465c24c1edd070790fdab2eb986b8acda693c929175",
+   "size": 91055
   },
   "afford_g2_k3000_binance_usdm_00800.csv": {
-   "sha256": "47335475d725ca4096a1a39f5eac1473371afcd95025ec3b1bb4121b36cef214",
-   "size": 94969
+   "sha256": "51ce4ec791dfda04b0bffb22ab497a01dd81ae6f7f030b8a6f76f928ea3967ca",
+   "size": 60635
   },
   "afford_g2_k3000_binance_usdm_maker_002.csv": {
-   "sha256": "76149b0367937fe617778165ee7f126d92730d7e4bb9011be7bcfda026ca8c2d",
-   "size": 87895
+   "sha256": "71f61de52b76979cc044ba5810ec32d2db55829c5ca9f592387c92ec876e0603",
+   "size": 52272
   },
   "afford_g3_k10000_binance_usdm_00800.csv": {
-   "sha256": "a941cb9504fe8fbba27a4c730c537233f6bf86d821129c3934a51f4afe39e520",
-   "size": 31811
+   "sha256": "9c06662e0af7adb1138c2253af1c8a8556344e46b3f25ee584a49c6937dc8d8f",
+   "size": 3704
   },
   "afford_g3_k10000_binance_usdm_maker_002.csv": {
-   "sha256": "765be035db4a2e9e49a40a1dfcebf49ddec5c64661e30e55728ae344788a33fe",
-   "size": 30851
+   "sha256": "1aa40ba69f66f858e3fbaaefb9ad3688a375997cd9245d27a971474c3da6765e",
+   "size": 3710
   },
   "afford_g3_k1000_binance_usdm_00800.csv": {
-   "sha256": "a6844883da314a048cdda57cd081910b9ed6933f579ef0369b9d03181ab9426a",
-   "size": 180855
+   "sha256": "4e0cf52b0e622f417e73a4b5eb676d0bcd2dd722d5492f2c14635e08b5ec1a14",
+   "size": 122531
   },
   "afford_g3_k1000_binance_usdm_maker_002.csv": {
-   "sha256": "8a372666a3fae237d4d925bf2f39d3aeb063ad8a85898b87b403832a250d005c",
-   "size": 174876
+   "sha256": "08ed1e4f303f06b76f43158ae43e9883dbee0f7290736ae8971832ed8602690c",
+   "size": 113451
   },
   "afford_g3_k1000_binance_usdm_u10_00800.csv": {
-   "sha256": "27a9409c6941420f58be45b016b798af65fbfc468303b932fc7370b727feab44",
-   "size": 216092
+   "sha256": "1379881a0b8387dc37a42e3da82f9ad42cb9cf001c797be6af8c209d7d1ecd48",
+   "size": 135035
   },
   "afford_g3_k1000_binance_usdm_u10_maker_002.csv": {
-   "sha256": "93495bf66315867ecf9322303e434ab6d3554352fb16f943bff846c166a07b91",
-   "size": 209777
+   "sha256": "f6a7b855b8628c1b09f842e66aa3e1cd2e4a0297ec94f7439819f8f283f8ef01",
+   "size": 123010
   },
   "afford_g3_k2000_binance_usdm_00800.csv": {
-   "sha256": "4d9da23435c7b366b5fcb016ff2b79ed8139041af4ba9499fe1d7296c377ec16",
-   "size": 131258
+   "sha256": "30e32e9022985c51d65f42dfe69e2fad1053ca89e484d76716dc060ec84c82dd",
+   "size": 94431
   },
   "afford_g3_k2000_binance_usdm_maker_002.csv": {
-   "sha256": "aa798a8675046c50f1a41ee0e8810ecf6eae13e1d7a843d51b7ae5f8f79ff09e",
-   "size": 128562
+   "sha256": "aadc551fd86ee44c87693c326f3a9c6185fc9e1c165a3488e14143cd75026e39",
+   "size": 82382
   },
   "afford_g3_k3000_binance_usdm_00800.csv": {
-   "sha256": "1d000d87e13dbf208172ea6185afe4d35515e88beb28470e74b3fc87049faa33",
-   "size": 90398
+   "sha256": "f42e7fddb8b9ed46f4dddc30d6f8679194c4c32eb6ba9393592e5bb2c551480c",
+   "size": 59370
   },
   "afford_g3_k3000_binance_usdm_maker_002.csv": {
-   "sha256": "d3dd872e1886adaa92e0cd546312f977b606828f19fab52a2d2a9d738bcc9a40",
-   "size": 86630
+   "sha256": "3556d409369c13f81ed81a48e9bb71555742e9f42d2282689d8e1181783baf6e",
+   "size": 52567
   },
   "fills_g1.csv": {
    "sha256": "57b3a87db4170d5a223ec5b412ccb62021360acd8f76b1f343255ba891b679b0",
    "size": 872926
   },
   "fills_g1_k10000_binance_usdm.csv": {
-   "sha256": "6c8a717221a49fca90ff828f91c89a4417f414dc1d1f1cf7b7eae826a40ab45b",
-   "size": 881204
+   "sha256": "6e9dec1aa7a829fe7603762ce95f0439006bb290dd41aed81d1a362687997348",
+   "size": 880438
   },
   "fills_g1_k1000_binance_usdm.csv": {
-   "sha256": "34be3c91d796d676a6aae0eba5631ea05cd0edd67c03895fd375e218e7bead30",
-   "size": 821846
+   "sha256": "de76ae2800b48abb229f99ba95cb4d74d3f9936069a81638527e24c97715f04d",
+   "size": 794457
   },
   "fills_g1_k1000_binance_usdm_u10.csv": {
-   "sha256": "10d9c1200de574a899a3fbaa9dace468b3c916c9be60c4f0c37d7d5aefb93bad",
-   "size": 818915
+   "sha256": "4a828c65559a4d38e6ca2bfc534f477c7a401017b0c5ca0a6e7070f766be7c2c",
+   "size": 789440
   },
   "fills_g1_k2000_binance_usdm.csv": {
-   "sha256": "1577b2730afd61e8ff29c0aa0d5aed178a55f1d46e21cb26e9f2180b6feb0dc5",
-   "size": 820550
+   "sha256": "06242c8fad39a83277ab3e70a6ec7f9d380f28b326e4e801e4700fc4b110d73e",
+   "size": 825721
   },
   "fills_g1_k3000_binance_usdm.csv": {
-   "sha256": "15da83081f1cd79284fbdb80adc3395fd00428d28e8ee7b3c1ac5765cb689190",
-   "size": 838877
+   "sha256": "17b2838115dcaffd25338f52a28885f6e3d3d328da850915cdacbcf69a226d03",
+   "size": 850140
   },
   "fills_g2.csv": {
    "sha256": "565c252f79c9923f9285ed7e4b98de79fbf1210162ca8722a9f9b4d89e70ffd3",
    "size": 924657
   },
   "fills_g2_k10000_binance_usdm.csv": {
-   "sha256": "460fe419b33ec9c2305b20af7b09fad5970c6f818398c6dd639d75148f2bfa12",
-   "size": 936587
+   "sha256": "a238ae439fb4a8081f22cef61e6b050f5c00d47ea636392e71b25b70c078ee97",
+   "size": 934736
   },
   "fills_g2_k1000_binance_usdm.csv": {
-   "sha256": "df059f249647c230616d8dd5664da58442776a404d3d261ce3bf63bef426d4d6",
-   "size": 852543
+   "sha256": "c69ffe6a85bc90d36ad35d19b2a1ca85a1059e03802c10ac89426bbbb156f02e",
+   "size": 818721
   },
   "fills_g2_k1000_binance_usdm_u10.csv": {
-   "sha256": "fa4563665a0a8064225081a2ba205d7683a7b7d40439a2ec8a58aecc825410f2",
-   "size": 852439
+   "sha256": "6d9c4554235be91abd9ca5ce0d509ded3514968f9cdd622f7a30f94bfe819b16",
+   "size": 818734
   },
   "fills_g2_k2000_binance_usdm.csv": {
-   "sha256": "52006c68fa857e83a236ce9619d04c8f4c73ac3d36ced639b875b96b204be77c",
-   "size": 865956
+   "sha256": "ed0a4ad64642cdda0b520d3796dd4bb4a01d4babcea1a2a7a70228b506794c39",
+   "size": 870419
   },
   "fills_g2_k3000_binance_usdm.csv": {
-   "sha256": "40a687318e8f3edeb650e92a8c83da9a93f9267937b95ba76022bc2ad434172b",
-   "size": 882045
+   "sha256": "3a007affb6935281308f553ba1d1c2db4c181a036bd038aeb2c4b51c22a7bf49",
+   "size": 885168
   },
   "fills_g3.csv": {
    "sha256": "aec14b2fbb4d68ade36b3dd7acceb8c7c0896cd42841d5bce098bf5a395cc60f",
    "size": 940375
   },
   "fills_g3_k10000_binance_usdm.csv": {
-   "sha256": "f49b8cfe49ffd6a765dc51b20be9cfc129686a671e3e7bb7991a3832e336bfa7",
-   "size": 960176
+   "sha256": "35422098926c69fc7ff5b47f1e8674628005a917d91f44741f793bccb4d15038",
+   "size": 949445
   },
   "fills_g3_k1000_binance_usdm.csv": {
-   "sha256": "fbbe349dba606fd621d1ccda7501d9dcc32e46cf60b750b76eb2926cbcc864f0",
-   "size": 860501
+   "sha256": "200ae9d5b402d576886647dc249506a4b12e19a1c17f14bbe8888f749bd2733a",
+   "size": 831598
   },
   "fills_g3_k1000_binance_usdm_u10.csv": {
-   "sha256": "cdf95feadb51bcdd08936201d2e2f97a24937d7e68fc1f18bd7862c9c45cc0a9",
-   "size": 862527
+   "sha256": "f757f091119e2bec5865206f417d12b05d7d089306222e1ffba6073e0a7aab17",
+   "size": 815730
   },
   "fills_g3_k2000_binance_usdm.csv": {
-   "sha256": "43aa75c6d7d33ade8a591cc5864452bc7b4f576f17fd6bda3a1cf8e750317dc7",
-   "size": 877658
+   "sha256": "b56ed87c7cabde386e76adc6166d7d08c34482ba7602cc6daaa2d8596f76d22f",
+   "size": 889515
   },
   "fills_g3_k3000_binance_usdm.csv": {
-   "sha256": "fc4983c5734b3676360fe8754199702412a10dc09bd178ce237502e15e0848d6",
-   "size": 912616
+   "sha256": "d7082714511a5bcbe9561d0b36ea366a562a3afe1fc6e985c3c3fba7c61e332e",
+   "size": 912739
   },
   "ledger_g1.csv": {
    "sha256": "959b9e6d62f10656e52cb49b7a7a6caff6ff6f371bccd8284899b6c22f0d1625",
    "size": 5995435
   },
   "ledger_g1_k10000_binance_usdm.csv": {
-   "sha256": "83c5c66c772340dd977478a4827c04663c5bc7019e3fe55b4fea71d7624ca37d",
-   "size": 5797887
+   "sha256": "648f10d8047c7dcb28e37fe0ef6a791ac9092c36eba74de5fc8c35e8d1021906",
+   "size": 5800713
   },
   "ledger_g1_k1000_binance_usdm.csv": {
-   "sha256": "c6443d1abd037ee4a97c9177aa8fb6581f28c8e99cc2b10b6fd0ba8125d5d948",
-   "size": 5808134
+   "sha256": "fafe261c7f934896de792d4d3003bea50666632df7cd22d32412efaa87fa7659",
+   "size": 5806405
   },
   "ledger_g1_k1000_binance_usdm_u10.csv": {
-   "sha256": "fb6f2b3f45047b2aaf957d449b1e5c5785812e889d22dc8803a4b39885aacc5f",
-   "size": 5806597
+   "sha256": "de3162bc5b4dc61e72b9a68d4c13fdcbef47582875ba4b5b96ab7953c8ba5a15",
+   "size": 5806639
   },
   "ledger_g1_k2000_binance_usdm.csv": {
-   "sha256": "02d90de455306eb6dac71c698e774da807616a6a63f7ac6fb855e89421365f13",
-   "size": 5785557
+   "sha256": "75b22566f6aba1126a466bee961daea7256c85186ae75c06c99e038d3c9151e7",
+   "size": 5782441
   },
   "ledger_g1_k3000_binance_usdm.csv": {
-   "sha256": "bf97f5198ae549a9b7cfbd28697dfa9dfc719c6f3a43cf27b39b47bf2ec31a81",
-   "size": 5761295
+   "sha256": "cb3f08c9b17c4a50e651286657f4dfd0d975d45e83a61448603fc5655edefb41",
+   "size": 5766629
   },
   "ledger_g2.csv": {
    "sha256": "80a1fa2a63d9ebdd79a50ecd3faf296f414f133dbb04f6b8720138c697fc1602",
    "size": 6025427
   },
   "ledger_g2_k10000_binance_usdm.csv": {
-   "sha256": "f22685fc03a0c4a4021c936ff8f5d9183179e72c3476fd29025799ef74ff71af",
-   "size": 5828699
+   "sha256": "f220caadb859a9a675f6cd5ed842cd98e877019ab4238156b501707e8dc0ddc4",
+   "size": 5829095
   },
   "ledger_g2_k1000_binance_usdm.csv": {
-   "sha256": "f47e0b40c4921cc11254f43b049975be58e7180c41a28cd1e6d993ca412caee0",
-   "size": 5839663
+   "sha256": "cc2b303c18464e4d4fd2d9ca1c059af9848fc66e04d11b4ddfa007dfca6bdfc9",
+   "size": 5837057
   },
   "ledger_g2_k1000_binance_usdm_u10.csv": {
-   "sha256": "d895bfbf77bcf9c4f70d8d299913787e2563a944141fca4f0ab9548e8103bda5",
-   "size": 5839628
+   "sha256": "e397215bcfa6ba52dadfc1d8153d60da561dc6371de58df9635e50d08688b731",
+   "size": 5838549
   },
   "ledger_g2_k2000_binance_usdm.csv": {
-   "sha256": "5e9a626c5190a297bedce2b67a1ec8193269afce49f79109c18d3425d8bb6b62",
-   "size": 5820599
+   "sha256": "36c9e54cb8ddac6edd63d19a433d53ce9a0340880f66f5f2959efc58d02e7c2f",
+   "size": 5819711
   },
   "ledger_g2_k3000_binance_usdm.csv": {
-   "sha256": "7e61b8893b0fb9ba2b12fcf66d80faca9cb5ae441bd74cadb363448c7efed285",
-   "size": 5790518
+   "sha256": "dc0ddbe9e205451e4d747106cdfe4cc96d880ee583455549b70ab88576feae4c",
+   "size": 5785977
   },
   "ledger_g3.csv": {
    "sha256": "0768972ffe29e9aaf93f0267cd1b0bc272898b30569b7f9802face3f628730d5",
    "size": 6035012
   },
   "ledger_g3_k10000_binance_usdm.csv": {
-   "sha256": "825fb4ec23264f3181031c584a88126d45d8b10628b5c9da7566922fe1628346",
-   "size": 5837751
+   "sha256": "997f115244a88222d12a16238f76655ee4f09b866fefb848518c1349622a7911",
+   "size": 5836924
   },
   "ledger_g3_k1000_binance_usdm.csv": {
-   "sha256": "af7c725f82277b232c551281a106b507b91a54c79a3bb2deac73bb1aba3c359a",
-   "size": 5847563
+   "sha256": "d3e49f20522722db04be58e3c64e189fddb5748bf11a748836f7c4862c6bf056",
+   "size": 5851466
   },
   "ledger_g3_k1000_binance_usdm_u10.csv": {
-   "sha256": "dca555806e3c761ea0eeef194a1302544dd8283f76b8023e269f560a1462c91c",
-   "size": 5849561
+   "sha256": "e24230164848243e1ab51ee30de1012d5213144d890f5f65458bd7e71b36b25c",
+   "size": 5848533
   },
   "ledger_g3_k2000_binance_usdm.csv": {
-   "sha256": "3658797dbd3dd3cc15c0e97b931d29ecbfb8a7ba7508bfaeb5bd4165e0450167",
-   "size": 5828568
+   "sha256": "e25538b2bccbb042ecb241b159d9e76534c30632b4a60b014879a67d276b6b34",
+   "size": 5827034
   },
   "ledger_g3_k3000_binance_usdm.csv": {
-   "sha256": "e9b632386fd28cad4ae70194448537374f4cb3d38875a42c585276f159a699c3",
-   "size": 5797950
+   "sha256": "dbdf98b5aefaa889d2f480f6db57917af214aab2af158f6c383a39763f6d937c",
+   "size": 5798910
   }
  },
  "detail_dir": "outputs/p34_smallcap_exec_cells/p34_exec_skip_u"
