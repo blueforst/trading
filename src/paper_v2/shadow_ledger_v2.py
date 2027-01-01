@@ -4,8 +4,9 @@
   且没有现货腿；4 支柱下 Carry 腿按「空永续 + 多现货」配对记账（离线合成行情没有真实现货 K 线时现货价 = 永续价 × (1 + 合成溢价)）。
 * **逐币离散裁决**（与 ``src/indep_ai/exchange_filters.py`` 的 ``(min_notional, qty_step)`` 同一口径）：目标名义 ÷ 开盘价 → 新开 / 加仓向零取整到步长
   → 最小名义 ``minNotional``（只减仓 / 全平豁免）→ 成交之后复核；逐单记录拒单原因与步长偏差。反手降级为先精确平掉旧仓（新腿留给下一次决策）。
-  可选的因果可执行预算守卫 ``affordability_mode`` 与独立 AI 线同一算式（:func:`src.indep_ai.backtester.affordability_floor`）：开仓不可执行即跳过
-  （``skip_unaffordable``）或把跳过的同侧预算再分配给其余可执行候选、单币不超过 ``max_single_weight``（``skip_and_reallocate``）；减仓永不被拦。
+  可选的因果可执行预算守卫 ``affordability_mode`` 与独立 AI 线同一算式（:func:`src.indep_ai.backtester.affordability_floor`）：按**实际新增名义**（空仓新开的全额、
+  同向加仓的增量）与严格因果参考价（最近一根已闭合小时的收盘价 ``prev_close``，绝不读当小时 open）判定，不可执行即跳过（``skip_unaffordable``）或把跳过的
+  预算按 ``(leg, side)`` 分腿独立再分配给同腿同侧仍在增加风险的指令、单币不超过 ``max_single_weight``（``skip_and_reallocate``）；减仓永不被拦。
 * **双影子账本**：账本 A = ``0.08%`` Taker 逐币离散执行（全部按开盘价成交）；账本 B = ``0.02%`` VIP0 ``bar_touch_fallback`` 触价回退 Maker 逐币离散
   执行（同一小时买单 ``low < open`` / 卖单 ``high > open`` 严格击穿按开盘价 Maker 成交，否则按 ``close`` + Taker 回退）。
 * **会计恒等式**：每小时 ``权益_t = 权益_{t−1} + 旧仓盯市 + 成交后盯市 + 资金费 − 手续费``，误差断言 ``<= 1e-10``（:data:`IDENTITY_TOL`）。
@@ -144,13 +145,31 @@ def discrete_qty(delta: float, price: float, filt: xf.SymbolFilter, *, reduce_ex
     return rounded, deviation, None
 
 
+def _spot_print(bar: BarsV2, at_close: bool, perp_price: float) -> float:
+    """Carry 现货配对腿的成交价与永续腿同一时点（返工 P0-2d）：永续按开盘价成交 → ``spot_open``；触价回退按 ``close`` 成交 → ``spot_close``；
+    对应的现货价缺失时退到另一个现货价，再没有才退到永续成交价。"""
+    first, second = (bar.spot_close, bar.spot_open) if at_close else (bar.spot_open, bar.spot_close)
+    return float(first) if first is not None else float(second) if second is not None else float(perp_price)
+
+
+def risk_increment(target: float, current: float, equity: float) -> tuple[bool, float]:
+    """一笔指令是否在增加风险以及它**实际新增**的名义（返工 P0-2c）：空仓新开（``current == 0``）看 ``|target| × equity``；同向加仓（同号且 ``|target| > |current|``）
+    看实际增量 ``|target − current| × equity``；减仓、反手（本账本的反手只精确平旧仓、新腿留给下一次决策）与不动都不是增加风险。"""
+    if current == 0.0:
+        return target != 0.0, abs(target) * equity
+    if target * current > 0.0 and abs(target) > abs(current):
+        return True, abs(target - current) * equity
+    return False, 0.0
+
+
 def apply_affordability(
     orders: Iterable[OrderV2], *, equity: float, price_of: Callable[[str], float], filter_of: Callable[[str], xf.SymbolFilter], mode: str | None,
     max_single_weight: float, position_weight: Mapping[tuple[str, str], float],
 ) -> tuple[list[OrderV2], list[RejectV2]]:
-    """因果可执行预算守卫（与独立 AI 线同一算式）：新开 / 加仓的目标名义低于该合约的可执行下限
+    """因果可执行预算守卫（与独立 AI 线同一算式）：**实际新增**的名义（:func:`risk_increment`：空仓新开的全额、同向加仓的增量）低于该合约的可执行下限
     ``M_j = max(min_notional, ceil((min_notional − 1e-12) / (step · P_j)) · step · P_j)`` 时——``skip_unaffordable`` 跳过（保持原仓）；
-    ``skip_and_reallocate`` 另把跳过的同侧预算按原目标权重比例再分配给其余同侧指令，单币目标权重不超过 ``max_single_weight``。减仓永不拦。"""
+    ``skip_and_reallocate`` 另把跳过的预算按 ``(leg, side)`` **分腿独立**再分配给同腿同侧仍在增加风险的指令（返工 P0-2a / P0-2b：预算取绝对值、空头侧同样分配；
+    严禁跨支柱串流），单币目标权重不超过 ``max_single_weight``。减仓永不拦。``price_of`` 没有历史收盘价（``NaN``）时无法判定、保持原流程。"""
     everything = list(orders)
     if mode is None:
         return everything, []
@@ -160,23 +179,22 @@ def apply_affordability(
     kept: list[OrderV2] = []
     for order in everything:
         current = position_weight.get((order.leg, order.symbol), 0.0)
-        increasing = abs(order.target_weight) > abs(current) and order.target_weight * current >= 0.0
+        increasing, notional = risk_increment(order.target_weight, current, equity)
+        price = price_of(order.symbol)
         filt = filter_of(order.symbol)
-        floor = bt.affordability_floor(filt.min_notional, filt.qty_step, price_of(order.symbol))
-        notional = abs(order.target_weight) * equity
-        if increasing and notional < floor:
-            skipped.append((order, notional))
+        if not increasing or not math.isfinite(price) or not notional < bt.affordability_floor(filt.min_notional, filt.qty_step, price):
+            kept.append(order)  # 不增加风险 / 无法判定（没有历史收盘价）/ 可成交：保持原流程
         else:
-            kept.append(order)
+            skipped.append((order, notional))
     rejects = [RejectV2(hour=order.hour, leg=order.leg, symbol=order.symbol, reason="afford_skip", notional=notional) for order, notional in skipped]
     if not skipped or mode == bt.AFFORD_SKIP:
         return kept, rejects
-    for side in (1.0, -1.0):  # 同侧再分配：按原目标权重比例分摊被跳过的预算，单币封顶 max_single_weight
-        pool = [order for order in kept if order.target_weight * side > 0.0]
-        freed = sum(order.target_weight for order, _ in skipped if order.target_weight * side > 0.0)  # 带符号：同侧为正数
+    for leg, side in sorted({(order.leg, 1.0 if order.target_weight > 0.0 else -1.0) for order, _ in skipped}):  # 分腿独立、同侧再分配
+        freed = math.fsum(abs(order.target_weight) for order, _ in skipped if order.leg == leg and order.target_weight * side > 0.0)
+        pool = [order for order in kept if order.leg == leg and order.target_weight * side > 0.0 and risk_increment(order.target_weight, position_weight.get((order.leg, order.symbol), 0.0), equity)[0]]
         if not pool or freed <= 0.0:
             continue
-        total = sum(abs(order.target_weight) for order in pool)
+        total = math.fsum(abs(order.target_weight) for order in pool)
         scaled = {id(order): min(abs(order.target_weight) + freed * abs(order.target_weight) / total, max_single_weight) * side for order in pool}
         kept = [dataclasses.replace(order, target_weight=scaled[id(order)]) if id(order) in scaled else order for order in kept]
     return kept, rejects
@@ -208,6 +226,7 @@ class ShadowLedgerV2:
         self.equity_prev = float(capital)
         self.last_close: dict[tuple[str, str], float] = {}
         self.last_spot: dict[str, float] = {}
+        self.prev_close: dict[str, float] = {}  # 全币种最近一根**已闭合**小时的收盘价（只由 < hour 的 K 线更新）：守卫的严格因果参考价（返工 P0-2c）
 
     def equity(self, close_of: Callable[[str], float | None], spot_close_of: Callable[[str], float | None]) -> float:
         total = self.capital + self.realized - self.fees_paid + self.funding_total
@@ -259,7 +278,8 @@ class ShadowLedgerV2:
         decision_equity = equity_prev if equity_ref is None else float(equity_ref)
         decisions = [order for order in orders if order.leg in self.legs]
         weights_now = {key: self.perp_qty[key] * marks[key] / decision_equity for key in marks}
-        price_of = lambda symbol: float(bars[symbol].open) if bars.get(symbol) and bars[symbol].open is not None else float("nan")  # noqa: E731
+        # 返工 P0-2c：守卫的参考价只取严格早于本小时的已闭合收盘价（prev_close），绝不读 bars[symbol].open；没有历史收盘价即 NaN → 无法判定、保持原流程
+        price_of = lambda symbol: self.prev_close.get(symbol, float("nan"))  # noqa: E731
         kept, rejects = apply_affordability(
             decisions, equity=decision_equity, price_of=price_of, filter_of=self.filter_of, mode=self.affordability_mode, max_single_weight=self.max_single_weight,
             position_weight=weights_now,
@@ -304,8 +324,8 @@ class ShadowLedgerV2:
                 self.perp_entry[key] = 0.0
                 self.realized += current * price - entry_before
             self.last_close[key] = bar.close  # 本小时成交的仓位：下一小时的盯市基准就是本小时收盘
-            if order.leg == cf.LEG_CARRY:  # Carry 腿的现货配对腿：与永续腿方向相反、数量相同
-                spot_price = bar.spot_open if bar.spot_open is not None else bar.open
+            if order.leg == cf.LEG_CARRY:  # Carry 腿的现货配对腿：与永续腿方向相反、数量相同；现货成交价与永续腿同一时点（开盘价成交 → spot_open、回退 close 成交 → spot_close；返工 P0-2d）
+                spot_price = _spot_print(bar, how == "taker_close", price)
                 spot_before, cost_before = self.spot_qty.get(order.symbol, 0.0), self.spot_cost.get(order.symbol, 0.0)
                 self.spot_qty[order.symbol] = spot_before - qty
                 self.spot_cost[order.symbol] = cost_before - qty * spot_price
@@ -340,7 +360,7 @@ class ShadowLedgerV2:
         if cf.LEG_CARRY in self.legs:
             for fill in fills:
                 if fill.leg == cf.LEG_CARRY:
-                    spot_price = bars[fill.symbol].spot_open if bars[fill.symbol].spot_open is not None else bars[fill.symbol].open
+                    spot_price = _spot_print(bars[fill.symbol], fill.how == "taker_close", fill.price)  # 与成交时同一个现货成交价（返工 P0-2d）
                     spot_pnl += -fill.qty * (spot_now[fill.symbol] - spot_price)
             for symbol, mark in spot_marks.items():
                 spot_pnl += spot_held[symbol] * (spot_now[symbol] - mark)
@@ -350,6 +370,9 @@ class ShadowLedgerV2:
         if not math.isfinite(identity_error) or abs(identity_error) > IDENTITY_TOL:
             raise AssertionError(f"第 {hour} 小时会计恒等式误差 {identity_error!r} > {IDENTITY_TOL}")
         gross = sum(abs(qty) * self._close_now(key, bars) for key, qty in self.perp_qty.items())
+        for symbol, bar in bars.items():  # 本小时至此已闭合：它的收盘价成为之后各小时决策的严格因果参考价（缺线的小时不更新）
+            if bar is not None and bar.close is not None:
+                self.prev_close[symbol] = float(bar.close)
         self.equity_prev = equity_close
         return HourAccountingV2(hour, equity_prev, equity_close, mark_pnl, spot_pnl, funding, fees_now, identity_error, fills, rejects, by_leg, gross,
                                 sum(1 for fill in fills if fill.how == "maker"), sum(1 for fill in fills if fill.how.startswith("taker")))
@@ -361,5 +384,5 @@ class ShadowLedgerV2:
 
 __all__ = [
     "IDENTITY_TOL", "MODE_TAKER", "MODE_VIP0", "FUNDING_HOURS", "FeeScheduleV2", "OrderV2", "FillV2", "RejectV2", "BarsV2", "LegBlockV2", "HourAccountingV2",
-    "discrete_qty", "apply_affordability", "ShadowLedgerV2",
+    "discrete_qty", "risk_increment", "apply_affordability", "ShadowLedgerV2",
 ]

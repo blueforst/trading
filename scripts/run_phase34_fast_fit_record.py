@@ -203,11 +203,14 @@ def build(bench: Path, root: Path = REPO_ROOT) -> dict[str, Any]:
 
 
 def record_problems(record: Mapping[str, Any]) -> list[str]:
-    """正式记录的全部放行条件（fail-closed）：登记的两对齐全、每一对都是 ``ALL IDENTICAL`` 且 pkl 字节比较真做了、两侧耗时都是有限正数。返回问题清单，空 = 可以落盘。"""
+    """正式记录的全部放行条件（fail-closed）：登记的两对齐全、每一对都是 ``ALL IDENTICAL`` 且 pkl 字节比较真做了、两侧耗时都是有限正数，
+    且记录来自**干净的工作树**（返工 P1-2：``code.dirty_tracked`` 必须恰为 False，没有记录 / 录自脏树一律不能落盘）。返回问题清单，空 = 可以落盘。"""
     problems: list[str] = []
     pairs = record.get("pairs") or []
     if len(pairs) != len(gate_pairs()):
         problems.append(f"对账对数 {len(pairs)} ≠ 登记的 {len(gate_pairs())}")
+    if (record.get("code") or {}).get("dirty_tracked") is not False:
+        problems.append(f"code.dirty_tracked={(record.get('code') or {}).get('dirty_tracked')!r}：正式记录必须录自干净的工作树（dirty_tracked == False）")
     for item in pairs:
         if item.get("verdict") != "ALL IDENTICAL":
             problems.append(f"{item.get('config')}: verdict={item.get('verdict')!r}" + (f"，{'; '.join(item.get('problems') or [])}" if item.get("problems") else ""))

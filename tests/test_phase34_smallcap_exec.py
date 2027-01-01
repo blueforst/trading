@@ -1,7 +1,7 @@
 """【独立 AI 线 · 阶段三十四 Track 1A】因果可执行预算守卫 ``trading.affordability_mode``（docs/PHASE34_REGISTER.md 口径 K34-1 / K34-2）。
 
 覆盖：最小可执行名义公式与离散引擎取整裁决逐笔等价；严格因果参考价（篡改 ``open[i] / close[i]`` 0 变化）；空仓新开跳过 / 反手降级只平旧仓 /
-同向碎单调仓抑制；任何平仓不拦截；``skip_and_reallocate`` 同侧等比再分配不越 ``max_single_weight``、不溢出对侧；第二遍纯抑制落地；高资金退化
+同向碎单加仓抑制（减仓豁免）；任何平仓不拦截；``skip_and_reallocate`` 同侧等比再分配不越 ``max_single_weight``、不溢出对侧；第二遍纯抑制落地；高资金退化
 （守卫开关逐字节等价）；守卫关闭零回归；联合层 ``AiLeg`` 透传；格清单与矩阵一致、基准格规则与阶段三十三 ``p33_ai_base_sc`` 逐键相同。
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -21,6 +22,7 @@ from src.config import REPO_ROOT
 from src.indep_ai import backtester as bt
 from src.indep_ai import cells as ce
 from src.indep_ai import execution as ex
+from src.indep_ai import order_review as orv
 from src.indep_ai import universe as un
 from src.joint import quad_pillar as qp
 
@@ -245,15 +247,24 @@ def test_reverse_degrades_to_exit_and_never_blocks_closing():
 
 
 def test_resize_below_floor_is_suppressed_to_hold():
+    """同向**加仓**的差额低于门槛抑制为 hold；同向**减仓**在 ``reduce_exempt`` 下豁免（返工 P0-1：守卫与交易所同一口径，不再拦减仓）。"""
     dense = dense_panel(24 * (WARM + 3))
     rules = rules_for(1000.0, bt.AFFORD_SKIP, rebalance_deadband=0.005)
-    sigma_100, sigma_90 = base_sigma(0.10, rules), base_sigma(0.09, rules)
-    # 第 0 天 ETH 以 0.10（200 U）开多；第 1 天同向、目标 0.09 → 差额 10 U < 20 U（> 死区 5 U）→ 抑制为 hold，不发指令
-    scores = {0: {ETH: (0.02, sigma_100), AAA: (-0.02, SIGMA_WIDE)}, 1: {ETH: (0.01, sigma_90), AAA: (-0.01, SIGMA_WIDE)}}
+    sigma_100, sigma_110, sigma_90 = base_sigma(0.10, rules), base_sigma(0.11, rules), base_sigma(0.09, rules)
+    # 第 0 天 ETH 以 0.10（100 U）开多；第 1 天同向加仓到 0.11 → 差额 10 U < 20 U（> 死区 5 U）→ 抑制为 hold，不发指令
+    scores = {0: {ETH: (0.02, sigma_100), AAA: (-0.02, SIGMA_WIDE)}, 1: {ETH: (0.01, sigma_110), AAA: (-0.01, SIGMA_WIDE)}}
     on = run(dense, preds(dense, scores), rules, days=2)
-    assert guard_of(on)["counts"]["n_skip_resize"] == 1 and fills_of(on, ETH)["kind"].to_list() == ["open"]
+    assert guard_of(on)["counts"]["n_skip_resize"] == 1 and fills_of(on, ETH)["kind"].to_list() == ["open"] and on.execution["counts"]["n_rejected_min_notional"] == 0
     off = run(dense, preds(dense, scores), dataclasses.replace(rules, affordability_mode=None), days=2)
-    assert fills_of(off, ETH)["kind"].to_list() == ["open", "resize"] and fills_of(off, ETH)["notional"].to_list()[1] == pytest.approx(-12.0, abs=0.5)  # 只减仓豁免：≈ 10 U 的减仓离零取整到 0.006
+    assert fills_of(off, ETH)["kind"].to_list() == ["open"] and off.execution["by_symbol"][ETH]["n_rejected_min_notional"] == 1  # 守卫关闭：10 U 的加仓被交易所拒掉
+    # 同向减仓到 0.09：差额同样低于门槛，但 reduce_exempt 下交易所不拒 → 守卫放行，与守卫关闭逐笔相同（只减仓豁免：≈ 10 U 的减仓离零取整到 0.006）
+    reducing = {0: {ETH: (0.02, sigma_100), AAA: (-0.02, SIGMA_WIDE)}, 1: {ETH: (0.01, sigma_90), AAA: (-0.01, SIGMA_WIDE)}}
+    kept = run(dense, preds(dense, reducing), rules, days=2)
+    plain = run(dense, preds(dense, reducing), dataclasses.replace(rules, affordability_mode=None), days=2)
+    assert guard_of(kept)["counts"]["n_skip_resize"] == 0 and fills_of(kept, ETH).equals(fills_of(plain, ETH)) and fills_of(kept, ETH)["notional"].to_list()[1] == pytest.approx(-12.0, abs=0.5)
+    # 不豁免的严格最小名义下减仓同样会被交易所拒掉 → 守卫照判（与 DiscreteExecution 一致）
+    strict = run(dense, preds(dense, reducing), dataclasses.replace(rules, min_notional=5.0, reduce_exempt=False, min_notional_strict=True), days=2)
+    assert guard_of(strict)["counts"]["n_skip_resize"] == 1 and fills_of(strict, ETH)["kind"].to_list() == ["open"]
 
 
 def test_second_pass_suppression_after_net_cap_compression():
@@ -515,6 +526,14 @@ def test_fast_fit_record_problems_is_fail_closed_on_every_registered_field():
     bad["pairs"][1]["label_mode"] = "cs_residual" if spec["pairs"][1]["label_mode"] != "cs_residual" else "absolute"
     assert any("SHA-256" in p for p in cp34.fast_fit_problems(bad, REPO_ROOT)) and any("标签" in p for p in cp34.fast_fit_problems(bad, REPO_ROOT))
     assert any("缺 mlp_36d_vorth" in p for p in cp34.fast_fit_problems({**record, "pairs": record["pairs"][:1]}, REPO_ROOT))
+    # 返工 P1-2：记录脚本的放行条件——录自脏树 / 没有登记提交状态的记录不能落盘（红队抓到上一版录自 head = 31b5341 + dirty_tracked = true）
+    from scripts import run_phase34_fast_fit_record as ff_record  # noqa: E402
+
+    full = {**record, "pairs": [{**pair, "summary_hash_differences": [], "pkl_n_differences": 0} for pair in record["pairs"]]}  # 记录脚本另要求这两个字段
+    clean = {**full, "code": {"head": "0" * 40, "dirty_tracked": False}}
+    assert ff_record.record_problems(clean) == []
+    dirty = {**full, "code": {"head": "0" * 40, "dirty_tracked": True}}
+    assert any("dirty_tracked" in p for p in ff_record.record_problems(dirty)) and ff_record.record_problems(full)  # 脏树 / 没有 code 段同样拒绝
 
 
 def test_compare_cli_critical_scope_contains_the_three_registered_test_files():
@@ -525,3 +544,257 @@ def test_compare_cli_critical_scope_contains_the_three_registered_test_files():
     assert set(matrix["new_test_files"]) <= set(entry.CRITICAL_GLOBS) and set(previous.CRITICAL_GLOBS) <= set(entry.CRITICAL_GLOBS)
     assert entry.RECORD_TOOL == "scripts/compare_phase34.py --record-tests" and matrix["gate1_record"].endswith("p34.json")
     assert matrix["compare_module"] == "src/joint/compare_p34.py" and matrix["compare_cli"] == "scripts/compare_phase34.py" and matrix["out_dir"] == cp34.OUT_DIR
+
+# ======================================================================================
+# 五、返工单（REWORK）P0-1：守卫必须按**真实发单权重**判定——三处顺序漏洞的失败证明
+#    红队最小复现：① open_fraction 在守卫之后才乘、② HOLD / KEPT 死区触发的 resize 绕过守卫、③ 订单复核压缩发生在 settle 之后。
+# ======================================================================================
+P50 = {**PRICES, BTC: 50_000.0}  # 红队场景：BTC $50k，步长 0.001 = $50、最小名义 $100 → 门槛之下的单落在 [$50, $100) 才是 min_notional 拒单（$100k 下只会步长截零）
+
+
+def test_rework_judgement_uses_the_emitted_weight_and_the_emitted_increment():
+    """:func:`bt.affordability_judgement` 按真实发单权重判定：open 乘 open_fraction、同向加仓的**实际增量**乘 resize_fraction、
+    ``hold / kept`` 越过 ``rebalance_deadband`` 触发的加仓同样进守卫；同向减仓豁免（``reduce_exempt``），没出死区的 hold 不判，平仓无条件放行。"""
+    rules = rules_for(1000.0, bt.AFFORD_SKIP, open_fraction=0.5, resize_fraction=0.5, rebalance_deadband=0.01)
+    kinds = {0: bt.OPEN, 1: bt.OPEN, 2: bt.RESIZE, 3: bt.HOLD, 4: bt.HOLD, 5: bt.RESIZE, 6: bt.KEPT, 7: bt.EXIT, 8: bt.RESIZE}
+    final = {0: 0.15, 1: 0.08, 2: 0.12, 3: 0.125, 4: 0.102, 5: 0.06, 6: 0.125, 7: 0.0, 8: 0.20}
+    book = {2: 0.05, 3: 0.10, 4: 0.10, 5: 0.10, 6: 0.10, 7: 0.10, 8: 0.10}
+    floors = dict.fromkeys(kinds, 100.0)
+    out = bt.affordability_judgement(kinds, final, book, floors, 1000.0, rules=rules)
+    # 0：开仓 150 U 折半成 75 U < 100 → 判；1：80 U 折半成 40 U → 判；2：加仓 +70 U 折半成 +35 U → 判（记的是实际发出的增量 35 U，不是 70 U）；
+    # 3 / 6：hold / kept 越过死区的加仓 +25 U 折半成 +12.5 U → 判；4：hold 加仓 +2 U 没出死区（不发指令）→ 不判；5：同向减仓 −40 U → 豁免；
+    # 7：平仓无条件放行；8：加仓 +100 U 折半成 +50 U → 判
+    assert set(out) == {0, 1, 2, 3, 6, 8}
+    assert out[0] == pytest.approx(75.0) and out[1] == pytest.approx(40.0) and out[2] == pytest.approx(35.0)
+    assert out[3] == pytest.approx(12.5) and out[6] == pytest.approx(12.5) and out[8] == pytest.approx(50.0)
+    # 慢入快出全关：open / resize 用原权重判定；hold / kept 死区加仓照样进守卫；减仓豁免
+    plain = rules_for(1000.0, bt.AFFORD_SKIP, rebalance_deadband=0.01)
+    out = bt.affordability_judgement(kinds, final, book, floors, 1000.0, rules=plain)
+    assert set(out) == {1, 2, 3, 6} and not {0, 4, 5, 7, 8} & set(out)
+    assert out[1] == pytest.approx(80.0) and out[2] == pytest.approx(70.0) and out[3] == pytest.approx(25.0) and out[6] == pytest.approx(25.0)
+    # 不豁免的严格最小名义（min_notional_strict）下减仓同样会被交易所拒掉 → 守卫判它；豁免时放行
+    strict = dataclasses.replace(plain, min_notional=5.0, reduce_exempt=False, min_notional_strict=True)
+    assert 5 in bt.affordability_judgement(kinds, final, book, floors, 1000.0, rules=strict) and 5 not in bt.affordability_judgement(kinds, final, book, floors, 1000.0, rules=plain)
+    # 不给规则 = 返工前的最小调用口径：不缩放、不看 hold / kept、减仓不豁免（与返工前逐位相同：open 150 U ≥ 100 U 不判、resize 的 reduce 也判）
+    assert bt.affordability_judgement(kinds, final, book, floors, 1000.0) == {1: 80.0, 2: pytest.approx(70.0), 5: pytest.approx(40.0)}
+
+
+def test_rework_open_fraction_halved_open_is_judged_by_the_emitted_weight():
+    """红队复现 1：``open_fraction=0.5`` + ``skip_unaffordable``（$1k、BTC $50k、M = $100、折前 $150、折后 $75）。修复前守卫拿折前 150 U 与 M 比较放行，
+    发单时乘 0.5 → 75 U → 0.001 BTC = 50 U < 100 U 被 ``DiscreteExecution`` 拒掉；修复后按 ``w_emit`` 判定 → 改记 stay、零拒单。"""
+    dense = dense_panel(24 * (WARM + 1), prices=P50)
+    rules = rules_for(1000.0, bt.AFFORD_SKIP, open_fraction=0.5)
+    scores = {0: {BTC: (0.02, base_sigma(0.15, rules)), AAA: (-0.02, SIGMA_WIDE)}}
+    on = run(dense, preds(dense, scores), rules, days=1)
+    guard = guard_of(on)
+    assert on.execution["by_symbol"].get(BTC, {}).get("n_rejected_min_notional", 0) == 0 and on.execution["counts"]["n_rejected_min_notional"] == 0  # 修复前：BTC 被拒 1 笔
+    assert fills_of(on, BTC).is_empty()
+    assert guard["counts"]["n_skip_open"] == 1 and guard["by_symbol"]["BTC"]["afford_stay"] == 1
+    assert on.affordability["events"]["trade_notional"].to_list() == [pytest.approx(75.0)]  # 记的是真实发单名义 75 U
+    assert on.execution["counts"]["n_rejected_min_notional"] == 0 and on.execution["counts"]["rejected_notional"] == 0.0
+    assert fills_of(on, AAA).height == 1
+
+
+def test_rework_resize_fraction_halved_add_is_judged_by_the_emitted_increment():
+    """红队复现 2：``resize_fraction=0.5`` + ``skip_unaffordable``（$2k、BTC 同向加仓 +$140 折半成 +$70 < M = $100）。"""
+    dense = dense_panel(24 * (WARM + 2), prices=P50)
+    rules = rules_for(2000.0, bt.AFFORD_SKIP, resize_fraction=0.5)
+    held, target = 0.05, 0.12  # $100 → $240：加仓 +$140，折半后 +$70
+    scores = {0: {BTC: (0.02, base_sigma(held, rules)), AAA: (-0.02, SIGMA_WIDE)}, 1: {BTC: (0.02, base_sigma(target, rules)), AAA: (-0.02, SIGMA_WIDE)}}
+    on = run(dense, preds(dense, scores), rules, days=2)
+    guard = guard_of(on)
+    assert on.execution["by_symbol"].get(BTC, {}).get("n_rejected_min_notional", 0) == 0 and on.execution["counts"]["n_rejected_min_notional"] == 0  # 修复前：加仓折半成 70 U 被拒 1 笔
+    assert fills_of(on, BTC)["kind"].to_list() == ["open"]  # 修复前 ["open"]
+    assert guard["counts"]["n_skip_resize"] == 1 and guard["by_symbol"]["BTC"]["afford_hold"] == 1
+    assert on.affordability["events"]["trade_notional"].to_list() == [pytest.approx(70.0, abs=0.1)]  # 第 1 天的决策权益已扣掉第 0 天的手续费
+    assert on.execution["counts"]["n_rejected_min_notional"] == 0 and on.execution["by_symbol"][BTC]["n_rejected_min_notional"] == 0
+    # 同向减仓不拦：第 1 天目标 0.01069（减仓，折半后 −$39 < M）照常发出并在 reduce_exempt 下成交
+    scores = {0: {BTC: (0.02, base_sigma(held, rules)), AAA: (-0.02, SIGMA_WIDE)}, 1: {BTC: (0.02, SIGMA_WIDE), AAA: (-0.02, SIGMA_WIDE)}}
+    other = run(dense, preds(dense, scores), rules, days=2)
+    assert fills_of(other, BTC)["kind"].to_list() == ["open", "resize"] and guard_of(other)["counts"]["n_skip_resize"] == 0
+
+
+def test_rework_hold_kept_deadband_resize_no_longer_bypasses_the_guard():
+    """``HOLD / KEPT`` 越过 ``rebalance_deadband`` 触发的同向加仓：修复前 ``affordability_judgement`` 对 hold / kept 直接 ``continue``，随后在发单循环里
+    改记 ``RESIZE``（并乘 ``resize_fraction``）直送交易所被拒；修复后进入守卫、按真实发单增量判定 → 改记 hold。"""
+    from src.indep_ai import batch2_features as b2f
+
+    dense = dense_panel(24 * (WARM + 2), prices=P50)
+    rules = rules_for(1000.0, bt.AFFORD_SKIP, resize_fraction=0.5, rebalance_deadband=0.01, regime_scale_mode=b2f.REGIME_SYMMETRIC)
+    boost = np.ones(dense.n_hours)
+    boost[24 * WARM + 1:] = 1.25  # 第 0 天决策（第 48 小时）之后起 Regime 对称模式的上限：持仓目标放大到 1.25 倍
+    scale = b2f.RegimeScale(mode=b2f.REGIME_SYMMETRIC, defillama_lag=1, start=dense.start, multipliers=boost, scores=np.full(dense.n_hours, np.nan), n_active=np.full(dense.n_hours, -1))
+    # 第 0 天 BTC 以 0.10 开多；第 1 天分数落在持仓区（hold，w_base = w_cur）但 Regime 把目标放到 0.125：越过死区 0.01 → 同向加仓，折半后增量 0.0125 = $12.5 < $100
+    scores = {0: {BTC: (0.02, base_sigma(0.10, rules)), AAA: (-0.02, SIGMA_WIDE)}, 1: {BTC: (0.01, base_sigma(0.10, rules)), AAA: (-0.01, SIGMA_WIDE)}}
+    with_scale = bt.run_backtest(dense, {T0: list(dense.symbols)}, preds(dense, scores), rules, COST, start=T0 + 24 * WARM * HOUR, end=dense.time_of(dense.n_hours - 1), regime_scale=scale)
+    guard = guard_of(with_scale)
+    assert fills_of(with_scale, BTC)["kind"].to_list() == ["open"] and fills_of(with_scale, BTC)["qty_delta"].to_list() == [pytest.approx(0.002)]  # 修复前 ["open", "resize"] 且被步长截零
+    assert guard["counts"]["n_skip_resize"] == 1 and guard["by_symbol"]["BTC"]["afford_hold"] == 1
+    assert with_scale.affordability["events"]["state_kind"].to_list() == ["hold"]  # 进守卫时状态机动作就是 hold
+    assert with_scale.execution["counts"]["n_rounded_to_zero"] == 0 and with_scale.execution["counts"]["n_rejected_min_notional"] == 0  # 修复前：n_rounded_to_zero = 1
+    assert with_scale.affordability["events"]["trade_notional"].to_list() == [pytest.approx(12.5, abs=0.1)] and with_scale.review["n_review_compressed"] == 0
+    assert guard["counts"]["n_late_suppress"] == 0  # 第二遍只落地、不重复计数：同一笔只记一次 and fills_of(with_scale, AAA)["kind"].to_list() == ["open"]
+
+
+def test_rework_post_review_compressed_open_is_suppressed_by_settle_reviewed():
+    """``order_risk_review`` 发生在 ``afford.settle`` 之后：冻结合约的旧仓被复核按最坏情形算进有效订单组合 → 新开的 ``OPEN`` 被压缩到 ``M_j(i)`` 之下，
+    修复后由复核后终检 ``settle_reviewed`` 拦下（不发单、计入 ``n_post_review_suppress``），不再送交易所被拒。"""
+    dense = dense_panel(24 * (WARM + 2), prices=P50, missing={(AAA, 24 * (WARM + 1))})
+    rules = rules_for(1000.0, bt.AFFORD_SKIP, max_gross_leverage=0.22)
+    # 第 0 天 AAA 以 0.15 开多、BBB 开空（总名义 0.1607 ≤ 0.22，复核不压缩）；第 1 天 AAA 缺线（冻结）且收到平仓信号，BTC 空仓新开 0.105（≈ $105 可成交）：
+    # map_targets 只看到目标（0.1157 ≤ 0.22 不压），保守复核把冻结的 AAA 旧仓按最坏情形算进有效订单组合（0.2657）→ 等比压缩 BTC 的新开到 ≈ $59
+    scores = {0: {AAA: (0.02, base_sigma(0.15, rules)), BBB: (-0.02, SIGMA_WIDE)}, 1: {AAA: (0.0, SIGMA_WIDE), BTC: (0.02, base_sigma(0.105, rules)), BBB: (-0.02, SIGMA_WIDE)}}
+    on = run(dense, preds(dense, scores), rules, days=2)
+    guard = guard_of(on)
+    assert on.execution["counts"]["n_rejected_min_notional"] == 0 and on.execution["counts"]["n_rounded_to_zero"] == 0  # 修复前：复核把 BTC 压到 ≈ $59 → 0.001 BTC = $50 < $100 被拒 1 笔
+    assert on.review["n_review_compressed"] == 1 and guard["counts"]["n_skip_open"] == 0 and guard["counts"]["n_late_suppress"] == 0  # 场景确实走到了复核压缩（map_targets 与 settle 都放行）
+    assert fills_of(on, BTC).is_empty()
+    assert guard["counts"]["n_post_review_suppress"] == 1 and guard["by_symbol"]["BTC"]["afford_stay_review"] == 1
+    assert [50.0 < value < 100.0 for value in on.affordability["events"]["trade_notional"].to_list()] == [True]
+    assert on.execution["counts"]["n_rejected_min_notional"] == 0 and on.execution["counts"]["n_rounded_to_zero"] == 0
+    assert fills_of(on, AAA)["kind"].to_list() == ["open", "exit"] and fills_of(on, BBB)["kind"].to_list() == ["open"]  # 冻结的 AAA 在下一根 K 线恢复后照常平掉
+
+
+def test_rework_post_review_suppress_degrades_a_compressed_reverse_to_a_pure_exit():
+    """复核后终检对反手的新腿：压缩后跌破 ``M_j(i)`` → 降级为只平旧仓 ``exit``（绝不拦截平旧仓）；纯抑制、不重跑 ``review_orders``、不改复核结论本身。"""
+    dense = dense_panel(24 * (WARM + 1))
+    guard = bt._AffordGuard(rules_for(1000.0, bt.AFFORD_SKIP), dense)
+    j_btc, j_aaa = dense.index_of(BTC), dense.index_of(AAA)
+    book = {j_btc: 0.05, j_aaa: 0.0}
+    # 复核结论：BTC 反手的新腿被压到 −0.065（$65 < M = $100）；AAA 的新开 −0.01069（$10.69 ≥ 5 U）可成交
+    reviewed = {j_btc: orv.ReviewItem(bt.REVERSE, -0.065, -0.065, "compressed"), j_aaa: orv.ReviewItem(bt.OPEN, -0.01069, -0.01069, "compressed")}
+    before = dict(reviewed)
+    filter_action: dict = {}
+    suppress = guard.settle_reviewed(24, reviewed, book, 1000.0, filter_action)
+    assert suppress == {j_btc: (bt.EXIT, 0.0, bt.AFFORD_EXIT_REVIEW)} and filter_action == {j_btc: bt.AFFORD_EXIT_REVIEW}
+    assert reviewed == before and guard.counts["n_post_review_suppress"] == 1 and guard.summary()["by_symbol"]["BTC"]["afford_exit_review"] == 1
+    assert guard.events[-1][2] == bt.AFFORD_EXIT_REVIEW and guard.events[-1][7] == pytest.approx(65.0)
+    # 同向加仓被压到门槛之下 → 改记 hold（账面权重）；顺延的旧单 / 被撤销 / 必要减仓 / 平旧仓一律不动
+    reviewed = {j_btc: orv.ReviewItem(bt.RESIZE, 0.06, 0.06, "compressed"), j_aaa: orv.ReviewItem(bt.OPEN, -0.01069, -0.01069, "compressed", carried=True)}
+    suppress = guard.settle_reviewed(25, reviewed, {j_btc: 0.05, j_aaa: -0.01069}, 1000.0, {})
+    assert suppress == {j_btc: (None, 0.05, bt.AFFORD_HOLD_REVIEW)} and guard.counts["n_post_review_suppress"] == 2
+    for label, weight in ((bt.EXIT, 0.0), (bt.EXIT_FLIP, 0.0), (bt.RESIZE, 0.04), (bt.RISK_REDUCE, 0.02), (None, 0.0)):
+        assert guard.settle_reviewed(26, {j_btc: orv.ReviewItem(label, weight, weight)}, {j_btc: 0.05}, 1000.0, {}) == {}
+
+
+def test_rework_guard_off_never_runs_any_guard_code_on_every_switch_combination(monkeypatch: pytest.MonkeyPatch):
+    """``affordability_mode=None``：守卫对象不构造、裁决与复核后终检都不被调用、结果里没有任何守卫登记——慢入快出 / Regime / 订单复核 / 缩放后死区
+    全开也一样（返工前后这些回放逐字节相同：它们的 SHA-256 另在登记追加 6 里由基线 worktree 对账）。"""
+    from src.indep_ai import batch2_features as b2f
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("守卫关闭时不得执行任何守卫代码")
+
+    dense = dense_panel(24 * (WARM + 6), missing={(AAA, 24 * (WARM + 3))})
+    names = (BTC, ETH, AAA, BBB, CCC)
+    directions = {  # 方向 mostly 不变 → 持仓走 hold / resize（加仓与减仓）；ETH 第 4 天平仓、BBB 第 3 天反手、目标权重逐日变化 → 同向调仓
+        BTC: (0.02, 0.02, 0.02, 0.02, 0.02), ETH: (0.02, 0.02, 0.02, 0.02, 0.0), AAA: (-0.02, -0.02, -0.02, -0.02, -0.02),
+        BBB: (-0.02, -0.02, -0.02, 0.02, 0.02), CCC: (-0.02, -0.02, -0.02, -0.02, -0.02),
+    }
+    path = {BTC: (0.15, 0.10, 0.15, 0.05, 0.15), ETH: (0.01069, 0.02, 0.01069, 0.03, 0.01069)}
+    sigma = lambda s, day: base_sigma(path.get(s, path[ETH])[day], bt.TradingRules(**MAPPED))  # noqa: E731
+    scores = {day: {s: (directions[s][day], sigma(s, day)) for s in names} for day in range(5)}
+    predictions = preds(dense, scores)
+    boost = np.ones(dense.n_hours)
+    boost[24 * (WARM + 2):] = 1.25
+    scale = b2f.RegimeScale(mode=b2f.REGIME_SYMMETRIC, defillama_lag=1, start=dense.start, multipliers=boost, scores=np.full(dense.n_hours, np.nan), n_active=np.full(dense.n_hours, -1))
+    batteries = (
+        rules_for(1000.0, None),
+        rules_for(1000.0, None, open_fraction=0.5, resize_fraction=0.5, resize_reduce_fraction=0.5),
+        rules_for(1000.0, None, resize_fraction=0.5, rebalance_deadband=0.01, regime_scale_mode=b2f.REGIME_SYMMETRIC),
+        dataclasses.replace(rules_for(1000.0, None), order_risk_review=False, order_review_conservative=False, deadband_post_scale=False),
+        rules_for(1000.0, None, resize_fraction=0.5, max_gross_leverage=0.3, net_exposure_cap=0.2),
+    )
+
+    def battery() -> list[bt.BacktestResult]:
+        out = [run(dense, predictions, rules, days=5) for rules in batteries[:2]]
+        out.append(bt.run_backtest(dense, {T0: list(dense.symbols)}, predictions, batteries[2], COST, start=T0 + 24 * WARM * HOUR, end=dense.time_of(dense.n_hours - 1), regime_scale=scale))
+        return out + [run(dense, predictions, rules, days=5) for rules in batteries[3:]]
+
+    reference = battery()
+    assert all(item.affordability is None and "affordability_guard" not in bt.evaluate(item, btc_ret={}) for item in reference)
+    kinds = set().union(*(set(item.fills["kind"].to_list()) for item in reference))
+    assert sum(item.fills.height for item in reference) > 30 and {"open", "exit", "resize", "reverse"} <= kinds  # 电池里有真实的开 / 平 / 调仓 / 反手成交，不是空跑
+    monkeypatch.setattr(bt, "_AffordGuard", forbidden)
+    monkeypatch.setattr(bt, "affordability_judgement", forbidden)
+    for left, right in zip(reference, battery(), strict=True):
+        assert_same(left, right)
+
+
+# ======================================================================================
+# 六、返工单 P1-1：compare_p34._answers 的硬编码文案与运算符优先级
+# ======================================================================================
+def _answers_data() -> dict[str, Any]:
+    """`_answers` 读到的全部字段的最小替身。"""
+    k1 = ce.Cell34.key(1000, cp34.PROFILE)
+    tiers = ("0.0800%", "maker_002")
+
+    def cell(low: float) -> dict[str, Any]:
+        return {"constrained": {k1: {"rejected_share": dict.fromkeys(tiers, 0.02), "residual_hours": dict.fromkeys(tiers, 100.0)}}, "six_phase": {"min": low}}
+
+    def gate(passed: bool, n: int) -> dict[str, Any]:
+        return {"n_passed": n, "passed": passed, "checks": [{"drop_ratio": 0.9}, {"drop_ratio": 0.8}, {}, {"threshold": {"worst": 0.959}}, {}]}
+
+    def facts(value: float) -> dict[str, Any]:
+        return {"utc00_08": value, "six_phase_median": value, "six_phase_min": value}
+
+    runs = ("p34_lgbm_36d_res", "p34_mlp_36d_res")
+    reg = cp34.REGIME_D
+    diag = {
+        "vol_corr": {key: {"median_abs_rho": 0.5} for key in (reg, "LGBM", "MLP", "p34_lgbm_28d_vorth", "p34_lgbm_36d_vorth", "p34_mlp_36d_vorth", "p34_blend_36d_vorth_regd", *runs)},
+        "partial_rank": {key: {"full": {"median": 0.1, "n_positive": 10}, "early": {"median": 0.1}, "recent": {"median": 0.1}} for key in ("p34_blend_36d_vorth_regd", *runs)},
+        "pairwise": {f"{reg}|p34_blend_36d_vorth_regd": {"median_abs": 0.6}},
+    }
+    return {
+        "t1a": {"gates": {"p34_exec_skip_u": gate(False, 2), "p34_exec_realloc_u": gate(False, 2)},
+                "cells": {cp34.EXEC_BASE: cell(1.0), "p34_exec_skip_u": cell(1.1), "p34_exec_realloc_u": cell(1.2)},
+                "primary": {"primary_mode": bt.AFFORD_REALLOC, "rule": "两候选都过或都不过：取高者"}},
+        "t1b": {"gate": {**gate(False, 1), "checks": []}, "matrix": {"primary_mode": bt.AFFORD_REALLOC}},
+        "t2": {"training_runs": {rid: {"facts": facts(1.111), "label_mode": "cs_residual", "model": {"n_features": 36}} for rid in runs},
+               "reference": {ref: {"facts": facts(1.0)} for ref in ("LGBM", "MLP", reg)},
+               "loyo": {rid: {"dropped_year": 2023, "loyo_delta": 0.01} for rid in runs}, "diagnostics": diag,
+               "cells": {"p34_blend_36d_res_regd": {"facts": facts(1.2), "corr_regime_d": 0.5}, "p34_blend_36d_vorth_regd": {"facts": facts(1.3), "corr_regime_d": 0.5}},
+               "bootstrap": {"p34_blend_36d_res_regd - REGIME_D（连续 0.08%）": {"point": 0.1, "ci_low": -0.1, "ci_high": 0.3, "excludes_zero": False}},
+               "gates": {"A": {"n_passed": 3, "passed": False, "loyo": {"loyo_delta": 0.1, "dropped_year": 2023}}, "B_standalone": {"n_passed": 3}, "B_overlay": {"n_passed": 4}},
+               "worst_days": {"p34_blend_36d_vorth_regd": {"n_days": 10, "reference_cum_return": -0.1, "candidate_cum_return": -0.05},
+                              "p34_blend_regd_vorth_7030": {"candidate_cum_return": -0.04, "improvement": 0.01}},
+               "yearly": {key: {"years": {"2023": {"mean_sharpe": 1.0}}} for key in (reg, "p34_blend_36d_vorth_regd", "p34_blend_regd_vorth_7030")}},
+        "t2c": {"verdict": "未触发", "triggered": False, "branches_passed": {"A": False, "B": False}, "trigger_rule": "A 与 B_standalone 同时过线"},
+        "t3": {"n_passed": 5, "passed": True, "identity_worst": 1e-12},
+    }
+
+
+def test_rework_answers_render_the_exec_verdict_from_the_gates_not_a_hardcoded_text():
+    """Q1 的过线文案按 ``skip_u`` / ``realloc_u`` 的 ``passed`` 动态渲染（两都过 / 仅其一过 / 都不过线）。"""
+    text = cp34._answers(_answers_data())[0]
+    assert "都不过线" in text and "都过线" not in text and "仅" not in text
+    both = _answers_data()
+    both["t1a"]["gates"] = {"p34_exec_skip_u": {"n_passed": 5, "passed": True, "checks": [{"drop_ratio": 1.0}, {"drop_ratio": 1.0}, {}, {"threshold": {"worst": 0.959}}, {}]},
+                            "p34_exec_realloc_u": {"n_passed": 5, "passed": True, "checks": [{"drop_ratio": 1.0}, {"drop_ratio": 1.0}, {}, {"threshold": {"worst": 0.959}}, {}]}}
+    text = cp34._answers(both)[0]
+    assert "都过线" in text and "都不过线" not in text and "仅" not in text and "``skip_unaffordable`` 5 / 5" in text
+    one = _answers_data()
+    one["t1a"]["gates"]["p34_exec_skip_u"].update(n_passed=5, passed=True)
+    text = cp34._answers(one)[0]
+    assert "仅 ``skip_unaffordable`` 过线" in text and "都不过线" not in text and "都过线" not in text
+    one = _answers_data()
+    one["t1a"]["gates"]["p34_exec_realloc_u"].update(n_passed=5, passed=True)
+    assert "仅 ``skip_and_reallocate`` 过线" in cp34._answers(one)[0]
+
+
+def test_rework_answers_keep_the_run_lines_when_diagnostics_are_missing_and_follow_track2c():
+    """``t2["diagnostics"]`` 为 ``None`` 时 Q2 的 LGBM / MLP 夏普、六时点与 LOYO 读数不得被三元运算符清空（体检字段记「—」）；
+    Q4 的现役 AI 路线文案按 ``t2c["triggered"]`` 渲染。"""
+    q1, q2, q3, q4 = cp34._answers(_answers_data())
+    assert "``p34_lgbm_36d_res``" in q2 and "``p34_mlp_36d_res``" in q2 and "净夏普 1.1110 对 LGBM 1.0000（+0.1110）" in q2
+    assert "|ρ(pred, vol_168h)| 0.500、偏秩相关中位 0.1000（正格 10 / 18）" in q2 and "Q3" in q3 and "0.500" in q3
+    assert "现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变" in q4
+    data = _answers_data()
+    data["t2"]["diagnostics"] = None
+    q1, q2, q3, q4 = cp34._answers(data)
+    assert "``p34_lgbm_36d_res``" in q2 and "``p34_mlp_36d_res``" in q2  # 修复前：整条 run_line 被清成空串
+    assert "净夏普 1.1110 对 LGBM 1.0000（+0.1110）" in q2 and "六时点中位 1.1110 / 最差 1.1110 对 1.0000 / 1.0000" in q2 and "LOYO ΔSharpe（剔 2023）+0.0100" in q2
+    assert "|ρ(pred, vol_168h)| —、偏秩相关中位 —" in q2 and "不可判定" in q3
+    data["t2c"].update(triggered=True, verdict="触发", branches_passed={"A": True, "B": True})
+    q4 = cp34._answers(data)[3]
+    assert "现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变" not in q4 and "条件复核" in q4

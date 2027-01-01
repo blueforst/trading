@@ -124,9 +124,10 @@ def _datetime(value: Any, what: str) -> datetime:
 
 
 def safe_workspace(path: Path, *, root: Path = REPO_ROOT) -> Path:
-    """工作区必须落在仓库内且不在 ``outputs/paper*`` / ``reports/paper`` 下（零读写既有模拟盘文件）。"""
-    resolved = path.resolve()
+    """工作区必须落在仓库内且不在 ``outputs/paper*`` / ``reports/paper`` 下（零读写既有模拟盘文件）。
+    相对路径先拼 ``root`` 再 ``resolve()``（返工 P0-2d：不依赖 ``os.getcwd()``），绝对路径照常 ``resolve()``。"""
     root = root.resolve()
+    resolved = path.resolve() if path.is_absolute() else (root / path).resolve()
     if not resolved.is_relative_to(root):
         raise ValueError(f"workspace 必须落在仓库内（{root}），得到 {resolved}")
     rel = resolved.relative_to(root).as_posix()

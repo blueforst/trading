@@ -1390,8 +1390,18 @@ def _answers(data: Mapping[str, Any]) -> list[str]:
     skip, realloc = cells["p34_exec_skip_u"], cells["p34_exec_realloc_u"]
     j1 = next((c for c in gj["checks"] if c["name"].startswith("近期与 5Y $1k binance_usdm 0.08% AI 腿被拒")), None)
     j2 = next((c for c in gj["checks"] if "残仓小时较" in c["name"]), None)
+    # 返工 P1-1：过线文案按两个候选各自的 passed 动态渲染（两都过 / 仅其一过 / 都不过线），不写死
+    passed_skip, passed_realloc = bool(ga["p34_exec_skip_u"]["passed"]), bool(ga["p34_exec_realloc_u"]["passed"])
+    if passed_skip and passed_realloc:
+        verdict = "两模式都过线"
+    elif passed_skip:
+        verdict = "仅 ``skip_unaffordable`` 过线"
+    elif passed_realloc:
+        verdict = "仅 ``skip_and_reallocate`` 过线"
+    else:
+        verdict = "都不过线"
     q1 = (
-        f"Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` {ga['p34_exec_skip_u']['n_passed']} / 5、``skip_and_reallocate`` {ga['p34_exec_realloc_u']['n_passed']} / 5（都不过线）；"
+        f"Q1（千 U 执行破壁）：AI 独立格 ``K_SC_EXEC34`` 五项——``skip_unaffordable`` {ga['p34_exec_skip_u']['n_passed']} / 5、``skip_and_reallocate`` {ga['p34_exec_realloc_u']['n_passed']} / 5（{verdict}）；"
         f"联合 ``Q_v3_perp`` 四项 {gj['n_passed']} / 4（{'过线' if gj['passed'] else '不过线'}）。$1k binance_usdm 0.08% AI 腿被拒名义占比：基准 {_pct(base['constrained'][k1]['rejected_share']['0.0800%'])} → "
         f"skip {_pct(skip['constrained'][k1]['rejected_share']['0.0800%'])} / realloc {_pct(realloc['constrained'][k1]['rejected_share']['0.0800%'])}（门槛 < 2.0% 且降 ≥ 75%，实际降 "
         f"{_pct(ga['p34_exec_skip_u']['checks'][0]['drop_ratio'], 1)} / {_pct(ga['p34_exec_realloc_u']['checks'][0]['drop_ratio'], 1)}）；残仓小时 {base['constrained'][k1]['residual_hours']['0.0800%']:.0f} → "
@@ -1403,14 +1413,21 @@ def _answers(data: Mapping[str, Any]) -> list[str]:
     )
     tr = t2["training_runs"]
     g = t2["gates"]
+    diag = t2["diagnostics"]
 
     def run_line(run_id: str, ref: str) -> str:
         f, r = tr[run_id]["facts"], t2["reference"][ref]["facts"]
         lo = t2["loyo"][run_id]
-        return (f"``{run_id}``（{tr[run_id]['label_mode']}，{tr[run_id]['model']['n_features']} 维）0.08% 净夏普 {_f(f['utc00_08'])} 对 {ref} {_f(r['utc00_08'])}（{_signed(f['utc00_08'] - r['utc00_08'])}）、"
-                f"六时点中位 {_f(f['six_phase_median'])} / 最差 {_f(f['six_phase_min'])} 对 {_f(r['six_phase_median'])} / {_f(r['six_phase_min'])}、LOYO ΔSharpe（剔 {lo['dropped_year']}）{_signed(lo['loyo_delta'])}、"
-                f"|ρ(pred, vol_168h)| {_f(t2['diagnostics']['vol_corr'][run_id]['median_abs_rho'], '.3f') if t2['diagnostics'] else '—'}、偏秩相关中位 {_f(t2['diagnostics']['partial_rank'][run_id]['full']['median'], '.4f') if t2['diagnostics'] else '—'}"
-                f"（正格 {t2['diagnostics']['partial_rank'][run_id]['full']['n_positive']} / 18）" if t2["diagnostics"] else "")
+        # 返工 P1-1：体检尾部单独拼——三元运算符的优先级低于隐式字符串拼接，原先 diagnostics 为 None 时整条 run_line 被清成空串
+        tail = (
+            f"、|ρ(pred, vol_168h)| {_f(diag['vol_corr'][run_id]['median_abs_rho'], '.3f')}、偏秩相关中位 {_f(diag['partial_rank'][run_id]['full']['median'], '.4f')}"
+            f"（正格 {diag['partial_rank'][run_id]['full']['n_positive']} / 18）"
+            if diag else "、|ρ(pred, vol_168h)| —、偏秩相关中位 —"
+        )
+        return (
+            f"``{run_id}``（{tr[run_id]['label_mode']}，{tr[run_id]['model']['n_features']} 维）0.08% 净夏普 {_f(f['utc00_08'])} 对 {ref} {_f(r['utc00_08'])}（{_signed(f['utc00_08'] - r['utc00_08'])}）、"
+            f"六时点中位 {_f(f['six_phase_median'])} / 最差 {_f(f['six_phase_min'])} 对 {_f(r['six_phase_median'])} / {_f(r['six_phase_min'])}、LOYO ΔSharpe（剔 {lo['dropped_year']}）{_signed(lo['loyo_delta'])}{tail}"
+        )
 
     q2 = (
         f"Q2（Phase 31A Top-8 内生结构增益）：36d 对 28 维基线的净增量——{run_line('p34_lgbm_36d_res', 'LGBM')}；{run_line('p34_mlp_36d_res', 'MLP')}。"
@@ -1420,7 +1437,6 @@ def _answers(data: Mapping[str, Any]) -> list[str]:
         f"六时点中位 {_f(t2['cells']['p34_blend_36d_res_regd']['facts']['six_phase_median'])} / 最差 {_f(t2['cells']['p34_blend_36d_res_regd']['facts']['six_phase_min'])}、LOYO ΔSharpe {_signed(g['A']['loyo']['loyo_delta'])}（剔 {g['A']['loyo']['dropped_year']}）；"
         f"分支 A 六项 {g['A']['n_passed']} / 6（{'过线' if g['A']['passed'] else '不过线'}）。"
     )
-    diag = t2["diagnostics"]
     if diag:
         vc = diag["vol_corr"]
         pr = diag["partial_rank"]
@@ -1446,7 +1462,8 @@ def _answers(data: Mapping[str, Any]) -> list[str]:
         q4 = (
             f"Q4（千 U 实盘就绪度与下一步）：离线模拟盘 v2 隔离包 ``K_PAPER_V2_34`` 五项 {p['n_passed']} / 5 → {'过线' if p['passed'] else '不过线'}；恒等式最大误差 {p['identity_worst']:.2e}（≤ 1e-10）。"
             f"Track 2C：{t2c['verdict']}（分支 A {'过线' if t2c['branches_passed']['A'] else '不过线'}、分支 B {'过线' if t2c['branches_passed']['B'] else '不过线'}；触发条件 `{t2c['trigger_rule']}`）。"
-            f"现役 ``Q_v3`` {'保持卫冕' if not t2c['triggered'] else '进入条件复核（见 Track 2C 节）'}；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` 不变。"
+            # 返工 P1-1：现役 AI 路线文案按 t2c["triggered"] 渲染——触发即进入 Track 2C 的条件复核，不写死「不变」
+            f"现役 ``Q_v3`` {'保持卫冕' if not t2c['triggered'] else '进入条件复核（见 Track 2C 节）'}；现役 AI 路线 ``C0-seq`` / ``REGIME_D`` {'不变' if not t2c['triggered'] else '进入 Track 2C 条件复核'}。"
         )
     return [q1, q2, q3, q4]
 

@@ -270,7 +270,9 @@ def test_discrete_rejections_missing_bars_and_the_affordability_guard_are_record
     assert reasons == [("BTC/USDT:USDT", "min_notional"), ("S002/USDT:USDT", "min_notional"), ("S003/USDT:USDT", "missing_bar")]  # 50 U < 100 U；0.002 × 1000 = 2 U < 5 U
     assert hour.by_leg["ai"].n_rejected == 3 and hour.by_leg["ai"].rejected_notional == pytest.approx(50.0 + 2.0 + 30.0) and hour.fills == []
     guarded = _ledger(sl.MODE_TAKER, capital=1000.0, affordability_mode=bt.AFFORD_SKIP)
-    hour = guarded.on_hour(0, [sl.OrderV2(0, "ai", "BTC/USDT:USDT", 0.05), sl.OrderV2(0, "ai", "S002/USDT:USDT", 0.03)], {"BTC/USDT:USDT": sl.BarsV2(50_000.0, 50_100.0, 49_900.0, 50_050.0, 0), "S002/USDT:USDT": sl.BarsV2(2.0, 2.1, 1.9, 2.05, 0)})
+    bars = {"BTC/USDT:USDT": sl.BarsV2(50_000.0, 50_100.0, 49_900.0, 50_050.0, 0), "S002/USDT:USDT": sl.BarsV2(2.0, 2.1, 1.9, 2.05, 0)}
+    guarded.on_hour(0, [], bars)  # 守卫的参考价严格因果（返工 P0-2c）：先让上一小时的收盘价进历史
+    hour = guarded.on_hour(1, [sl.OrderV2(1, "ai", "BTC/USDT:USDT", 0.05), sl.OrderV2(1, "ai", "S002/USDT:USDT", 0.03)], bars)
     assert [(r.symbol, r.reason) for r in hour.rejects] == [("BTC/USDT:USDT", "afford_skip")] and [f.symbol for f in hour.fills] == ["S002/USDT:USDT"]
     assert hour.fills[0].qty == pytest.approx(15.0) and hour.identity_error <= 1e-10  # 0.03 × 1000 / 2.0 = 15 个（无步长）
 
@@ -366,6 +368,7 @@ def _tiny_members(folder: Path, *, train_max_ts: dt.datetime) -> tuple[fz.Member
 
 
 def test_freeze_contract_verifies_hashes_features_and_the_seal_and_refuses_overwrite(tmp_path: Path):
+    pytest.importorskip("torch")  # 返工 P2：冻结成员里有 mlp_multitask（models_mlp.build_mlp 惰性导入 torch；Gate 1 环境实跑、不跳过）
     from src.indep_ai import dataset as ds
 
     seal = dt.datetime(2026, 6, 1, tzinfo=UTC)
@@ -426,6 +429,7 @@ def test_freeze_contract_verifies_hashes_features_and_the_seal_and_refuses_overw
 
 
 def test_frozen_prediction_matches_the_trainers_and_the_blend_is_the_registered_cs_zscore(tmp_path: Path):
+    pytest.importorskip("torch")  # 返工 P2：MLP 成员推理依赖可选的 torch（Gate 1 环境实跑、不跳过）
     seal = dt.datetime(2026, 6, 1, tzinfo=UTC)
     a, b = _tiny_members(tmp_path, train_max_ts=dt.datetime(2024, 8, 1, tzinfo=UTC))
     frozen = fz.save_frozen_v2(tmp_path, sealed_from=seal, model_kind="blend", members=(a, b), weights=(0.5, 0.5))
@@ -587,3 +591,140 @@ def test_compare_gate_runs_the_five_live_checks_and_fault_injection_fails_closed
             cp34.build_p34_report(REPO_ROOT, gate_1="unknown", paper_gate=None)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+# ======================================================================================
+# 九、返工单（REWORK）P0-2：paper_v2 四处真实工程缺陷的失败证明
+#    P0-2a 空头预算再分配死代码；P0-2b 跨支柱预算串联；P0-2c 加仓按总名义判 + 参考价偷读当小时 open；
+#    P0-2d Carry 回退撮合现货时点错位 + safe_workspace 相对路径 + legacy_paper_untouched 漏查已提交的 reports/paper。
+# ======================================================================================
+_BTC, _SOL, _ETH, _S002 = "BTC/USDT:USDT", "SOL/USDT:USDT", "ETH/USDT:USDT", "S002/USDT:USDT"
+_P34_FILTERS = {s: xf.filter_for("binance_usdm", s) for s in (_BTC, _SOL, _ETH, _S002)}
+
+
+def _afford(orders: list[sl.OrderV2], mode: str, held: dict[tuple[str, str], float] | None = None) -> tuple[list[sl.OrderV2], list[sl.RejectV2]]:
+    return sl.apply_affordability(orders, equity=1000.0, price_of=lambda s: 50_000.0 if s == _BTC else 2.0, filter_of=_P34_FILTERS.__getitem__, mode=mode,
+                                  max_single_weight=0.15, position_weight=held or {})
+
+
+def test_rework_short_side_skipped_budget_goes_to_the_same_leg_shorts():
+    """P0-2a：BTC −0.08（$80 < M = $100）被跳过 → 同腿同侧 SOL −0.06 增至 −0.14。修复前 ``freed`` 带符号：空头侧恒 ≤ 0 被 ``continue``，预算永远 0 分配。"""
+    orders = [sl.OrderV2(0, "ai", _BTC, -0.08), sl.OrderV2(0, "ai", _SOL, -0.06)]
+    kept, rejects = _afford(orders, bt.AFFORD_REALLOC)
+    assert [(o.leg, o.symbol, o.target_weight) for o in kept] == [("ai", _SOL, pytest.approx(-0.14))]
+    assert [(r.symbol, r.reason, r.notional) for r in rejects] == [(_BTC, "afford_skip", pytest.approx(80.0))]
+    assert [o.target_weight for o in _afford(orders, bt.AFFORD_SKIP)[0]] == [-0.06]  # skip_unaffordable 不再分配
+
+
+def test_rework_reallocation_stays_inside_each_leg_and_side():
+    """P0-2b：按 ``(leg, side)`` 分腿独立同侧再分配——跳过 CTA 的 BTC +0.08，AI 腿的 SOL +0.05 权重 0 变化（修复前被串到 +0.13）。"""
+    orders = [sl.OrderV2(0, "cta", _BTC, 0.08), sl.OrderV2(0, "ai", _SOL, 0.05)]
+    kept, rejects = _afford(orders, bt.AFFORD_REALLOC)
+    assert [(o.leg, o.symbol, o.target_weight) for o in kept] == [("ai", _SOL, 0.05)] and [r.symbol for r in rejects] == [_BTC]
+    # 同腿同侧才分：CTA 的 SOL 拿到 CTA 的 BTC 预算（+0.05 → +0.13）；AI 的 ETH 不动
+    orders = [sl.OrderV2(0, "cta", _BTC, 0.08), sl.OrderV2(0, "cta", _SOL, 0.05), sl.OrderV2(0, "ai", _ETH, 0.05)]
+    kept, _ = _afford(orders, bt.AFFORD_REALLOC)
+    assert [(o.leg, o.symbol, o.target_weight) for o in kept] == [("cta", _SOL, pytest.approx(0.13)), ("ai", _ETH, 0.05)]
+    # 多空各自独立：CTA 的空头 BTC 被跳过只分给同腿空头；同腿多头与另一条腿的空头都不动
+    orders = [sl.OrderV2(0, "cta", _BTC, -0.08), sl.OrderV2(0, "cta", _SOL, 0.05), sl.OrderV2(0, "cta", _ETH, -0.06), sl.OrderV2(0, "ai", _S002, -0.06)]
+    kept, _ = _afford(orders, bt.AFFORD_REALLOC)
+    assert [(o.leg, o.symbol, round(o.target_weight, 6)) for o in kept] == [("cta", _SOL, 0.05), ("cta", _ETH, -0.14), ("ai", _S002, -0.06)]
+
+
+def test_rework_same_side_add_is_judged_by_its_increment_not_the_total_target():
+    """P0-2c：同向加仓检查实际增量——持有 +0.19、目标 +0.20（+$10 < $180 门槛）必须被拦；修复前按总名义 $200 放行。"""
+    held = {("ai", _BTC): 0.19}
+    kept, rejects = _afford([sl.OrderV2(0, "ai", _BTC, 0.20)], bt.AFFORD_SKIP, held)
+    assert kept == [] and [(r.symbol, r.reason, r.notional) for r in rejects] == [(_BTC, "afford_skip", pytest.approx(10.0))]
+    assert _afford([sl.OrderV2(0, "ai", _BTC, 0.30)], bt.AFFORD_SKIP, held)[0] != []  # 增量 $110 ≥ 门槛 → 放行
+    assert _afford([sl.OrderV2(0, "ai", _BTC, 0.10)], bt.AFFORD_SKIP, held)[0] != []  # 减仓永不拦
+    assert _afford([sl.OrderV2(0, "ai", _BTC, -0.05)], bt.AFFORD_SKIP, held)[0] != []  # 反手：账本只精确平旧仓，不拦
+    assert _afford([sl.OrderV2(0, "ai", _BTC, 0.15)], bt.AFFORD_SKIP)[0] != [] and _afford([sl.OrderV2(0, "ai", _BTC, 0.05)], bt.AFFORD_SKIP)[1] != []  # 空仓新开照旧按全额
+    # 再分配给同向加仓的幸存者时单币仍封顶 max_single_weight，且封顶后的目标本身仍可执行
+    kept, _ = _afford([sl.OrderV2(0, "cta", _BTC, 0.08), sl.OrderV2(0, "cta", _SOL, 0.12)], bt.AFFORD_REALLOC, {("cta", _SOL): 0.10})
+    assert kept[0].target_weight == pytest.approx(0.15) and abs(kept[0].target_weight - 0.10) * 1000.0 >= 5.0
+
+
+def test_rework_reference_price_is_the_last_closed_close_never_the_current_open():
+    """P0-2c：``price_of`` 只用严格早于本小时的有效收盘价（``prev_close``），绝不读 ``bars[symbol].open``；没有历史收盘价时无法判定、保持原流程。"""
+    seed = {_BTC: sl.BarsV2(30_000.0, 30_100.0, 29_900.0, 30_000.0, 0)}
+    order = [sl.OrderV2(1, "ai", _BTC, 0.11)]  # $110：若偷读 open = 50,000 → M = 100 放行；按因果参考价 30,000 → M = ceil(100 / 30) × 30 = 120 → 跳过
+    ledger = _ledger(sl.MODE_TAKER, capital=1000.0, affordability_mode=bt.AFFORD_SKIP)
+    ledger.on_hour(0, [], seed)  # 第 0 小时无指令：只是让上一小时收盘价 30,000 进历史
+    assert ledger.prev_close == {_BTC: 30_000.0}
+    hour = ledger.on_hour(1, order, {_BTC: sl.BarsV2(50_000.0, 50_100.0, 49_900.0, 50_000.0, 1)})
+    assert hour.fills == [] and [(r.symbol, r.reason, r.notional) for r in hour.rejects] == [(_BTC, "afford_skip", 110.0)]
+    # 篡改当小时 open：裁决 0 变化
+    poisoned = _ledger(sl.MODE_TAKER, capital=1000.0, affordability_mode=bt.AFFORD_SKIP)
+    poisoned.on_hour(0, [], seed)
+    other = poisoned.on_hour(1, order, {_BTC: sl.BarsV2(1.0, 50_100.0, 0.5, 50_000.0, 1)})
+    assert other.fills == [] and [(r.symbol, r.reason) for r in other.rejects] == [(_BTC, "afford_skip")]
+    # 缺线的小时不更新历史：第 1 小时缺线、第 2 小时决策仍用第 0 小时的收盘价
+    gapped = _ledger(sl.MODE_TAKER, capital=1000.0, affordability_mode=bt.AFFORD_SKIP)
+    gapped.on_hour(0, [], seed)
+    gapped.on_hour(1, [], {})
+    assert gapped.prev_close == {_BTC: 30_000.0}
+    assert gapped.on_hour(2, order, {_BTC: sl.BarsV2(50_000.0, 50_100.0, 49_900.0, 50_000.0, 2)}).fills == []
+    # 第一小时没有历史收盘价：无法判定、保持原流程——交由离散裁决按 min_notional 拒，不记 afford_skip
+    fresh = _ledger(sl.MODE_TAKER, capital=1000.0, affordability_mode=bt.AFFORD_SKIP)
+    first = fresh.on_hour(0, [sl.OrderV2(0, "ai", _BTC, 0.05)], {_BTC: sl.BarsV2(50_000.0, 50_100.0, 49_900.0, 50_050.0, 0)})
+    assert [(r.symbol, r.reason) for r in first.rejects] == [(_BTC, "min_notional")] and first.fills == []
+
+
+def test_rework_carry_spot_leg_fills_at_the_same_print_as_the_perp_leg():
+    """P0-2d：``MODE_VIP0`` 未击穿回退（永续按 ``close`` + Taker 成交）时，Carry 现货配对腿同时按 ``spot_close`` 成交并同口径计入 ``spot_pnl``；
+    击穿成交（Maker）时仍按 ``spot_open``；会计恒等式 <= 1e-10。"""
+    perp = "S002/USDT:USDT"
+    quad = _ledger(sl.MODE_VIP0, legs=cf.LEGS_QUAD)
+    fallback = sl.BarsV2.synthetic(2.0, 2.0, 1.9, 2.05, 0)  # Carry 卖永续：high == open 未击穿 → 按 close 回退
+    hour = quad.on_hour(0, [sl.OrderV2(0, "carry", perp, -0.05)], {perp: fallback})
+    fill = hour.fills[0]
+    assert fill.how == "taker_close" and fill.price == 2.05
+    assert quad.spot_cost[perp] / -fill.qty == pytest.approx(fallback.spot_close)  # 修复前：spot_open（与永续腿不在同一时点成交）
+    assert hour.by_leg["carry"].spot_pnl == pytest.approx(0.0) and hour.identity_error <= 1e-10  # 同一时点成交、同一收盘价盯市：当小时现货盯市损益为 0
+    maker = _ledger(sl.MODE_VIP0, legs=cf.LEGS_QUAD)
+    touched = sl.BarsV2.synthetic(2.0, 2.1, 1.9, 2.05, 1)  # high > open：卖单严格击穿 → Maker 按 open 成交
+    hour = maker.on_hour(0, [sl.OrderV2(0, "carry", perp, -0.05)], {perp: touched})
+    assert hour.fills[0].how == "maker" and hour.fills[0].price == 2.0
+    assert maker.spot_cost[perp] / -hour.fills[0].qty == pytest.approx(touched.spot_open) and hour.by_leg["carry"].spot_pnl != 0.0 and hour.identity_error <= 1e-10
+    # 账本 A（全部按开盘价）不受影响
+    taker = _ledger(sl.MODE_TAKER, legs=cf.LEGS_QUAD)
+    hour = taker.on_hour(0, [sl.OrderV2(0, "carry", perp, -0.05)], {perp: fallback})
+    assert taker.spot_cost[perp] / -hour.fills[0].qty == pytest.approx(fallback.spot_open) and hour.identity_error <= 1e-10
+
+
+def test_rework_safe_workspace_resolves_a_relative_path_against_the_repo_root_not_the_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """P0-2d：``safe_workspace`` 对相对路径先拼 ``root`` 再 ``resolve()``，不依赖 ``os.getcwd()``。"""
+    monkeypatch.chdir(tmp_path)
+    ws = cf.safe_workspace(Path("outputs/_paper_v2/q_v3_perp_k1000"), root=REPO_ROOT)
+    assert ws == (REPO_ROOT / "outputs" / "_paper_v2" / "q_v3_perp_k1000").resolve()
+    assert cf.safe_workspace(Path("outputs/_paper_v2/x"), root=tmp_path) == (tmp_path / "outputs" / "_paper_v2" / "x").resolve()
+    with pytest.raises(ValueError, match="既有模拟盘目录"):
+        cf.safe_workspace(Path("outputs/paper_q1_guard/ledger"), root=REPO_ROOT)
+    with pytest.raises(ValueError, match="必须落在仓库内"):
+        cf.safe_workspace(Path("../elsewhere/x"), root=tmp_path)
+
+
+def test_rework_legacy_paper_untouched_catches_a_committed_change_under_reports_paper(tmp_path: Path):
+    """P0-2d：``legacy_paper_untouched`` 的两道 ``git diff --stat`` 必须同时盯 ``src/paper`` 与 ``reports/paper``——已提交的改动（工作树干净）同样 ok == False。"""
+    repo = tmp_path / "repo"
+    (repo / "src" / "paper").mkdir(parents=True)
+    (repo / "reports" / "paper").mkdir(parents=True)
+    (repo / "src" / "paper" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "reports" / "paper" / "q1_guard_status.md").write_text("a\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    assert entry.legacy_paper_untouched(repo, base=base)["ok"] is True
+    (repo / "reports" / "paper" / "q1_guard_status.md").write_text("b\n", encoding="utf-8")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-am", "touch reports/paper")
+    touched = entry.legacy_paper_untouched(repo, base=base)
+    assert touched["ok"] is False and "reports/paper" in touched["diff_vs_base"] and touched["status_porcelain"] == ""  # 修复前：diff 只盯 src/paper → ok True
+    (repo / "reports" / "paper" / "new.md").write_text("n\n", encoding="utf-8")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "add reports/paper/new.md")
+    assert "reports/paper" in entry.legacy_paper_untouched(repo, base=base)["diff_vs_base"]
+    (repo / "src" / "paper" / "__init__.py").write_text("x = 2\n", encoding="utf-8")  # 工作树里的未提交改动照旧由 status 抓到
+    dirty = entry.legacy_paper_untouched(repo, base=base)
+    assert dirty["ok"] is False and "src/paper" in dirty["status_porcelain"]

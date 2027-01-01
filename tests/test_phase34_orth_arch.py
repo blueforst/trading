@@ -361,6 +361,7 @@ def test_switch_on_registers_width_snapshot_fingerprint_signature_and_model_cons
         if spec["label"] == LABEL_VOL_ORTH:
             assert world.table.y_fit is world.table.y_vol_orth
         if spec["kind"] == "mlp_multitask":
+            pytest.importorskip("torch")  # 返工 P2：只有 models_mlp.build_mlp 这一段断言依赖可选的 torch（Gate 1 环境实跑、不跳过）
             model = mlp.build_mlp("mlp_multitask", params.model_params, in_features=spec["width"])
             assert sum(t.numel() for t in model.parameters() if t.requires_grad) == 10_405  # 登记的闭式参数量
         else:
@@ -415,6 +416,7 @@ def test_illegal_combinations_are_refused() -> None:
 
 
 def test_smoke_runs_carry_the_36d_and_vol_orth_registrations_end_to_end() -> None:
+    pytest.importorskip("torch")  # 返工 P2：两场 MLP 冒烟依赖可选的 torch（Gate 1 环境实跑、不跳过）
     for name in ("p34_lgbm_36d_res", "p34_lgbm_36d_vorth", "p34_lgbm_28d_vorth"):
         _, params = _smoke(name)
         world = ai.build_world(params, smoke=True)
@@ -434,6 +436,7 @@ def test_smoke_runs_carry_the_36d_and_vol_orth_registrations_end_to_end() -> Non
 # 四、TRADING_FAST_FIT=0 对 =1 的逐位回归（CPU 冒烟折；正式 GPU 训练前的真折门禁另见 scripts/run_phase34_fast_fit_record.py）
 # ======================================================================================
 def test_fast_fit_zero_vs_one_are_bit_identical_on_the_smoke_fold(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("torch")  # 返工 P2：依赖可选的 torch（Gate 1 环境实跑、不跳过）
     _, params = _smoke("p34_mlp_36d_vorth")
     params = dataclasses.replace(params, model_params=dataclasses.replace(params.model_params, device="cpu", max_epochs=1, patience=1))
     world = ai.build_world(params, smoke=True)

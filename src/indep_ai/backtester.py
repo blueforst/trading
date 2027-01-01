@@ -146,7 +146,7 @@ from . import execution as ex
 from .execution import EXECUTION_EVENT_SCHEMA, DiscreteExecution, ExecRules
 from .order_review import (
     CUT, COMPRESSED, FORCED, FROZEN, ORDER_REVIEW_CONSERVATIVE_RULE, ORDER_REVIEW_RULE, REVIEW_COUNT_KEYS, REVIEW_TOL, RISK_REDUCE,
-    SCENARIO_KEYS, effective_before_review, review_orders, review_orders_scenarios, scenario_audit,
+    SCENARIO_KEYS, ReviewItem, effective_before_review, review_orders, review_orders_scenarios, scenario_audit,
 )
 from .universe import DensePanel
 
@@ -243,12 +243,17 @@ AFFORDABILITY_MODES: tuple[str, ...] = (AFFORD_SKIP, AFFORD_REALLOC)
 AFFORD_EPS = 1e-12  # 最小可执行名义里「恰好落在步长整数倍上」的浮点保护（规格书 3.1.1 公式）
 AFFORD_STAY, AFFORD_EXIT, AFFORD_HOLD = "afford_stay", "afford_exit", "afford_hold"  # 第一遍预演的改写（决策追踪的 filter_action）
 AFFORD_STAY_LATE, AFFORD_EXIT_LATE, AFFORD_HOLD_LATE = "afford_stay_late", "afford_exit_late", "afford_hold_late"  # 第二遍经 net_cap 压缩后仍跌破门槛的纯抑制落地
-AFFORD_COUNT_KEYS: tuple[str, ...] = ("n_skip_open", "n_degrade_reverse", "n_skip_resize", "n_late_suppress", "n_undetermined")
+# 返工（P0-1 ③）：订单复核之后、发单之前的复核后终检——复核压缩后的风险增加型指令实际发单名义 < M_j(i) 的单次抑制（不重跑复核）
+AFFORD_STAY_REVIEW, AFFORD_EXIT_REVIEW, AFFORD_HOLD_REVIEW = "afford_stay_review", "afford_exit_review", "afford_hold_review"
+AFFORD_COUNT_KEYS: tuple[str, ...] = ("n_skip_open", "n_degrade_reverse", "n_skip_resize", "n_late_suppress", "n_post_review_suppress", "n_undetermined")
 AFFORDABILITY_RULE = (
-    "因果可执行预算守卫：横截面去均值不变（保留 BTC / ETH 锚点）；状态机 / 前置过滤 / 空头缩放之后先做一次纯函数预演 map_targets，"
-    "以真实缩放后的目标权重逐合约判定——空仓新开 |w_final|·E_i < M_j(i) 改记 stay、反手的新腿不可成交降级为只平旧仓 exit、同向调仓的差额不可成交改记 hold"
-    "（initial = 账面权重）；任何平仓 / 退池 / 强平不拦截。M_j(i) 以严格早于 i 的最后一根有效收盘价为参考价、按逐币 (min_notional, qty_step) 取最小可下单名义；"
-    "无有效历史收盘价则无法判定、保持原流程。skip_unaffordable：改写后再正式走一遍 map_targets，第二遍经 net_cap 压缩后仍跌破门槛的 open / reverse / resize 单次抑制落地；"
+    "因果可执行预算守卫：横截面去均值不变（保留 BTC / ETH 锚点）；状态机 / 前置过滤 / 空头缩放之后先做一次纯函数预演 map_targets，逐合约按**真实发单权重**"
+    "判定（返工 P0-1：空仓新开乘 open_fraction / selloff_open_fraction 之后的 |w_emit|·E_i、同向加仓乘 resize_fraction 之后的实际增量 |w_emit − w_book|·E_i、"
+    "hold / kept 越过 rebalance_deadband 触发的同向加仓同样进守卫、反手的新腿 |w_final|·E_i）< M_j(i) 即——空仓新开改记 stay、反手降级为只平旧仓 exit、"
+    "同向加仓改记 hold（initial = 账面权重）；同向减仓在 reduce_exempt 下豁免（min_notional_strict 不豁免时同样判定）；任何平仓 / 退池 / 强平不拦截。"
+    "M_j(i) 以严格早于 i 的最后一根有效收盘价为参考价、按逐币 (min_notional, qty_step) 取最小可下单名义；无有效历史收盘价则无法判定、保持原流程。"
+    "skip_unaffordable：改写后再正式走一遍 map_targets，第二遍经 net_cap 压缩后仍跌破门槛的单次抑制落地；订单复核之后再加一道复核后终检——复核压缩后的"
+    "open / reverse / 同向加仓 resize 实际发单名义仍 < M_j(i) 的单次抑制为不发单（reverse 降级为只平旧仓 exit），不重跑复核（抑制风险增加只会降低敞口）；"
     "skip_and_reallocate：第二遍之前把被跳过的多头 / 空头初始预算按比例等比再分配给同侧活跃合约（open / reverse / hold / resize 且同号非零），逐币硬截顶 max_single_weight，"
     "多出部分不溢出、不突破上限，该侧无活跃幸存币则不分配"
 )
@@ -1221,20 +1226,50 @@ def last_valid_close_before(dense: DensePanel, symbol: int, hour: int) -> float 
     return value if math.isfinite(value) and value > 0.0 else None
 
 
+def afford_candidates(kinds: Mapping[int, str], weights: Mapping[int, float], book: Mapping[int, float], rules: TradingRules | None) -> list[int]:
+    """守卫要判定最小可执行名义的合约（这一决策点会发风险增加型指令的那些）：状态机动作为 ``open / reverse / resize`` 的合约，加上 ``rules`` 给出时
+    ``hold / kept`` 里越过 ``rebalance_deadband``（发单循环会把它改记 ``resize``）的已有持仓；``rules`` 为 None（最小调用口径）时只有前者。"""
+    out = []
+    for j, kind in kinds.items():
+        if kind in (OPEN, REVERSE, RESIZE):
+            if kind == RESIZE and rules is not None and rules.deadband_post_scale and j in book and abs(weights[j] - book[j]) <= rules.rebalance_deadband:
+                continue  # 缩放后死区抑制的 resize 不发指令：没有可判定的发单
+            out.append(j)
+        elif rules is not None and kind in (HOLD, KEPT) and j in book and abs(weights[j] - book[j]) > rules.rebalance_deadband:
+            out.append(j)
+    return out
+
+
 def affordability_judgement(
     kinds: Mapping[int, str], final_1: Mapping[int, float], book: Mapping[int, float], floors: Mapping[int, float], equity: float,
+    *, rules: TradingRules | None = None, selloff_active: bool = False,
 ) -> dict[int, float]:
-    """第一遍预演的裁决（纯函数）：对状态机动作为 ``open`` / ``reverse`` / ``resize`` 的合约，返回 ``{合约: 这笔交易在决策时点的名义}`` 里**不可成交**的那些
-    （``open / reverse`` 是 ``|w_final_1| × E_i``、``resize`` 是 ``|w_final_1 − w_book| × E_i``；小于 ``floors[j] = M_j(i)`` 即不可成交）。``floors`` 里没有的
-    合约（无有效历史收盘价、无法判定）与 ``exit / exit_pool / exit_flip / hold / stay / kept`` 一律不判——任何平仓、退池、强平无条件放行。"""
+    """裁决（纯函数）：返回 ``{合约: 这笔交易**实际发出**的名义}`` 里不可成交（``< floors[j] = M_j(i)``）的那些。
+
+    ``rules`` 给出时按真实发单权重判定（返工 P0-1，与发单循环 :func:`_phase10_decision` 同一个纯函数 :func:`_adjust_order_weight`）：
+
+    - ``open``：``|w_emit| × E_i``，``w_emit = _adjust_order_weight(OPEN, w_final, w_book, selloff_active)``（乘 open_fraction / selloff_open_fraction）；
+    - ``reverse``：新腿 ``|w_final| × E_i``（反手不减速）；``resize`` 与 ``hold / kept`` 越过 ``rebalance_deadband`` 触发的同向加仓：实际增量
+      ``|w_emit − w_book| × E_i``，``w_emit = _adjust_order_weight(RESIZE, w_final, w_book)``；同向减仓在 ``reduce_exempt``（非 ``min_notional_strict``）下豁免；
+    - ``exit / exit_pool / exit_flip / stay`` 与没出死区的 ``hold / kept``、缩放后死区抑制的 ``resize`` 一律不判——任何平仓无条件放行。
+
+    ``rules`` 为 None = 返工前的最小调用口径（不缩放、不看 hold / kept、减仓不豁免），与返工前逐位相同。``floors`` 里没有的合约（无有效历史收盘价、无法判定）不判。"""
     out: dict[int, float] = {}
-    for j, kind in kinds.items():
-        if kind == RESIZE:
-            notional = abs(final_1[j] - book[j]) * equity
-        elif kind in (OPEN, REVERSE):
+    for j in afford_candidates(kinds, final_1, book, rules):
+        kind = kinds[j]
+        held = book.get(j, 0.0)
+        if kind == RESIZE or kind in (HOLD, KEPT):
+            if rules is None:
+                notional = abs(final_1[j] - held) * equity
+            else:
+                reducing = held != 0.0 and final_1[j] * held > 0.0 and abs(final_1[j]) < abs(held)
+                if reducing and not rules.min_notional_strict:
+                    continue
+                notional = abs(_adjust_order_weight(rules, RESIZE, final_1[j], held) - held) * equity
+        elif kind == OPEN:
+            notional = abs(_adjust_order_weight(rules, OPEN, final_1[j], held, selloff_active=selloff_active) if rules is not None else final_1[j]) * equity
+        else:  # reverse：新腿全部名义都是新增风险，不减速
             notional = abs(final_1[j]) * equity
-        else:
-            continue
         floor = floors.get(j)
         if floor is not None and notional < floor:
             out[j] = float(notional)
@@ -1270,7 +1305,7 @@ class _AffordGuard:
     ``(min_notional, qty_step)`` 的查表（逐币档案或全局参数）、逐笔事件与计数。逐币查表与 :class:`src.indep_ai.execution.DiscreteExecution` 的 ``_filter``
     同源：逐币档案命中取它、未列名取档案默认、再没有就取全局 ``min_notional`` / ``qty_step``。"""
 
-    __slots__ = ("mode", "dense", "rules", "_table", "_default", "events", "counts", "skipped_notional", "reallocated_notional", "_budget")
+    __slots__ = ("mode", "dense", "rules", "_table", "_default", "events", "counts", "skipped_notional", "reallocated_notional", "_budget", "_pass1")
 
     def __init__(self, rules: TradingRules, dense: DensePanel) -> None:
         if rules.affordability_mode is None:
@@ -1284,6 +1319,7 @@ class _AffordGuard:
         self.skipped_notional = 0.0
         self.reallocated_notional = 0.0
         self._budget: dict[float, float] = {1.0: 0.0, -1.0: 0.0}
+        self._pass1: tuple[int, set[int]] = (-1, set())  # 第一遍在这个决策点已改写过的合约：第二遍只落地、不重复计数
 
     def _filter(self, symbol: str) -> tuple[float, float | None]:
         """与 :meth:`DiscreteExecution._filter` 同一查表顺序的 ``(min_notional, qty_step)``。"""
@@ -1309,29 +1345,33 @@ class _AffordGuard:
     def _price(self, j: int, i: int) -> float:
         return float(last_valid_close_before(self.dense, j, i) or math.nan)
 
-    def _rewrite(self, j: int, kind: str, weights: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], late: bool) -> str:
-        """一笔不可成交的 ``open / reverse / resize`` 的改写（作用在 ``weights / kinds`` 上）：``open → 0 / stay``、``reverse → 0 / exit``（只平旧仓）、
-        ``resize → book / hold``。"""
+    def _rewrite(self, j: int, kind: str, weights: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], late: bool, *, count: bool = True) -> str:
+        """一笔不可成交的 ``open / reverse / resize``（含 ``hold / kept`` 越过死区触发的同向加仓）的改写（作用在 ``weights / kinds`` 上）：
+        ``open → 0 / stay``、``reverse → 0 / exit``（只平旧仓）、``resize / hold / kept → book / hold``。``count`` 为假时只落地、不计数（第一遍已计过）。"""
         if kind == OPEN:
             weights[j], kinds[j], action = 0.0, STAY, AFFORD_STAY_LATE if late else AFFORD_STAY
-            self.counts["n_skip_open"] += 1
+            if count:
+                self.counts["n_skip_open"] += 1
         elif kind == REVERSE:
             weights[j], kinds[j], action = 0.0, EXIT, AFFORD_EXIT_LATE if late else AFFORD_EXIT
-            self.counts["n_degrade_reverse"] += 1
+            if count:
+                self.counts["n_degrade_reverse"] += 1
         else:
             weights[j], kinds[j], action = book[j], HOLD, AFFORD_HOLD_LATE if late else AFFORD_HOLD
-            self.counts["n_skip_resize"] += 1
-        if late:
+            if count:
+                self.counts["n_skip_resize"] += 1
+        if late and count:
             self.counts["n_late_suppress"] += 1
         return action
 
     def judge(
         self, i: int, initial: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], final_1: Mapping[int, float], equity: float,
-        filter_action: dict[int, str],
+        filter_action: dict[int, str], *, selloff_active: bool = False,
     ) -> None:
-        """第一遍预演之后的裁决：改写 ``initial / kinds``、记事件与计数，并把被跳过的多头 / 空头初始预算留给 ``skip_and_reallocate``。"""
-        floors = self.floors(i, equity, [j for j, kind in kinds.items() if kind in (OPEN, REVERSE, RESIZE)])
-        unaffordable = affordability_judgement(kinds, final_1, book, floors, equity)
+        """第一遍预演之后的裁决（按真实发单权重，:func:`affordability_judgement`）：改写 ``initial / kinds``、记事件与计数，并把被跳过的多头 / 空头初始预算
+        留给 ``skip_and_reallocate``。``selloff_active`` 与正式发单取同一个值：暴跌防线乘过比例的开仓权重在这里同样乘。"""
+        floors = self.floors(i, equity, afford_candidates(kinds, final_1, book, self.rules))
+        unaffordable = affordability_judgement(kinds, final_1, book, floors, equity, rules=self.rules, selloff_active=selloff_active)
         budget = {1.0: 0.0, -1.0: 0.0}
         for j in sorted(unaffordable):
             kind, w_init = kinds[j], initial[j]
@@ -1344,6 +1384,7 @@ class _AffordGuard:
                 i, self.dense.symbols[j], action, kind, 1 if w_init > 0.0 else -1, w_init, final_1[j], unaffordable[j], floors[j], self._price(j, i), equity, 0.0,
             ))
         self._budget = budget
+        self._pass1 = (i, set(unaffordable))
 
     def reallocate(self, i: int, initial: dict[int, float], kinds: dict[int, str], equity: float) -> None:
         """``skip_and_reallocate``：第一遍改写之后、第二遍正式 ``map_targets`` 之前把预算等比再分配给同侧活跃合约。"""
@@ -1357,18 +1398,58 @@ class _AffordGuard:
 
     def settle(
         self, i: int, final: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], equity: float, info: dict[str, Any], filter_action: dict[int, str],
+        *, selloff_active: bool = False,
     ) -> None:
-        """第二遍正式 ``map_targets`` 之后：经 ``net_cap`` 压缩仍跌破 ``M_j(i)`` 的 ``open / reverse / resize`` 做一次纯抑制落地（不触发第三遍）。"""
-        floors = self.floors(i, equity, [j for j, kind in kinds.items() if kind in (OPEN, REVERSE, RESIZE)])
-        unaffordable = affordability_judgement(kinds, final, book, floors, equity)
+        """第二遍正式 ``map_targets`` 之后：经 ``net_cap`` 压缩仍跌破 ``M_j(i)`` 的 ``open / reverse / resize``（按真实发单权重）做一次纯抑制落地（不触发第三遍）。
+        第一遍已改写过的合约（改写成账面权重后 ``map_targets`` 的缩放可能让它再次越过死区）在这里只落地、不重复计数。"""
+        floors = self.floors(i, equity, afford_candidates(kinds, final, book, self.rules))
+        unaffordable = affordability_judgement(kinds, final, book, floors, equity, rules=self.rules, selloff_active=selloff_active)
+        seen = self._pass1[1] if self._pass1[0] == i else set()
         for j in sorted(unaffordable):
             kind = kinds[j]
             before = final[j]
-            action = self._rewrite(j, kind, final, kinds, book, late=True)
-            filter_action[j] = action
-            self.events.append((i, self.dense.symbols[j], action, kind, 1 if before > 0.0 else -1, before, before, unaffordable[j], floors[j], self._price(j, i), equity, 0.0))
+            action = self._rewrite(j, kind, final, kinds, book, late=True, count=j not in seen)
+            if j not in seen:  # 第一遍已计过并写进追踪的合约：这里只落地，追踪里保留第一遍的动作名
+                filter_action[j] = action
+                self.events.append((i, self.dense.symbols[j], action, kind, 1 if before > 0.0 else -1, before, before, unaffordable[j], floors[j], self._price(j, i), equity, 0.0))
         if unaffordable:
             info.update(zip(("gross_after", "net_after"), gross_and_net(final), strict=True))
+
+    def settle_reviewed(
+        self, i: int, reviewed: Mapping[int, ReviewItem], book: Mapping[int, float], equity: float, filter_action: dict[int, str],
+    ) -> dict[int, tuple[str | None, float, str]]:
+        """复核后终检（返工 P0-1 ③；订单复核在 ``settle`` 之后，压缩后的指令不再复判）：对 ``reviewed`` 里风险增加型的最终指令——``open`` / ``reverse`` /
+        同向加仓 ``resize``（已乘比例的权重 ``item.weight`` 就是发单循环要发的权重）——复核压缩后的实际发单名义 ``< M_j(i)`` 时单次抑制：
+        ``open → 不发单 / 0``、``reverse → 只平旧仓 exit``、同向加仓 ``resize → 不发单 / 账面权重``。只抑制风险增加，严格保持复核可行性，不重跑
+        :func:`review_orders`；顺延的旧单、被撤销、必要减仓、平旧仓与同向减仓一律不动，不改 ``reviewed`` 本身。返回 ``{合约: (最终动作, 目标权重, 事件动作)}``。"""
+        floors = self.floors(i, equity, [j for j, item in reviewed.items() if self._risk_increasing(item, book.get(j, 0.0))])
+        out: dict[int, tuple[str | None, float, str]] = {}
+        for j in sorted(floors):
+            item = reviewed[j]
+            held = book.get(j, 0.0)
+            notional = abs(item.weight - held) * equity if item.label == RESIZE else abs(item.weight) * equity
+            if not notional < floors[j]:
+                continue
+            if item.label == OPEN:
+                label, weight, action = None, 0.0, AFFORD_STAY_REVIEW
+            elif item.label == REVERSE:
+                label, weight, action = EXIT, 0.0, AFFORD_EXIT_REVIEW
+            else:
+                label, weight, action = None, held, AFFORD_HOLD_REVIEW
+            out[j] = (label, weight, action)
+            filter_action[j] = action
+            self.counts["n_post_review_suppress"] += 1
+            self.events.append((
+                i, self.dense.symbols[j], action, str(item.label), 1 if item.weight > held else -1, item.weight, item.weight, notional, floors[j], self._price(j, i), equity, 0.0,
+            ))
+        return out
+
+    @staticmethod
+    def _risk_increasing(item: ReviewItem, held: float) -> bool:
+        """复核结论是不是风险增加型指令：空仓新开、反手的新腿、或同向加仓（目标比账面重）；顺延的旧单与被撤销的不算。"""
+        if item.carried or item.cancel or item.label not in (OPEN, REVERSE, RESIZE):
+            return False
+        return item.label != RESIZE or (held != 0.0 and item.weight * held > 0.0 and abs(item.weight) > abs(held))
 
     def summary(self) -> dict[str, Any]:
         """账本级汇总（``BacktestResult.affordability``；逐笔事件表另存，不进 evaluate 的汇总）：按币拆解 ``BTC / ETH / other`` 的跳过 / 降级 / 抑制笔数与名义。"""
@@ -1857,7 +1938,9 @@ def _phase10_decision(
     大周期方向门控——状态机动作为 ``open`` / ``reverse`` 且 ``sign(分数) × z_slow < macro_gate_min_z`` 的候选：空仓新开改记 ``stay``、反手
     降级为只平旧仓的 ``exit``；``hold`` / ``resize`` / ``exit`` 不受影响（:data:`MACRO_GATE_RULE`）。
     阶段三十四 Track 1A（``afford`` 给出时，即 ``rules.affordability_mode``；缺省 None = 这一段不存在）：空头缩放之后、正式 ``map_targets`` 之前先做一次
-    纯函数预演，以真实缩放后的目标权重逐合约判定最小可执行名义（:class:`_AffordGuard`）；第二遍正式映射之后再做一次纯抑制落地。
+    纯函数预演，以真实缩放后的目标权重逐合约判定最小可执行名义（:class:`_AffordGuard`）；第二遍正式映射之后再做一次纯抑制落地。返工 P0-1 之后两遍都按
+    **真实发单权重**判定（乘 open_fraction / resize_fraction / selloff_open_fraction 之后的名义与增量，``hold / kept`` 越过死区触发的同向加仓同样进守卫，
+    同向减仓豁免），订单复核之后另有复核后终检 :meth:`_AffordGuard.settle_reviewed`。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
     if weak is not None:
@@ -1997,12 +2080,12 @@ def _phase10_decision(
         initial = {j: (w * float(short_gate.get(j, 1.0)) if w < 0.0 else w) for j, w in initial.items()}
     if afford is not None:  # 阶段三十四 Track 1A：因果可执行预算守卫（开关关闭时 afford 为 None，这一段不存在、逐位走原代码路径）
         final_1, _ = map_targets(initial, rules=rules, day_equity=day_equity, regime=regime)  # 第一遍预演：纯函数、无副作用（不出 stages）
-        afford.judge(i, initial, kinds, book, final_1, equity_dec, filter_action)
+        afford.judge(i, initial, kinds, book, final_1, equity_dec, filter_action, selloff_active=selloff_active)
         afford.reallocate(i, initial, kinds, equity_dec)
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
     final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages, regime=regime)  # 阶段二十三 Track 0：regime=None 时是原分支
     if afford is not None:  # 第二遍经 net_cap 压缩后仍跌破最小可执行名义的 open / reverse / resize：一次纯抑制落地（不触发第三遍）
-        afford.settle(i, final, kinds, book, equity_dec, info, filter_action)
+        afford.settle(i, final, kinds, book, equity_dec, info, filter_action, selloff_active=selloff_active)
     plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i]), selloff_active=selloff_active) if rules.order_risk_review or exposure is not None else None
     reviewed: dict[int, Any] | None = None
     review: dict[str, Any] | None = None
@@ -2023,6 +2106,9 @@ def _phase10_decision(
                 part["n_breach"] += int(stats["n_breach"])
                 part["max_net_over"] = max(part["max_net_over"], float(stats["net_over"]))
                 part["max_gross_over"] = max(part["max_gross_over"], float(stats["gross_over"]))
+    # 阶段三十四 Track 1A 返工（P0-1 ③）：订单复核之后、发单之前的复核后终检——复核压缩后的 open / reverse / 同向加仓 resize 实际发单名义 < M_j(i)
+    # 的单次抑制（只降低敞口、不重跑复核）；afford 为 None（守卫关闭）或没有复核结论时这一段不存在
+    post_review = afford.settle_reviewed(i, reviewed, book, equity_dec, filter_action) if afford is not None and reviewed is not None else None
     n_orders = 0
     for j in sorted(final):
         weight, kind = final[j], kinds[j]
@@ -2073,6 +2159,12 @@ def _phase10_decision(
             elif item.label != label or (item.label is not None and item.weight != weight):
                 label, weight = item.label, item.weight
                 pos.w_cur = item.effective
+        if post_review is not None and j in post_review:
+            # 复核后终检的抑制：open → 不发单（未成交的开仓指令随之撤销，与 stay 同一口径）、reverse → 只平旧仓 exit（照常排队）、同向加仓 → 不发单（账面权重）
+            label, weight, action = post_review[j]
+            pos.w_cur = weight
+            if action == AFFORD_STAY_REVIEW and j in pending:
+                pending.pop(j, None)
         if label is not None and not carried:
             prior = pending.get(j)
             repeated = prior is not None and prior.kind == label and label == EXIT_POOL

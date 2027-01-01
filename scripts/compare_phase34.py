@@ -46,7 +46,8 @@ PAPER_V2_ITEMS: tuple[str, ...] = ("①", "②", "③", "④", "⑤")
 # Track 3：K_PAPER_V2_34 的五项现场核验
 # --------------------------------------------------------------------------------------
 def legacy_paper_untouched(root: Path, *, base: str = cp34.P34_BASE_COMMIT) -> dict[str, Any]:
-    """② ``src/paper/`` 0 字节变动：相对分支起点 ``base`` 与工作树（``HEAD`` 与未提交改动）都没有任何 diff；``reports/paper/`` 同样干净。"""
+    """② ``src/paper/`` 0 字节变动：相对分支起点 ``base`` 与工作树（``HEAD`` 与未提交改动）都没有任何 diff；``reports/paper/`` 同样干净。
+    两道 ``git diff --stat`` 同时盯 ``src/paper`` 与 ``reports/paper``（返工 P0-2d：已提交的改动工作树是干净的，只有 diff 对 base 才抓得到）。"""
 
     def git(*args: str) -> str:
         proc = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -54,7 +55,8 @@ def legacy_paper_untouched(root: Path, *, base: str = cp34.P34_BASE_COMMIT) -> d
             raise RuntimeError(f"git {' '.join(args)} 失败：{proc.stderr.strip()[:200]}")
         return proc.stdout.strip()
 
-    vs_base, vs_head, status = git("diff", "--stat", base, "--", "src/paper"), git("diff", "--stat", "HEAD", "--", "src/paper"), git("status", "--porcelain", "--", "src/paper", "reports/paper")
+    guarded = ("--", "src/paper", "reports/paper")
+    vs_base, vs_head, status = git("diff", "--stat", base, *guarded), git("diff", "--stat", "HEAD", *guarded), git("status", "--porcelain", *guarded)
     return {"ok": not vs_base and not vs_head and not status, "base": base, "diff_vs_base": vs_base[:400], "diff_vs_head": vs_head[:400], "status_porcelain": status[:400]}
 
 
