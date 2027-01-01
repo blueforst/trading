@@ -31,6 +31,9 @@
 * ``cs_rank_gauss``（阶段十三-A，docs/PHASE13A_AI_UPGRADE_SPEC.md 3 实验 3）：同一决策时点内把有效标签映射成均匀分位
   ``u = (平均名次 − 0.5) / n``，再经截断标准正态分位函数 ``clip(Φ⁻¹(u), ±2.5)``（:func:`rank_gauss_labels`）；折内的缩放
   （fit 段标签横截面标准差的中位数，:func:`rank_gauss_scale`）由 :func:`src.indep_ai.pipeline.fit_fold` 按折乘上。
+* ``cs_vol_orth``（阶段三十四 Track 2 开关 B，docs/PHASE34_REGISTER.md 口径 K34-4）：在每个决策时点 ``t`` 内，仅对 ``y_res`` 有效且 ``vol_168h``
+  有限的样本集合 ``S_t`` 做对波动率的截面正交化 ``y⊥ = r̃ − γ̂_t ṽ``（:func:`vol_orth_labels`；``|S_t| < 4`` 或 ``Σṽ² <= 1e-12`` 的时点退回标准
+  ``y_res``）。``y`` 与 ``y_residual`` 保持原始口径，``y⊥`` 放在 ``SampleTable.y_vol_orth``，拟合 / 早停取 :attr:`SampleTable.y_fit`。
 
 阶段十三-A 的扩展（开关默认关闭，全关时与阶段十二逐位一致）
 --------------------------------------------------------------
@@ -94,7 +97,9 @@ TABLE_FEATURES: tuple[str, ...] = (
 N_FEATURES = len(TABLE_FEATURES)
 LABEL_ABSOLUTE, LABEL_RESIDUAL = "absolute", "cs_residual"  # window.label_mode
 LABEL_RANK_GAUSS = "cs_rank_gauss"  # window.label_mode（阶段十三-A 新增，默认仍是 absolute）
-LABEL_MODES: tuple[str, ...] = (LABEL_ABSOLUTE, LABEL_RESIDUAL, LABEL_RANK_GAUSS)
+LABEL_VOL_ORTH = "cs_vol_orth"  # window.label_mode（阶段三十四 Track 2 开关 B 新增，默认仍是 absolute；docs/PHASE34_REGISTER.md 口径 K34-4）
+LABEL_MODES: tuple[str, ...] = (LABEL_ABSOLUTE, LABEL_RESIDUAL, LABEL_RANK_GAUSS, LABEL_VOL_ORTH)
+VOL_ORTH_MIN_MEMBERS, VOL_ORTH_VAR_EPS = 4, 1e-12  # cs_vol_orth：|S_t| < 4 或 Σ(v − v̄)² <= 1e-12 时退回标准 y_res；γ̂ 的分母加 1e-12
 MIN_CS_MEMBERS = 2  # 单时间戳去均值（标签或预测）要求的最少成员数，不足时该时点不参与
 SPLIT_NONE, SPLIT_FIT, SPLIT_VAL, SPLIT_TEST = 0, 1, 2, 3
 SPLIT_NAMES: dict[int, str] = {SPLIT_NONE: "none", SPLIT_FIT: "fit", SPLIT_VAL: "val", SPLIT_TEST: "test"}
@@ -315,6 +320,7 @@ class SampleTable:
     y_residual: np.ndarray | None = None  # [n] 或 None：cs_residual 标签（单时间戳去均值；absolute 模式为 None）
     in_trade_pool: np.ndarray | None = None  # [n] bool 或 None：训练 / 交易币池解耦时每一行是否在交易池内（不解耦为 None）
     y_rank_gauss: np.ndarray | None = None  # [n] 或 None：cs_rank_gauss 标签的 Z 值（折内缩放在 fit_fold 里乘；其他模式为 None）
+    y_vol_orth: np.ndarray | None = None  # [n] 或 None：cs_vol_orth 标签 y⊥（阶段三十四 Track 2；cs_residual 的 y_res 对 vol_168h 截面正交化后的残差；其他模式为 None）
 
     @property
     def n(self) -> int:
@@ -323,9 +329,12 @@ class SampleTable:
     @property
     def y_fit(self) -> np.ndarray:
         """拟合 / 早停用的训练目标：``absolute`` 模式就是 ``y`` 本身，``cs_residual`` 模式是残差标签，``cs_rank_gauss`` 模式是
-        排序高斯 Z 值（折内缩放不改变它是否有效，所以选行与早停都用它；拟合时另乘 :func:`rank_gauss_scale`）。"""
+        排序高斯 Z 值（折内缩放不改变它是否有效，所以选行与早停都用它；拟合时另乘 :func:`rank_gauss_scale`），``cs_vol_orth`` 模式是
+        对 ``vol_168h`` 正交化后的残差 ``y⊥``（阶段三十四；``y`` / ``y_residual`` 仍是原始口径，OOS 诊断与账本不读它）。"""
         if self.y_rank_gauss is not None:
             return self.y_rank_gauss
+        if self.y_vol_orth is not None:
+            return self.y_vol_orth
         return self.y if self.y_residual is None else self.y_residual
 
     def time_of(self, row: int) -> datetime:
@@ -497,6 +506,43 @@ def residual_labels(hour_idx: np.ndarray, y: np.ndarray, min_members: int = MIN_
     return out
 
 
+def vol_orth_labels(
+    hour_idx: np.ndarray, y_res: np.ndarray, vol: np.ndarray, *, min_members: int = VOL_ORTH_MIN_MEMBERS, var_eps: float = VOL_ORTH_VAR_EPS,
+) -> np.ndarray:
+    """``cs_vol_orth`` 标签（阶段三十四 Track 2 开关 B，docs/PHASE34_REGISTER.md 口径 K34-4）：在每个决策时点 ``t`` 内，仅对残差标签有效且
+    ``vol_168h`` 有限的样本集合 ``S_t`` 做「对波动率的截面正交化」——中心化 ``ṽ = v − v̄_t``、``r̃ = y_res − ȳ_t``，
+    ``γ̂_t = Σṽr̃ / (Σṽ² + 1e-12)``，``y⊥ = r̃ − γ̂_t ṽ``（未截断；截断仍由拟合器按 ``label_clip`` 做）。
+
+    ``|S_t| < min_members`` 或 ``Σṽ² <= var_eps`` 的时点退回标准 ``y_res``（该时点全部有效残差行）；``y_res`` 有效但 ``vol`` 缺失的行不在
+    ``S_t`` 里，记 NaN（没有属于它的正交化目标）。只用同一时刻 ``t`` 的成员，绝不跨时间戳汇总。行须按决策时点升序排列（同一时点的合约相邻）。
+    """
+    hour_idx, y_res, vol = np.asarray(hour_idx), np.asarray(y_res, dtype=np.float64), np.asarray(vol, dtype=np.float64)
+    if hour_idx.ndim != 1 or y_res.shape != hour_idx.shape or vol.shape != hour_idx.shape:
+        raise ValueError("hour_idx 必须是一维数组，且与 y_res / vol 同形")
+    if hour_idx.size and np.any(hour_idx[1:] < hour_idx[:-1]):
+        raise ValueError("样本必须按决策时点升序排列（同一时点的合约相邻）")
+    out = np.full(y_res.shape, np.nan)
+    for start, stop in _blocks(hour_idx):
+        block = y_res[start:stop]
+        members = np.flatnonzero(np.isfinite(block))
+        if members.size == 0:
+            continue
+        both = members[np.isfinite(vol[start + members])]
+        if both.size < min_members:
+            out[start + members] = block[members]
+            continue
+        v, r = vol[start + both], block[both]
+        v_bar, r_bar = math.fsum(v) / v.size, math.fsum(r) / r.size
+        vt, rt = v - v_bar, r - r_bar
+        var = math.fsum(vt * vt)
+        if var <= var_eps:
+            out[start + members] = block[members]
+            continue
+        gamma = math.fsum(vt * rt) / (var + var_eps)
+        out[start + both] = rt - gamma * vt
+    return out
+
+
 def build_samples(
     dense: DensePanel, pools: dict[datetime, list[str]], first: datetime, last: datetime, params: WindowParams, *,
     trade_pools: dict[datetime, list[str]] | None = None, aux: AuxPanel | None = None, btc_symbol: str | None = None,
@@ -538,12 +584,15 @@ def build_samples(
         for name, source in zip(CS_RANK_FEATURES, CS_RANK_SOURCES, strict=True):
             if name in names:  # 阶段十三-A2 没选 cs_rank 维度组时没有这些列
                 tab[:, N_FEATURES + names.index(name)] = cross_section_ranks(tab[:, TABLE_FEATURES.index(source)], hour, members)
-    residual = residual_labels(hour, y) if params.label_mode == LABEL_RESIDUAL else None
+    residual = residual_labels(hour, y) if params.label_mode in (LABEL_RESIDUAL, LABEL_VOL_ORTH) else None
     rank = rank_gauss_labels(hour, y) if params.label_mode == LABEL_RANK_GAUSS else None
+    vol_orth = None  # 阶段三十四 Track 2 开关 B：cs_vol_orth 的 y⊥（其他模式为 None；vol_168h 是 28 维里的同源列，位置固定）
+    if params.label_mode == LABEL_VOL_ORTH:
+        vol_orth = vol_orth_labels(hour, residual, tab[:, TABLE_FEATURES.index("vol_168h")])
     return SampleTable(
         symbols=dense.symbols, start=dense.start, month_starts=stamps, symbol_idx=sym.astype(np.int32), hour_idx=hour,
         month_idx=month, n_valid=n_valid, eligible=eligible, y=y, sigma_day=sigma, seq=seq, tab=tab, y_residual=residual,
-        in_trade_pool=in_trade, y_rank_gauss=rank,
+        in_trade_pool=in_trade, y_rank_gauss=rank, y_vol_orth=vol_orth,
     )
 
 
@@ -1105,9 +1154,11 @@ __all__ = [
     "AUX_COLUMNS", "AUX_FEATURES", "AUX_GROUP_LABELS", "AUX_LABEL_HORIZONS", "AUX_LABEL_NAMES", "LABEL_WINDOW_HOURS", "AUX_GROUP_NAMES", "AUX_GROUP_OF", "AUX_GROUPS", "AuxPanel", "BASIS_FEATURES",
     "BTC_REL_FEATURES", "CS_RANK_FEATURES",
     "CS_RANK_POOLS", "CS_RANK_SOURCES", "CS_RANK_TRADE", "CS_RANK_TRAIN", "Fold", "FoldFit", "FoldParams", "LABEL_ABSOLUTE", "LABEL_MODES",
-    "LABEL_RANK_GAUSS", "LABEL_RESIDUAL", "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS",
-    "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "WindowParams",
+    "LABEL_RANK_GAUSS", "LABEL_RESIDUAL", "LABEL_VOL_ORTH", "MICRO_FEATURES", "MIN_CS_MEMBERS", "N_CHANNELS", "N_FEATURES", "REASON_KEYS", "SPLIT_FIT", "SPLIT_KEYS",
+    "SPLIT_NAMES", "SPLIT_NONE", "SPLIT_TEST", "SPLIT_VAL", "TABLE_FEATURES", "SampleTable", "TableScaler", "TrainPools", "VOL_ORTH_MIN_MEMBERS",
+    "VOL_ORTH_VAR_EPS", "WindowParams",
     "btc_context", "build_aux", "build_folds", "build_samples", "candidate_pairs", "cross_section_ranks", "extended_features", "extended_names",
     "feature_names", "feature_width", "fold_row", "forward_aux_labels", "forward_labels", "label_window_end", "rank_gauss_labels", "rank_gauss_scale", "read_aux_panel", "residual_labels",
+    "vol_orth_labels",
     "sample_inventory", "split_codes", "split_indices", "seq_statistics", "standardize_seq", "synthetic_aux", "window_features",
 ]

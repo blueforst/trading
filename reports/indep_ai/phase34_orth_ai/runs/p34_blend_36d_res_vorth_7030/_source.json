@@ -1,0 +1,83 @@
+{
+ "cell": "p34_blend_36d_res_vorth_7030",
+ "source": {
+  "sha256": "a79ab73b1057aa9b8359819575815aac93e0d75c7e34d343041dba9fd12ee465",
+  "size": 3169881
+ },
+ "written_at": "2027-01-01T02:48:06+00:00",
+ "details": {
+  "fills_g1.csv": {
+   "sha256": "8670d856c1028d92cb097890413713aba1be5c37c37c9ae5da47b6b4a7e63da6",
+   "size": 813081
+  },
+  "fills_g1_k1000_binance_usdm.csv": {
+   "sha256": "f84e29a101514762f6956030f599c504fe704b091108226b38a04ce4dab2753f",
+   "size": 664798
+  },
+  "fills_g1_k2000_binance_usdm.csv": {
+   "sha256": "74658db5f0a165c9961f6010f863261ef716d7726deb87cf95668011af179a5a",
+   "size": 721726
+  },
+  "fills_g2.csv": {
+   "sha256": "7551d7ec73221bbf6f4841bdabfdef9c42d052dd9e47cfaef207899c2fe086b4",
+   "size": 795279
+  },
+  "fills_g2_k1000_binance_usdm.csv": {
+   "sha256": "48d43e2feff7f29d7bd76ccb3eb188701a6fde07675db2d8892b925d4b710af8",
+   "size": 656848
+  },
+  "fills_g2_k2000_binance_usdm.csv": {
+   "sha256": "abab7a332f17abc7d43b9a4a096918e9ff581da8c6092d1aad98dfb84d0f3e19",
+   "size": 716839
+  },
+  "fills_g3.csv": {
+   "sha256": "6acade11fd30d352ab22bc82ef20c22f08e4a3b71cb225a627722e48b1f97724",
+   "size": 830442
+  },
+  "fills_g3_k1000_binance_usdm.csv": {
+   "sha256": "603756ff09ee252f7128e20ecd39e91e8dcf2532d35eccdc9b59a9f44b2f0749",
+   "size": 683896
+  },
+  "fills_g3_k2000_binance_usdm.csv": {
+   "sha256": "3cb9d989290d9598bf41fa2a069b3ce14b1d89818cc2ab14771d4e27efc1d9a8",
+   "size": 731557
+  },
+  "ledger_g1.csv": {
+   "sha256": "44e295de8cb88d9865ddb9c687de125b863fe1b2d85f53a516858621cd06f558",
+   "size": 6047105
+  },
+  "ledger_g1_k1000_binance_usdm.csv": {
+   "sha256": "6458e51cedf2ab94994d3bf4dea54e376bcb29b66016be4abbd38982df821be8",
+   "size": 5873298
+  },
+  "ledger_g1_k2000_binance_usdm.csv": {
+   "sha256": "cd3c3a7a0002e0182cca2058509c7c745b87ccaf85b37110579e590d8a3cec1d",
+   "size": 5843719
+  },
+  "ledger_g2.csv": {
+   "sha256": "b1ff72ebb957f6fd4e7b04cce226aba764f04398bf531e689d9dc589c73ccdfa",
+   "size": 6060954
+  },
+  "ledger_g2_k1000_binance_usdm.csv": {
+   "sha256": "88ac10a0ca1db535bb43cb3360f15e72491dc67ae7a2a2985b473f32146b8cec",
+   "size": 5865252
+  },
+  "ledger_g2_k2000_binance_usdm.csv": {
+   "sha256": "7cf46d9c16580919044e4593a984645939258c89dcf603c2b274605401e1016f",
+   "size": 5847774
+  },
+  "ledger_g3.csv": {
+   "sha256": "0884d4be19e02c91e99ad39a0e41448cada62c09b9371e307546717f23655af3",
+   "size": 6067786
+  },
+  "ledger_g3_k1000_binance_usdm.csv": {
+   "sha256": "0786db81d57e717360e8adfb94b2eaf65af4d445a2f30e524a9e049f6804a804",
+   "size": 5874421
+  },
+  "ledger_g3_k2000_binance_usdm.csv": {
+   "sha256": "260fddf1fa0e2e1d764f0d47f8b615fc290481dc27d6a8a863f99273b0a2d9ba",
+   "size": 5855452
+  }
+ },
+ "detail_dir": "outputs/p34_orth_ai_cells/p34_blend_36d_res_vorth_7030"
+}

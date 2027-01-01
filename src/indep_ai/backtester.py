@@ -236,6 +236,28 @@ SELLOFF_BLOCKED_COUNT, SELLOFF_SCALED_COUNT = "n_selloff_open_blocked", "n_sello
 # ---- 阶段三十三 Track 1B / 2A / 2B（docs/PHASE33_REGISTER.md 口径 K33-3 / K33-4 / K33-5；默认关闭 = 阶段三十二及以前的原行为）----
 PHASE33_TRADING_KEYS: tuple[str, ...] = ("exchange_filter_profile", "exclude_top_adv_k", "short_weight_scale")
 EXCHANGE_FILTER_PROFILES: tuple[str, ...] = ("binance_usdm", "binance_usdm_u10")  # 与 src.indep_ai.exchange_filters.PROFILES 同键
+# ---- 阶段三十四 Track 1A（docs/PHASE34_REGISTER.md 口径 K34-1；默认关闭 = 阶段三十三及以前的原行为）----
+PHASE34_TRADING_KEYS: tuple[str, ...] = ("affordability_mode",)
+AFFORD_SKIP, AFFORD_REALLOC = "skip_unaffordable", "skip_and_reallocate"  # trading.affordability_mode 的两个合法值
+AFFORDABILITY_MODES: tuple[str, ...] = (AFFORD_SKIP, AFFORD_REALLOC)
+AFFORD_EPS = 1e-12  # 最小可执行名义里「恰好落在步长整数倍上」的浮点保护（规格书 3.1.1 公式）
+AFFORD_STAY, AFFORD_EXIT, AFFORD_HOLD = "afford_stay", "afford_exit", "afford_hold"  # 第一遍预演的改写（决策追踪的 filter_action）
+AFFORD_STAY_LATE, AFFORD_EXIT_LATE, AFFORD_HOLD_LATE = "afford_stay_late", "afford_exit_late", "afford_hold_late"  # 第二遍经 net_cap 压缩后仍跌破门槛的纯抑制落地
+AFFORD_COUNT_KEYS: tuple[str, ...] = ("n_skip_open", "n_degrade_reverse", "n_skip_resize", "n_late_suppress", "n_undetermined")
+AFFORDABILITY_RULE = (
+    "因果可执行预算守卫：横截面去均值不变（保留 BTC / ETH 锚点）；状态机 / 前置过滤 / 空头缩放之后先做一次纯函数预演 map_targets，"
+    "以真实缩放后的目标权重逐合约判定——空仓新开 |w_final|·E_i < M_j(i) 改记 stay、反手的新腿不可成交降级为只平旧仓 exit、同向调仓的差额不可成交改记 hold"
+    "（initial = 账面权重）；任何平仓 / 退池 / 强平不拦截。M_j(i) 以严格早于 i 的最后一根有效收盘价为参考价、按逐币 (min_notional, qty_step) 取最小可下单名义；"
+    "无有效历史收盘价则无法判定、保持原流程。skip_unaffordable：改写后再正式走一遍 map_targets，第二遍经 net_cap 压缩后仍跌破门槛的 open / reverse / resize 单次抑制落地；"
+    "skip_and_reallocate：第二遍之前把被跳过的多头 / 空头初始预算按比例等比再分配给同侧活跃合约（open / reverse / hold / resize 且同号非零），逐币硬截顶 max_single_weight，"
+    "多出部分不溢出、不突破上限，该侧无活跃幸存币则不分配"
+)
+AFFORD_EVENT_SCHEMA: dict[str, pl.DataType] = {  # 阶段三十四 Track 1A 开启时每一条被跳过 / 降级 / 抑制 / 再分配的合约一行
+    "hour_idx": pl.Int64, "symbol": pl.String, "action": pl.String, "state_kind": pl.String, "direction": pl.Int8,
+    "weight_init": pl.Float64, "weight_final1": pl.Float64, "trade_notional": pl.Float64,  # 被判不可成交的那笔交易名义（权重 × 决策权益）
+    "min_notional_eff": pl.Float64, "price": pl.Float64, "equity": pl.Float64,  # M_j(i)、严格因果参考价、决策权益
+    "weight_added": pl.Float64,  # 再分配加上去的权重（只有 reallocate 行非 0）
+}
 SELLOFF_SCHEMA: dict[str, pl.DataType] = {  # 阶段三十二 Track 1B 暴跌防线开启时，每一条被拦截 / 乘比例的空仓新开一行
     "hour_idx": pl.Int64, "symbol": pl.String, "action": pl.String, "state_kind": pl.String, "direction": pl.Int8,
     "weight_before": pl.Float64, "weight_after": pl.Float64, "notional": pl.Float64, "score": pl.Float64, "btc_168h_ret": pl.Float64,
@@ -362,6 +384,8 @@ class TradingRules:
     # ---- 阶段二十二-FIX 返工 08：连续数量路径上的全账户事后敞口观测（默认关闭；排在 P0-C / P0-B 的键之前：那些键的相对位置被测试锁定）----
     # ---- 阶段二十三 Track 0：因果 Regime 风险缩放（默认关闭；排在 execution_watch 之前——那个键必须紧挨 phase_budget，其余旧键的相对位置不变；docs/PHASE23_REGISTER.md 第 3.2 (B) 节、口径 K5 / K6）----
     # ---- 阶段三十二 Track 1（默认关闭；排在全部新键之前——从 resize_reduce_fraction 起的旧键相对位置被测试锁定；docs/PHASE32_REGISTER.md 口径 K32-1 ~ K32-3）----
+    # ---- 阶段三十四 Track 1A（默认关闭；排在阶段三十三的键之前——旧键相对位置全部不变；docs/PHASE34_REGISTER.md 口径 K34-1）----
+    affordability_mode: str | None = None  # 因果可执行预算守卫：None = 关闭；"skip_unaffordable" / "skip_and_reallocate"
     # ---- 阶段三十三 Track 1B / 2A / 2B（默认关闭；排在阶段三十二的键之前——旧键相对位置全部不变；docs/PHASE33_REGISTER.md 口径 K33-3 / K33-4 / K33-5）----
     exchange_filter_profile: str | None = None  # Track 1B：逐币真实交易所过滤器档案（binance_usdm / binance_usdm_u10；None = 关闭，逐字节不变）
     exclude_top_adv_k: int = 0  # Track 2A：月初币池按严格因果 30d ADV 排名剔除前 k 名（0 = 关闭）
@@ -573,6 +597,17 @@ class TradingRules:
                 raise ValueError("selloff_btc_7d_thresh 必须是负的有限数（本轮全部实验锁定 -0.05）")
         elif self.selloff_btc_7d_thresh != SELLOFF_DEFAULT_THRESH:
             raise ValueError("selloff_btc_7d_thresh 只与 selloff_open_fraction 同时使用（开关关闭时保持缺省 -0.05）")
+        if self.affordability_mode is not None:  # 阶段三十四 Track 1A（口径 K34-1）：因果可执行预算守卫
+            if self.affordability_mode not in AFFORDABILITY_MODES:
+                raise ValueError(f"affordability_mode 只能是 None 或 {list(AFFORDABILITY_MODES)} 之一，得到 {self.affordability_mode!r}")
+            if not self.phase10:
+                raise ValueError("affordability_mode（阶段三十四 Track 1A 因果可执行预算守卫）只与阶段十交易映射同时使用")
+            if self.exchange_filter_profile is None and self.min_notional == 0.0:
+                raise ValueError(
+                    "affordability_mode 开启时必须提供逐币过滤器档案（exchange_filter_profile）或 min_notional > 0：连续无过滤器配置下没有最小可执行名义，空开关拒绝装载"
+                )
+            if self.phase_budget is not None:
+                raise ValueError("affordability_mode 不与 phase_budget（六时点组合账户引擎）同时使用")
         if self.exchange_filter_profile is not None:
             if self.exchange_filter_profile not in EXCHANGE_FILTER_PROFILES:
                 raise ValueError(f"exchange_filter_profile 只能是 {list(EXCHANGE_FILTER_PROFILES)} 之一或 null，得到 {self.exchange_filter_profile!r}")
@@ -690,6 +725,11 @@ class TradingRules:
     def phase33_filter(self) -> bool:
         """阶段三十三 Track 1B 的逐币交易所过滤器开启（``exchange_filter_profile`` 给出）。"""
         return self.exchange_filter_profile is not None
+
+    @property
+    def phase34_afford(self) -> bool:
+        """阶段三十四 Track 1A 的因果可执行预算守卫开启（``affordability_mode`` 给出）。"""
+        return self.affordability_mode is not None
 
     @property
     def discrete(self) -> bool:
@@ -1153,6 +1193,201 @@ class _WeakFilter:
         self.counts: dict[str, int] = {"n_candidate_days": 0, "n_history_short_days": 0, "n_weak_stay": 0, "n_weak_exit": 0}
 
 
+# --------------------------------------------------------------------------------------
+# 阶段三十四 Track 1A：因果可执行预算守卫（纯函数 + 一条回放的状态；docs/PHASE34_REGISTER.md 口径 K34-1）
+# --------------------------------------------------------------------------------------
+def affordability_floor(min_notional: float, step: float | None, price: float) -> float:
+    """合约 ``j`` 在决策时点的最小有效下单名义 ``M_j(i)``（规格书 3.1.1 公式）：有步长且参考价 ``> 0`` 时取「不小于 min_notional 的最小步长整数倍
+    名义」与 ``min_notional`` 的较大者——与 :class:`src.indep_ai.execution.DiscreteExecution` 新增风险向零取整后 ``|qty| × 校验价 < min_notional 即拒单``
+    的裁决逐笔等价（请求名义 ``>= M`` 恰好可成交、``< M`` 恰好被拒）；无步长或参考价非正时就是 ``min_notional``。纯函数。"""
+    if step is None or not (price > 0.0) or not math.isfinite(price):
+        return float(min_notional)
+    unit = step * price
+    steps = math.ceil((float(min_notional) - AFFORD_EPS) / unit)
+    return max(float(min_notional), max(steps, 0) * unit)
+
+
+def last_valid_close_before(dense: DensePanel, symbol: int, hour: int) -> float | None:
+    """严格早于 ``hour`` 的最后一根有效 1H 收盘价（决策时点已闭合、已知；**不读 ``open[hour]`` / ``close[hour]``**）；窗口里没有有效 K 线、或那根
+    收盘价非有限 / 非正时返回 ``None``（无法判定）。只读 ``≤ hour − 1`` 的 K 线——篡改任何 ``>= hour`` 的未来 K 线，取值 0 比特变化。经
+    ``cum_valid`` 二分定位，不逐小时回扫。"""
+    if hour <= 0:
+        return None
+    seen_count = int(dense.cum_valid[symbol, hour - 1])
+    if seen_count <= 0:
+        return None
+    seen = int(np.searchsorted(dense.cum_valid[symbol], seen_count, side="left"))  # 第 seen_count 根有效 K 线的下标（必然 <= hour − 1）
+    value = float(dense.close[symbol, seen])
+    return value if math.isfinite(value) and value > 0.0 else None
+
+
+def affordability_judgement(
+    kinds: Mapping[int, str], final_1: Mapping[int, float], book: Mapping[int, float], floors: Mapping[int, float], equity: float,
+) -> dict[int, float]:
+    """第一遍预演的裁决（纯函数）：对状态机动作为 ``open`` / ``reverse`` / ``resize`` 的合约，返回 ``{合约: 这笔交易在决策时点的名义}`` 里**不可成交**的那些
+    （``open / reverse`` 是 ``|w_final_1| × E_i``、``resize`` 是 ``|w_final_1 − w_book| × E_i``；小于 ``floors[j] = M_j(i)`` 即不可成交）。``floors`` 里没有的
+    合约（无有效历史收盘价、无法判定）与 ``exit / exit_pool / exit_flip / hold / stay / kept`` 一律不判——任何平仓、退池、强平无条件放行。"""
+    out: dict[int, float] = {}
+    for j, kind in kinds.items():
+        if kind == RESIZE:
+            notional = abs(final_1[j] - book[j]) * equity
+        elif kind in (OPEN, REVERSE):
+            notional = abs(final_1[j]) * equity
+        else:
+            continue
+        floor = floors.get(j)
+        if floor is not None and notional < floor:
+            out[j] = float(notional)
+    return out
+
+
+def reallocate_budget(
+    initial: dict[int, float], kinds: Mapping[int, str], budget_long: float, budget_short: float, max_single_weight: float,
+) -> dict[int, float]:
+    """``skip_and_reallocate`` 的再分配（纯函数，在 :func:`affordability_judgement` 的改写之后调用）：把被跳过的多头 / 空头**初始**预算按比例等比加给同侧
+    仍在活跃集合中的合约（``kinds[j] ∈ (open, reverse, hold, resize)`` 且 ``initial[j]`` 同号非零），逐币硬截顶 ``max_single_weight``——多出部分不溢出到
+    对侧、也不再分给同侧其它合约、不突破上限；该侧没有活跃幸存币则不分配。返回 ``{合约: 加上去的权重}``（只含非零）。"""
+    added: dict[int, float] = {}
+    for sign, budget in ((1.0, budget_long), (-1.0, budget_short)):
+        if not budget > 0.0:
+            continue
+        active = [j for j in sorted(initial) if kinds[j] in (OPEN, REVERSE, HOLD, RESIZE) and initial[j] * sign > 0.0]
+        if not active:
+            continue
+        total = math.fsum(abs(initial[j]) for j in active)
+        for j in active:
+            share = budget * abs(initial[j]) / total
+            room = max(max_single_weight - abs(initial[j]), 0.0)
+            give = min(share, room)
+            if give > 0.0:
+                initial[j] += sign * give
+                added[j] = sign * give
+    return added
+
+
+class _AffordGuard:
+    """因果可执行预算守卫在一条回放里的状态（只在 ``trading.affordability_mode`` 开启时构造；关闭时 ``_phase10_decision`` 收到 None、这一段不存在）：
+    ``(min_notional, qty_step)`` 的查表（逐币档案或全局参数）、逐笔事件与计数。逐币查表与 :class:`src.indep_ai.execution.DiscreteExecution` 的 ``_filter``
+    同源：逐币档案命中取它、未列名取档案默认、再没有就取全局 ``min_notional`` / ``qty_step``。"""
+
+    __slots__ = ("mode", "dense", "rules", "_table", "_default", "events", "counts", "skipped_notional", "reallocated_notional", "_budget")
+
+    def __init__(self, rules: TradingRules, dense: DensePanel) -> None:
+        if rules.affordability_mode is None:
+            raise ValueError("_AffordGuard 只在 trading.affordability_mode 开启时构造")
+        self.mode, self.dense, self.rules = rules.affordability_mode, dense, rules
+        self._table = exchange_filters(rules.exchange_filter_profile)
+        default = exchange_filter_default(rules.exchange_filter_profile)
+        self._default = (default[0], default[1]) if default is not None else (float(rules.min_notional), rules.qty_step)
+        self.events: list[tuple] = []
+        self.counts: dict[str, int] = dict.fromkeys(AFFORD_COUNT_KEYS, 0)
+        self.skipped_notional = 0.0
+        self.reallocated_notional = 0.0
+        self._budget: dict[float, float] = {1.0: 0.0, -1.0: 0.0}
+
+    def _filter(self, symbol: str) -> tuple[float, float | None]:
+        """与 :meth:`DiscreteExecution._filter` 同一查表顺序的 ``(min_notional, qty_step)``。"""
+        if self._table is not None:
+            hit = self._table.get(symbol)
+            if hit is not None:
+                step = getattr(hit, "qty_step", None)
+                return float(hit.min_notional), None if step is None else float(step)
+        return self._default
+
+    def floors(self, i: int, equity: float, symbols: Collection[int]) -> dict[int, float]:
+        """这一决策点各合约的最小可执行名义 ``M_j(i)``（无法判定的合约不在返回里，计入 ``n_undetermined``）。"""
+        out: dict[int, float] = {}
+        for j in symbols:
+            price = last_valid_close_before(self.dense, j, i)
+            if price is None:
+                self.counts["n_undetermined"] += 1
+                continue
+            min_notional, step = self._filter(self.dense.symbols[j])
+            out[j] = affordability_floor(min_notional, step, price)
+        return out
+
+    def _price(self, j: int, i: int) -> float:
+        return float(last_valid_close_before(self.dense, j, i) or math.nan)
+
+    def _rewrite(self, j: int, kind: str, weights: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], late: bool) -> str:
+        """一笔不可成交的 ``open / reverse / resize`` 的改写（作用在 ``weights / kinds`` 上）：``open → 0 / stay``、``reverse → 0 / exit``（只平旧仓）、
+        ``resize → book / hold``。"""
+        if kind == OPEN:
+            weights[j], kinds[j], action = 0.0, STAY, AFFORD_STAY_LATE if late else AFFORD_STAY
+            self.counts["n_skip_open"] += 1
+        elif kind == REVERSE:
+            weights[j], kinds[j], action = 0.0, EXIT, AFFORD_EXIT_LATE if late else AFFORD_EXIT
+            self.counts["n_degrade_reverse"] += 1
+        else:
+            weights[j], kinds[j], action = book[j], HOLD, AFFORD_HOLD_LATE if late else AFFORD_HOLD
+            self.counts["n_skip_resize"] += 1
+        if late:
+            self.counts["n_late_suppress"] += 1
+        return action
+
+    def judge(
+        self, i: int, initial: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], final_1: Mapping[int, float], equity: float,
+        filter_action: dict[int, str],
+    ) -> None:
+        """第一遍预演之后的裁决：改写 ``initial / kinds``、记事件与计数，并把被跳过的多头 / 空头初始预算留给 ``skip_and_reallocate``。"""
+        floors = self.floors(i, equity, [j for j, kind in kinds.items() if kind in (OPEN, REVERSE, RESIZE)])
+        unaffordable = affordability_judgement(kinds, final_1, book, floors, equity)
+        budget = {1.0: 0.0, -1.0: 0.0}
+        for j in sorted(unaffordable):
+            kind, w_init = kinds[j], initial[j]
+            action = self._rewrite(j, kind, initial, kinds, book, late=False)
+            filter_action[j] = action
+            self.skipped_notional += unaffordable[j]
+            if kind in (OPEN, REVERSE) and w_init != 0.0:
+                budget[1.0 if w_init > 0.0 else -1.0] += abs(w_init)
+            self.events.append((
+                i, self.dense.symbols[j], action, kind, 1 if w_init > 0.0 else -1, w_init, final_1[j], unaffordable[j], floors[j], self._price(j, i), equity, 0.0,
+            ))
+        self._budget = budget
+
+    def reallocate(self, i: int, initial: dict[int, float], kinds: dict[int, str], equity: float) -> None:
+        """``skip_and_reallocate``：第一遍改写之后、第二遍正式 ``map_targets`` 之前把预算等比再分配给同侧活跃合约。"""
+        if self.mode != AFFORD_REALLOC:
+            return
+        added = reallocate_budget(initial, kinds, self._budget[1.0], self._budget[-1.0], self.rules.max_single_weight)
+        for j, give in added.items():
+            self.reallocated_notional += abs(give) * equity
+            self.events.append((i, self.dense.symbols[j], "afford_reallocate", kinds[j], 1 if give > 0.0 else -1, initial[j] - give, initial[j], abs(give) * equity,
+                                math.nan, self._price(j, i), equity, give))
+
+    def settle(
+        self, i: int, final: dict[int, float], kinds: dict[int, str], book: Mapping[int, float], equity: float, info: dict[str, Any], filter_action: dict[int, str],
+    ) -> None:
+        """第二遍正式 ``map_targets`` 之后：经 ``net_cap`` 压缩仍跌破 ``M_j(i)`` 的 ``open / reverse / resize`` 做一次纯抑制落地（不触发第三遍）。"""
+        floors = self.floors(i, equity, [j for j, kind in kinds.items() if kind in (OPEN, REVERSE, RESIZE)])
+        unaffordable = affordability_judgement(kinds, final, book, floors, equity)
+        for j in sorted(unaffordable):
+            kind = kinds[j]
+            before = final[j]
+            action = self._rewrite(j, kind, final, kinds, book, late=True)
+            filter_action[j] = action
+            self.events.append((i, self.dense.symbols[j], action, kind, 1 if before > 0.0 else -1, before, before, unaffordable[j], floors[j], self._price(j, i), equity, 0.0))
+        if unaffordable:
+            info.update(zip(("gross_after", "net_after"), gross_and_net(final), strict=True))
+
+    def summary(self) -> dict[str, Any]:
+        """账本级汇总（``BacktestResult.affordability``；逐笔事件表另存，不进 evaluate 的汇总）：按币拆解 ``BTC / ETH / other`` 的跳过 / 降级 / 抑制笔数与名义。"""
+        by_symbol: dict[str, dict[str, float]] = {"BTC": {}, "ETH": {}, "other": {}}
+        for row in self.events:
+            if row[2] == "afford_reallocate":
+                continue
+            name = row[1].split("/")[0]
+            key = name if name in ("BTC", "ETH") else "other"
+            part = by_symbol[key]
+            part[row[2]] = part.get(row[2], 0) + 1
+            part["skipped_notional"] = part.get("skipped_notional", 0.0) + row[7]
+        return {
+            "mode": self.mode, "rule": AFFORDABILITY_RULE, "counts": {key: int(value) for key, value in self.counts.items()},
+            "skipped_notional": float(self.skipped_notional), "reallocated_notional": float(self.reallocated_notional),
+            "by_symbol": {key: {name: (int(value) if name != "skipped_notional" else float(value)) for name, value in part.items()} for key, part in by_symbol.items()},
+        }
+
+
 @dataclass(frozen=True)
 class Predictions:
     """一份样本外预测表：``(hour_idx, symbol_idx) -> (y_hat, sigma_day)``。"""
@@ -1361,6 +1596,7 @@ class BacktestResult:
     watch_rows: list[dict[str, Any]] | None = None  # 阶段二十二-FIX 返工 08：连续数量路径上的事后敞口观测行（trading.execution_watch 打开时才有；离散路径的行在 execution["watch"]）
     watch_coverage: dict[str, int] | None = None  # 观测覆盖：窗口内小时数 / 实际量过的小时数 / 因权益不为正没量的小时数（开关打开时才有）
     selloff: dict[str, Any] | None = None  # 阶段三十二 Track 1B：因果暴跌防线开启时 {fraction, thresh, window_hours, rule, n_active_hours, events, counts}，否则 None
+    affordability: dict[str, Any] | None = None  # 阶段三十四 Track 1A：因果可执行预算守卫开启时 {mode, rule, counts, skipped_notional, reallocated_notional, by_symbol, events}，否则 None
 
 
 @dataclass(frozen=True)
@@ -1591,7 +1827,7 @@ def _phase10_decision(
     regime: float | None = None, adv_cap: Mapping[int, float] | None = None, ema: _PredEMA | None = None,
     entry_gate: Mapping[int, float] | None = None, macro_events: list[tuple] | None = None,
     fit_bases: dict[float, float] | None = None, selloff_active: bool = False, selloff_rows: list[tuple] | None = None,
-    selloff_ret: float = math.nan, short_gate: Mapping[int, float] | None = None,
+    selloff_ret: float = math.nan, short_gate: Mapping[int, float] | None = None, afford: _AffordGuard | None = None,
 ) -> tuple[float, tuple]:
     """阶段十映射下一个决策点的全部动作：算出最终目标权重并按「动作必发指令、其余持仓越出防抖死区才调仓」发指令。
 
@@ -1620,6 +1856,8 @@ def _phase10_decision(
     阶段二十八 Track 1（``entry_gate`` 给出时，即 ``rules.macro_gate_min_z``；缺省 None = 这一段不存在）：弱信号滤网之后、组合约束之前过
     大周期方向门控——状态机动作为 ``open`` / ``reverse`` 且 ``sign(分数) × z_slow < macro_gate_min_z`` 的候选：空仓新开改记 ``stay``、反手
     降级为只平旧仓的 ``exit``；``hold`` / ``resize`` / ``exit`` 不受影响（:data:`MACRO_GATE_RULE`）。
+    阶段三十四 Track 1A（``afford`` 给出时，即 ``rules.affordability_mode``；缺省 None = 这一段不存在）：空头缩放之后、正式 ``map_targets`` 之前先做一次
+    纯函数预演，以真实缩放后的目标权重逐合约判定最小可执行名义（:class:`_AffordGuard`）；第二遍正式映射之后再做一次纯抑制落地。
     """
     book, state = _book_weights(positions, pending, equity_dec, rules)
     if weak is not None:
@@ -1757,8 +1995,14 @@ def _phase10_decision(
         initial = {j: (w * rules.short_weight_scale if w < 0.0 else w) for j, w in initial.items()}
     if short_gate:  # 阶段三十三 Track 2B（口径 K33-6）：去均值之后的逐合约空头门控——只对 w < 0 的初始权重乘 factor ∈ (0, 1]，多头与平仓不动（零截面均值漂移、零多头误翻号）
         initial = {j: (w * float(short_gate.get(j, 1.0)) if w < 0.0 else w) for j, w in initial.items()}
+    if afford is not None:  # 阶段三十四 Track 1A：因果可执行预算守卫（开关关闭时 afford 为 None，这一段不存在、逐位走原代码路径）
+        final_1, _ = map_targets(initial, rules=rules, day_equity=day_equity, regime=regime)  # 第一遍预演：纯函数、无副作用（不出 stages）
+        afford.judge(i, initial, kinds, book, final_1, equity_dec, filter_action)
+        afford.reallocate(i, initial, kinds, equity_dec)
     stages: dict[int, tuple[bool, bool, bool]] | None = {} if decision_trace is not None else None  # 阶段十六只读追踪：逐合约的账户级约束改写
     final, info = map_targets(initial, rules=rules, day_equity=day_equity, stages=stages, regime=regime)  # 阶段二十三 Track 0：regime=None 时是原分支
+    if afford is not None:  # 第二遍经 net_cap 压缩后仍跌破最小可执行名义的 open / reverse / resize：一次纯抑制落地（不触发第三遍）
+        afford.settle(i, final, kinds, book, equity_dec, info, filter_action)
     plan = _decision_plan(final, kinds, book, positions, pending, equity_dec, rules, lambda j: bool(dense.valid[j, i]), selloff_active=selloff_active) if rules.order_risk_review or exposure is not None else None
     reviewed: dict[int, Any] | None = None
     review: dict[str, Any] | None = None
@@ -2186,6 +2430,7 @@ def run_backtest(
     counts: dict[str, int] = dict.fromkeys(COUNT_KEYS, 0)
     scenario_stats: dict[str, Any] | None = {} if rules.order_review_conservative and _fit_valid_index is None else None  # 阶段十九 P0：四个保守场景的只读统计（训练内快速路径不登记：没有读者）
     weak = _WeakFilter(rules) if rules.phase20 else None  # 阶段二十：弱信号滤网的历史只属于这一次回放（开关关闭时不存在）
+    afford = _AffordGuard(rules, dense) if rules.affordability_mode is not None else None  # 阶段三十四 Track 1A：因果可执行预算守卫（开关关闭时不存在）
     macro_rows: list[tuple] = []  # 阶段二十八 Track 1：大周期方向门控的逐笔事件（开关关闭时始终为空、不进结果）
     ema = _PredEMA(rules) if rules.pred_ema_halflife_days is not None else None  # 阶段二十七 Track 1：因果预测平滑的状态（开关关闭时不存在）
     if ema is not None and init_state is not None and init_state.pred_ema is not None:
@@ -2309,6 +2554,7 @@ def run_backtest(
                     fit_bases=fit_bases,
                     **({} if selloff_on is None else {"selloff_active": bool(selloff_on[i]), "selloff_rows": selloff_rows, "selloff_ret": float(selloff_returns[i])}),  # 阶段三十二 Track 1B：只读本小时的触发状态（开关关闭时不出现）
                     short_gate=None if short_gate is None else short_gate.get(i),  # 阶段三十三 Track 2B：去均值后的空头目标权重只减不增（缺省 None = 原路径逐位不变）
+                    afford=afford,  # 阶段三十四 Track 1A：因果可执行预算守卫（缺省 None = 原路径逐位不变）
                 )
                 max_target = max(max_target, gross)
                 counts["n_decisions"] += 1
@@ -2610,6 +2856,9 @@ def run_backtest(
             "events": pl.DataFrame(selloff_rows, schema=SELLOFF_SCHEMA, orient="row"),
             "counts": {key: int(counts.get(key, 0)) for key in (SELLOFF_BLOCKED_COUNT, SELLOFF_SCALED_COUNT)},
         },
+        affordability=None if afford is None else {  # 阶段三十四 Track 1A：因果可执行预算守卫的登记（开关关闭时没有这个键）
+            **afford.summary(), "events": pl.DataFrame(afford.events, schema=AFFORD_EVENT_SCHEMA, orient="row"),
+        },
     )
 
 
@@ -2906,6 +3155,8 @@ def evaluate(
         out["macro_gate"] = {"min_z": result.macro_gate["min_z"], **result.macro_gate["counts"]}
     if result.selloff is not None:  # 阶段三十二 Track 1B：因果暴跌防线的触发计数（逐笔事件表另存，不进汇总；开关关闭时没有这个键）
         out["selloff"] = {key: result.selloff[key] for key in ("fraction", "thresh", "window_hours", "n_active_hours")} | result.selloff["counts"]
+    if result.affordability is not None:  # 阶段三十四 Track 1A：因果可执行预算守卫的统计块 affordability_guard（逐笔事件表另存，不进汇总；开关关闭时没有这个键）
+        out["affordability_guard"] = {key: value for key, value in result.affordability.items() if key != "events"}
     if result.execution is not None:  # 阶段二十二 P0-B：离散数量成交的计数（逐笔事件表另存 outputs/，不进汇总；开关关闭时没有这个键）
         out["execution"] = {key: value for key, value in result.execution.items() if key not in ("events", "counts", "watch", "by_symbol")} | result.execution["counts"]
         if result.execution.get("by_symbol") is not None:  # 阶段三十三 Track 1B：逐币过滤统计（只在逐币档案打开时出现）
@@ -2990,6 +3241,8 @@ def replay(
             if result.selloff is not None:  # 阶段三十二 Track 1B：基准档的逐笔暴跌防线事件（只读账单用；开关关闭时没有这个键）
                 out["selloff_events"] = result.selloff["events"]
                 out["selloff"] = {key: value for key, value in result.selloff.items() if key != "events"}
+            if result.affordability is not None:  # 阶段三十四 Track 1A：基准档的逐笔守卫事件（跳过 / 降级 / 抑制 / 再分配；开关关闭时没有这个键）
+                out["affordability_events"] = result.affordability["events"]
             if result.execution is not None:  # 阶段二十二 P0-B：基准档的逐笔离散成交事件（拒单 / 舍入 / 部分成交 / 成交之后复核；开关关闭时没有这个键）
                 out["execution_events"] = result.execution["events"]
                 out["execution_watch"] = result.execution["watch"]  # 阶段二十二-FIX P1-1：结算之后全账户仍超限的小时（只观测，只在有超限小时时有行）

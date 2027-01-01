@@ -1,0 +1,33 @@
+# crypto_xs_quant — 阶段三十四 Track 3 · 离线千 U 实盘级只读模拟盘 v2 · 纯永续 3 支柱 $1,000（docs/PHASE34_REGISTER.md 口径 K34-6）
+# ----------------------------------------------------------------------------------------------------
+# 完全离线模板：合成行情（独立 AI 线冒烟同一份 30 币 × 263 天面板）、冻结模型在该面板的冒烟折上训练、每日 UTC 00 决策；零外网请求、零读写 outputs/paper_* 与 reports/paper/。
+# 账本 A = 0.08% Taker 逐币离散；账本 B = 0.02% VIP0 触价回退 Maker 逐币离散；legs_enabled 由 carry_enabled: false 推导为 ("cta", "oi", "ai")。
+# 运行：uv run python scripts/run_paper_v2.py --config configs/paper_v2/q_v3_perp_k1000.yaml --smoke-test --workspace outputs/_paper_v2/q_v3_perp_k1000
+run:
+  name: q_v3_perp_k1000
+  workspace: outputs/_paper_v2/q_v3_perp_k1000  # 账本工作区（不得落在 outputs/paper* 或 reports/paper 下）
+  smoke:                                       # 合成世界（与 ai.SMOKE_PANEL 同一副参数）
+    n_symbols: 30
+    n_hours: 6312                              # 24 × 263
+    start: "2024-01-01 00:00:00"
+    seed: 7
+strategy:
+  source_config: configs/joint/p33_q3_perp_recent.yaml  # 登记来源（联合层 Q_v3_perp；只登记、不加载）
+  capital: 1000.0
+  carry_enabled: false                         # 纯永续 3 支柱
+  exchange_filter_profile: binance_usdm        # BTC 100 U / 0.001、ETH 20 U / 0.001、Top 22 真实步长、其余 5 U
+  maker_tier: vip0_002                         # 账本 B 的 Maker 费率 0.02%
+  affordability_mode: skip_and_reallocate      # 因果可执行预算守卫（阶段三十四 Track 1A 主模式；减仓永不拦）
+  sealed_from: "2026-06-01 00:00:00"           # 冻结契约硬断言 max(train_ts) < sealed_from
+  cta_top_n: 5                                 # 以下四条腿的信号常数都是合成占位（只为让闭环过检，不构成策略结论）
+  cta_weight: 0.10
+  oi_weight: 0.05
+  carry_weight: 0.05
+  ai_max_weight: 0.15
+  decision_hours: 24
+model:                                         # 冻结契约（schema_version: 2）：blend = 50% LGBM + 50% MLP
+  kind: blend
+  members:
+    - {name: p23_lgbm_base_v2, kind: lgbm, config: configs/indep_ai/p23_lgbm_base_v2.yaml}
+    - {name: p23_mlp_base_v2, kind: mlp_multitask, config: configs/indep_ai/p23_mlp_base_v2.yaml}
+  weights: [0.5, 0.5]

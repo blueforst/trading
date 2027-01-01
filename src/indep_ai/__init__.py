@@ -88,6 +88,8 @@ docs/PHASE10_AI_R15_SPEC.md）。
   ŷ_dir = s_L − s_S，挤空头挂在空头分支隐表示上；路径 / 终点双挤空标签、非对称右尾主损失与零重训的 M3 / CTRL 因果门控；``torch`` 惰性导入）；
 * :mod:`src.indep_ai.models_tcn_ca`：阶段三十二 Track 3 的成本感知滚动 4H 因果序列 TCN ``tcn_ca``（``table.seq`` [6, 168] 聚合成 [6, 42] 滚动因果 4H 柱、
   Conv1d(6, 24, 1) + 4 个因果扩张残差块 + 读出 5 头，零 28 维表格列；``torch`` 惰性导入）。
+* :mod:`src.indep_ai.xsec_struct`：阶段三十四 Track 2 开关 A 的 8 维纯内生跨币 / 路径 / 基差结构特征（相对 BTC / ETH 的 168H Beta、
+  残差与 4H 领涨差、24H 下影线与路径效率、24H 基差均值与 72H 基差 Z；与阶段三十一-A 残差扫描包的 ``residuals.py::build_probes`` 同式，列追加在样本表之后；纯函数）；
 * :mod:`src.indep_ai.models_film_ctx`：阶段三十 Track 3 的体制内化 FiLM × 跨币种截面上下文 MLP ``mlp_film_ctx``（M0 骨架 + 全零初始化的截面
   上下文残差 ``cs_alpha[96]`` + FiLM ``Linear(5 → 128)``，恰 10,501 个参数；5 维市场上下文 ``c_t`` 只用同一决策时点的原始特征；
   ``torch`` 只在构网与预测的函数里惰性导入）。
@@ -99,4 +101,4 @@ __all__ = ["backtester", "batch2_features", "batch3_features", "blend", "capital
            "multi_horizon", "multiscale_features",
            "order_review", "pipeline",
            "reject_model",
-           "report", "train_schedule", "turnover", "universe"]
+           "report", "train_schedule", "turnover", "universe", "xsec_struct"]

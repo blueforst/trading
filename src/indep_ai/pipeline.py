@@ -94,6 +94,7 @@ from . import batch3_features as b3f
 from . import blend as bld
 from . import multi_horizon as mh
 from . import multiscale_features as msf
+from . import xsec_struct as xsf
 from . import cost_aware as ca
 from . import cs_loss as csl
 from . import grid_5m as g5
@@ -114,6 +115,7 @@ from .dataset import (
     LABEL_ABSOLUTE,
     LABEL_RANK_GAUSS,
     LABEL_RESIDUAL,
+    LABEL_VOL_ORTH,
     N_CHANNELS,
     SPLIT_TEST,
     TABLE_FEATURES,
@@ -214,7 +216,9 @@ STAGE_P29 = "阶段二十九 跨市场正交数据源（Batch 3）、纯规则�
 STAGE_P30 = "阶段三十 架构重构第一弹：外审缺陷清零、慢入快出不对称执行、月度滚动与指数时间衰减、体制内化 FiLM MLP 与 Q_v4 条件运行"  # run.name 以 p30_ 开头的运行：运行名前缀优先（docs/PHASE30_REGISTER.md；只改报告抬头的标注）
 STAGE_P32 = "阶段三十二 纯架构突破旗舰轮：多批分时与暴跌防线、多空解耦与挤空风控、原始序列 TCN 第三家族"  # run.name 以 p32_ 开头的运行：运行名前缀优先（docs/PHASE32_REGISTER.md；只改报告抬头的标注）
 STAGE_P33 = "阶段三十三 千 U 纯永续实盘化与小资金专属增益（纯永续 3 支柱 / 逐币币安过滤器 / 弃大市值与空头缩放 / p_sq 正交化 / tcn cs_zscore）"  # run.name 以 p33_ 开头的运行：运行名前缀优先（docs/PHASE33_REGISTER.md；只改报告抬头的标注）
+STAGE_P34 = "阶段三十四 15 小时旗舰实盘与架构双轨轮（因果可执行预算守卫 / 8 维内生结构特征 / cs_vol_orth 波动率正交标签 / 离线模拟盘 v2）"  # run.name 以 p34_ 开头的运行：运行名前缀优先（docs/PHASE34_REGISTER.md；只改报告抬头的标注）
 PHASE28_WINDOW_KEY = msf.WINDOW_KEY  # 阶段二十八 Track 2 的 window 键（同样单独解析、挂在 AiParams 上；口径 K28-7）
+PHASE34_WINDOW_KEY = xsf.WINDOW_KEY  # 阶段三十四 Track 2 开关 A 的 window 键（同样单独解析、挂在 AiParams 上；口径 K34-3）
 PHASE23_WINDOW_KEY = "batch2_feature_groups"  # 阶段二十三 Track 1 的 window 键（WindowParams 住在锁定的 dataset.py 里：单独解析、挂在 AiParams 上；口径 K9）
 PHASE23_DATA_KEYS: tuple[str, ...] = ("batch2_panel_dir",)  # 阶段二十三新增的 data 键（缺省 outputs/p23_dev_batch2_panel；特征组关闭时 None）
 PHASE29_DATA_KEYS: tuple[str, ...] = ("batch3_panel_dir",)  # 阶段二十九 Track 4A 新增的 data 键（缺省 outputs/p29_dev_batch3_panel；b3_core 与 R1_B3 都关闭时 None）
@@ -332,6 +336,7 @@ class AiParams:
     batch2_groups: tuple[str, ...] | None = None  # 阶段二十三 Track 1：window.batch2_feature_groups 解析后的特征组（None = 关闭）
     batch2_panel_dir: Path | None = None  # 阶段二十三：Batch 2 开发特征面板目录（特征组关闭时 None；Regime 缩放打开时缺省同上）
     multiscale_features: bool = False  # 阶段二十八 Track 2：window.multiscale_features 解析后的开关（False = 关闭 = 阶段二十七及以前的原路径）
+    xsec_struct: bool = False  # 阶段三十四 Track 2 开关 A：window.xsec_struct_features 解析后的开关（False = 关闭 = 阶段三十三及以前的原路径）
     batch3_panel_dir: Path | None = None  # 阶段二十九 Track 4A：Batch 3 开发宏面板目录（b3_core 特征组与 R1_B3 都关闭时 None；打开时缺省 outputs/p29_dev_batch3_panel）
 
     @property
@@ -354,11 +359,11 @@ class AiParams:
     @property
     def n_table_features(self) -> int:
         """表格特征的真实列数（28 维 + 实际追加的扩展特征列 + 阶段二十三的 Batch 2 特征列 + 阶段二十八的 14 维跨尺度长周期特征列）。"""
-        return len(TABLE_FEATURES) + len(self.n_extended) + len(self.batch2_names) + (msf.FEATURE_COUNT if self.multiscale_features else 0)
+        return len(TABLE_FEATURES) + len(self.n_extended) + len(self.batch2_names) + (msf.FEATURE_COUNT if self.multiscale_features else 0) + (xsf.N_XSEC_STRUCT if self.xsec_struct else 0)
 
     @property
     def table_feature_names(self) -> tuple[str, ...]:
-        return feature_names(self.window.extended_features, self.window.extended_feature_groups) + self.batch2_names + (msf.FEATURES if self.multiscale_features else ())
+        return feature_names(self.window.extended_features, self.window.extended_feature_groups) + self.batch2_names + (msf.FEATURES if self.multiscale_features else ()) + (xsf.FEATURES if self.xsec_struct else ())
 
     @property
     def batch2_names(self) -> tuple[str, ...]:
@@ -426,8 +431,8 @@ class AiParams:
 
     @property
     def needs_aux(self) -> bool:
-        """要不要读扩展面板：扩展特征或崩盘防线开启时才读。"""
-        return self.window.extended_features or self.rules.crash_guard is not None
+        """要不要读扩展面板：扩展特征、崩盘防线或阶段三十四的 8 维结构特征（基差两维读 premium_close）开启时才读。"""
+        return self.window.extended_features or self.rules.crash_guard is not None or self.xsec_struct
 
     @property
     def repetitions(self) -> tuple[str, ...]:
@@ -553,6 +558,8 @@ class AiParams:
             switches.append(f"+{len(self.batch2_names)} 维 {source} 正交特征（{picked}）")
         if self.multiscale_features:  # 阶段二十八 Track 2（默认关闭：关闭时这一行不存在）
             switches.append(f"+{msf.FEATURE_COUNT} 维跨尺度长周期特征（14d / 30d / 60d 趋势、截面相对强弱、相对 BTC、高低点位置、波动率结构比、资金费拥挤度；只读 [t − 1440h, t − 1h]）")
+        if self.xsec_struct:  # 阶段三十四 Track 2 开关 A（默认关闭：关闭时这一行不存在）
+            switches.append(f"+{xsf.N_XSEC_STRUCT} 维内生结构特征（相对 BTC / ETH 的 168H Beta 与残差、4H 领涨差、24H 下影线与路径效率、24H 基差均值与 72H 基差 Z；只读 [t − 168h, t − 1h]）")
         if self.folds.rolling_fit_months is not None:  # 阶段十三-A2
             switches.append(f"滑动训练窗 {self.folds.rolling_fit_months} 个自然月（历史不足的折截断在 folds.fit_start）")
         if self.folds.time_decay_half_life_days is not None:  # 阶段三十 Track 2（默认关闭：关闭时这一行不存在）
@@ -871,13 +878,18 @@ def _feature_groups(value: Any) -> tuple[str, ...] | None:
     return tuple(name for name in AUX_GROUP_NAMES if name in groups)
 
 
-def _multiscale_flag(value: Any) -> bool:
-    """``window.multiscale_features``：只能是 true / false（缺省 / null 即 false）。"""
+def _window_bool(value: Any, key: str) -> bool:
+    """单独解析的 window 布尔开关（阶段二十八 / 三十四）：只能是 true / false（缺省 / null 即 false）。"""
     if value is None:
         return False
     if not isinstance(value, bool):
-        raise ValueError(f"window.{PHASE28_WINDOW_KEY} 只能是 true / false，得到 {value!r}")
+        raise ValueError(f"window.{key} 只能是 true / false，得到 {value!r}")
     return value
+
+
+def _multiscale_flag(value: Any) -> bool:
+    """``window.multiscale_features``：只能是 true / false（缺省 / null 即 false）。"""
+    return _window_bool(value, PHASE28_WINDOW_KEY)
 
 
 def _tier_weights(value: Any) -> TierWeights | None:
@@ -958,11 +970,12 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     )
     universe = _section(cfg, "universe", set(UniverseParams.__dataclass_fields__))
     folds = _section(cfg, "folds", set(FoldParams.__dataclass_fields__))
-    window = dict(_section(cfg, "window", {*WindowParams.__dataclass_fields__, PHASE23_WINDOW_KEY, PHASE28_WINDOW_KEY}))  # 阶段二十三 / 二十八的键单独解析（口径 K9 / K28-7）
+    window = dict(_section(cfg, "window", {*WindowParams.__dataclass_fields__, PHASE23_WINDOW_KEY, PHASE28_WINDOW_KEY, PHASE34_WINDOW_KEY}))  # 阶段二十三 / 二十八 / 三十四的键单独解析（口径 K9 / K28-7 / K34-3）
     batch2_groups = None  # 阶段二十三 Track 1：None = 关闭（缺省或显式 null）
     if PHASE23_WINDOW_KEY in window:
         batch2_groups = b2f.parse_groups(window.pop(PHASE23_WINDOW_KEY))
     multiscale = _multiscale_flag(window.pop(PHASE28_WINDOW_KEY, False))  # 阶段二十八 Track 2：False = 关闭（缺省或显式 false）
+    xsec = _window_bool(window.pop(PHASE34_WINDOW_KEY, False), PHASE34_WINDOW_KEY)  # 阶段三十四 Track 2 开关 A：False = 关闭（缺省或显式 false）
     model = _section(cfg, "model", {"kind", "params"})
     raw_params = _section(_section(cfg, "model"), "params")
     schedule = ts.parse(raw_params)  # 阶段十八 P1：训练安排的三个开关（全缺省时 None，下面的一切与阶段十七及以前逐字节相同）
@@ -992,6 +1005,11 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
     cost = _section(cfg, "cost", {"fee_one_way", "stress_levels", "maker"})
     diagnostics = _section(cfg, "diagnostics", {"shock_top_quantile", *PHASE13_DIAGNOSTIC_KEYS, *PHASE15_DIAGNOSTIC_KEYS})
     kind, model_params = _model_params(model)
+    p34_label = str(window.get("label_mode", LABEL_ABSOLUTE)) == LABEL_VOL_ORTH  # 阶段三十四 Track 2 开关 B：cs_vol_orth 标签
+    if (xsec or p34_label) and kind not in (tr.LGBM, mlp.MLP_MULTITASK):  # 登记解释 4.2 / 4.3：两个开关只配登记的两族模型
+        raise ValueError(f"window.{PHASE34_WINDOW_KEY} / window.label_mode: {LABEL_VOL_ORTH} 只配 model.kind: lgbm / mlp_multitask，得到 {kind!r}")
+    if (xsec or p34_label) and (batch2_groups is not None or multiscale or window.get("extended_features")):
+        raise ValueError(f"window.{PHASE34_WINDOW_KEY} / window.label_mode: {LABEL_VOL_ORTH} 不配扩展特征 / Batch 2 特征组 / 跨尺度长周期特征（2×2 单变量矩阵只改 1 ~ 2 个架构变量）")
     if trading.get("max_adv_participation") is not None and int(universe.get("adv_window_bars", bt.ADV_PARTICIPATION_WINDOW_BARS)) != bt.ADV_PARTICIPATION_WINDOW_BARS:
         raise ValueError(f"trading.max_adv_participation 的因果 ADV 窗口固定为 {bt.ADV_PARTICIPATION_WINDOW_BARS} 小时：universe.adv_window_bars 必须与它相同")
     if cost_aware is not None and kind not in (mlp.MLP_MULTITASK, csa.CS_ATTN, msm.MLP_MULTISCALE, fc.MLP_FILM_CTX, *P32_MODEL_KINDS):
@@ -1087,8 +1105,8 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         raise ValueError(f"universe.train_tier_weights 只支持 {WEIGHTED_MODELS}，得到 model.kind = {kind!r}（岭回归与 TCN 不加权）")
     if "extended_feature_groups" in window:  # 阶段十三-A2：null 即缺省（全部 20 维）
         window["extended_feature_groups"] = _feature_groups(window["extended_feature_groups"])
-    if (rules.phase13 or window.get("extended_features")) and aux_dir is None:
-        raise ValueError("data.aux_panel_dir：扩展特征或崩盘防线开启时必须给出扩展特征面板目录（scripts/build_p13a_dev_panels.py 的 aux_panel/）")
+    if (rules.phase13 or window.get("extended_features") or xsec) and aux_dir is None:
+        raise ValueError("data.aux_panel_dir：扩展特征、崩盘防线或 8 维结构特征开启时必须给出扩展面板目录（scripts/build_p13a_dev_panels.py 的 aux_panel/）")
     grid_dir = resolve_path(data["grid_5m_dir"]) if data.get("grid_5m_dir") is not None else None
     if kind == dual.TCN_DUAL and grid_dir is None:
         raise ValueError("data.grid_5m_dir：model.kind: tcn_dual 必须给出严格 5 分钟时间网格目录（scripts/build_p15_5m_grid.py 的导出目录）")
@@ -1153,7 +1171,7 @@ def load_params(cfg: dict[str, Any], *, run_id: str | None = None) -> AiParams:
         reuse_manifest=_reuse_manifest(run.get("reuse_manifest")),
         training_curves=bool(diagnostics.get("training_curves", False)), fold_cache=bool(run.get("fold_cache", False)),
         grid_5m_dir=grid_dir, cost_aware=cost_aware, train_schedule=schedule, short_slope_fixed=short_slope_fixed, cs_loss=cs_loss,
-        trade_phases=trade_phases, batch2_groups=batch2_groups, batch2_panel_dir=batch2_dir, multiscale_features=multiscale,
+        trade_phases=trade_phases, batch2_groups=batch2_groups, batch2_panel_dir=batch2_dir, multiscale_features=multiscale, xsec_struct=xsec,
         batch3_panel_dir=batch3_dir,
     )
 
@@ -1297,6 +1315,8 @@ def build_world(
         table, batch2 = with_batch2(table, dense, params, smoke=smoke)
     if params.multiscale_features:  # 阶段二十八 Track 2：14 维跨尺度长周期特征列追加在样本表上（只读 dense；开关关闭时这一段不存在）
         table = msf.attach(table, dense, btc_symbol=params.btc_symbol)
+    if params.xsec_struct:  # 阶段三十四 Track 2 开关 A：8 维跨币 / 路径 / 基差结构特征列追加在样本表上（只读 dense 与扩展面板的 premium_close；开关关闭时这一段不存在）
+        table = xsf.attach(table, dense, aux.premium_close, btc_symbol=params.btc_symbol)
     if params.rules.phase23:  # 阶段二十三 Track 0：因果 Regime 缩放序列（开关关闭时 None）
         regime, regime_panel = load_regime(dense, params, smoke=smoke)
     grid = None
@@ -1772,6 +1792,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
     h.update(repr((table.symbols, table.start, table.month_starts)).encode())
     for name in ("symbol_idx", "hour_idx", "month_idx", "n_valid", "eligible", "y", "sigma_day", "seq", "tab", "y_residual", "in_trade_pool", "y_rank_gauss"):
         add_array(name, getattr(table, name))
+    if getattr(table, "y_vol_orth", None) is not None:  # 阶段三十四 Track 2 开关 B：cs_vol_orth 的 y⊥ 只在非 None 时计入，关闭时指纹逐位不变（口径 K34-4）
+        add_array("y_vol_orth", table.y_vol_orth)
     add_array("codes", world.codes)
     dense = world.dense
     h.update(repr((dense.symbols, dense.start)).encode())
@@ -1820,6 +1842,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         rules.pop("exclude_top_adv_k", None)
     if float(params.rules.short_weight_scale) == 1.0:  # 阶段三十三 Track 2B：关闭时不计入，指纹逐位不变
         rules.pop("short_weight_scale", None)
+    if params.rules.affordability_mode is None:  # 阶段三十四 Track 1A：因果可执行预算守卫关闭时不计入，指纹逐位不变
+        rules.pop("affordability_mode", None)
     folds_declared = dataclasses.asdict(params.folds)
     if params.folds.time_decay_half_life_days is None:  # 阶段三十 Track 2 的指数时间衰减：关闭时不计入，指纹逐位不变（口径 K30-6）
         for key in PHASE30_FOLD_KEYS:
@@ -1837,6 +1861,7 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
                          **_trade_phases_declared(params)},
         **_batch2_declared(params, world),  # 阶段二十三 Track 1：Batch 2 特征组关闭时是空字典，指纹逐位不变
         **({"multiscale_features": True} if params.multiscale_features else {}),  # 阶段二十八 Track 2：关闭时没有这个键，指纹逐位不变（追加列本身已进 tab）
+        **({PHASE34_WINDOW_KEY: True} if params.xsec_struct else {}),  # 阶段三十四 Track 2 开关 A：关闭时没有这个键，指纹逐位不变（追加列本身已进 tab）
         "run_name": params.run_name, "flags": list(flags),
         "training_curves": params.training_curves,  # 逐折登记里带不带曲线摘要取决于它
         "cost_aware": None if params.cost_aware is None else {
@@ -1861,6 +1886,8 @@ def world_fingerprint(world: World, params: AiParams, flags: Sequence[Any] = ())
         ("batch3_features.py",) if params.batch2_groups is not None and b2f.PACK_B3 in params.batch2_groups else ()
     ) + (  # 阶段二十八：跨尺度特征的拼接出自 multiscale_features.py，开关打开时它的源码同样计入指纹
         ("multiscale_features.py",) if params.multiscale_features else ()
+    ) + (  # 阶段三十四：8 维结构特征的拼接出自 xsec_struct.py，开关打开时它的源码同样计入指纹
+        ("xsec_struct.py",) if params.xsec_struct else ()
     ):  # 阶段十八 P1：MLP 的训练路径（models_mlp.py）引用 train_schedule.py 的常数，它的源码同样计入指纹
         h.update(name.encode())
         h.update((folder / name).read_bytes().replace(b"\r\n", b"\n"))
@@ -3356,6 +3383,9 @@ def strip_phase13_keys(cfg: dict[str, Any], sections: dict[str, dict[str, Any]])
     for key in bt.PHASE33_TRADING_KEYS:  # 阶段三十三的新键同理（默认关闭时快照与阶段三十二及以前逐字节相同）
         if key not in declared["trading"]:
             sections["trading"].pop(key, None)
+    for key in bt.PHASE34_TRADING_KEYS:  # 阶段三十四 Track 1A 的新键同理（因果可执行预算守卫；默认关闭时快照与阶段三十三及以前逐字节相同）
+        if key not in declared["trading"]:
+            sections["trading"].pop(key, None)
     for key in PHASE25_UNIVERSE_KEYS:  # rank_min 只在配置声明了它且 > 1 时写进快照（规格书 1.1：缺省不出现）
         if declared["universe"].get(key, 1) in (None, 1):
             sections["universe"].pop(key, None)
@@ -3393,6 +3423,8 @@ def resolved_switch_sections(cfg: dict[str, Any], params: AiParams) -> dict[str,
         window[PHASE23_WINDOW_KEY] = None if params.batch2_groups is None else list(params.batch2_groups)
     if PHASE28_WINDOW_KEY in declared["window"]:  # 阶段二十八 Track 2：只在该配置声明了它时列入（显式 false 也列，记关闭）
         window[PHASE28_WINDOW_KEY] = params.multiscale_features
+    if PHASE34_WINDOW_KEY in declared["window"]:  # 阶段三十四 Track 2 开关 A：只在该配置声明了它时列入（显式 false 也列，记关闭）
+        window[PHASE34_WINDOW_KEY] = params.xsec_struct
     return strip_phase13_keys(cfg, {"universe": universe, "window": window, "trading": trading})
 
 
@@ -3576,6 +3608,7 @@ def _reuse_signature(params: AiParams, *, smoke: bool = False) -> dict[str, Any]
         # 阶段二十三：Batch 2 特征组关闭时是空字典（已入库运行的复用签名逐位不变）；打开时并入特征组、特征列名与面板身份
         **_batch2_declared(params, None, smoke=smoke),
         **({"multiscale_features": True} if params.multiscale_features else {}),  # 阶段二十八：关闭时没有这个键，签名逐位不变；融合核对按前缀忽略它
+        **({PHASE34_WINDOW_KEY: True} if params.xsec_struct else {}),  # 阶段三十四：关闭时没有这个键，签名逐位不变
     }
 
 
@@ -4353,6 +4386,8 @@ def run_indep_ai(
         summary["stage"] = STAGE_P32
     if params.run_name.startswith("p33_"):  # 阶段三十三：运行名前缀优先于开关标签（docs/PHASE33_REGISTER.md；旧运行名不走这里，不改任何数值）
         summary["stage"] = STAGE_P33
+    if params.run_name.startswith("p34_"):  # 阶段三十四：运行名前缀优先于开关标签（docs/PHASE34_REGISTER.md；旧运行名不走这里，不改任何数值）
+        summary["stage"] = STAGE_P34
     if parallel:  # 阶段二十一 P0：登记本场训练实际使用的子进程数（只登记来源；单进程运行的汇总没有这个键，旧汇总逐字节不变）
         summary["workers"] = len(parts)
     summary["elapsed_sec"] = time.perf_counter() - started

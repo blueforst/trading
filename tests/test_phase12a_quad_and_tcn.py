@@ -787,6 +787,7 @@ JOINT_MODULES = {
     "compare_p32.py",  # 阶段三十二：Track 1A / 1B / 2 / 3 的四道门槛、条件场 Q_v4 与横向对比（只读；docs/PHASE32_REGISTER.md 口径 K32-8 / K32-11 / K32-12）
     "compare_p33.py",  # 阶段三十三：横向对比与一页决策摘要（只读；docs/PHASE33_REGISTER.md 口径 K33-8 / K33-9）
     "p32fix.py",  # 阶段三十三 修订 01：Phase 32 修订重算（P32-FIX；只读；docs/PHASE33_REGISTER.md 修订 01）
+    "compare_p34.py",  # 阶段三十四：横向对比与一页决策摘要（只读；docs/PHASE34_REGISTER.md 口径 K34-7 ~ K34-9；K_PAPER_V2_34 的现场核验在入口 scripts/compare_phase34.py）
 }
 JOINT_ALLOWED = SHARED | {"src.cta", "src.carry", "src.oi_rev", "src.portfolio", "src.indep_ai", "src.joint", "src.stat_arb"}  # 含包内互相导入；阶段二十六起联合层可单向导入纯规则子包 src.stat_arb
 DATA_EXT_ADAPTER = "data_ext_adapter.py"  # 全仓库唯一允许导入 src.data_ext 的非 data_ext 模块：阶段十二-B 的只读适配器，且只对它放行

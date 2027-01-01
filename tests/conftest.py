@@ -156,6 +156,14 @@ CUDA_TESTS: dict[str, frozenset[str]] = {  # 文件名 → 会训练 torch 模�
         "test_section_context_and_batching_invariances_on_cuda",
         "test_the_formal_config_smoke_runs_through_the_six_phase_cost_aware_path",
     }),
+    "test_phase34_orth_arch.py": frozenset({  # 阶段三十四 Track 2：五场 36d / cs_vol_orth 冒烟（三场 LightGBM 在 CPU、两场六时点成本感知 MLP device auto）
+        "test_smoke_runs_carry_the_36d_and_vol_orth_registrations_end_to_end",
+    }),
+    "test_phase34_paper_v2.py": frozenset({  # 阶段三十四 Track 3：离线模拟盘 v2 的端到端闭环（冻结时在合成面板上训练 LightGBM 与 M0 多任务 MLP，device auto）
+        "test_offline_smoke_closed_loop_for_both_templates_then_replay_booked_and_tamper",
+        "test_cli_modes_run_the_closed_loop_and_report",
+        "test_compare_gate_runs_the_five_live_checks_and_fault_injection_fails_closed",
+    }),
 }
 GPU_TEST_FILES: frozenset[str] = frozenset(CUDA_TESTS)  # 登记了用显卡用例的文件
 GPU_GROUP = "gpu"
