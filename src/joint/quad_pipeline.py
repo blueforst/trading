@@ -1480,7 +1480,8 @@ def snapshot(cfg: dict[str, Any], params: QuadParams) -> str:
 def _write_summary_files(folder: Path, params: QuadParams, summary: dict[str, Any], markdown: str, cfg: dict[str, Any]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config_snapshot.yaml").write_text(snapshot(cfg, params), encoding="utf-8")
-    (folder / "summary.json").write_text(json.dumps(cr.jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8")
+    # 阶段三十四 Step 0（口径 K34-0）：新运行写 summary.json 固定 LF 换行（任意检出 / 平台落盘字节相同）；不重跑、不覆写任何已入库历史 summary.json
+    (folder / "summary.json").write_text(json.dumps(cr.jsonable(summary), ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     (folder / "summary.md").write_text(markdown, encoding="utf-8")
 
 

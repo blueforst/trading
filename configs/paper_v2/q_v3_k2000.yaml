@@ -1,0 +1,34 @@
+# crypto_xs_quant — 阶段三十四 Track 3 · 离线千 U 实盘级只读模拟盘 v2 · 4 支柱 $2,000（docs/PHASE34_REGISTER.md 口径 K34-6）
+# ----------------------------------------------------------------------------------------------------
+# 完全离线模板：合成行情（独立 AI 线冒烟同一份 30 币 × 263 天面板）、冻结模型在该面板的冒烟折上训练、每日 UTC 00 决策；零外网请求、零读写 outputs/paper_* 与 reports/paper/。
+# 账本 A = 0.08% Taker 逐币离散；账本 B = 0.02% VIP0 触价回退 Maker 逐币离散；legs_enabled 由 carry_enabled: true 推导为 ("cta", "carry", "oi", "ai")
+#（Carry 腿的现货腿按合成现货价记账：登记解释 6.2）。
+# 运行：uv run python scripts/run_paper_v2.py --config configs/paper_v2/q_v3_k2000.yaml --smoke-test --workspace outputs/_paper_v2/q_v3_k2000
+run:
+  name: q_v3_k2000
+  workspace: outputs/_paper_v2/q_v3_k2000
+  smoke:
+    n_symbols: 30
+    n_hours: 6312                              # 24 × 263
+    start: "2024-01-01 00:00:00"
+    seed: 7
+strategy:
+  source_config: configs/joint/p24_q_regd_10_net.yaml  # 登记来源（联合层 Q_v2 四支柱；只登记、不加载）
+  capital: 2000.0
+  carry_enabled: true                          # 4 支柱（Carry 腿：空永续 + 多现货）
+  exchange_filter_profile: binance_usdm
+  maker_tier: vip0_002
+  affordability_mode: skip_and_reallocate
+  sealed_from: "2026-06-01 00:00:00"
+  cta_top_n: 5
+  cta_weight: 0.10
+  oi_weight: 0.05
+  carry_weight: 0.05
+  ai_max_weight: 0.15
+  decision_hours: 24
+model:
+  kind: blend
+  members:
+    - {name: p23_lgbm_base_v2, kind: lgbm, config: configs/indep_ai/p23_lgbm_base_v2.yaml}
+    - {name: p23_mlp_base_v2, kind: mlp_multitask, config: configs/indep_ai/p23_mlp_base_v2.yaml}
+  weights: [0.5, 0.5]

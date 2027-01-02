@@ -501,6 +501,9 @@ def _rules_dict(rules: bt.TradingRules) -> dict[str, Any]:
     for key in bt.PHASE30_TRADING_KEYS:  # 阶段三十 Track 1：慢入快出的两个键关闭时同样不登记（与登记落盘时逐字节相同）
         if getattr(rules, key) is None:
             out.pop(key, None)
+    if not rules.phase34_afford:  # 阶段三十四 Track 1A：因果可执行预算守卫关闭时同样不登记（p34_exec_base 的 rules 与阶段三十三逐字节相同）
+        for key in bt.PHASE34_TRADING_KEYS:
+            out.pop(key, None)
     return out
 
 
@@ -6450,3 +6453,350 @@ def p33_summary_path(root: Path, cell: Cell33) -> Path:
 
 def p33_load_summary(root: Path, cell: Cell33) -> dict[str, Any]:
     return json.loads(p33_summary_path(root, cell).read_text(encoding="utf-8"))
+
+
+# ======================================================================================
+# 阶段三十四（docs/PHASE34_REGISTER.md 口径 K34-2 / K34-5；docs/phase34_matrix.yaml）：
+#   Track 1A 千 U 执行五格（因果可执行预算守卫）+ Track 2 四个零重训融合格；全部经 write_cell_atomic 落盘
+# ======================================================================================
+P34_EXEC_DIR = "reports/indep_ai/phase34_smallcap_exec/runs"
+P34_EXEC_DETAIL = f"{LOCAL_ROOT}/p34_smallcap_exec_cells"
+P34_ORTH_DIR = "reports/indep_ai/phase34_orth_ai/runs"
+P34_ORTH_DETAIL = f"{LOCAL_ROOT}/p34_orth_ai_cells"
+P34_STAGE = ai.STAGE_P34
+P34_PRIMARY = "0.0800%"
+P34_TIERS: tuple[str, ...] = ("0.0800%", "maker_002")  # 0.08% Taker / 0.02% VIP0 触价 Maker（矩阵 track1_smallcap_exec.tiers）
+P34_PROFILE, P34_PROFILE_U10 = "binance_usdm", "binance_usdm_u10"
+P34_GROUPS: tuple[str, ...] = P33_GROUPS
+P34_EXEC_RUN = P33_BLEND_RUN  # p23_blend_base_v2_r1（REGIME_D 的预测来源）
+P34_ORTH_CONT_TIERS: tuple[str, ...] = ("0.0800%", "0.1500%", "maker_002")  # Track 2 融合格连续数量费率档：矩阵登记的两档 + 分支 A ③ 的 0.15% 压力档（登记解释 5.3）
+
+
+def p34_cont_tiers(cell: Cell34) -> tuple[str, ...]:
+    """一个格**连续数量**回放的费率档：exec 格与受限档同一套（矩阵 ``tiers``）；orth 融合格另带 ``0.1500%`` 压力档（``K_ORTH34_BRANCH_A`` ③ 的判定读数，
+    受限资金档仍是矩阵登记的两档——登记解释 5.3）。"""
+    return P34_ORTH_CONT_TIERS if cell.track == "orth" else tuple(cell.tiers)
+
+
+@dataclass(frozen=True)
+class Cell34:
+    """阶段三十四的一个零重训格：全部开关默认关闭，只在规则来源配置上机械替换给定值（零调参）。
+
+    ``track == "exec"``：Track 1A 千 U 执行格（单一预测来源 + 可选 ``affordability_mode`` / ``exclude_top_adv_k`` / 慢入快出）；
+    ``track == "orth"``：Track 2 融合格（``sources`` = [(运行名, 权重), ...]，每个决策时点各侧截面 Z-score 后加权；规则 = REGIME_D）。
+    受限资金档 = ``capitals × binance_usdm`` ∪ ``u10_capitals × binance_usdm_u10``。"""
+
+    id: str
+    track: str  # "exec" | "orth"
+    prediction_run: str = P34_EXEC_RUN
+    sources: tuple[tuple[str, float], ...] = ()
+    rules_source: str = P32_RULES_CONFIG
+    regime: str = REGIME_DEFENSIVE
+    resize_fraction: float | None = 0.5
+    resize_reduce_fraction: float | None = None
+    open_fraction: float | None = None
+    affordability_mode: str | None = None
+    exclude_top_adv_k: int = 0
+    capitals: tuple[int, ...] = ()
+    u10_capitals: tuple[int, ...] = ()
+    tiers: tuple[str, ...] = P34_TIERS
+    phases: bool = True
+    label: str = ""
+    gate_branch: str = ""
+
+    @property
+    def directory(self) -> str:
+        return P34_EXEC_DIR if self.track == "exec" else P34_ORTH_DIR
+
+    @property
+    def detail_dir(self) -> str:
+        return P34_EXEC_DETAIL if self.track == "exec" else P34_ORTH_DETAIL
+
+    @property
+    def constrained(self) -> tuple[tuple[int, str], ...]:
+        """登记的资金档 × 过滤器档案 ``[(资金, 档案), ...]``（按 (资金, 档案名) 排序，确定性）。"""
+        return tuple(sorted({(int(capital), P34_PROFILE) for capital in self.capitals} | {(int(capital), P34_PROFILE_U10) for capital in self.u10_capitals}))
+
+    @staticmethod
+    def key(capital: int, profile: str) -> str:
+        return f"{int(capital)}_{profile}"
+
+
+def p34_cells() -> list[Cell34]:
+    """Track 1A 五格 + Track 2 四个融合格（docs/phase34_matrix.yaml 的 ai_cells / derived_blend_cells，逐项相同）。"""
+    reg = dict(regime=REGIME_DEFENSIVE, resize_fraction=0.5)
+    return [
+        Cell34("p34_exec_base", "exec", capitals=(1000, 2000, 3000), u10_capitals=(1000,), label="REGIME_D 对照（连续 + 千 U 币安过滤，守卫关闭）", **reg),
+        Cell34("p34_exec_ex_btc1", "exec", exclude_top_adv_k=1, capitals=(1000, 2000, 3000), u10_capitals=(1000,), label="REGIME_D + exclude_top_adv_k=1（静态只剔 BTC）", **reg),
+        Cell34("p34_exec_skip_u", "exec", affordability_mode=bt.AFFORD_SKIP, capitals=(1000, 2000, 3000, 10000), u10_capitals=(1000,),
+               label="REGIME_D + skip_unaffordable（含 $10k BTC 自动恢复档）", **reg),
+        Cell34("p34_exec_realloc_u", "exec", affordability_mode=bt.AFFORD_REALLOC, capitals=(1000, 2000, 3000, 10000), u10_capitals=(1000,),
+               label="REGIME_D + skip_and_reallocate（含 $10k BTC 自动恢复档）", **reg),
+        Cell34("p34_exec_sifo_skip_u", "exec", affordability_mode=bt.AFFORD_SKIP, open_fraction=0.5, resize_reduce_fraction=0.5, capitals=(1000, 2000, 3000), u10_capitals=(1000,),
+               label="慢入快出（open_fraction 0.5 / D 0.5 / 同向减仓 0.5）+ skip_unaffordable", **reg),
+        Cell34("p34_blend_36d_res_regd", "orth", sources=(("p34_lgbm_36d_res", 0.50), ("p34_mlp_36d_res", 0.50)), capitals=(1000, 2000), gate_branch="A",
+               label="50% LGBM 36d + 50% MLP 36d（cs_residual）+ R0_DEF + D 0.50", **reg),
+        Cell34("p34_blend_36d_vorth_regd", "orth", sources=(("p34_lgbm_36d_vorth", 0.50), ("p34_mlp_36d_vorth", 0.50)), capitals=(1000, 2000), gate_branch="B_standalone",
+               label="50% LGBM 36d + 50% MLP 36d（cs_vol_orth）+ R0_DEF + D 0.50", **reg),
+        Cell34("p34_blend_regd_vorth_7030", "orth", sources=((P34_EXEC_RUN, 0.70), ("p34_lgbm_36d_vorth", 0.15), ("p34_mlp_36d_vorth", 0.15)), capitals=(1000, 2000), gate_branch="B_overlay",
+               label="70% BL_28_R1 + 30% 36d vorth 融合 + R0_DEF + D 0.50", **reg),
+        Cell34("p34_blend_36d_res_vorth_7030", "orth", sources=(("p34_lgbm_36d_res", 0.35), ("p34_mlp_36d_res", 0.35), ("p34_lgbm_36d_vorth", 0.15), ("p34_mlp_36d_vorth", 0.15)),
+               capitals=(1000, 2000), gate_branch="diagnostic", label="70% 36d res 融合 + 30% 36d vorth 融合 + R0_DEF + D 0.50", **reg),
+    ]
+
+
+def p34_find_cell(cell_id: str) -> Cell34:
+    for cell in p34_cells():
+        if cell.id == cell_id:
+            return cell
+    raise KeyError(f"格 {cell_id!r} 不在阶段三十四的格清单里")
+
+
+def p34_rules(root: Path, cell: Cell34) -> bt.TradingRules:
+    """这一格**连续数量**回放实际使用的全部交易规则：规则来源配置 + Regime / D / 格声明的开关 + 统一 P0 基线。
+
+    连续路径没有逐币过滤器、守卫无从判定最小可执行名义，所以这里的 ``affordability_mode`` 恒为 None；受限资金档的规则由
+    :func:`p34_constrained_rules` 在它之上换 ``initial_equity`` / ``exchange_filter_profile`` / ``affordability_mode``。"""
+    rules = ai.load_params(yaml.safe_load((root / cell.rules_source).read_text(encoding="utf-8")), run_id=cell.id).rules
+    rules = dataclasses.replace(rules, regime_scale_mode=cell.regime, regime_defillama_lag=1, resize_fraction=cell.resize_fraction, execution_watch=True)
+    if cell.exclude_top_adv_k:
+        rules = dataclasses.replace(rules, exclude_top_adv_k=int(cell.exclude_top_adv_k))
+    if cell.resize_reduce_fraction is not None:
+        rules = dataclasses.replace(rules, resize_reduce_fraction=float(cell.resize_reduce_fraction))
+    if cell.open_fraction is not None:
+        rules = dataclasses.replace(rules, open_fraction=float(cell.open_fraction))
+    if not (rules.deadband_post_scale and rules.order_risk_review and rules.order_review_conservative):
+        raise ValueError(f"{cell.id}：统一 P0 执行基线没有全部打开（deadband_post_scale / order_risk_review / order_review_conservative）")
+    return rules
+
+
+def p34_constrained_rules(rules: bt.TradingRules, cell: Cell34, capital: int, profile: str) -> bt.TradingRules:
+    """受限资金档的规则：连续规则 + ``initial_equity`` + 逐币档案 + 格声明的守卫模式（守卫关闭时 ``affordability_mode=None`` 逐字节同阶段三十三的受限格）。"""
+    return dataclasses.replace(rules, initial_equity=float(capital), exchange_filter_profile=profile, affordability_mode=cell.affordability_mode)
+
+
+def p34_members(root: Path, cell: Cell34, worlds: P32Worlds, world: ai.World, *, group: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """这一格在这一集成组上的最终预测与登记：exec 格是单一来源；orth 格按 ``sources`` 做固定权重的截面 Z-score 融合（:func:`p32_blend_n`，零搜索）。"""
+    if cell.track == "exec":
+        primary = worlds.members_for(cell.prediction_run, alt=False, world=world)[group]
+        rows, folds = np.asarray(primary["rows"]), np.asarray(primary["fold_ids"], dtype=np.int32)
+        registry: dict[str, Any] = {"primary": cell.prediction_run, "sides": {}, "blend": None}
+        return {"rows": rows, "pred": np.asarray(primary["pred"], dtype=np.float64), "fold_ids": folds, "gate": None}, registry
+    parts = [worlds.members_for(run, alt=False, world=world)[group] for run, _ in cell.sources]
+    rows = np.asarray(parts[0]["rows"])
+    folds = np.asarray(parts[0]["fold_ids"], dtype=np.int32)
+    for (run, _), part in zip(cell.sources, parts, strict=True):
+        if not (np.array_equal(np.asarray(part["rows"]), rows) and np.array_equal(np.asarray(part["fold_ids"]), folds)):
+            raise ValueError(f"{cell.id}：融合来源 {run} 组 {group} 的样本行与 {cell.sources[0][0]} 不一致")
+    kept, blended, stats = p32_blend_n(world.table.hour_idx[rows], [np.asarray(part["pred"], dtype=np.float64) for part in parts], [weight for _, weight in cell.sources])
+    registry = {
+        "primary": cell.sources[0][0], "sides": {run: weight for run, weight in cell.sources[1:]}, "blend": stats,
+        "sources": [{"run": run, "weight": weight} for run, weight in cell.sources],
+    }
+    return {"rows": rows[kept], "pred": blended, "fold_ids": folds[kept], "gate": None}, registry
+
+
+def _p34_replay(
+    dense: bt.DensePanel, pools: Mapping[Any, Sequence[str]], preds: bt.Predictions, rules: bt.TradingRules, levels: Mapping[str, bt.CostSpec], *,
+    base_tag: str, start: Any, end: Any, btc_ret: Mapping[Any, float], phases: tuple[int, ...], shock_top_quantile: float,
+    aux: Any, folds: Sequence[Any], regime_scale: Any, start_hour: int, end_hour: int, keep_by_symbol: bool = False,
+) -> dict[str, Any]:
+    """阶段三十四的只读重放（与 :func:`_p33_replay` 同构，另带守卫登记）：逐档 ``run_backtest`` → ``evaluate(with_series=True)``，基准档另跑六时点相位；
+    离散成交另取 ``execution_stats``（含被拒名义占比）；守卫开启时另取逐笔事件表（``afford[档]``）。"""
+    out: dict[str, Any] = {"levels": {}, "stats": {}, "phases": {}, "afford": {}}
+    for tag, cost in levels.items():
+        res = bt.run_backtest(dense, pools, preds, rules, cost, start=start, end=end, aux=aux, folds=folds, regime_scale=regime_scale)
+        out["levels"][tag] = bt.evaluate(res, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile, with_series=True)
+        if res.execution is not None:
+            stats = execution_stats(
+                dense, res.ledger, res.fills, res.execution["events"], res.execution["counts"],
+                min_notional=0.0, margin_simulated=rules.margin_rate is not None, start_hour=start_hour, end_hour=end_hour,
+                watch=res.execution.get("watch") if res.execution.get("watch") is not None else None,
+                coverage=res.watch_coverage,
+            )
+            stats["rejected_share"] = stats["rejected"]["share_of_requested"]
+            out["stats"][tag] = stats
+            if keep_by_symbol and res.execution.get("by_symbol") is not None:
+                out["levels"][tag]["by_symbol"] = res.execution["by_symbol"]
+        if res.affordability is not None:
+            out["afford"][tag] = res.affordability["events"]
+        if tag == base_tag:
+            out["fills"], out["ledger"] = res.fills, res.ledger
+            watch_frame = res.execution["watch"] if (res.execution is not None and res.execution.get("watch") is not None) else (
+                ex.watch_frame(res.watch_rows) if res.watch_rows is not None else None)
+            out["watch"] = exposure_watch_stats(watch_frame, res.watch_coverage)
+    for hour in phases:
+        res = bt.run_backtest(
+            dense, pools, preds, rules, levels[base_tag], start=start, end=end, phase_hours=(hour,), aux=aux, folds=folds, regime_scale=regime_scale,
+        )
+        out["phases"][str(hour)] = bt.evaluate(res, btc_ret=btc_ret, shock_top_quantile=shock_top_quantile)
+    return out
+
+
+def _p34_turnover(level: dict[str, Any], capital: float) -> None:
+    level["turnover_annual"] = 12.0 * float(level["turnover"]["monthly_one_way_turnover"]) / capital
+    level["traded_multiple"] = float(level["turnover"]["one_way_traded_multiple"]) / capital
+    level.pop("execution", None)
+
+
+def p34_residual_hours(level: Mapping[str, Any]) -> int:
+    """这一档逐币残仓小时之和（``by_symbol[*].residual_hours``；没有逐币统计时抛错，不默认填 0）。"""
+    by_symbol = level.get("by_symbol")
+    if not by_symbol:
+        raise ValueError("这一档没有逐币统计 by_symbol（残仓小时无从核验）")
+    return int(sum(int(item["residual_hours"]) for item in by_symbol.values()))
+
+
+def _p34_detail_tag(tag: str) -> str:
+    return tag.replace("%", "").replace(".", "")
+
+
+def p34_run_cell(root: Path, cell: Cell34, worlds: P32Worlds, *, log: Callable[[str], None] = print) -> tuple[dict[str, Any], dict[str, pl.DataFrame]]:
+    """按登记重放一个阶段三十四零重训格：连续数量（登记费率档 + 六时点相位）+ 逐 (资金档, 档案) 的币安逐币过滤器（登记费率档；守卫按格声明开关）。"""
+    started = time.perf_counter()
+    cfg = yaml.safe_load((root / cell.rules_source).read_text(encoding="utf-8"))
+    params = ai.load_params({**cfg, "run": {**cfg["run"], "name": cell.id}}, run_id=cell.id)
+    world = worlds.world(params)
+    rules = p34_rules(root, cell)
+    base_tag = P34_PRIMARY
+    tiers = tuple(cell.tiers)
+    cont_tiers = p34_cont_tiers(cell)
+    levels, cont_levels = p33_levels(tiers), p33_levels(cont_tiers)
+    start_hour, end_hour = world.dense.hour_index(world.oos_start), world.dense.hour_index(world.oos_end)
+    regime_scale = None if cell.regime == REGIME_OFF else worlds.regime_of(cell.regime, world)
+    cost_block: dict[str, Any] = {"base_tag": base_tag, "fee_one_way": cont_levels[base_tag].fee_one_way, "levels": list(cont_tiers)}
+    if cont_tiers != tiers:
+        cost_block["constrained_levels"] = list(tiers)  # 只有连续与受限费率档不同的格（orth 融合格）才登记这一键；exec 格的汇总结构与已落盘的逐键相同
+    summary: dict[str, Any] = {
+        "cell": cell.id, "stage": P34_STAGE, "track": cell.track, "label": cell.label or None, "prediction_run": cell.prediction_run,
+        "sources": [{"run": run, "weight": weight} for run, weight in cell.sources] or None, "rules_source": cell.rules_source, "primary_tag": base_tag,
+        "tier": {"entry": rules.entry_thresh, "exit": rules.exit_thresh, "deadband": rules.rebalance_deadband},
+        "switches": {key: getattr(rules, key) for key in SWITCH_KEYS},
+        "cost": cost_block,
+        "window": {"start": world.oos_start.isoformat(), "end": world.oos_end.isoformat(), "n_days": int((end_hour - start_hour + 1) // 24), "n_folds": len(world.folds)},
+        "rules": _rules_dict(rules), "groups": {}, "constrained": {}, "rank_ic": {},
+        "path_switch": {"resize_fraction": rules.resize_fraction, "resize_reduce_fraction": rules.resize_reduce_fraction, "open_fraction": rules.open_fraction,
+                        "regime_scale_mode": rules.regime_scale_mode, "regime_defillama_lag": int(rules.regime_defillama_lag),
+                        "exclude_top_adv_k": rules.exclude_top_adv_k, "affordability_mode": cell.affordability_mode},
+        "constrained_plan": [{"capital": capital, "profile": profile, "affordability_mode": cell.affordability_mode} for capital, profile in cell.constrained],
+        "gate_branch": cell.gate_branch or None,
+    }
+    details: dict[str, pl.DataFrame] = {}
+    n_rows = 0
+    for group in P34_GROUPS:
+        member, registry = p34_members(root, cell, worlds, world, group=group)
+        rows, pred, folds = member["rows"], member["pred"], member["fold_ids"]
+        n_rows += int(rows.size)
+        preds = dg.predictions_of(world, member)
+        replayed = _p34_replay(
+            world.dense, world.universe.pools, preds, rules, cont_levels, base_tag=base_tag, start=world.oos_start, end=world.oos_end,
+            btc_ret=world.btc_ret, phases=bt.PHASE_HOURS if cell.phases else (), shock_top_quantile=params.shock_top_quantile,
+            aux=world.aux, folds=world.folds, regime_scale=regime_scale, start_hour=start_hour, end_hour=end_hour,
+        )
+        for level in replayed["levels"].values():
+            _p34_turnover(level, float(rules.initial_equity))
+        summary["groups"][group] = {
+            "levels": replayed["levels"], "phases": replayed["phases"], "exposure": p33_short_exposure(world.dense, replayed["fills"], replayed["ledger"], start_hour, end_hour),
+            "watch": replayed["watch"], "execution": {tag: {k: v for k, v in stats.items() if k != "by_symbol"} for tag, stats in replayed["stats"].items()},
+            "rank_ic": p33_rank_ic(world.table, rows, pred, folds), "blend": registry.get("blend"),
+        }
+        details[f"ledger_{group}"], details[f"fills_{group}"] = replayed["ledger"], replayed["fills"]
+        for capital, profile in cell.constrained:
+            rules_c = p34_constrained_rules(rules, cell, capital, profile)
+            rep_c = _p34_replay(
+                world.dense, world.universe.pools, preds, rules_c, levels, base_tag=base_tag, start=world.oos_start, end=world.oos_end,
+                btc_ret=world.btc_ret, phases=(), shock_top_quantile=params.shock_top_quantile, aux=world.aux, folds=world.folds,
+                regime_scale=regime_scale, start_hour=start_hour, end_hour=end_hour, keep_by_symbol=True,
+            )
+            for level in rep_c["levels"].values():
+                _p34_turnover(level, float(capital))
+            key = Cell34.key(capital, profile)
+            cap_block = summary["constrained"].setdefault(key, {"profile": profile, "capital": float(capital), "affordability_mode": cell.affordability_mode, "groups": {}})
+            cap_block["groups"][group] = {
+                "levels": rep_c["levels"],
+                "execution": {tag: {k: v for k, v in stats.items() if k != "by_symbol"} for tag, stats in rep_c["stats"].items()},
+                "exposure": p33_short_exposure(world.dense, rep_c["fills"], rep_c["ledger"], start_hour, end_hour),
+                "affordability_guard": {tag: rep_c["levels"][tag].get("affordability_guard") for tag in tiers},
+                "residual_hours": {tag: p34_residual_hours(rep_c["levels"][tag]) for tag in tiers},
+            }
+            details[f"fills_{group}_k{key}"], details[f"ledger_{group}_k{key}"] = rep_c["fills"], rep_c["ledger"]
+            for tag, frame in rep_c["afford"].items():
+                details[f"afford_{group}_k{key}_{_p34_detail_tag(tag)}"] = frame
+        log(f"  {group}: 0.08% 净夏普 {replayed['levels'][base_tag]['metrics']['sharpe']:.4f}；Maker_002 {replayed['levels']['maker_002']['metrics']['sharpe']:.4f}；RankIC {summary['groups'][group]['rank_ic']}")
+    summary["n_rows"] = int(n_rows)
+    summary["sources_sha256"] = {k: dict(v) for k, v in worlds.source_sha.items()}
+    summary["elapsed_sec"] = time.perf_counter() - started
+    return summary, details
+
+
+def _p34_fmt(value: Any) -> str:
+    return "—" if value is None else f"{value:.2%}"
+
+
+def p34_cell_markdown(summary: Mapping[str, Any]) -> str:
+    base = P34_PRIMARY
+    stress = (next(iter(summary["groups"].values()), None) or {}).get("levels", {}).get("0.1500%")
+    head = "| 集成组 | 0.08% |" + (" 0.15% 压力档 |" if stress is not None else "") + " 0.02% VIP0 Maker | MDD（0.08%） | 年化换手（0.08%） | RankIC |"
+    lines = [
+        f"# 阶段三十四 {summary['track']} 格 `{summary['cell']}`", "",
+        f"- {summary.get('label') or ''}；预测来源 `{summary['prediction_run']}`" + (f"；融合 {[(s['run'], s['weight']) for s in summary['sources']]}" if summary.get('sources') else "")
+        + f"；规则来源 `{summary['rules_source']}`",
+        f"- 窗口 {summary['window']['start'][:10]} ~ {summary['window']['end'][:10]}（{summary['window']['n_days']} 天，{summary['window']['n_folds']} 折）；路径开关 {summary['path_switch']}", "",
+        head,
+        "|:---|" + "|".join(["---:"] * (head.count("|") - 2)) + "|",
+    ]
+    for group, block in summary["groups"].items():
+        lv = block["levels"]
+        rank_ic = "—" if block.get("rank_ic") is None else f"{block['rank_ic']:.4f}"
+        stress_cell = f" {lv['0.1500%']['metrics']['sharpe']:.4f} |" if "0.1500%" in lv else ""
+        lines.append(
+            f"| {group} | {lv[base]['metrics']['sharpe']:.4f} |{stress_cell} {lv['maker_002']['metrics']['sharpe']:.4f} | {lv[base]['metrics']['max_drawdown']:.2%} | {lv[base]['turnover_annual']:.1f}× | {rank_ic} |"
+        )
+    for key, block in summary.get("constrained", {}).items():
+        lines += ["", f"资金档 `{key}` · {int(block['capital']):,} U · {block['profile']} · 守卫 `{block['affordability_mode']}`：", "",
+                  "| 集成组 | 0.08% | 0.02% VIP0 Maker | 被拒名义占比（0.08%） | 残仓小时（0.08%） | 跳过新开 / 降级反手 / 抑制调仓 / 二遍抑制 | 再分配名义 |",
+                  "|:---|---:|---:|---:|---:|---:|---:|"]
+        for group, gb in block["groups"].items():
+            lv = gb["levels"]
+            guard = gb["affordability_guard"].get(base) or {}
+            counts = guard.get("counts") or {}
+            lines.append(
+                f"| {group} | {lv[base]['metrics']['sharpe']:.4f} | {lv['maker_002']['metrics']['sharpe']:.4f} | {_p34_fmt(gb['execution'].get(base, {}).get('rejected_share'))} | "
+                f"{gb['residual_hours'][base]} | {counts.get('n_skip_open', 0)} / {counts.get('n_degrade_reverse', 0)} / {counts.get('n_skip_resize', 0)} / {counts.get('n_late_suppress', 0)} | "
+                f"{guard.get('reallocated_notional', 0.0):.2f} |"
+            )
+    lines += ["", f"- 只读重放、零重训；耗时 {summary['elapsed_sec']:.1f} 秒。", ""]
+    return "\n".join(lines)
+
+
+def p34_cell_snapshot(root: Path, summary: Mapping[str, Any]) -> str:
+    cell = p34_find_cell(str(summary["cell"]))
+    cfg = yaml.safe_load((root / cell.rules_source).read_text(encoding="utf-8"))
+    cfg = {**cfg, "run": {**cfg["run"], "name": cell.id}}
+    resolved = yaml.safe_load(ai.snapshot(cfg, ai.load_params(cfg, run_id=cell.id)))
+    resolved["resolved"]["trading"] = {**resolved["resolved"]["trading"], **summary["rules"]}
+    head = {key: summary[key] for key in ("cell", "track", "label", "prediction_run", "sources", "rules_source", "primary_tag", "path_switch", "constrained_plan")}
+    return yaml.safe_dump({"cell": head, **resolved}, allow_unicode=True, sort_keys=False, default_flow_style=None)
+
+
+def p34_write_cell(root: Path, summary: Mapping[str, Any], details: Mapping[str, pl.DataFrame], snapshot: str) -> Path:
+    """阶段三十四格落盘（经 :func:`write_cell_atomic`：写格锁 + 临时目录 + 原子切换 + 明细哈希进完成标记）；已落盘的格拒绝覆写。"""
+    cell = p34_find_cell(str(summary["cell"]))
+    runs = root / cell.directory / str(summary["cell"])
+    detail = root / cell.detail_dir / str(summary["cell"])
+    return write_cell_atomic(root, runs, detail, summary, details, p34_cell_markdown(summary), snapshot)
+
+
+def p34_land_cell(root: Path, cell: Cell34, worlds: P32Worlds, *, log: Callable[[str], None] = print) -> Path:
+    log(f"[{cell.id}] Track {cell.track} 预测 {cell.prediction_run} 融合 {cell.sources or '—'} 守卫 {cell.affordability_mode} exclude_top_adv_k={cell.exclude_top_adv_k} "
+        f"open_fraction={cell.open_fraction} resize_reduce_fraction={cell.resize_reduce_fraction}")
+    summary, details = p34_run_cell(root, cell, worlds, log=log)
+    return p34_write_cell(worlds.out_root, summary, details, p34_cell_snapshot(root, summary))
+
+
+def p34_summary_path(root: Path, cell: Cell34) -> Path:
+    return root / cell.directory / cell.id / "summary.json"
+
+
+def p34_load_summary(root: Path, cell: Cell34) -> dict[str, Any]:
+    return json.loads(p34_summary_path(root, cell).read_text(encoding="utf-8"))

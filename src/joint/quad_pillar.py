@@ -353,6 +353,9 @@ class AiLeg:
             ))
         self._terms_seen: dict[int, tuple[float, float, bool]] = {}
         self._discrete_requested_notional = 0.0
+        # 阶段三十四 Track 1A（口径 K34-1 / K34-2）：因果可执行预算守卫与独立 AI 线同一个 _AffordGuard（决策时点权益是 self.account.equity()、
+        # 规则已含 ai_scale——与 bt._phase10_decision 单源同算；开关关闭时 None、逐字节不变）
+        self.afford = bt._AffordGuard(rules, dense) if rules.affordability_mode is not None else None
         self.fill_rows: list[tuple] = []
         self.trace_rows: list[tuple] = []
         self.filter_rows: list[tuple] = []
@@ -512,6 +515,8 @@ class AiLeg:
             ema=self.pred_ema,
             # 阶段三十二 Track 1B：因果暴跌防线（关闭时三个键都不传 = 原路径逐位不变；打开时与 run_backtest 同一判定：有限且 < 阈值即触发）
             **({} if self.selloff_returns is None else self._selloff_at(hour)),
+            # 阶段三十四 Track 1A：因果可执行预算守卫（关闭时 None = 原路径逐位不变）
+            afford=self.afford,
         )
         self.max_target = max(self.max_target, gross)
         self.counts["n_decisions"] += 1
@@ -647,7 +652,12 @@ class AiLeg:
             "rejected_notional": float(self.discrete.counts.get("rejected_notional", 0.0)),
             "requested_notional": float(getattr(self, "_discrete_requested_notional", 0.0)),
             "rounded_notional_lost": float(self.discrete.counts.get("rounded_notional_lost", 0.0)),
+            "affordability_guard": None if self.afford is None else self.afford.summary(),  # 阶段三十四 Track 1A：守卫统计块（关闭时 None）
         }
+
+    def affordability_events(self) -> list[tuple]:
+        """阶段三十四 Track 1A：守卫的逐笔事件（开关关闭时恒为空）。"""
+        return [] if self.afford is None else list(self.afford.events)
 
     def _fill(
         self, pos: bt._Pos, j: int, t: datetime, kind: str, price: float, target_qty: float, rate: float, weight: float, priced_by: str,
